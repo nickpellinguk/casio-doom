@@ -260,8 +260,9 @@ type
 
 const
   { checked in order, so longer spellings come before their prefixes }
-  NWORDS = 35;
+  NWORDS = 36;
   Keywords: array[1..NWORDS] of TKeyword = (
+    (text: 'tan'#$E2#$81#$BB#$C2#$B9; shift: True; code: 24),   { tan⁻¹ }
     (text: #$E2#$88#$9A; shift: False; code: 15),   { √ }
     (text: #$E2#$89#$A0; shift: True;  code: 33),   { ≠ }
     (text: #$C2#$B2;     shift: False; code: 16),   { ² }
@@ -319,7 +320,7 @@ begin
           if shift then PressCode (1);
           PressCode (code);
           Inc (i, Length (text));
-          if (i <= Length (s)) and (s[i] = ' ') and (text[Length (text)] in ['a'..'z', 'A'..'Z']) then
+          if (i <= Length (s)) and (s[i] = ' ') and (text[Length (text)] in ['a'..'z', 'A'..'Z', #$B9]) then
             Inc (i);
           matched := True;
           Break;

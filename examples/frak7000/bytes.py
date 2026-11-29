@@ -1,7 +1,7 @@
 # Estimates how many bytes (steps) each program listing takes on the
 # calculator: one per command or character, plus one per line end.
 import sys, re
-KW = ['Graph Y=', 'Range ', 'Plot ', 'Line', 'Cls', 'Lbl ', 'Goto ', 'Isz ', 'Dsz ', 'Prog ',
+KW = ['tan⁻¹', 'Graph Y=', 'Range ', 'Plot ', 'Line', 'Cls', 'Lbl ', 'Goto ', 'Isz ', 'Dsz ', 'Prog ',
       'Abs ', 'Int ', 'Frac ', 'Ran#', '→', '⇒', '◢', '≠', '÷', '²', '->', '=>', '<=', '>=', '<>']
 def size(path):
     total = 0
