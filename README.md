@@ -26,6 +26,7 @@ This repository has:
 - **`examples/corridor/`**, the curved corridor above.
 - **`examples/portal/`**, a ray-traced chamber with linked portals (see below).
 - **`examples/glass/`**, a ray-traced refracting glass ball (see below).
+- **`examples/blocks/`**, a valley of blocks drawn by grid ray traversal (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -352,6 +353,25 @@ beforehand (`setup.fx`), and takes about an hour.
 
 `glass.py` is the Python test renderer and `model.py` mirrors the calculator
 program.
+
+## A block valley
+
+![A valley of blocks with grass-fringed cliffs, ray traced on the calculator](media/valley.png)
+
+`examples/blocks/` marches rays through a world of unit blocks: a valley with
+stepped cliffs on both sides, an arch overhead and a cliff at the back. Each
+ray hops from cell to cell across whichever x, y or z face is nearest (grid
+traversal), and the world is a formula, not a map. Block edges are
+`cos 360P>.9`, and the ragged grass fringe on each block's side is a sine
+wave. It's 415 bytes, with three constants set beforehand (`setup.fx`), and
+takes about six and a half hours.
+
+```bash
+./build/fxrun examples/blocks/run.txt
+```
+
+`blocks-valley.py` is the Python test renderer and `valley_model.py`
+mirrors the calculator program.
 
 ## Binary column renderer
 
