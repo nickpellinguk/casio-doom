@@ -11,17 +11,13 @@ def pixel(I, J):
         D = (4.5 - Q + 4.5 * V / abs(V)) / V; T = min(T, D)
         D = (7.5 - R + 7.5 * W / abs(W)) / W; T = min(T, D)
         A, B, C = P + T * U, Q + T * V, R + T * W
-        D = (9.25 - P) / U; E = 1.25 / abs(U); N, F, S = D - E, D + E, 0
-        D = (1.25 - Q) / V; E = 1.25 / abs(V); H = D - E
-        if H > N: S, N = 1, H
-        F = min(F, D + E)
-        D = (9.25 - R) / W; E = 1.25 / abs(W); H = D - E
-        if H > N: S, N = 2, H
-        F = min(F, D + E)
-        if N < F and N > 0 and N < T:                       # cube
-            if S < 2: return 1
-            k = int(abs(P + N * U - 9.25)) + int(abs(Q + N * V - 1.25)) + int(abs(R + N * W - 9.25))
-            return 1 if k >= 2 else 0
+        D, E, F = P - 8.5, Q - 2.8, R - 11.5                 # sphere, radius 1.2, floating
+        H = D * U + E * V + F * W; G = U * U + V * V + W * W
+        N = H * H - G * (D * D + E * E + F * F - 1.44)
+        if N > 0 and H < 0:
+            N = (-H - math.sqrt(N)) / G
+            if N > 0 and N < T:                               # black, with a highlight up, left and front
+                return 1 if E + N * V - D - N * U - 2 * (F + N * W) < 2.75 else 0
         H = 9
         if C > 14.99: H = A - 5
         if A < .01: H = C - 8
