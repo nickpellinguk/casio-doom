@@ -1,7 +1,7 @@
 """Block-world test renderer: ray traversal through a grid of unit cubes.
 
-The world is a formula, not a map: a small island where a cell (x, y, z) is
-solid if y is at or below a stepped hill h(x, z), plus a blocky tree.
+The world is a formula, not a map: a cell (x, y, z) is solid if y is below a
+height h(x, z). The scene is kept low, wide and close to the camera.
 Each ray steps from cell to cell, crossing one face at a time (the classic
 grid traversal: keep the distance to the next x, y and z face and always step
 across the nearest), until it enters a solid cell.
@@ -12,25 +12,24 @@ are dark with a light band along the top, like turf hanging over soil.
 import math
 from PIL import Image, ImageDraw
 
-EYE = (6.5, 10.5, -10.5)
-YAW, PITCH, FOV = -27.0, -31.0, 66.0
+EYE = (0.4, 2.6, -2.6)
+YAW, PITCH, FOV = 0.0, -30.0, 75.0
 EDGE = .07
 BAND = .25
 MAXSTEP = 60
 
-ISLAND = 3         # the world is a 7 x 7 island of blocks floating in white
+# a low, wide, close scene: a ground of big blocks running across the
+# screen, a step up to a back terrace, a pit, and a couple of loose blocks.
+# Nothing tall; the world stops at z = 5 (white beyond).
 def height(x, z):
-    return int(math.floor(2.4 - (x * x + z * z) / 5))    # a round stepped hill
+    h = 1 if z >= 2 else 0                    # the back terrace is one block up
+    if -2 <= x <= -1 and 0 <= z <= 1: h = -1  # a pit in the front ground
+    if (x, z) in ((2, 0), (3, 3)): h += 1     # loose blocks
+    return h
 
-TREE = (-1, 1)      # trunk column
 def solid(x, y, z):
-    if abs(x) > ISLAND or abs(z) > ISLAND or y < 0: return False
-    if y <= height(x, z): return True
-    tx, tz = TREE; base = height(tx, tz)
-    if x == tx and z == tz and base <= y < base + 4: return True                 # trunk
-    if base + 3 <= y <= base + 4 and abs(x - tx) <= 1 and abs(z - tz) <= 1: return True   # leaves
-    if y == base + 5 and x == tx and z == tz: return True
-    return False
+    if abs(x) > 8 or z < -3 or z > 4 or y < -2: return False
+    return y < height(x, z)
 
 def trace(p, d):
     cell = [math.floor(p[k]) for k in range(3)]
