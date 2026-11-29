@@ -14,6 +14,7 @@ from PIL import Image
 
 W, H, D = 12.0, 8.0, 16.0
 PANEL = 3.0           # panel size
+FLOOR_SEAMS = True
 SEAM = .1            # seam width as a fraction of a panel
 MAXB = 2              # portal bounces
 FOV = 75.0
@@ -53,7 +54,7 @@ def trace(p, d):
             if e < 1:
                 # rim: within the outer 18% of the radius
                 if e > .67:
-                    return 0
+                    return a.get('rim', 0)   # rim colour (white suits a dark floor)
                 # through the portal: mirror across, swap frames
                 dr, du, dn = dot(d, a['r']), dot(d, a['u']), dot(d, a['n'])
                 p = add(add(b['c'], b['r'], -u), b['u'], w)
@@ -90,7 +91,7 @@ def shade(q, axis):
     su, sv = (u / PANEL) % 1, (v / PANEL) % 1
     seam = su < SEAM or sv < SEAM or su > 1 - SEAM or sv > 1 - SEAM
     if axis == 1:
-        if q[1] < .5: return 1 if seam else 0     # floor: dark, light seams
+        if q[1] < .5: return 1 if seam and FLOOR_SEAMS else 0   # floor: dark, light seams
         return 0 if seam else 1                   # ceiling: light, dark grid
     return 0 if seam else 1                       # walls: light panels
 
