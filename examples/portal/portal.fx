@@ -5,9 +5,9 @@
 # P,Q,R ray start  U,V,W direction  T wall distance  A,B,C hit point
 # D,E,F ray start from the sphere centre  G,H,N sphere quadratic and hit
 # S seam flag  H offset across a portal
-1→I
+95→I
 Lbl 1
-1→J
+63→J
 Lbl 2
 .1392J+56.85→Z:I-48-.364Z→U:1.054J-42.9→V:Z+.364I-17.47→W
 8→P:3.5→Q:.5→R
@@ -37,6 +37,6 @@ S=0⇒Goto 9
 Lbl 8
 Plot I,J
 Lbl 9
-Isz J:J<64⇒Goto 2
-Isz I:I<96⇒Goto 1
+Dsz J:Goto 2
+Dsz I:Goto 1
 Graph Y=0
