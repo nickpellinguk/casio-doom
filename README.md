@@ -25,6 +25,7 @@ This repository has:
 
 - **`examples/corridor/`**, the curved corridor above.
 - **`examples/portal/`**, a ray-traced chamber with linked portals (see below).
+- **`examples/glass/`**, a ray-traced refracting glass ball (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -332,6 +333,25 @@ in one program and takes about an hour.
 
 `portal.py` and `variants.py` are the Python test renderers used to choose
 the layout, and `model.py` mirrors the calculator program.
+
+## A glass ball
+
+![A glass ball over a checkered table, showing the checks flipped through it](media/glass.png)
+
+`examples/glass/` ray traces a solid glass ball floating over a round
+checkered table. Rays that hit the ball bend going in and coming out
+(Snell's law, index 1.5), so it shows the checks flipped and magnified. The
+checks are the sign of `cos 300A cos 300C`, so no `Int` or `Frac` is needed,
+and the final direction is left at 1/1.5 of its true length, since only its
+direction matters for hitting the table. It's 415 bytes, with E = 1.5 set
+beforehand (`setup.fx`), and takes about an hour.
+
+```bash
+./build/fxrun examples/glass/run.txt
+```
+
+`glass.py` is the Python test renderer and `model.py` mirrors the calculator
+program.
 
 ## Binary column renderer
 
