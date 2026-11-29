@@ -1,0 +1,50 @@
+# Types the ray tracer into Prog 0 and Prog 1, sets N, and renders.
+# Run with:  ./build/fxrun examples/raytrace/run.txt
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press RIGHT
+press EXE
+program examples/raytrace/trace.fx
+press AC
+press MODE 2
+wait 300
+press RIGHT*9
+press EXE
+program examples/raytrace/screen.fx
+press AC
+press MODE 2
+wait 300
+shot out/rt-mode.pgm
+press MODE 1
+wait 300
+press AC
+# the Range, on the Range screen (this also clears the graph)
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+# rays per pixel: 32 takes about a day of calculator time
+type 32
+press STO
+type N
+press EXE
+type Prog 0
+press EXE
+record out/rt-frames 600000
+wait 108000000
+record off
+shot out/rt.pgm

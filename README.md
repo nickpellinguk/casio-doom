@@ -267,6 +267,24 @@ A friend's challenge: run Linux on the fx-7000G. `examples/linux/` fakes it in
 
 `generate.py` makes `linux.fx` from the Tux pixel art.
 
+## A day-long ray tracer
+
+![A mirror sphere on a chequered floor, ray traced on the calculator](media/raytrace.png)
+
+`examples/raytrace/` ray traces a mirror sphere on a chequered floor, with a
+shadow, one reflection bounce, N jittered rays per pixel and ordered
+dithering. It's 420 bytes (Prog 0 loops over pixels, Prog 1 traces a ray).
+Set the Range to `1, 95, 0, 1, 63, 0` and N before running. With N=1 it takes
+about 45 minutes of calculator time; with N=32, about **20 hours**.
+
+```bash
+./build/fxrun examples/raytrace/run.txt
+```
+
+`examples/pawn/pawn.py` is a Python test renderer for a chess pawn built from
+cylinders, cones, a disk and a sphere, with a cylindrical checkerboard: the
+first step towards a calculator version.
+
 ## Binary column renderer
 
 ![The Trogg and a Scrubbly drawn from one or two numbers per column](media/bits-sprites.gif)
