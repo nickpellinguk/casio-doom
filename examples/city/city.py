@@ -17,7 +17,7 @@ import math
 from PIL import Image, ImageDraw
 
 PER, BLOCK = 24.0, 16.0        # grid period, block size (street = PER - BLOCK)
-CAM = (25.6, 10.0, 110.0)        # camera x, y, height (looking straight down)
+CAM = (72.6, 60.0, 110.0)   # in the right-hand lane of a street lined with buildings        # camera x, y, height (looking straight down)
 SCALE = 1.25                   # ground units per pixel at street level
 FLOOR = 3.0                    # floor height (wall stripes)
 
@@ -84,9 +84,9 @@ def car(img, s=1):
     # a car in the middle of the screen, heading up the street: a dark body,
     # light windscreen and rear window
     w, h = img.size; d = ImageDraw.Draw(img); cx, cy = w // 2, h // 2
-    d.rectangle([cx - 2 * s, cy - 4 * s, cx + 2 * s - 1, cy + 4 * s - 1], fill=0)
-    d.rectangle([cx - 1 * s, cy - 2 * s, cx + 1 * s - 1, cy - 1 * s], fill=255)
-    d.rectangle([cx - 1 * s, cy + 2 * s, cx + 1 * s - 1, cy + 3 * s - 1], fill=255)
+    d.rectangle([cx - 1 * s, cy - 3 * s, cx + 2 * s - 1, cy + 4 * s - 1], fill=0)   # 3 x 7 body
+    d.rectangle([cx, cy - 2 * s, cx + 1 * s - 1, cy - 1 * s - 1], fill=255)        # windscreen
+    d.rectangle([cx, cy + 2 * s, cx + 1 * s - 1, cy + 3 * s - 1], fill=255)        # rear window
     return img
 
 if __name__ == '__main__':
