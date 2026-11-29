@@ -20,8 +20,8 @@ SECTIONS = [('CYLINDER', 12.5, 6), ('CONIC', 12.5, 7, 3), ('CYLINDER', 7, 5),
             ('CIRCLE', 7), ('CONIC', 5, 3, 13), ('CONIC', 3, 7.5, 2),
             ('CONIC', 7.5, 4.5, 2), ('SPHERE', 7)]
 
-CHECK_SECTORS = 8      # checker squares around the axis
-CHECK_HEIGHT = 4.5     # height of a checker square
+CHECK_SECTORS = 10     # checker squares around the axis
+CHECK_HEIGHT = 3.75    # height of a checker square
 
 def build(sections):
     """Turn the list into primitives with absolute heights (y up from 0)."""
@@ -148,8 +148,8 @@ def main():
     print('primitives:'); [print('  ', p) for p in prims]
     print(f'height {top:.2f}')
     # looking down at 35 degrees, rolled so the pawn lies along the 95x63
-    # screen's diagonal (atan(63/95) is about 34 degrees)
-    view = camera(35, 95, top / 2, -34)
+    # screen's diagonal (about 25 degrees of roll)
+    view = camera(35, 95, top / 2, -25)
     render(prims, view, 400, 265, 27, True, True).save(os.path.join(out, 'pawn.png'))
     render(prims, view, 95, 63, 27, False, True).resize((95 * 4, 63 * 4), Image.NEAREST) \
         .save(os.path.join(out, 'pawn-casio.png'))
