@@ -12,9 +12,9 @@ Lbl 2
 .1392J+56.85→Z:I-48-.364Z→U:1.054J-42.9→V:Z+.364I-17.47→W
 8→P:3.5→Q:.5→R:2→S
 Lbl 3
-(6-P+6U÷Abs U)÷U→T
-(4.5-Q+4.5V÷Abs V)÷V→D:D<T⇒D→T
-(7.5-R+7.5W÷Abs W)÷W→D:D<T⇒D→T
+(6-P)÷U+6÷Abs U→T
+(4.5-Q)÷V+4.5÷Abs V→D:D<T⇒D→T
+(7.5-R)÷W+7.5÷Abs W→D:D<T⇒D→T
 P+TU→A:Q+TV→B:R+TW→C
 P-8.5→D:Q-2.8→E:R-11.5→F:DU+EV+FW→H:U²+V²+W²→G
 H²-G(D²+E²+F²-1.44)→N:N>0⇒H<0⇒((-)H-√N)÷G→N:N>0⇒N<T⇒H<0⇒Goto 7
