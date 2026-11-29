@@ -1,0 +1,38 @@
+# Types the portal chamber into Prog 0, sets the Range and draws it.
+# Run with:  ./build/fxrun examples/portal/run.txt
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press EXE
+program examples/portal/portal.fx
+press AC
+press MODE 2
+wait 300
+shot out/portal-mode.pgm
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+press AC
+type Prog 0
+press EXE
+record out/portal-frames 300000
+wait 36000000
+record off
+shot out/portal-end.pgm
