@@ -61,7 +61,7 @@ def shade(rc, u, v, w=1.0):
     k = int(ang // STRIPE)
     if v > 0:                             # ceiling checkerboard
         r = math.hypot(x, z)
-        return (k + int((r - R1) * RINGS / (R2 - R1))) % 2
+        return (k + 1 + int((r - R1) * RINGS / (R2 - R1))) % 2   # +1: opposite colour to the wall it meets
     q = (math.hypot(x, z) - R1) * CEIL_LINES / (R2 - R1)  # floor: thin circles
     return 1 if q % 1 < .3 else 0
 
