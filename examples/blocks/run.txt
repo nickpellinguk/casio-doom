@@ -1,0 +1,39 @@
+# Types the block valley into Prog 0, sets the Range and draws it.
+# Run with:  ./build/fxrun examples/blocks/run.txt
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press EXE
+program examples/blocks/valley.fx
+press AC
+press MODE 2
+wait 300
+shot out/blocks-mode.pgm
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+program examples/blocks/setup.fx
+press AC
+type Prog 0
+press EXE
+record out/blocks-frames 60000
+wait 36000000
+record off
+shot out/blocks-end.pgm
