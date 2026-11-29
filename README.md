@@ -299,6 +299,25 @@ calculator time.
 `pawn.py` is the Python reference renderer used to choose the framing, and
 `model.py` mirrors the calculator algorithm.
 
+## A curved corridor
+
+![A curved panelled corridor with a checkerboard floor, drawn on the calculator](media/corridor.png)
+
+`examples/corridor/` is the Doom-like view this repo was named for, done
+mathematically: the inside of a ring between two cylinders, bending right,
+with Doom-ish tech wall panels, a checkerboard floor and circular lines on
+the ceiling. Each column needs one ray-circle intersection, drawn as a few
+Lines (dark bands top and bottom, two dark insets in a light frame), then
+each floor or ceiling pixel is one point on a plane. It's 412 bytes in one
+program and takes about **14 minutes**.
+
+```bash
+./build/fxrun examples/corridor/run.txt
+```
+
+`corridor.py` is the Python reference renderer and `model.py` mirrors the
+calculator program.
+
 ## Binary column renderer
 
 ![The Trogg and a Scrubbly drawn from one or two numbers per column](media/bits-sprites.gif)
