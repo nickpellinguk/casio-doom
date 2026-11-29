@@ -1,25 +1,23 @@
 """Block-world test renderer: ray traversal through a grid of unit cubes.
 
 The world is a formula, not a map: a cell (x, y, z) is solid if y is below a
-height h(x, z). The scene is kept low, wide and close to the camera.
+height h(x, z). This is the valley scene: you stand on the floor of a blocky valley.
 Each ray steps from cell to cell, crossing one face at a time (the classic
 grid traversal: keep the distance to the next x, y and z face and always step
 across the nearest), until it enters a solid cell.
 
-Crisp two-tone faces, no dither: tops are dark (grass) with light block
-edges; sides are light (soil) with dark block edges, and surface blocks
-have a ragged dark fringe of grass hanging over the top of each side.
+Crisp two-tone faces, no dither: tops are white with dark block edges; sides
+are dark with a light band along the top, like turf hanging over soil.
 """
 import math
 from PIL import Image, ImageDraw
 
-EYE = (0.4, 3.0, -3.0)
-YAW, PITCH, FOV = 0.0, -8.0, 80.0
+EYE = (0.4, 1.6, -3.5)
+YAW, PITCH, FOV = 0.0, 6.0, 80.0
 EDGE = .07
 BAND = .22
 MAXSTEP = 80
-BACK = 6
-SUN = (-.6, 2.2, .3)   # square sun: direction x/y, z/y, half-size
+SUN = (1.2, 3.0, .35)   # square sun: direction x/y, z/y, half-size
 
 # a blocky valley: flat ground, stepped cliffs rising on both sides in
 # terraces, a natural arch of blocks spanning the valley, and a back wall
@@ -30,6 +28,7 @@ def height(x, z):
 def solid(x, y, z):
     if z < -4 or y < -1 or abs(x) > 12: return False
     if z > 9: return y < 9                                  # back cliff
+    if 5 <= y <= 6 and 4 <= z <= 6 and abs(x) <= 5 - (y - 5): return True   # the arch
     return y < height(x, z)
 
 def trace(p, d):
@@ -47,17 +46,15 @@ def trace(p, d):
             q = [p[a] + t * d[a] for a in range(3)]
             u, v = [q[a] - math.floor(q[a]) for a in range(3) if a != k]
             edge = min(u, v, 1 - u, 1 - v) < EDGE
-            if k == 1:
-                if d[1] > 0: return 1                     # underside: soil, light
-                return 1 if edge else 0                  # top: dark grass, light block edges
+            if k == 1:                                   # top (or underside)
+                return 0 if edge else 1
             fy = q[1] - math.floor(q[1])
-            if not solid(cell[0], cell[1] + 1, cell[2]):  # surface block: grass hangs over the side
-                a = q[0] + q[2]
-                fringe = BAND + .12 * (int(a * 8) % 3 == 0) + .06 * (int(a * 8) % 2)
-                if fy > 1 - fringe: return 0
-            return 1                                     # side: plain light soil (steps show by their grass)
-    if d[1] > 0 and abs(d[0] / d[1] - SUN[0]) < SUN[2] and abs(d[2] / d[1] - SUN[1]) < SUN[2]: return 1
-    return 0                                             # sky: black, with a square white sun
+            a = q[0] + q[2]                              # across the face
+            fringe = BAND + .12 * (int(a * 8) % 3 == 0) + .06 * (int(a * 8) % 2)   # ragged edge
+            if min(u, v, 1 - u, 1 - v) < EDGE and fy > 1 - fringe: return 0
+            return 1 if fy > 1 - fringe else 0           # side: turf hanging over soil
+    if d[1] > 0 and abs(d[0] / d[1] - SUN[0]) < SUN[2] and abs(d[2] / d[1] - SUN[1]) < SUN[2]: return 0
+    return 1                                             # sky: white, with a square sun
 
 def render(w=95, h=63, ss=1):
     f = (w / 2) / math.tan(math.radians(FOV / 2))
@@ -94,5 +91,5 @@ def hud(img, scale=1):
     return img
 
 if __name__ == '__main__':
-    hud(render(570, 378, 2), 6).save('blocks.png')
-    hud(render()).resize((380, 252), Image.NEAREST).save('blocks-casio.png')
+    hud(render(570, 378, 2), 6).save('valley.png')
+    hud(render()).resize((380, 252), Image.NEAREST).save('valley-casio.png')
