@@ -8,9 +8,10 @@ chess renderer:
     CONIC 5 3 13        CONIC 3 7.5 2      CONIC 7.5 4.5 2  SPHERE 7
 
 Usage:  python3 examples/pawn/pawn.py [outdir]
-Writes, for a straight-down view and an angled view looking down:
-  pawn-<view>.png        large preview (checkerboard plus a little shading)
-  pawn-<view>-casio.png  the fx-7000G's 95x63 screen, black and white
+Writes a view looking down at 35 degrees, rolled so the pawn lies along the
+screen's diagonal:
+  pawn.png        large preview (checkerboard plus a little shading)
+  pawn-casio.png  the fx-7000G's 95x63 screen, black and white, outlined
 """
 import math, os, sys
 from PIL import Image
@@ -19,8 +20,8 @@ SECTIONS = [('CYLINDER', 12.5, 6), ('CONIC', 12.5, 7, 3), ('CYLINDER', 7, 5),
             ('CIRCLE', 7), ('CONIC', 5, 3, 13), ('CONIC', 3, 7.5, 2),
             ('CONIC', 7.5, 4.5, 2), ('SPHERE', 7)]
 
-CHECK_SECTORS = 16     # checker squares around the axis
-CHECK_HEIGHT = 3.0     # height of a checker square
+CHECK_SECTORS = 8      # checker squares around the axis
+CHECK_HEIGHT = 4.5     # height of a checker square
 
 def build(sections):
     """Turn the list into primitives with absolute heights (y up from 0)."""
@@ -95,21 +96,26 @@ def checker(point):
 def norm(v):
     l = math.sqrt(sum(c * c for c in v)); return tuple(c / l for c in v)
 
-def camera(elev_deg, dist, look_y):
-    """Camera on a sphere around (0, look_y, 0), elevation from horizontal."""
+def camera(elev_deg, dist, look_y, roll_deg=0):
+    """Camera on a sphere around (0, look_y, 0), elevation from horizontal,
+    rolled about its view direction by roll_deg (to lay the pawn across the
+    screen's diagonal)."""
     e = math.radians(elev_deg)
     o = (0.0, look_y + dist * math.sin(e), -dist * math.cos(e))
     f = norm((0 - o[0], look_y - o[1], 0 - o[2]))
     up = (0, 1, 0) if elev_deg < 89.9 else (0, 0, 1)
     r = norm((up[1] * f[2] - up[2] * f[1], up[2] * f[0] - up[0] * f[2], up[0] * f[1] - up[1] * f[0]))
     u = (f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0])
+    c, s = math.cos(math.radians(roll_deg)), math.sin(math.radians(roll_deg))
+    r, u = (tuple(c * r[k] - s * u[k] for k in range(3)), tuple(s * r[k] + c * u[k] for k in range(3)))
     return o, f, r, u
 
-def render(prims, view, w, h, fov, shade):
+def render(prims, view, w, h, fov, shade, outline=False):
     o, f, r, u = view
     light = norm((-0.5, 0.8, -0.4))
     img = Image.new('L', (w, h), 0)
     scale = math.tan(math.radians(fov) / 2)
+    miss = [[False] * w for _ in range(h)]
     for j in range(h):
         for i in range(w):
             sx = (2 * (i + 0.5) / w - 1) * scale * w / h
@@ -117,6 +123,7 @@ def render(prims, view, w, h, fov, shade):
             d = norm(tuple(f[k] + sx * r[k] + sy * u[k] for k in range(3)))
             res = hit(prims, o, d)
             if res is None:
+                miss[j][i] = True
                 v = 0.5 if shade else 1.0                       # background
             else:
                 c = checker(res[1])
@@ -126,6 +133,12 @@ def render(prims, view, w, h, fov, shade):
                 else:
                     v = 0.0 if c else 1.0                       # black or white square
             img.putpixel((i, j), int(255 * max(0, min(1, v))))
+    if outline:     # black where the pawn borders the background
+        for j in range(h):
+            for i in range(w):
+                if not miss[j][i] and any(0 <= j + a < h and 0 <= i + b < w and miss[j + a][i + b]
+                                          for a, b in ((0, 1), (0, -1), (1, 0), (-1, 0))):
+                    img.putpixel((i, j), 0)
     return img
 
 def main():
@@ -134,12 +147,13 @@ def main():
     top = prims[-1][1] + prims[-1][2]
     print('primitives:'); [print('  ', p) for p in prims]
     print(f'height {top:.2f}')
-    views = {'top': camera(90, 90, top / 2), 'angled': camera(40, 95, top / 2)}
-    for name, view in views.items():
-        render(prims, view, 400, 400, 30, True).save(os.path.join(out, f'pawn-{name}.png'))
-        render(prims, view, 95, 63, 30, False).resize((95 * 4, 63 * 4), Image.NEAREST) \
-            .save(os.path.join(out, f'pawn-{name}-casio.png'))
-        print('wrote', name)
+    # looking down at 35 degrees, rolled so the pawn lies along the 95x63
+    # screen's diagonal (atan(63/95) is about 34 degrees)
+    view = camera(35, 95, top / 2, -34)
+    render(prims, view, 400, 265, 27, True, True).save(os.path.join(out, 'pawn.png'))
+    render(prims, view, 95, 63, 27, False, True).resize((95 * 4, 63 * 4), Image.NEAREST) \
+        .save(os.path.join(out, 'pawn-casio.png'))
+    print('wrote pawn.png and pawn-casio.png')
 
 if __name__ == '__main__':
     main()
