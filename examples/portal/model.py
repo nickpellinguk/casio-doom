@@ -4,8 +4,8 @@ from PIL import Image
 cos = lambda d: math.cos(math.radians(d))
 
 def pixel(I, J):
-    Z = .1392 * J + 56.85; U = I - 48 - .364 * Z; V = 1.054 * J - 42.9; W = Z + .364 * I - 17.47
-    P, Q, R = 2, -1, -7
+    Z = .2419 * J + 52.32; U = I - 48 - .364 * Z; V = 1.033 * J - 48.97; W = Z + .364 * I - 17.47
+    P, Q, R = 2, 0, -7
     for _ in range(50):
         T = 6 / abs(U) - P / U
         D = 4.5 / abs(V) - Q / V; T = min(T, D)
