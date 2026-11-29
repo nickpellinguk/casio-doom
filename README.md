@@ -24,6 +24,7 @@ ring (`corridor-walk.gif`).
 This repository has:
 
 - **`examples/corridor/`**, the curved corridor above.
+- **`examples/portal/`**, a ray-traced chamber with linked portals (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -311,6 +312,26 @@ calculator time.
 
 `pawn.py` is the Python reference renderer used to choose the framing, and
 `model.py` mirrors the calculator algorithm.
+
+## A portal chamber
+
+![A panelled test chamber with two linked portals, ray traced on the calculator](media/portal.png)
+
+`examples/portal/` ray traces a panelled test chamber with a portal on the
+far wall linked to one on the left wall. A ray that enters one portal leaves
+the other: the walls are at right angles, so that's just swapping the ray's
+x and z. Walls on the low side of each axis (left, floor, near) are drawn
+inverted, so you can tell which way you're looking through a portal. The
+panel seams are one product of cosines, `(1+cos 120A)(1-cos 120B)(1-cos 120C)`,
+which needs no modulo and no knowledge of which wall was hit. It's 401 bytes
+in one program and takes about an hour.
+
+```bash
+./build/fxrun examples/portal/run.txt
+```
+
+`portal.py` and `variants.py` are the Python test renderers used to choose
+the layout, and `model.py` mirrors the calculator program.
 
 ## Binary column renderer
 
