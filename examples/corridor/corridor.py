@@ -5,8 +5,8 @@ The corridor is the space between two concentric vertical cylinders
 The camera stands on the middle of the corridor looking along it, so it
 bends away to the right, like the reference image. Monochrome:
   walls    vertical stripes (by angle around the ring)
-  floor    circular lines running along the corridor (by radius)
-  ceiling  checkerboard (by angle and radius)
+  floor    checkerboard (by angle and radius)
+  ceiling  circular lines running along the corridor (by radius)
 In the horizontal plane a ray's wall hit depends only on the column, so the
 calculator can do one circle intersection per column, then cheap per-row work.
 """
@@ -16,7 +16,7 @@ from PIL import Image
 R1, R2, H = 16.0, 24.0, 6.0      # inner and outer wall radii, ceiling height
 EYE = 3.0                        # eye height
 STRIPE = 5.0                     # stripe/check width in degrees around the ring
-RINGS = 3                        # checks across the floor
+RINGS = 4                        # checks across the floor
 CAM_R = 21.0                     # camera radius (a little nearer the outer wall)
 CEIL_LINES = 6                   # circular lines across the ceiling
 FOV = 70.0                       # horizontal field of view, degrees
@@ -59,10 +59,10 @@ def shade(rc, u, v, w=1.0):
     x, z = rc + u * tf, w * tf
     ang = math.degrees(math.atan2(z, x))
     k = int(ang // STRIPE)
-    if v > 0:                             # ceiling checkerboard
+    if v < 0:                             # floor checkerboard
         r = math.hypot(x, z)
-        return (k + 1 + int((r - R1) * RINGS / (R2 - R1))) % 2   # +1: opposite colour to the wall it meets
-    q = (math.hypot(x, z) - R1) * CEIL_LINES / (R2 - R1)  # floor: thin circles
+        return (k + int((r - R1) * RINGS / (R2 - R1))) % 2
+    q = (math.hypot(x, z) - R1) * CEIL_LINES / (R2 - R1)  # ceiling: thin circles
     return 1 if q % 1 < .3 else 0
 
 if __name__ == '__main__':
