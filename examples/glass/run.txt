@@ -1,0 +1,39 @@
+# Types the glass ball into Prog 0, sets the Range and E, and draws it.
+# Run with:  ./build/fxrun examples/glass/run.txt
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press EXE
+program examples/glass/glass.fx
+press AC
+press MODE 2
+wait 300
+shot out/glass-mode.pgm
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+program examples/glass/setup.fx
+press AC
+type Prog 0
+press EXE
+record out/glass-frames 300000
+wait 36000000
+record off
+shot out/glass-end.pgm
