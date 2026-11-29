@@ -1,0 +1,38 @@
+# Types the corridor into Prog 0, sets the Range and draws it.
+# Run with:  ./build/fxrun examples/corridor/run.txt
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press EXE
+program examples/corridor/corridor.fx
+press AC
+press MODE 2
+wait 300
+shot out/corridor-mode.pgm
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+press AC
+type Prog 0
+press EXE
+record out/corridor-frames 60000
+wait 21600000
+record off
+shot out/corridor-end.pgm
