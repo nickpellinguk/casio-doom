@@ -19,7 +19,7 @@ P+TU→A:Q+TV→B:R+TW→C
 P-8.5→D:Q-2.8→E:R-11.5→F:DU+EV+FW→H:U²+V²+W²→G
 H²-G(D²+E²+F²-1.44)→N:N>0⇒H<0⇒((-)H-√N)÷G→N:N>0⇒N<T⇒H<0⇒Goto 7
 9→H:C>14.99⇒A-5→H:A<.01⇒C-8→H
-(H÷2)²+((B-2.8)÷2.8)²→E:E>=1⇒Goto 6
+H²÷4+(B-2.8)²÷7.84→E:E>=1⇒Goto 6
 E>.67⇒Goto 8
 A<.01⇒Goto 4
 0→P:8+H→R:Goto 5
