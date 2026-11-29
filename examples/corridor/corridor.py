@@ -1,0 +1,64 @@
+"""Curved corridor test renderer: the inside of a ring-shaped tunnel.
+
+The corridor is the space between two concentric vertical cylinders
+(inner radius R1, outer R2), with a floor at y=0 and a ceiling at y=H.
+The camera stands on the middle of the corridor looking along it, so it
+bends away to the left. Monochrome:
+  walls    vertical stripes (by angle around the ring)
+  floor    checkerboard (by angle and radius)
+  ceiling  radial lines (stripes by angle)
+In the horizontal plane a ray's wall hit depends only on the column, so the
+calculator can do one circle intersection per column, then cheap per-row work.
+"""
+import math, sys
+from PIL import Image
+
+R1, R2, H = 16.0, 24.0, 6.0      # inner and outer wall radii, ceiling height
+EYE = 3.0                        # eye height
+STRIPE = 2.0                     # stripe/check width in degrees around the ring
+RINGS = 2                        # checks across the floor
+FOV = 70.0                       # horizontal field of view, degrees
+
+def render(w, h, ss=1):
+    rc = (R1 + R2) / 2
+    f = (w / 2) / math.tan(math.radians(FOV / 2))
+    img = Image.new('L', (w, h))
+    px = img.load()
+    for i in range(w):
+        for j in range(h):
+            acc = 0
+            for a in range(ss):
+                for b in range(ss):
+                    u = (i + (a + .5) / ss - w / 2) / f
+                    v = (h / 2 - (j + (b + .5) / ss)) / f
+                    acc += shade(rc, u, v)
+            px[i, j] = int(255 * acc / ss / ss)
+    return img
+
+def shade(rc, u, v):
+    # camera at (rc, 0) looking along +z (tangent); ring centre at origin.
+    # ray in plane: x = rc + u t, z = t  (t = forward distance)
+    # wall: smallest t>0 with x²+z² = R², for R1 (if it hits) and R2
+    A, B = u * u + 1, 2 * rc * u
+    t = None
+    for R in (R1, R2):
+        d = B * B - 4 * A * (rc * rc - R * R)
+        if d >= 0:
+            for s in ((-B - math.sqrt(d)) / (2 * A), (-B + math.sqrt(d)) / (2 * A)):
+                if s > 1e-6 and (t is None or s < t): t = s
+    y = EYE + v * t
+    if 0 <= y <= H:                       # wall
+        ang = math.degrees(math.atan2(t, rc + u * t))
+        return int(ang // STRIPE) % 2
+    tf = (-EYE if v < 0 else H - EYE) / v  # floor or ceiling
+    x, z = rc + u * tf, tf
+    ang = math.degrees(math.atan2(z, x))
+    k = int(ang // STRIPE)
+    if v < 0:                             # floor checkerboard
+        r = math.hypot(x, z)
+        return (k + int((r - R1) * RINGS / (R2 - R1))) % 2
+    return 1 if (ang % STRIPE) < STRIPE * .3 else 0   # ceiling: thin radial lines
+
+if __name__ == '__main__':
+    render(570, 378, 2).save('corridor.png')
+    render(95, 63).resize((380, 252), Image.NEAREST).save('corridor-casio.png')
