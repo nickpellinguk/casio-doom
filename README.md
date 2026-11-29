@@ -1,17 +1,30 @@
 # casio-doom
 
 Can a 1985 Casio graphing calculator run Doom? No. Can it draw something that
-looks like Doom from across the room? Yes.
+feels like Doom? Yes.
 
-![The DOOM program running, in real time](media/doom-program.gif)
+![A curved panelled corridor with a checkerboard floor, drawn on the calculator](media/corridor.png)
 
-That's a stored program running at the calculator's real speed: an enemy
-walks towards you over four frames, then you fire. Each frame is a full clear
-and redraw, so it runs at about half a frame per second.
+`examples/corridor/` is the Doom-like view this repo was named for, done
+mathematically: the inside of a ring between two cylinders, bending right,
+with Doom-ish tech wall panels, a checkerboard floor and circular lines on
+the ceiling. Each column needs one ray-circle intersection, drawn as a few
+Lines (dark bands top and bottom, two dark insets in a light frame), then
+each floor or ceiling pixel is one point on a plane. It's 412 bytes in one
+program and takes about **14 minutes**.
+
+```bash
+./build/fxrun examples/corridor/run.txt
+```
+
+`corridor.py` is the Python reference renderer and `model.py` mirrors the
+calculator program. `walk.py` renders a looping GIF of walking round the
+ring (`corridor-walk.gif`).
 
 This repository has:
 
-- **`examples/doom.fx`**, the program: a 367-byte listing you can type into a
+- **`examples/corridor/`**, the curved corridor above.
+- **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
   [Casio FX-8000G emulator](https://pisi.com.pl/piotr433/fx8000ee.htm). It
@@ -298,25 +311,6 @@ calculator time.
 
 `pawn.py` is the Python reference renderer used to choose the framing, and
 `model.py` mirrors the calculator algorithm.
-
-## A curved corridor
-
-![A curved panelled corridor with a checkerboard floor, drawn on the calculator](media/corridor.png)
-
-`examples/corridor/` is the Doom-like view this repo was named for, done
-mathematically: the inside of a ring between two cylinders, bending right,
-with Doom-ish tech wall panels, a checkerboard floor and circular lines on
-the ceiling. Each column needs one ray-circle intersection, drawn as a few
-Lines (dark bands top and bottom, two dark insets in a light frame), then
-each floor or ceiling pixel is one point on a plane. It's 412 bytes in one
-program and takes about **14 minutes**.
-
-```bash
-./build/fxrun examples/corridor/run.txt
-```
-
-`corridor.py` is the Python reference renderer and `model.py` mirrors the
-calculator program.
 
 ## Binary column renderer
 
