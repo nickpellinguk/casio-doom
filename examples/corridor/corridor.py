@@ -50,11 +50,11 @@ def shade(rc, u, v, w=1.0):
         d = B * B - 4 * A * (rc * rc - R * R)
         if d >= 0:
             for s in ((-B - math.sqrt(d)) / (2 * A), (-B + math.sqrt(d)) / (2 * A)):
-                if s > 1e-6 and (t is None or s < t): t = s
+                if s > 1e-6 and (t is None or s < t): t, wall = s, R
     y = EYE + v * t
     if 0 <= y <= H:                       # wall
         ang = math.degrees(math.atan2(w * t, rc + u * t))
-        return int(ang // STRIPE) % 2
+        return (int(ang // STRIPE) + (wall == R1)) % 2   # inner wall flipped
     tf = (-EYE if v < 0 else H - EYE) / v  # floor or ceiling
     x, z = rc + u * tf, w * tf
     ang = math.degrees(math.atan2(z, x))
