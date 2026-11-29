@@ -9,12 +9,15 @@ def render():
         G = I - 48
         A = -.92718 * G - 25.41; B = 62.89 - .37461 * G
         C = A * A + B * B; D = 21 * A
-        T = (math.sqrt(D * D + 135 * C) - D) / C; K = 0
+        T = (math.sqrt(D * D + 135 * C) - D) / C
         E = D * D - 185 * C
-        if E >= 0 and A < 0: T = (-D - math.sqrt(E)) / C; K = 1
+        if E >= 0 and A < 0: T = (-D - math.sqrt(E)) / C
         L = min(3 / T, 31)
-        if ((int(math.degrees(math.atan(T * B / (21 + T * A))) / 5) + K) % 2) == 0:
-            for j in range(round(32 - L), round(32 + L) + 1): plot(I, j)
+        def line(a, b):
+            for j in range(round(a), round(b) + 1): plot(I, j)
+        line(32 - L, 32 - .85 * L); line(32 + .85 * L, 32 + L)       # top and bottom bands
+        if abs((math.degrees(math.atan(T * B / (21 + T * A))) / 10) % 1 - .5) <= .35:
+            line(32 - .7 * L, 32 - .1 * L); line(32 + .1 * L, 32 + .7 * L)   # panel insets
         J = 1
         while J < 64:
             V = abs(J - 32)
