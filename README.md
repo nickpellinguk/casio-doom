@@ -281,9 +281,23 @@ about 45 minutes of calculator time; with N=32, about **20 hours**.
 ./build/fxrun examples/raytrace/run.txt
 ```
 
-`examples/pawn/pawn.py` is a Python test renderer for a chess pawn built from
-cylinders, cones, a disk and a sphere, with a cylindrical checkerboard: the
-first step towards a calculator version.
+## A day-and-a-half chess pawn
+
+![A checkered chess pawn, ray marched on the calculator](media/pawn.png)
+
+`examples/pawn/` ray marches a chess pawn built from cylinders, cones, a disk
+and a sphere (from a 2004 VideoCore renderer), with a cylindrical
+checkerboard of 12 sectors and an outline found by re-tracing each missed
+pixel's neighbours. Prog 1 traces one ray, Prog 0 loops over pixels: 421
+bytes, with constants preset in `setup.fx`. It takes about **36 hours** of
+calculator time.
+
+```bash
+./build/fxrun examples/pawn/run.txt
+```
+
+`pawn.py` is the Python reference renderer used to choose the framing, and
+`model.py` mirrors the calculator algorithm.
 
 ## Binary column renderer
 

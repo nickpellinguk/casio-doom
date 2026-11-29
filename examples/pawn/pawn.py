@@ -20,8 +20,8 @@ SECTIONS = [('CYLINDER', 12.5, 6), ('CONIC', 12.5, 7, 3), ('CYLINDER', 7, 5),
             ('CIRCLE', 7), ('CONIC', 5, 3, 13), ('CONIC', 3, 7.5, 2),
             ('CONIC', 7.5, 4.5, 2), ('SPHERE', 7)]
 
-CHECK_SECTORS = 10     # checker squares around the axis
-CHECK_HEIGHT = 3.75    # height of a checker square
+CHECK_SECTORS = 12     # checker squares around the axis
+CHECK_HEIGHT = 3    # height of a checker square
 
 def build(sections):
     """Turn the list into primitives with absolute heights (y up from 0)."""
