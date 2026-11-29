@@ -27,6 +27,7 @@ This repository has:
 - **`examples/portal/`**, a ray-traced chamber with linked portals (see below).
 - **`examples/glass/`**, a ray-traced refracting glass ball (see below).
 - **`examples/blocks/`**, a valley of blocks drawn by grid ray traversal (see below).
+- **`examples/city/`**, a top-down procedural city of leaning buildings (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -372,6 +373,28 @@ takes about six and a half hours.
 
 `blocks-valley.py` is the Python test renderer and `valley_model.py`
 mirrors the calculator program.
+
+## A top-down city
+
+![A top-down city of leaning buildings with a car in the street](media/city.png)
+
+`examples/city/` draws a top-down procedural city, the way the earliest
+open-world crime games did: the camera hangs straight above the streets and
+buildings lean outwards, showing their walls, the further they are from the
+middle of the screen. Each block's building height is a hash of its grid
+position, so the city is a formula. Each pixel's ray tests the 2 x 2 blocks
+on the camera's side of its ground point (Prog 1): the part of the ray inside
+a building's box comes straight from its x and y sides. Block edges, centre
+lines and roof rims are all `cos 15P` tests (period 24, the block spacing).
+It's 421 bytes over two programs, with three constants set beforehand
+(`setup.fx`), and takes about two hours.
+
+```bash
+./build/fxrun examples/city/run.txt
+```
+
+`city.py` is the Python test renderer and `city_model.py` mirrors the
+calculator program.
 
 ## Binary column renderer
 

@@ -1,0 +1,48 @@
+# Types the city into Prog 0 and Prog 1, sets it up, and draws it.
+# Run with:  ./build/fxrun examples/city/run.txt
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press RIGHT
+press EXE
+program examples/city/block.fx
+press AC
+press MODE 2
+wait 300
+press RIGHT*9
+press EXE
+program examples/city/city.fx
+press AC
+press MODE 2
+wait 300
+shot out/city-mode.pgm
+
+# set up in RUN mode: the Range, then the view constants
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+program examples/city/setup.fx
+press AC
+type Prog 0
+press EXE
+record out/city-frames 60000
+wait 36000000
+record off
+shot out/city-end.pgm
