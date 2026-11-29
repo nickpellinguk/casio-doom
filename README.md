@@ -267,6 +267,38 @@ A friend's challenge: run Linux on the fx-7000G. `examples/linux/` fakes it in
 
 `generate.py` makes `linux.fx` from the Tux pixel art.
 
+## A day-long ray tracer
+
+![A mirror sphere on a chequered floor, ray traced on the calculator](media/raytrace.png)
+
+`examples/raytrace/` ray traces a mirror sphere on a chequered floor, with a
+shadow, one reflection bounce, N jittered rays per pixel and ordered
+dithering. It's 420 bytes (Prog 0 loops over pixels, Prog 1 traces a ray).
+Set the Range to `1, 95, 0, 1, 63, 0` and N before running. With N=1 it takes
+about 45 minutes of calculator time; with N=32, about **20 hours**.
+
+```bash
+./build/fxrun examples/raytrace/run.txt
+```
+
+## A day-and-a-half chess pawn
+
+![A checkered chess pawn, ray marched on the calculator](media/pawn.png)
+
+`examples/pawn/` ray marches a chess pawn built from cylinders, cones, a disk
+and a sphere (from a 2004 VideoCore renderer), with a cylindrical
+checkerboard of 12 sectors and an outline found by re-tracing each missed
+pixel's neighbours. Prog 1 traces one ray, Prog 0 loops over pixels: 421
+bytes, with constants preset in `setup.fx`. It takes about **36 hours** of
+calculator time.
+
+```bash
+./build/fxrun examples/pawn/run.txt
+```
+
+`pawn.py` is the Python reference renderer used to choose the framing, and
+`model.py` mirrors the calculator algorithm.
+
 ## Binary column renderer
 
 ![The Trogg and a Scrubbly drawn from one or two numbers per column](media/bits-sprites.gif)

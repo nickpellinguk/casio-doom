@@ -12,3 +12,6 @@
 # Build output and screenshots
 /build/
 /out/
+
+# Python caches
+__pycache__/

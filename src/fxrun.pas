@@ -178,7 +178,13 @@ end;
 { run for ms of emulated time, saving a frame every RecEvery ms if recording }
 procedure RunMs (ms: integer);
 begin
-  if RecDir = '' then begin RunCycles (ms); Exit; end;
+  if RecDir = '' then
+  begin
+    { in chunks: a cycle count for a long wait would overflow an integer }
+    while ms > 1000 do begin RunCycles (1000); Dec (ms, 1000); end;
+    RunCycles (ms);
+    Exit;
+  end;
   while ms > 0 do
   begin
     RunCycles (1);
@@ -254,8 +260,10 @@ type
 
 const
   { checked in order, so longer spellings come before their prefixes }
-  NWORDS = 34;
+  NWORDS = 36;
   Keywords: array[1..NWORDS] of TKeyword = (
+    (text: 'tan'#$E2#$81#$BB#$C2#$B9; shift: True; code: 24),   { tan⁻¹ }
+    (text: #$E2#$88#$9A; shift: False; code: 15),   { √ }
     (text: #$E2#$89#$A0; shift: True;  code: 33),   { ≠ }
     (text: #$C2#$B2;     shift: False; code: 16),   { ² }
     { the calculator's own symbols, as UTF-8 }
@@ -312,7 +320,7 @@ begin
           if shift then PressCode (1);
           PressCode (code);
           Inc (i, Length (text));
-          if (i <= Length (s)) and (s[i] = ' ') and (text[Length (text)] in ['a'..'z', 'A'..'Z']) then
+          if (i <= Length (s)) and (s[i] = ' ') and (text[Length (text)] in ['a'..'z', 'A'..'Z', #$B9]) then
             Inc (i);
           matched := True;
           Break;
