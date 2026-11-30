@@ -21,6 +21,7 @@ LCT, GT, LET, EXPL0 = 0x1300, 0x2C00, 0x2D00, 0x2F00
 SUBA = 0x2A00
 EXPB, ANG = Kn.EXPB, Kn.ANG
 BANDS = 0x13C0
+ATAN = 0x0800          # angle steps from log tan: address $0900 + L
 OUT2, OUT3, OUTM = 0x4280, 0x4380, 0x4480
 SUB = 0x3900
 OUT = 0x4100
@@ -56,12 +57,14 @@ def tables():
     for u, v in enumerate(T["LE"]):
         le[u] = v & 0xFF; le[0x80 + u] = (v >> 8) & 0xFF
     expl = bytes(T["EXPL"][l] for l in range(-256, 256))
+    import math
+    atan = bytes(min(128, round(math.atan(2**(l/PM.K))/LC.STEP)) for l in range(-256, 256))
     bands = bytearray(64)
     for hw in range(64):
         wt, wb = 32 - (hw + 1)//2, 32 + hw//2
         for b in range(8):
             if any(wt <= y < wb for y in range(8*b, 8*b + 8)): bands[hw] |= 1 << b
-    return T, dict(ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands)
+    return T, dict(ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan)
 
 
 # ---------------- portal handler (CAL'd from the cast loop) ----------------
@@ -216,12 +219,14 @@ def emit_cast(a, sub):
     a.movrr0(0x38, 0x40); a.movrr0(0x1E, 0x41); a.movrr(0x78, 0x1E)
     a.ldm(0x59, 0x59, ireg=0, bank1=True)
     nb = L("nb")
+    a.movrr(0x57, 0x2F); a.subrr(0x57, 0x28); a.subrr(0x57, 0x29); a.jmp(nb, cc="C", neg=True)
     a.movrr(0x57, 0x04); a.an(0x57, 1); a.jmp(nb, cc="NZ", neg=True); a.cal(sub["portB"])
     a.label(nb); a.jmp(st)
     a.label(zw)
     a.movrr0(0x38, 0x42); a.movrr(0x78, 0x19)
     a.ldm(0x59, 0x59, ireg=0, bank1=True)
     na = L("na")
+    a.movrr(0x57, 0x2F); a.subrr(0x57, 0x0E); a.subrr(0x57, 0x0F); a.jmp(na, cc="C", neg=True)
     a.movrr(0x57, 0x05); a.an(0x57, 1); a.jmp(na, cc="NZ"); a.cal(sub["portA"])
     a.label(na)
     a.xr(0x59, 0x40)
@@ -299,6 +304,39 @@ def emit_pdraw(a):
     a.rtn()
 
 
+MARGIN = 2
+
+
+def emit_windows(a):
+    """Per frame: screen-column window [s, s+w) (8-bit, conservative) per portal.
+    Edge angle = +-atan(|edge - c| / wall distance) from the log tables."""
+    # j0 = P >> 2 (low byte) -> bank0 $2B
+    a.movrr0(0x26, 0x64); a.movrr0(0x27, 0x65); a.movrr(0x4E, 0x26); a.movrr(0x4F, 0x27)
+    for _ in range(2):
+        a.clc(); a.rod(0x4F); a.rod(0x4E)
+    a.movrr0(0x2B, 0x4E)
+    def edge(e, c, ldref, pair, base, out):
+        ng, mg = L("eg"), L("em")
+        a.ld0(0x2E, 0)
+        a.ld(0x55, e); a.subrr(0x55, c); a.jmp(mg, cc="C", neg=True)
+        a.movrr(0x55, c); a.sb(0x55, e); a.ld0(0x2E, 1)       # edge before camera: negative
+        a.label(mg)
+        a.movrr0(0x38, 0x55); a.ld(0x78, LDLO >> 8); a.ldm(pair, pair, ireg=0, bank1=True)
+        a.ld(pair + 1, 0); a.subm(pair, ldref, 2)             # L = LD|d| - LD(wall)
+        a.movrr0(0x38, pair); a.movrr0(0x1E, pair + 1); a.ld(0x78, (ATAN >> 8) + 1); a.addrr(0x78, 0x1E)
+        a.ldm(0x56, 0x56, ireg=0, bank1=True)
+        a.movrr(0x57, 0x2E); a.an(0x57, 1); a.jmp(ng, cc="NZ", neg=True)
+        a.movrr0(0x1E, 0x56); a.ld(0x56, 0); a.subrr(0x56, 0x1E)
+        a.label(ng)
+        if base: a.xr(0x56, base)
+        a.movrr0(out, 0x56)
+    for lo_e, hi_e, c, ldref, pair, base, s_, w_ in ((PM.PLO, PM.PLO + 2*PM.RA, 0x14, 0x12, 0x4A, 0, 0x0E, 0x0F),
+                                                      (PM.PLO, PM.PLO + 2*PM.RA, 0x15, 0x08, 0x48, 0x80, 0x28, 0x29)):
+        edge(lo_e, c, ldref, pair, base, 0x2A); edge(hi_e, c, ldref, pair, base, 0x2C)
+        a.movrr(0x57, 0x2A); a.subrr(0x57, 0x2B); a.sb(0x57, MARGIN); a.movrr0(s_, 0x57)
+        a.movrr(0x57, 0x2C); a.subrr(0x57, 0x2A); a.sb(0x57, (256 - 2*MARGIN) & 0xFF); a.movrr0(w_, 0x57)
+
+
 def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     T, tb = tables()
     sa = Asm(SUBA); emit_portal(sa, 'A', T["LD"][256]); suba_code = sa.assemble()
@@ -350,6 +388,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     a.movrr(0x57, 0x15); emit_ld(0x0A)
     a.ld(0x57, 0); a.subrr(0x57, 0x15); emit_ld(0x12)
     a.ld0(0x01, 0); a.ld0(0x03, 0)
+    emit_windows(a)
     a.ldw(0, LCT)
     a.movrr0(0x39, 0x64); a.movrr0(0x1D, 0x65); a.movrr(0x79, 0x1D)
     a.ldw(2, OUT - 1); a.ld(0x6F, SW); a.ld(0x6E, 8); a.ld(0x5E, 0); a.ld0(0x2F, 0)
@@ -368,7 +407,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     blobs = ((KERNEL, code), (SUB, sub_code), (SUBA, suba_code), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
-             (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]))
+             (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]), (ATAN, tb["atan"]))
     used = []
     for addr, blob in blobs:
         for u0, u1 in used: assert addr + len(blob) <= u0 or addr >= u1, hex(addr)
