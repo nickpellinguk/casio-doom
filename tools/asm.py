@@ -171,6 +171,16 @@ class Asm:
     def an(self, reg, imm):             # AND reg, imm8 -> bank 1 (idx $104); sets NZ
         self._reg_imm(0x04, reg, imm)
 
+    def an0(self, reg, imm):            # AND reg, imm8 -> bank 0 (idx $10C); sets NZ
+        self._reg_imm(0x0C, reg, imm)
+
+    def rod(self, reg):                 # rotate reg right through carry (RotReg OpRod, $F6)
+        b1 = _byte1_for_reg(0xF6, reg)
+        self.buf += bytes([0xF6, b1])
+
+    def stc(self, scratch=0x5F):        # set carry (flag <- C_bit from a reg)
+        self.ld(scratch, 0x80); self.pstfl(scratch)
+
     def inv(self, reg):                 # one's complement reg (UnReg OpInv, $F0)
         b1 = _byte1_for_reg(0xF0, reg)
         self.buf += bytes([0xF0, b1])
