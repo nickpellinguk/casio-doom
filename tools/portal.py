@@ -62,10 +62,11 @@ def tables():
     import math
     atan = bytes(min(128, round(math.atan(2**(l/PM.K))/LC.STEP)) for l in range(-256, 256))
     PM._init()
-    spr = bytearray(); ptrs = []
-    for cols in PM.SPR:
-        ptrs.append(SPRB + len(spr))
-        for colink, colmask in cols:
+    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x1E00, 0x2000], [0x2900, 0x2A00], [0x3E80, 0x4000]]
+    sprblobs = []; ptrs = [0]*len(PM.SPR)
+    for si in sorted(range(len(PM.SPR)), key=lambda i: -len(PM.SPR[i])):
+        spr = bytearray()
+        for colink, colmask in PM.SPR[si]:
             for b in range(8):
                 ink = m = 0
                 for w in range(8):
@@ -73,16 +74,18 @@ def tables():
                     if colmask.get(y): m |= bit
                     if colink.get(y): ink |= bit
                 spr += bytes([ink, ~m & 0xFF])
+        reg = next(r for r in regions if r[1] - r[0] >= len(spr))   # first fit
+        ptrs[si] = reg[0]; sprblobs.append((reg[0], bytes(spr))); reg[0] += len(spr)
     szt = bytearray(0xC0)
     for h in range(64):
-        i = (min(32, max(4, h)) - 4)//2
+        i = PM.size_of(h)
         szt[h], szt[0x40 + h], szt[0x80 + h] = ptrs[i] & 0xFF, ptrs[i] >> 8, PM.WIDTHS[i]
     bands = bytearray(64)
     for hw in range(64):
         wt, wb = 32 - (hw + 1)//2, 32 + hw//2
         for b in range(8):
             if any(wt <= y < wb for y in range(8*b, 8*b + 8)): bands[hw] |= 1 << b
-    return T, dict(ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, spr=spr, szt=szt)
+    return T, dict(ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
 
 
 # ---------------- portal handler (CAL'd from the cast loop) ----------------
@@ -552,7 +555,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     blobs = ((KERNEL, code), (SUB, sub_code), (SUBA, suba_code), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
-             (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]), (ATAN, tb["atan"]), (SPRB, tb["spr"]), (SZT, tb["szt"]))
+             (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]), (ATAN, tb["atan"]), (SZT, tb["szt"])) + tuple(tb["sprblobs"])
     used = []
     for addr, blob in blobs:
         for u0, u1 in used: assert addr + len(blob) <= u0 or addr >= u1, hex(addr)

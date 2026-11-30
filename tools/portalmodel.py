@@ -92,8 +92,14 @@ def span(h, side):
 
 
 # ---------------- avatar: you, seen through a portal ----------------
-AV_SIZES = list(range(4, 33, 2))              # sprite heights (px)
-KAV = round(K*math.log2(3.66/8))              # avatar height / wall height
+AV_H = 5.2                                    # figurine height (room units; wall = 8)
+AV_SIZES = list(range(4, 25, 2)) + list(range(27, 49, 3))   # sprite heights (px)
+KAV = round(K*math.log2(AV_H/8))              # avatar height / wall height
+
+
+def size_of(h):
+    h = max(AV_SIZES[0], min(AV_SIZES[-1], h))
+    return max(i for i, sz in enumerate(AV_SIZES) if sz <= h)
 
 
 def sprites():
@@ -101,7 +107,7 @@ def sprites():
     out = []
     for hs in AV_SIZES:
         ink, mask = AS.render_sprite(hs)
-        w = len(ink[0]); hwall = round(hs*8/3.66); yb = 31 + hwall//2
+        w = len(ink[0]); hwall = round(hs*8/AV_H); yb = 31 + hwall//2
         cols = []
         for t in range(w):
             colink = {}; colmask = {}
@@ -127,7 +133,7 @@ def avatar(cx, cz, yaw, T):
     thB = (NA - aB) % NA if p >= 0 else NA//2 + aB
     d = abs(Lp - Lq); lt = max(Lp, Lq) + (T["G"][min(2*d, 255)] >> 1)
     h = exp_at(T, T["LC"][MID] + KAV - lt)
-    size = (min(32, max(4, h)) - 4)//2
+    size = size_of(h)
     w = WIDTHS[size]; res = {}
     for which, th in (('A', thA), ('B', thB)):
         c9 = (th - j0) % NA
