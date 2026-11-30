@@ -62,7 +62,7 @@ def tables():
     import math
     atan = bytes(min(128, round(math.atan(2**(l/PM.K))/LC.STEP)) for l in range(-256, 256))
     PM._init()
-    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x1E00, 0x2000], [0x2900, 0x2A00], [0x3E80, 0x4000]]
+    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x1E00, 0x2000], [0x2900, 0x2A00], [0x3F40, 0x4000]]
     sprblobs = []; ptrs = [0]*len(PM.SPR)
     for si in sorted(range(len(PM.SPR)), key=lambda i: -len(PM.SPR[i])):
         spr = bytearray()
@@ -92,6 +92,7 @@ def tables():
 def mv00(a, dst, src): a.movrr(0x57, src); a.movrr0(dst, 0x57)
 
 
+tailsub = {}
 def emit_portal(a, which, LD256, tail=None):
     """which 'A' (hit z=256 wall, S1 in $42,$43) or 'B' (hit x=0 wall, S1 in $40,$41)."""
     miss = L("pm")
@@ -178,6 +179,7 @@ def emit_portal(a, which, LD256, tail=None):
     a.label(zs)
     a.addm(0x4A, 0x2A, 2); a.movrr0(0x2A, 0x4A); a.movrr0(0x2B, 0x4B); a.ld0(0x2E, 0x40)
     a.label(sd)
+    a.cal(tailsub["farpar"])
     # d = L1 - L2
     a.movrr(0x4A, 0x30); a.movrr(0x4B, 0x31)
     ng, cm = L("ng"), L("cm")
@@ -213,6 +215,62 @@ def emit_portal(a, which, LD256, tail=None):
 
 
 # ---------------- cast loop with portal hooks ----------------
+def emit_panelbit(a, sub, c, f):
+    """$59 ^= $40 when panel (c +- off) is odd; off from L in bank0 $34,$35."""
+    ng, dn, np = L("bn"), L("bd"), L("bp")
+    a.cal(sub["offL"])
+    a.movrr0(0x1D, 0x56); a.movrr(0x55, c)
+    a.movrr(0x57, f); a.an(0x57, 1); a.jmp(ng, cc="NZ")
+    a.addrr(0x55, 0x1D); a.jmp(dn)
+    a.label(ng); a.subrr(0x55, 0x1D)
+    a.label(dn)
+    a.an(0x55, 0x20); a.jmp(np, cc="NZ", neg=True); a.xr(0x59, 0x40)
+    a.label(np)
+
+
+def emit_offL(a):
+    """$56 = L >= 256 ? 255 : EXPL[L]   for L (signed 16-bit) in bank0 $34,$35."""
+    a.label("offL")
+    a.movrr(0x56, 0x35); a.an(0x56, 0x80); a.jmp("oft", cc="NZ")
+    a.movrr(0x56, 0x35); a.an(0x56, 0xFF); a.jmp("ofb", cc="NZ")
+    a.label("oft")
+    a.movrr(0x57, 0x34); a.movrr0(0x38, 0x57); a.ld(0x78, EXPL0 >> 8); a.addrr(0x78, 0x35)
+    a.ldm(0x56, 0x56, ireg=0, bank1=True); a.rtn()
+    a.label("ofb"); a.ld(0x56, 255); a.rtn()
+
+
+def emit_farpar(a):
+    """Exit-leg panel: $2E = $40 if the far hit's panel is odd (geometric side in $2E)."""
+    a.label("farpar")
+    xs, go = L("fx"), L("fg")
+    a.movrr(0x57, 0x2E); a.an(0x57, 0x40); a.jmp(xs, cc="NZ", neg=True)
+    a.movrr(0x50, 0x2A); a.movrr(0x51, 0x2B); a.subm(0x50, 0x20, 2)          # z hit: L2 - lsS2
+    a.movrr0(0x34, 0x50); a.movrr0(0x35, 0x51); a.jmp(go)
+    a.label(xs)
+    a.movrr(0x52, 0x2A); a.movrr(0x53, 0x2B); a.subm(0x52, 0x22, 2)          # x hit: L2 - lsC2
+    a.movrr0(0x34, 0x52); a.movrr0(0x35, 0x53)
+    a.label(go)
+    a.cal("offL")
+    a.movrr0(0x1D, 0x56); a.ld(0x55, 0); a.subrr(0x55, 0x1F)                 # o = 256 - hpos
+    isb, az, bz, done, s1, s2, r = (L(t) for t in ("fb", "fa", "fz", "fd", "f1", "f2", "fr"))
+    a.movrr(0x57, 0x2C); a.an(0x57, 0x80); a.jmp(isb, cc="NZ")
+    a.movrr(0x57, 0x2E); a.an(0x57, 0x40); a.jmp(az, cc="NZ")
+    a.movrr(0x57, 0x25); a.an(0x57, 1); a.jmp(s1, cc="NZ")                   # A, x hit: o +- off
+    a.addrr(0x55, 0x1D); a.jmp(done)
+    a.label(s1); a.subrr(0x55, 0x1D); a.jmp(done)
+    a.label(az); a.movrr(0x55, 0x1D); a.jmp(done)                           # A, z hit: off
+    a.label(isb)
+    a.movrr(0x57, 0x2E); a.an(0x57, 0x40); a.jmp(bz, cc="NZ")
+    a.ld(0x55, 0); a.subrr(0x55, 0x1D); a.jmp(done)                         # B, x hit: -off
+    a.label(bz)
+    a.movrr(0x57, 0x24); a.an(0x57, 1); a.jmp(s2, cc="NZ")                   # B, z hit: o +- off
+    a.addrr(0x55, 0x1D); a.jmp(done)
+    a.label(s2); a.subrr(0x55, 0x1D)
+    a.label(done)
+    a.ld0(0x2E, 0); a.an(0x55, 0x20); a.jmp(r, cc="NZ", neg=True); a.ld0(0x2E, 0x40)
+    a.label(r); a.rtn()
+
+
 def emit_cast(a, sub):
     lp = L("loop"); a.label(lp)
     a.ldm(0x40, 0x41, ireg=0, bank1=True)
@@ -241,9 +299,21 @@ def emit_cast(a, sub):
     a.movrr0(0x38, 0x40); a.movrr0(0x1E, 0x41); a.movrr(0x78, 0x1E)
     a.ldm(0x59, 0x59, ireg=0, bank1=True)
     nb = L("nb")
+    a.label("castx")
     a.movrr(0x57, 0x2F); a.subrr(0x57, 0x28); a.subrr(0x57, 0x29); a.jmp(nb, cc="C", neg=True)
     a.movrr(0x57, 0x04); a.an(0x57, 1); a.jmp(nb, cc="NZ", neg=True); a.cal(sub["portB"])
-    a.label(nb); a.jmp(st)
+    a.label(nb)
+    # panel (x wall): u = cz +- EXPL[LDx + lsS - lsC]
+    sx_, dx_ = L("px"), L("pd")
+    mv00(a, 0x18, 0x02); a.ld0(0x19, 0)
+    a.movrr(0x57, 0x04); a.an(0x57, 1); a.jmp(sx_, cc="NZ")
+    a.movrr(0x50, 0x10); a.movrr(0x51, 0x11); a.jmp(dx_)
+    a.label(sx_); a.movrr(0x50, 0x08); a.movrr(0x51, 0x09)
+    a.label(dx_)
+    a.addm(0x50, 0x00, 2); a.subm(0x50, 0x18, 2)
+    a.movrr0(0x34, 0x50); a.movrr0(0x35, 0x51)
+    emit_panelbit(a, sub, 0x15, 0x05)
+    a.jmp(st)
     a.label(zw)
     a.movrr0(0x38, 0x42); a.movrr(0x78, 0x19)
     a.ldm(0x59, 0x59, ireg=0, bank1=True)
@@ -251,7 +321,16 @@ def emit_cast(a, sub):
     a.movrr(0x57, 0x2F); a.subrr(0x57, 0x0E); a.subrr(0x57, 0x0F); a.jmp(na, cc="C", neg=True)
     a.movrr(0x57, 0x05); a.an(0x57, 1); a.jmp(na, cc="NZ"); a.cal(sub["portA"])
     a.label(na)
-    a.xr(0x59, 0x40)
+    # panel (z wall): u = cx +- EXPL[LDz + lsC - lsS]
+    sz_, dz_ = L("pz"), L("pe")
+    mv00(a, 0x1A, 0x00); a.ld0(0x1B, 0)
+    a.movrr(0x57, 0x05); a.an(0x57, 1); a.jmp(sz_, cc="NZ")
+    a.movrr(0x52, 0x12); a.movrr(0x53, 0x13); a.jmp(dz_)
+    a.label(sz_); a.movrr(0x52, 0x0A); a.movrr(0x53, 0x0B)
+    a.label(dz_)
+    a.addm(0x52, 0x02, 2); a.subm(0x52, 0x1A, 2)
+    a.movrr0(0x34, 0x52); a.movrr0(0x35, 0x53)
+    emit_panelbit(a, sub, 0x14, 0x04)
     a.label(st)
     a.st_inc(0x59, 2)
     nf = L("nf")
@@ -484,11 +563,15 @@ def emit_avatar(a):
 
 def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     T, tb = tables()
+    s0 = Asm(SUB); emit_portal(s0, 'B', T["LD"][256], tail=0x2A00); emit_pdraw(s0)
+    s0.label("avatar"); emit_avatar(s0); s0.rtn(); emit_offL(s0); emit_farpar(s0); s0.assemble()
+    tailsub.update(s0.labels)                               # (B/pd/avatar sizes are fixed)
     sa = Asm(SUBA); emit_portal(sa, 'A', T["LD"][256]); suba_code = sa.assemble()
     s = Asm(SUB); emit_portal(s, 'B', T["LD"][256], tail=sa.labels["tail"])
     emit_pdraw(s)
-    s.label("avatar"); emit_avatar(s); s.rtn()
+    s.label("avatar"); emit_avatar(s); s.rtn(); emit_offL(s); emit_farpar(s)
     sub_code = s.assemble(); sub = dict(s.labels, **sa.labels)
+    assert s.labels["farpar"] == tailsub["farpar"] and SUB + len(sub_code) <= 0x3F40, hex(SUB + len(sub_code))
     global LAST_SUB; LAST_SUB = dict(sub, end=SUB + len(sub_code) - 1)
     assert SUBA + len(suba_code) <= 0x2C00
     a = Asm(KERNEL)

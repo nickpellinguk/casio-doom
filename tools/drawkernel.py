@@ -22,7 +22,7 @@ def span_rows(h, side):
     top, bot = 32 - (h + 1)//2, 32 + h//2          # rows [top, bot)
     rows = set()
     for y in range(top, bot):
-        if y in (top, bot - 1) or (y % 3 != 0 if side == 0 else y % 2 == 0):
+        if side == 1 or y in (top, bot - 1):          # black panel / outlined white panel
             rows.add(y)
     return rows
 

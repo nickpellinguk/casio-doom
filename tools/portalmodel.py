@@ -62,8 +62,22 @@ def frame(cx, cz, yaw, T):
             por = leg(T, lca, S1, LDz1 + lsC - lsS, cx, fx, LDz1 + lsC, a + NA//4, 'A')
         elif side == 'x' and fx == 1:        # portal B (wall x=0)
             por = leg(T, lca, S1, LDx0 + lsS - lsC, cz, fz, LDx0 + lsS, a - NA//4, 'B')
-        out.append((h1, side, por))
+        out.append((h1, panel(T, side, fx, fz, lsS, lsC, LDx0, LDx1, LDz0, LDz1, cx, cz), por))
     return out
+
+
+def ex(T, L):                       # EXPL with the native clamp
+    return 255 if L >= 256 else T["EXPL"][max(L, -256)]
+
+
+def par(u):                         # 8 panels per wall: 'x' = white, 'z' = black
+    return 'z' if (u & 0xFF) >> 5 & 1 else 'x'
+
+
+def panel(T, side, fx, fz, lsS, lsC, LDx0, LDx1, LDz0, LDz1, cx, cz):
+    if side == 'x':
+        off = ex(T, (LDx0 if fx else LDx1) + lsS - lsC); return par(cz - off if fz else cz + off)
+    off = ex(T, (LDz0 if fz else LDz1) + lsC - lsS); return par(cx - off if fx else cx + off)
 
 
 def leg(T, lca, S1, L, c, f, L1, a2, which):
@@ -82,6 +96,14 @@ def leg(T, lca, S1, L, c, f, L1, a2, which):
         legz = LD[256] + lsC2
         legx = LD[hpos if fx2 == 0 else 256 - hpos] + lsS2
     L2, side2 = (legx, 'x') if legz >= legx else (legz, 'z')
+    o = 256 - hpos                        # exit point along the other portal's wall
+    if which == 'A':
+        if side2 == 'x': off = ex(T, L2 - lsC2); u = o - off if fz2 else o + off
+        else: u = ex(T, L2 - lsS2)
+    else:
+        if side2 == 'z': off = ex(T, L2 - lsS2); u = o - off if fx2 else o + off
+        else: u = 256 - ex(T, L2 - lsC2)
+    side2 = par(u)
     d = abs(L1 - L2); Lt = max(L1, L2) + (T["G"][d] if d < 256 else 0)
     return (hw, exp_at(T, lca - Lt), side2, which)
 
