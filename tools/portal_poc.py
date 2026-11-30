@@ -26,10 +26,12 @@ EYE_Y = 4.0                   # fixed eye height
 def portal(c, n, r, ra, rb, u=(0, 1, 0)):
     return dict(c=c, n=n, r=r, u=u, ra=ra, rb=rb, rim=1)
 
-# Portals facing each other on opposite walls (far z=D and near z=0), linked, so
-# looking into the far one shows the room from the near one -- back toward you.
+# Portals on ORTHOGONAL walls (far z=D and left x=0). Unlike opposite-facing
+# portals, this shows a single bounded copy of the player through the portal,
+# so the figurine's on-screen size is bounded (measured ~14..31 px tall) -- see
+# tools/avatar_bounds.py.
 PA = portal((6.0, 4.0, D), (0, 0, -1), (1, 0, 0), 1.9, 2.8)
-PB = portal((6.0, 4.0, 0.0), (0, 0, 1), (-1, 0, 0), 1.9, 2.8)
+PB = portal((0.0, 4.0, 8.0), (1, 0, 0), (0, 0, 1), 1.9, 2.8)
 LINK = ((PA, PB), (PB, PA))
 
 def dot(a, b): return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]

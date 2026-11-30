@@ -13,7 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal_poc as P
 from PIL import Image
 
-HEIGHTS = [10, 16, 24, 34, 46, 58]      # on-screen avatar heights (px)
+# On-screen heights spanning the self-view's measured 14..31 px range
+# (tools/avatar_bounds.py): with orthogonal-wall portals the player is a single
+# bounded copy, so these few scales cover every view.
+HEIGHTS = [14, 17, 21, 26, 31]
 
 
 def render_sprite(h_px):
