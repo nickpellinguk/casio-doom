@@ -52,9 +52,10 @@ TWO_BYTE = {
     "StmRegOffsAry", "StmImOffsAry", "LdRegRegOffs", "LdRegImOffs",
     "LdmAryRegOffs", "LdmAryImOffs", "UnAry", "RotAry", "Mtbm", "UnReg",
     "RotReg", "BlockCopy", "BlockSearch",
+    # LCD transfer ops: reg/array byte + control byte -> 2 operand bytes
+    "Ldle", "Ldlo", "Stle", "Stlo", "Ldlem", "Ldlom", "Stlem", "Stlom",
 }
-ONE_BYTE = {"AdwSbw", "PstIm8", "PstReg", "Gst", "Ldle", "Ldlo", "Stle",
-            "Stlo", "Ldlem", "Ldlom", "Stlem", "Stlom", "Cani", "Trap"}
+ONE_BYTE = {"AdwSbw", "PstIm8", "PstReg", "Gst", "Cani", "Trap"}
 ZERO_BYTE = {"Rtn", "Rti", "Nop", "Off"}
 
 COND = ["", "", "LZ", "UZ", "NZ", "V", "H", "C"]  # cc[] in exec.pas
