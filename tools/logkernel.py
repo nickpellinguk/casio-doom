@@ -48,16 +48,10 @@ def tables():
     return LD, ang, lct, exp
 
 
-def build(cx, cz, yaw):
-    LD, ang, lct, exp = tables()
-    a = Asm(KERNEL)
-    a.pst("IE", 0)
-    for reg, d in ((0x08, cx), (0x10, LC.ROOMU - cx), (0x0A, cz), (0x12, LC.ROOMU - cz)):
-        v = LD[max(1, d)]; a.ld0(reg, v & 0xFF); a.ld0(reg + 1, v >> 8)
-    a.ldw(0, LCT); a.ldw(1, ANG + 8*((yaw - MID) % NA)); a.ldw(2, OUT - 1)
-    a.ld(0x6F, SW)
-    a.label("A")
-    a.label("loop")
+def emit_cast(a, packed=False):
+    """The per-column loop (pointers/LD regs set up by the caller)."""
+    lp = L("loop")
+    a.label(lp)
     a.ldm(0x40, 0x43, ireg=0, bank1=True)          # LC'' twice
     a.movrr(0x5C, 0x38); a.movrr0(0x1C, 0x78)      # save LC pointer
     a.ldm(0x00, 0x07, ireg=1, bank1=False)         # angle record
@@ -84,9 +78,25 @@ def build(cx, cz, yaw):
     a.ld(0x5A, 1)
     a.label(st)
     a.ldm(0x59, 0x59, ireg=0, bank1=True)          # h = EXP[S]
-    a.st_inc(0x59, 2); a.st_inc(0x5A, 2)
+    if packed:
+        nz = L("pk"); a.an(0x5A, 1); a.jmp(nz, cc="NZ", neg=True); a.xr(0x59, 0x40); a.label(nz)
+        a.st_inc(0x59, 2)
+    else:
+        a.st_inc(0x59, 2); a.st_inc(0x5A, 2)
     a.movrr0(0x38, 0x5C); a.movrr(0x78, 0x1C)      # restore LC pointer
-    a.sb(0x6F, 1); a.jmp("loop", cc="NZ")
+    a.sb(0x6F, 1); a.jmp(lp, cc="NZ")
+
+
+def build(cx, cz, yaw):
+    LD, ang, lct, exp = tables()
+    a = Asm(KERNEL)
+    a.pst("IE", 0)
+    for reg, d in ((0x08, cx), (0x10, LC.ROOMU - cx), (0x0A, cz), (0x12, LC.ROOMU - cz)):
+        v = LD[max(1, d)]; a.ld0(reg, v & 0xFF); a.ld0(reg + 1, v >> 8)
+    a.ldw(0, LCT); a.ldw(1, ANG + 8*((yaw - MID) % NA)); a.ldw(2, OUT - 1)
+    a.ld(0x6F, SW)
+    a.label("A")
+    emit_cast(a)
     a.label("B"); a.jmp("B")
     code = a.assemble()
     dst = os.path.join(ROOT, "out", "rom-logk"); os.makedirs(dst, exist_ok=True)
