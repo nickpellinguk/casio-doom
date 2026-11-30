@@ -102,6 +102,34 @@ def disasm_word(w0, w1, w2):
     return idx, mnem
 
 
+def nbytes_of(entry):
+    """Number of operand bytes an instruction consumes (byte-serial mode)."""
+    f = entry["fetch"]
+    if f in TWO_BYTE:
+        return 2
+    if f in ONE_BYTE:
+        return 1
+    return 0
+
+
+def disasm_serial(rom1, start, count):
+    """Byte-serial decode (external ROM / rom1): variable-length instructions.
+
+    idx = byte0 | (bit7(byte1) << 8); instruction length = 1 + operand bytes.
+    """
+    out = []
+    pc = start
+    for _ in range(count):
+        if pc + 2 >= len(rom1):
+            break
+        w0, w1, w2 = rom1[pc], rom1[pc + 1], rom1[pc + 2]
+        idx, txt = disasm_word(w0, w1, w2)
+        length = 1 + nbytes_of(TABLE[idx])
+        out.append((pc, rom1[pc:pc + length], idx, txt))
+        pc += length
+    return out
+
+
 def disasm(rom0, start=0, count=None):
     n = len(rom0) // 3
     if count is None:
