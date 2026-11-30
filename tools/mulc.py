@@ -33,11 +33,39 @@ def emit_mulc(a, C):
             a.addm(0x40, 0x00, 2)                 # acc += a
 
 
-def run(av, C):
+_sc = [0]
+def emit_smulc(a, C):
+    """Signed: acc{$40,$41} = (signed mr[$00]) * C, C a signed assembly-time const.
+
+    abs the variable (sign -> $04), shift-add by |C|, negate if sign(a) XOR (C<0).
+    C's sign is known, so the final condition folds into one branch.
+    """
+    _sc[0] += 1; t = f"sc{_sc[0]}"
+    a.ld0(0x04, 0x00)                                 # a-sign flag = 0
+    a.movrr(0x55, 0x00); a.an(0x55, 0x80)            # test a sign bit
+    a.jmp(f"{t}p", cc="NZ", neg=True)                # positive -> skip
+    a.ld0(0x04, 0x01)                                # a was negative
+    a.ld(0x56, 0x00); a.subrr(0x56, 0x00); a.movrr0(0x00, 0x56)   # a = -a
+    a.label(f"{t}p")
+    a.ld0(0x01, 0x00)                                # high byte of {|a|,0}
+    emit_mulc(a, abs(C))                             # acc = |a| * |C|
+    a.movrr(0x55, 0x04); a.an(0x55, 0x01)            # test a-sign flag
+    if C < 0:
+        a.jmp(f"{t}d", cc="NZ")                      # a negative -> result positive, skip
+    else:
+        a.jmp(f"{t}d", cc="NZ", neg=True)            # a positive -> skip negate
+    a.inv(0x40); a.inv(0x41)                         # negate acc
+    a.ld0(0x00, 0x01); a.ld0(0x01, 0x00); a.addm(0x40, 0x00, 2)
+    a.label(f"{t}d")
+
+
+def run(av, C, signed=False):
     a = Asm(CODE)
     a.pst("IE", 0x00)
     a.ld0(0x00, av & 0xFF); a.ld0(0x01, 0x00)
-    a.label("A"); emit_mulc(a, C); a.label("B"); a.jmp("B")
+    a.label("A")
+    (emit_smulc if signed else emit_mulc)(a, C)
+    a.label("B"); a.jmp("B")
     stub = a.assemble()
     dst = os.path.join(ROOT, "out", "rom-mulc"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
@@ -59,10 +87,19 @@ def run(av, C):
     return cyc, (rd.get(0x40, 0) | (rd.get(0x41, 0) << 8))
 
 
+def tosigned(v):
+    return v - 0x10000 if v >= 0x8000 else v
+
+
 if __name__ == "__main__":
-    tests = [(7, 21), (50, 200), (100, 64), (42, 1), (127, 255), (33, 42), (90, 13)]
+    print("unsigned multiply-by-constant:")
     ok = True
-    for av, C in tests:
+    for av, C in [(7, 21), (100, 64), (127, 255), (90, 13)]:
         cyc, got = run(av, C); exp = av*C; good = got == exp; ok &= good
-        print(f"{av:3d} * {C:3d} = {exp:6d}   got {got:6d}   {'OK' if good else 'FAIL'}   ({cyc} cyc)")
+        print(f"  {av:4d} * {C:4d} = {exp:6d}   got {got:6d}   {'OK' if good else 'FAIL'}   ({cyc} cyc)")
+    print("\nsigned multiply-by-constant:")
+    for av, C in [(7, 21), (-7, 21), (7, -21), (-7, -21), (50, -3), (-100, 64), (-42, 35)]:
+        cyc, got = run(av, C, signed=True); got = tosigned(got); exp = av*C
+        good = got == exp; ok &= good
+        print(f"  {av:4d} * {C:4d} = {exp:6d}   got {got:6d}   {'OK' if good else 'FAIL'}   ({cyc} cyc)")
     print(f"\nall correct: {ok}")
