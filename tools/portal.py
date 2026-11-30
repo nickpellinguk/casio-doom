@@ -2,10 +2,13 @@
 """Native portals: the walkable room plus two linked elliptical portals.
 
 Mirrors portalmodel.py exactly. Memory (rom1):
-  $0000 ANG records   $1400 EXP zero prefix  $1500 EXP   (data region)
-  $1800 main code     $2000 COLT (+$80 WIN, +$C0 NOUT per band page)
-  $2800/$2900 LDLO/LDHI   $2A00 LCT   $2C00 G   $2D00 LE lo / $2D80 LE hi
-  $2E00..$2FFF EXPL (address $2F00 + L)   $3900 portal routines
+  $0000 ANG: 4 bytes per angle [LS sin, LS cos, fx, fz], 512 angles, the cast
+        wraps the pointer itself (no copies); walking steps come from EXPL
+  $1300 LCT   $13C0 BANDS   $1400 EXP zero prefix   $1500 EXP   (data region)
+  $1800 main code (band-loop drawer)   $2000 COLT (+$80 WIN, +$C0 NOUT per band)
+  $2800 LD (high byte is always 0 for the distances used)   $2A00 portal A
+  $2C00 G   $2D00 LE lo / $2D80 LE hi   $2E00..$2FFF EXPL ($2F00 + L)
+  $3900 portal B (shares A's tail) + one shared compositor
 RAM: $4100 hs per column (bit7 = portal), $4200 window height, $4300 far hs.
 """
 import os, subprocess, sys
@@ -27,7 +30,12 @@ L = Kn.L
 
 def tables():
     T = PM.tables()
-    ang, _, exp, ldlo, ldhi = Gm.tables()
+    _, _, exp, ldlo, _ = Gm.tables()
+    ang = bytearray()
+    for j in range(NA):                                   # 4 bytes/angle, no wrap copies
+        lsS, lsC, fx, fz = PM.rec(T, j)
+        ang += bytes([lsS, lsC, fx, fz])
+    assert all(v < 256 for v in T["LD"][1:249])           # LD high byte is 0 for d <= 248
     smin = T["smin"]
     lct = bytearray()
     for i in range(SW):
@@ -53,14 +61,14 @@ def tables():
         wt, wb = 32 - (hw + 1)//2, 32 + hw//2
         for b in range(8):
             if any(wt <= y < wb for y in range(8*b, 8*b + 8)): bands[hw] |= 1 << b
-    return T, dict(ang=ang, exp=exp, ldlo=ldlo, ldhi=ldhi, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands)
+    return T, dict(ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands)
 
 
 # ---------------- portal handler (CAL'd from the cast loop) ----------------
 def mv00(a, dst, src): a.movrr(0x57, src); a.movrr0(dst, 0x57)
 
 
-def emit_portal(a, which, LD256):
+def emit_portal(a, which, LD256, tail=None):
     """which 'A' (hit z=256 wall, S1 in $42,$43) or 'B' (hit x=0 wall, S1 in $40,$41)."""
     miss = L("pm")
     S1 = 0x42 if which == 'A' else 0x40
@@ -104,18 +112,20 @@ def emit_portal(a, which, LD256):
     a.movrr0(0x38, S1); a.movrr0(0x1E, S1 + 1); a.movrr(0x78, 0x1E)
     a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
     # record for the exit angle: IY - 8 +- 1024, wrapped into the table
-    const = (0x0400 - 8) if which == 'A' else (0x10000 - 0x0400 - 8)
+    const = (0x0200 - 4) if which == 'A' else (0x10000 - 0x0200 - 4)
     a.movrr(0x4C, 0x39); a.movrr0(0x1E, 0x79); a.movrr(0x4D, 0x1E)
     a.ld0(0x24, const & 0xFF); a.ld0(0x25, const >> 8); a.addm(0x4C, 0x24, 2)
-    nw = L("nw")
-    a.movrr0(0x1E, 0x4D); a.movrr(0x57, 0x1E)
-    if which == 'A':
-        a.an(0x57, 0xF0); a.jmp(nw, cc="NZ", neg=True); a.sb(0x4D, 0x10)
-    else:
-        a.an(0x57, 0x80); a.jmp(nw, cc="NZ", neg=True); a.sb(0x4D, 0xF0)
-    a.label(nw)
+    a.an(0x4D, 0x07)                                         # wrap mod 2 KB
     a.movrr0(0x38, 0x4C); a.movrr0(0x1E, 0x4D); a.movrr(0x78, 0x1E)
-    a.ldm(0x20, 0x27, ireg=0, bank1=False)                  # lsS2,0,lsC2,0,fx2,fz2
+    a.ld0(0x21, 0); a.ld0(0x23, 0)
+    a.ldm(0x20, 0x20, ireg=0, bank1=False); a.ldm(0x22, 0x22, ireg=0, bank1=False)
+    a.ldm(0x24, 0x25, ireg=0, bank1=False)                  # lsS2,0,lsC2,0,fx2,fz2
+    # L1 = log of the distance to the portal -> bank0 $30,$31
+    if which == 'A':
+        a.movrr(0x4A, 0x12); a.movrr(0x4B, 0x13); a.addm(0x4A, 0x02, 2)
+    else:
+        a.movrr(0x4A, 0x08); a.movrr(0x4B, 0x09); a.addm(0x4A, 0x1A, 2)
+    a.movrr0(0x30, 0x4A); a.movrr0(0x31, 0x4B)
     # legs: legx in $48,$49 ; legz in $4A,$4B
     def ld_var(dst, fsel):                                  # dst pair = LD[hpos or 256-hpos]
         n2, d2 = L("vn"), L("vd")
@@ -124,7 +134,7 @@ def emit_portal(a, which, LD256):
         a.label(n2); a.ld(0x57, 0); a.subrr(0x57, 0x1F)
         a.label(d2)
         a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(dst, dst, ireg=0, bank1=True)
-        a.movrr0(0x38, 0x57); a.ld(0x78, LDHI >> 8); a.ldm(dst + 1, dst + 1, ireg=0, bank1=True)
+        a.ld(dst + 1, 0)
     if which == 'A':
         a.ld(0x48, LD256 & 0xFF); a.ld(0x49, LD256 >> 8)
         ld_var(0x4A, 0x25)
@@ -132,6 +142,9 @@ def emit_portal(a, which, LD256):
         a.ld(0x4A, LD256 & 0xFF); a.ld(0x4B, LD256 >> 8)
         ld_var(0x48, 0x24)
     a.addm(0x48, 0x20, 2); a.addm(0x4A, 0x22, 2)
+    if tail is not None:                                     # B shares A's tail
+        a.jmp(tail); a.label(miss); a.rtn(); return
+    a.label("tail")
     # L2 = min (ties x) -> bank0 $2A,$2B ; side2 bits -> bank0 $2E
     zs, sd = L("zs"), L("sd")
     a.movrr0(0x2A, 0x48); a.movrr0(0x2B, 0x49)
@@ -140,11 +153,8 @@ def emit_portal(a, which, LD256):
     a.label(zs)
     a.addm(0x4A, 0x2A, 2); a.movrr0(0x2A, 0x4A); a.movrr0(0x2B, 0x4B); a.ld0(0x2E, 0x40)
     a.label(sd)
-    # L1 -> $4A,$4B ; d = L1 - L2
-    if which == 'A':
-        a.movrr(0x4A, 0x12); a.movrr(0x4B, 0x13); a.addm(0x4A, 0x02, 2)
-    else:
-        a.movrr(0x4A, 0x08); a.movrr(0x4B, 0x09); a.addm(0x4A, 0x1A, 2)
+    # d = L1 - L2
+    a.movrr(0x4A, 0x30); a.movrr(0x4B, 0x31)
     ng, cm = L("ng"), L("cm")
     a.subm(0x4A, 0x2A, 2); a.jmp(ng, cc="C")
     a.movrr0(0x34, 0x4A); a.movrr0(0x35, 0x4B)              # d >= 0: max = L1
@@ -184,7 +194,12 @@ def emit_cast(a, sub):
     a.movrr0(0x36, 0x40); a.movrr0(0x37, 0x41)              # LC'' (also kept for the far leg)
     a.movrr(0x42, 0x36); a.movrr(0x43, 0x37)
     a.movrr(0x5C, 0x38); a.movrr0(0x1C, 0x78)
-    a.ldm(0x00, 0x07, ireg=1, bank1=False)
+    a.ldm(0x00, 0x00, ireg=1, bank1=False); a.ldm(0x02, 0x02, ireg=1, bank1=False)
+    a.ldm(0x04, 0x05, ireg=1, bank1=False)
+    nwr = L("nwr")
+    a.movrr0(0x1E, 0x79); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp(nwr, cc="NZ", neg=True)
+    a.ld(0x79, 0)                                            # wrapped past angle 511
+    a.label(nwr)
     a.subm(0x40, 0x00, 2); a.subm(0x42, 0x02, 2)
     xn, xd = L("xn"), L("xd")
     a.an0(0x04, 1); a.jmp(xn, cc="NZ"); a.subm(0x40, 0x10, 2); a.jmp(xd)
@@ -223,41 +238,47 @@ def emit_cast(a, sub):
 
 # ---------------- drawer with portal compositing ----------------
 def emit_draw(a, sub):
-    """Groups of 8 columns: LDM 9 bytes (8 hs + group flag). Plain groups are
-    2 instructions per byte; groups holding a portal test each byte."""
-    for bank in (0, 1):
-        D.gfx_cmd(a, bank)
-        for band in range(4):
-            b = bank*4 + band; page = (COLT >> 8) + b
-            a.ldw(1, OUT); a.ld(0x78, page); a.ld0(0x1F, page)
-            a.ld0(0x16, 0x80); a.ld0(0x2D, 1 << b); a.ld(0x47, 12)
-            lp, slow, send = L("dr"), L("ds"), L("dx")
-            a.label(lp)
-            a.ldm(0x50, 0x57, ireg=1, bank1=True); a.ldm(0x58, 0x58, ireg=1, bank1=True)
-            a.an(0x58, 0xFF); a.jmp(slow, cc="NZ")
-            for k in range(8):
-                a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
-            a.jmp(send)
-            a.label(slow)
-            for k in range(8):
-                a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
-                a.an(0x50 + k, 0x80); a.cal(sub[f"pd{k}"], cc="NZ")
-            a.label(send)
-            a.stlem(0x48, 0x4F, DAT)
-            a.ad(0x16, 8)
-            a.sb(0x47, 1); a.jmp(lp, cc="NZ")
+    """One band loop (8 bands). Groups of 8 columns: LDM 8 hs + group flag.
+    Plain groups take 2 instructions per byte; portal groups test each byte."""
+    a.ld0(0x1F, COLT >> 8); a.ld(0x5C, 1)                    # page, band bit (bank1)
+    D.gfx_cmd(a, 0)
+    bl, nb4 = L("bl"), L("nb4")
+    a.label(bl)
+    a.movrr(0x57, 0x1F); a.an(0x57, 0x07); a.xr(0x57, 0x04); a.jmp(nb4, cc="NZ")
+    D.gfx_cmd(a, 1)                                           # band 4: switch LCD bank
+    a.label(nb4)
+    a.ldw(1, OUT); a.movrr(0x78, 0x1F); a.movrr0(0x2D, 0x5C)
+    a.ld0(0x16, 0x80); a.ld(0x47, 12)
+    lp, slow, send = L("dr"), L("ds"), L("dx")
+    a.label(lp)
+    a.ldm(0x50, 0x57, ireg=1, bank1=True); a.ldm(0x58, 0x58, ireg=1, bank1=True)
+    a.an(0x58, 0xFF); a.jmp(slow, cc="NZ")
+    for k in range(8):
+        a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+    a.jmp(send)
+    a.label(slow)
+    for k in range(8):
+        a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+        sk = L("sk")
+        a.an(0x50 + k, 0x80); a.jmp(sk, cc="NZ", neg=True)
+        a.ld0(0x2C, k); a.cal(sub["pd"]); a.movrr(0x48 + k, 0x1A)
+        a.label(sk)
+    a.label(send)
+    a.stlem(0x48, 0x4F, DAT)
+    a.ad(0x16, 8)
+    a.sb(0x47, 1); a.jmp(lp, cc="NZ")
+    a.ad(0x1F, 1); a.clc(); a.rou(0x5C); a.jmp(bl, cc="C", neg=True)
 
 
-def emit_pdraw(a, k):
-    """Slot k compositor: (near & NOUT) | (far & WIN) | rim; bands the window
-    misses just take the near byte. hs+1 is in $38 (post-incremented)."""
-    r = 0x48 + k; only = f"po{k}"
-    a.label(f"pd{k}")
+def emit_pdraw(a):
+    """Shared compositor: result -> bank0 $1A. hs+1 in $38, slot k in bank0 $2C.
+    (near & NOUT) | (far & WIN) | rim; bands the window misses keep near."""
+    r = 0x5A
+    a.label("pd")
     a.movrr(0x40, 0x38); a.sb(0x40, 1); a.an(0x40, 0x7F)          # near hs
-    a.movrr(0x41, 0x16)
-    if k: a.sb(0x41, (256 - k) & 0xFF)                              # $80 + x
+    a.movrr(0x41, 0x16); a.addrr(0x41, 0x2C)                        # $80 + x
     a.movrr0(0x38, 0x41); a.ld(0x78, OUTM >> 8); a.ldm(0x42, 0x42, ireg=0, bank1=True)
-    a.andrr(0x42, 0x2D); a.jmp(only, cc="NZ", neg=True)
+    a.andrr(0x42, 0x2D); a.jmp("po", cc="NZ", neg=True)
     a.movrr0(0x38, 0x41); a.ld(0x78, OUT2 >> 8); a.ldm(0x43, 0x43, ireg=0, bank1=True)   # hw
     a.movrr0(0x38, 0x41); a.ld(0x78, OUT3 >> 8); a.ldm(0x44, 0x44, ireg=0, bank1=True)   # far hs
     a.movrr(0x78, 0x1F)
@@ -270,46 +291,65 @@ def emit_pdraw(a, k):
     a.orrr(0x44, 0x1B); a.inv(0x44)
     a.movrr0(0x1A, 0x46); a.orrr(r, 0x1A)
     a.movrr0(0x1A, 0x44); a.orrr(r, 0x1A)
+    a.movrr0(0x1A, r); a.movrr(0x78, 0x1F)
     a.rtn()
-    a.label(only)
+    a.label("po")
     a.movrr(0x78, 0x1F); a.movrr0(0x38, 0x40); a.ldm(r, r, ireg=0, bank1=True)
+    a.movrr0(0x1A, r)
     a.rtn()
 
 
 def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     T, tb = tables()
     sa = Asm(SUBA); emit_portal(sa, 'A', T["LD"][256]); suba_code = sa.assemble()
-    s = Asm(SUB); emit_portal(s, 'B', T["LD"][256])
-    for k in range(8): emit_pdraw(s, k)
+    s = Asm(SUB); emit_portal(s, 'B', T["LD"][256], tail=sa.labels["tail"])
+    emit_pdraw(s)
     sub_code = s.assemble(); sub = dict(s.labels, **sa.labels)
     assert SUBA + len(suba_code) <= 0x2C00
     a = Asm(KERNEL)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
-    p0 = 8*((yaw0 - MID) % NA)
+    p0 = 4*((yaw0 - MID) % NA)
     a.ld(0x64, p0 & 0xFF); a.ld(0x65, p0 >> 8)
     a.ld0(0x14, cx0); a.ld0(0x15, cz0)
-    a.ld0(0x0C, 8*Gm.TURN); a.ld0(0x0D, 0)
+    a.ld0(0x0C, 4*Gm.TURN); a.ld0(0x0D, 0)
     a.label("frame"); a.label("A")
     a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x17, 0x45)
     nl, nr = L("nl"), L("nr")
     a.movrr(0x45, 0x17); a.an(0x45, 0x08); a.jmp(nl, cc="NZ", neg=True)
-    a.subm(0x64, 0x0C, 2); a.an(0x65, 0x0F)
+    a.subm(0x64, 0x0C, 2); a.an(0x65, 0x07)
     a.label(nl)
     a.movrr(0x45, 0x17); a.an(0x45, 0x10); a.jmp(nr, cc="NZ", neg=True)
-    a.addm(0x64, 0x0C, 2); a.an(0x65, 0x0F)
+    a.addm(0x64, 0x0C, 2); a.an(0x65, 0x07)
     a.label(nr)
-    a.movrr0(0x38, 0x64); a.movrr0(0x1D, 0x65); a.movrr(0x78, 0x1D)
-    a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    # record for the facing angle (P + 4*47), move = +-EXPL[64 - LS]
+    a.movrr0(0x24, 0x64); a.movrr0(0x25, 0x65); a.ld(0x4C, 4*MID); a.ld(0x4D, 0)
+    a.addm(0x4C, 0x24, 2); a.an(0x4D, 0x07)
+    a.movrr0(0x38, 0x4C); a.movrr0(0x1E, 0x4D); a.movrr(0x78, 0x1E)
+    a.ldm(0x00, 0x03, ireg=0, bank1=False)                   # lsS, lsC, fx, fz
+    for ls, fl, out in ((0x00, 0x02, 0x06), (0x01, 0x03, 0x07)):
+        hp, ps = L("mh"), L("mp")
+        a.ld(0x57, 0x40); a.subrr(0x57, ls); a.ld(0x78, EXPL0 >> 8)
+        a.jmp(hp, cc="C", neg=True); a.ld(0x78, (EXPL0 >> 8) - 1)
+        a.label(hp)
+        a.movrr0(0x38, 0x57); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+        a.movrr(0x55, fl); a.an(0x55, 1); a.jmp(ps, cc="NZ", neg=True)
+        a.ld(0x55, 0); a.movrr0(0x1E, 0x56); a.subrr(0x55, 0x1E); a.movrr0(0x1E, 0x55); a.movrr(0x56, 0x1E)
+        a.label(ps)
+        a.movrr0(out, 0x56)
     for bit, sgn in ((0x20, 1), (0x40, -1)):
         nm = L("nm")
         a.movrr(0x45, 0x17); a.an(0x45, bit); a.jmp(nm, cc="NZ", neg=True)
         Gm.emit_moveaxis(a, 0x14, 0x06, sgn); Gm.emit_moveaxis(a, 0x15, 0x07, sgn)
         a.label(nm)
-    a.movrr(0x57, 0x14); Gm.emit_ld(a, 0x08)
-    a.ld(0x57, 0); a.subrr(0x57, 0x14); Gm.emit_ld(a, 0x10)
-    a.movrr(0x57, 0x15); Gm.emit_ld(a, 0x0A)
-    a.ld(0x57, 0); a.subrr(0x57, 0x15); Gm.emit_ld(a, 0x12)
+    def emit_ld(dreg):
+        a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(dreg, dreg, ireg=0, bank1=False)
+        a.ld0(dreg + 1, 0)
+    a.movrr(0x57, 0x14); emit_ld(0x08)
+    a.ld(0x57, 0); a.subrr(0x57, 0x14); emit_ld(0x10)
+    a.movrr(0x57, 0x15); emit_ld(0x0A)
+    a.ld(0x57, 0); a.subrr(0x57, 0x15); emit_ld(0x12)
+    a.ld0(0x01, 0); a.ld0(0x03, 0)
     a.ldw(0, LCT)
     a.movrr0(0x39, 0x64); a.movrr0(0x1D, 0x65); a.movrr(0x79, 0x1D)
     a.ldw(2, OUT - 1); a.ld(0x6F, SW); a.ld(0x6E, 8); a.ld(0x5E, 0); a.ld0(0x2F, 0)
@@ -327,7 +367,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(Kn.ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     blobs = ((KERNEL, code), (SUB, sub_code), (SUBA, suba_code), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
-             (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]), (LDHI, tb["ldhi"]),
+             (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
              (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]))
     used = []
     for addr, blob in blobs:
@@ -365,7 +405,7 @@ if __name__ == "__main__":
     for n, pose in enumerate(poses):
         shot = f"/tmp/claude-0/portal{n}.pgm"
         cyc, rd, ram, cs, ss, T = run("", shot, pose)
-        cx, cz = rd[0x14], rd[0x15]; P = rd[0x64] | (rd[0x65] << 8); yaw = (P//8 + MID) % NA
+        cx, cz = rd[0x14], rd[0x15]; P = rd[0x64] | (rd[0x65] << 8); yaw = (P//4 + MID) % NA
         cols = PM.frame(cx, cz, yaw, T)
         bad = 0
         for x, (h1, s1, por) in enumerate(cols):
