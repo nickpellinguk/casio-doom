@@ -7,7 +7,7 @@ high nibble rows 4-7, MSB-first within a nibble), 96 columns per band,
 bands 0-3 in bank 0 and 4-7 in bank 1. So a column's look in one band
 depends only on (band, h, side): table COLT, one page per band, entry
 side*64 + h. Per output byte: read hs (IY), use it as I0 low, LDM 1 byte.
-x-walls solid, z-walls horizontal stripes with solid top/bottom edge.
+x-walls 2-of-3 rows, z-walls alternate rows; solid top/bottom edges.
 """
 import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,7 +22,7 @@ def span_rows(h, side):
     top, bot = 32 - (h + 1)//2, 32 + h//2          # rows [top, bot)
     rows = set()
     for y in range(top, bot):
-        if side == 0 or y in (top, bot - 1) or (y % 2 == 0):
+        if y in (top, bot - 1) or (y % 3 != 0 if side == 0 else y % 2 == 0):
             rows.add(y)
     return rows
 

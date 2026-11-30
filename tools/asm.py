@@ -291,3 +291,9 @@ if __name__ == "__main__":
     a.stlom(0x40, 0x44, CMD)
     a.stlem(0x48, 0x4F, DAT)
     print(" ".join(f"{b:02X}" for b in a.assemble()))
+
+
+def _andrr(self, dst, src): self._xreg(0x04, dst, src, hi7=False)   # dst(b1) &= src(b0)
+def _orrr(self, dst, src): self._xreg(0x06, dst, src, hi7=False)    # dst(b1) |= src(b0)
+Asm.andrr = _andrr
+Asm.orrr = _orrr
