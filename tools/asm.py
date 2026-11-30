@@ -175,6 +175,13 @@ class Asm:
         b1 = _byte1_for_reg(0xF0, reg)
         self.buf += bytes([0xF0, b1])
 
+    def rou(self, reg):                 # rotate reg left through carry (RotReg OpRou, $E6)
+        b1 = _byte1_for_reg(0xE6, reg)
+        self.buf += bytes([0xE6, b1])
+
+    def clc(self, scratch=0x5F):        # clear carry (flag <- 0 from a zero reg, bank 1)
+        self.ld(scratch, 0x00); self.pstfl(scratch)
+
     def gst_ki(self, reg):              # GST reg <- ki  (key input port, idx $151)
         b1 = _byte1_reg1(reg & 0x3F, hi7=True)
         self.buf += bytes([0x51, b1])
@@ -219,8 +226,8 @@ class Asm:
     def subrr(self, dst, src):           # dst <- dst - src  (Xreg OpSb, $03)
         self._xreg(0x03, dst, src, hi7=False)
 
-    def pstfl(self, src):                # flag register <- src  (PstReg OpFl, $C5)
-        b1 = _byte1_for_reg(0xC5, src) | 0x80
+    def pstfl(self, src):                # flag register <- src  (PstReg OpFl, $C5, first half)
+        b1 = _byte1_for_reg(0xC5, src) & 0x7F   # bit7 clear -> $C5 (not $1C5 = LDLO)
         self.buf += bytes([0xC5, b1])
 
     # --- multi-byte (array) ALU: dst[bank1] op= src[bank0], carry chained ---
