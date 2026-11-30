@@ -19,43 +19,48 @@ CODE = 0x38F7
 HOOK = 0x7138
 
 
-def emit_mulc(a, C):
-    """Emit acc{$40,$41} = mr[$00] * C.  (C must be 1..255; for C=0 just zero acc.)"""
+def emit_mulc(a, C, areg=0x00, acc=0x40):
+    """Emit acc{acc,acc+1}(bank1) = mr[areg](bank0) * C.
+
+    areg and acc must share their low 3 bits (the internal ADM requires it).
+    C in 0..255; products stay < 2^15 so carry stays clear after one clc.
+    """
+    assert (areg & 7) == (acc & 7)
     if C == 0:
-        a.ld(0x40, 0); a.ld(0x41, 0); return
+        a.ld(acc, 0); a.ld(acc + 1, 0); return
     bits = [i for i in range(8) if C & (1 << i)]
     top = bits[-1]
-    a.movrr(0x40, 0x00); a.ld(0x41, 0x00)        # acc = a (16-bit)
+    a.movrr(acc, areg); a.ld(acc + 1, 0x00)      # acc = a (16-bit)
     a.clc()                                       # carry = 0 (stays 0: product < 2^15)
     for pos in range(top - 1, -1, -1):
-        a.rou(0x40); a.rou(0x41)                  # acc <<= 1
+        a.rou(acc); a.rou(acc + 1)                # acc <<= 1
         if C & (1 << pos):
-            a.addm(0x40, 0x00, 2)                 # acc += a
+            a.addm(acc, areg, 2)                  # acc += a
 
 
 _sc = [0]
-def emit_smulc(a, C):
-    """Signed: acc{$40,$41} = (signed mr[$00]) * C, C a signed assembly-time const.
+def emit_smulc(a, C, areg=0x00, acc=0x40):
+    """Signed: acc{acc,acc+1} = (signed mr[areg]) * C, C a signed const.
 
     abs the variable (sign -> $04), shift-add by |C|, negate if sign(a) XOR (C<0).
-    C's sign is known, so the final condition folds into one branch.
+    areg/acc share low 3 bits. Uses $04 (sign), $55/$56 (scratch).
     """
     _sc[0] += 1; t = f"sc{_sc[0]}"
     a.ld0(0x04, 0x00)                                 # a-sign flag = 0
-    a.movrr(0x55, 0x00); a.an(0x55, 0x80)            # test a sign bit
+    a.movrr(0x55, areg); a.an(0x55, 0x80)            # test a sign bit
     a.jmp(f"{t}p", cc="NZ", neg=True)                # positive -> skip
     a.ld0(0x04, 0x01)                                # a was negative
-    a.ld(0x56, 0x00); a.subrr(0x56, 0x00); a.movrr0(0x00, 0x56)   # a = -a
+    a.ld(0x56, 0x00); a.subrr(0x56, areg); a.movrr0(areg, 0x56)   # a = -a
     a.label(f"{t}p")
-    a.ld0(0x01, 0x00)                                # high byte of {|a|,0}
-    emit_mulc(a, abs(C))                             # acc = |a| * |C|
+    a.ld0(areg + 1, 0x00)                            # high byte of {|a|,0}
+    emit_mulc(a, abs(C), areg, acc)                  # acc = |a| * |C|
     a.movrr(0x55, 0x04); a.an(0x55, 0x01)            # test a-sign flag
     if C < 0:
         a.jmp(f"{t}d", cc="NZ")                      # a negative -> result positive, skip
     else:
         a.jmp(f"{t}d", cc="NZ", neg=True)            # a positive -> skip negate
-    a.inv(0x40); a.inv(0x41)                         # negate acc
-    a.ld0(0x00, 0x01); a.ld0(0x01, 0x00); a.addm(0x40, 0x00, 2)
+    a.inv(acc); a.inv(acc + 1)                       # negate acc
+    a.ld0(areg, 0x01); a.ld0(areg + 1, 0x00); a.addm(acc, areg, 2)
     a.label(f"{t}d")
 
 
