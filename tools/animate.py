@@ -21,9 +21,9 @@ BAND0 = 0x0000
 FRAMES = 0x0060
 HOOK_OFF = 0x7138
 # The scene is exactly periodic every 10 degrees, so one period loops forever.
-N = 6                       # frames over the 10-degree period (~1.67 deg/step)
+N = 18                      # frames over the 10-degree period (~0.56 deg/step)
 PERIOD = 10.0
-DELAY_OUTER = 12            # tuned to ~12 fps (see measurement below)
+DELAY_OUTER = 7             # tuned to ~20 fps
 
 # register allocation
 PTR = 0                     # index reg I0 = data pointer
