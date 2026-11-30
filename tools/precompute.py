@@ -47,6 +47,21 @@ def frame_bytes(off=0.0):
     return pack(frame_nibbles(off))
 
 
+# band 0 = nibbles 0..191 (screen rows 0..7) = the fully-static ceiling top.
+# It is bytes 0..95 of a packed frame; the dynamic remainder is bytes 96..767.
+STATIC_BYTES = 96          # band 0
+DYNAMIC_OFF = 96           # bank0 from nibble 192 onward + all of bank1
+
+
+def static_band0(off=0.0):
+    return frame_bytes(off)[:STATIC_BYTES]
+
+
+def frame_dynamic(off=0.0):
+    """Bytes for the changing region: bank0 nibbles 192..767 then bank1 0..767."""
+    return frame_bytes(off)[DYNAMIC_OFF:]      # 672 bytes
+
+
 if __name__ == "__main__":
     off = float(sys.argv[1]) if len(sys.argv) > 1 else 0.0
     data = frame_bytes(off)
