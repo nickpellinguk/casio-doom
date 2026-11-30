@@ -168,6 +168,13 @@ class Asm:
     def ad(self, reg, imm):             # AD reg, imm8   (idx $10A)
         self._reg_imm(0x0A, reg, imm)
 
+    def an(self, reg, imm):             # AND reg, imm8 -> bank 1 (idx $104); sets NZ
+        self._reg_imm(0x04, reg, imm)
+
+    def gst_ki(self, reg):              # GST reg <- ki  (key input port, idx $151)
+        b1 = _byte1_reg1(reg & 0x3F, hi7=True)
+        self.buf += bytes([0x51, b1])
+
     # --- LCD block transfers ---
     def stlom(self, first, last, ctrl):  # STLOM: 1 nibble (low) per reg, OP from ctrl
         op0 = 0xD7

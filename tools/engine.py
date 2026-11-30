@@ -6,7 +6,7 @@ NOT the finished renderer -- it establishes the structure the raycaster drops
 into, and proves the load-bearing mechanisms work on the emulator:
 
   frame pipeline (per iteration of the main loop):
-    1. INPUT    poll keyboard (GST ki / KO strobe) -> dpad bits        [TODO]
+    1. INPUT    poll keyboard (PST KO,$44 + GST ki) -> dpad bits       [proven]
     2. CAMERA   update cam (x,z,yaw) fixed-point from input            [TODO]
     3. CAST     for each of 95 columns: ray dir (LUT) -> box wall hit
                 (quarter-square mul + reciprocal LUT) -> portal test   [TODO]
