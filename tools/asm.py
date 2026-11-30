@@ -171,6 +171,10 @@ class Asm:
     def an(self, reg, imm):             # AND reg, imm8 -> bank 1 (idx $104); sets NZ
         self._reg_imm(0x04, reg, imm)
 
+    def inv(self, reg):                 # one's complement reg (UnReg OpInv, $F0)
+        b1 = _byte1_for_reg(0xF0, reg)
+        self.buf += bytes([0xF0, b1])
+
     def gst_ki(self, reg):              # GST reg <- ki  (key input port, idx $151)
         b1 = _byte1_reg1(reg & 0x3F, hi7=True)
         self.buf += bytes([0x51, b1])
