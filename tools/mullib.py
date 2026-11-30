@@ -17,11 +17,29 @@ from asm import Asm
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
 
 
-def tail(C):                         # bits below the top bit, MSB first
-    return bin(C)[3:]
+STEP_CYC, ADD_CYC = 20, 22            # measured-ish: double (2x ROU), ADM/SBM
+
+def naf(C):                           # non-adjacent form, MSB first, digits 1/0/-1
+    d = []
+    while C:
+        if C & 1:
+            z = 2 - (C & 3); d.append(z); C -= z
+        else:
+            d.append(0)
+        C >>= 1
+    return d[::-1]
+
+def cost(t):
+    return STEP_CYC*len(t) + ADD_CYC*sum(ch != "0" for ch in t)
+
+def tail(C, mode="best"):             # digits below the leading 1, as a string of 0/1/-
+    b = bin(C)[3:]
+    if mode == "binary": return b
+    n = "".join({1: "1", 0: "0", -1: "-"}[x] for x in naf(C)[1:])
+    return n if cost(n) < cost(b) else b
 
 
-def build(consts, base):
+def build(consts, base, mode="best"):
     """Emit the library at base. Returns (bytes, {C: entry_address})."""
     a = Asm(base)
     done = set()
@@ -35,11 +53,13 @@ def build(consts, base):
             a.rou(0x40); a.rou(0x41)
             if s[0] == "1":
                 a.addm(0x40, 0x00, 2)
+            elif s[0] == "-":
+                a.subm(0x40, 0x00, 2)
             s = s[1:]                          # fall through to the shorter tail
-    for C in sorted(set(c for c in consts if c >= 1), key=lambda c: -len(tail(c))):
-        emit(tail(C))
+    for C in sorted(set(c for c in consts if c >= 1), key=lambda c: -len(tail(c, mode))):
+        emit(tail(C, mode))
     code = a.assemble()
-    return code, {C: a.labels["T" + tail(C)] for C in consts if C >= 1}
+    return code, {C: a.labels["T" + tail(C, mode)] for C in consts if C >= 1}
 
 
 def unshared_size(consts):
@@ -85,10 +105,15 @@ def run(lib, entries, av, C):
 if __name__ == "__main__":
     import colray_fp as F, colray_fp2 as M2
     consts = sorted(set([abs(c) for c in F.COSC] + [abs(s) for s in F.SINC] + M2.CI))
+    lib_b, _ = build(consts, LIB, "binary")
     lib, entries = build(consts, LIB)
-    print(f"{len([c for c in consts if c])} distinct non-zero constants")
-    print(f"library: {len(lib)} bytes shared  vs  {unshared_size(consts)} bytes unshared"
-          f"  (vs ~{95*4*40} bytes inlined per column)")
+    nz = [c for c in consts if c]
+    cb = sum(cost(tail(c, "binary")) for c in nz) / len(nz)
+    cs = sum(cost(tail(c)) for c in nz) / len(nz)
+    used = sum(tail(c) != tail(c, "binary") for c in nz)
+    print(f"{len(nz)} distinct non-zero constants; signed-digit chosen for {used}")
+    print(f"step-chain cost (est.): binary {cb:.0f} cyc avg  ->  best {cs:.0f} cyc avg")
+    print(f"library: binary-only {len(lib_b)} bytes  ->  with subtracts {len(lib)} bytes")
     ok = True; cycs = []
     for C in [c for c in consts if c]:
         for av in (1, 73, 127):
