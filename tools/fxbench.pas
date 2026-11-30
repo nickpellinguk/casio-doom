@@ -57,6 +57,7 @@ var
 var
   benchA, benchB: word;
   ca: int64 = -1; cb: int64 = -1; tot: int64 = 0;
+  rs, rline: string; ri, rp, rix: integer;
 
 procedure Fail (const msg: string);
 begin
@@ -545,5 +546,21 @@ begin
   end;
 
   Writeln (StdErr, 'BENCH ', cb - ca);
+  begin
+    rs := GetEnvironmentVariable('BENCH_REGS');
+    if rs <> '' then
+    begin
+      rline := 'REGS'; ri := 1;
+      while ri <= Length(rs) do
+      begin
+        rp := ri;
+        while (rp <= Length(rs)) and (rs[rp] <> ',') do Inc(rp);
+        rix := StrToInt('$' + Copy(rs, ri, rp - ri));
+        rline := rline + ' ' + IntToHex(rix,2) + '=' + IntToHex(mr[rix],2);
+        ri := rp + 1;
+      end;
+      Writeln(StdErr, rline);
+    end;
+  end;
   if save then MemSave;
 end.

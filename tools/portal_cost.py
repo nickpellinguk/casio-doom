@@ -31,13 +31,14 @@ LINK = {'A': ('A', 'B'), 'B': ('B', 'A')}
 ops = {}
 def op(name, n=1): ops[name] = ops.get(name, 0) + n
 
-# cycle cost per primitive op, from LIVE emulator measurement (tools/bench.py):
-#   reg-imm/ALU op = 10 cyc, LDM 16-bit load = 22 cyc (external ROM).
-# Derived composites:
-#   quarter-square 8x8->16 mul ~= 190 cyc (2 LDM + a+-b + 2 pointer builds + sub)
-#   shift-add mul ~= 420 cyc (so quarter-square wins ~2.2x)
-#   reciprocal/height LUT ~= 40 cyc (LDW + offset add + load)
-CYC = dict(mul=190, recip=40, add=10, cmp=10, lut=10, draw_nib=8)
+# cycle cost per primitive op, from LIVE emulator measurement:
+#   reg-imm/ALU op = 10 cyc, LDM 16-bit load = 22 cyc (tools/bench.py).
+#   quarter-square 8x8->16 multiply = ~270 cyc MEASURED end-to-end on hardware
+#     (tools/qsquare.py; all products exact incl 255*255). Higher than the
+#     190-cyc primitive estimate because of two-bank pointer construction and
+#     4 byte-table loads; a 16-bit-entry table would cut it toward ~210.
+#   reciprocal/height LUT ~= 40 cyc (pointer build + LDM).
+CYC = dict(mul=270, recip=40, add=10, cmp=10, lut=10, draw_nib=8)
 
 def recip(x):
     op('recip'); op('cmp')

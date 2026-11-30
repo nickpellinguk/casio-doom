@@ -14,7 +14,7 @@ CODE = 0x38F7
 HOOK = 0x7138
 DATA = 0x0100            # valid rom1 data region for loads
 
-def run(build_fn):
+def run(build_fn, regs=None):
     a = Asm(CODE)
     build_fn(a)
     stub = a.assemble()
@@ -27,14 +27,20 @@ def run(build_fn):
     rom1[HOOK:HOOK+3] = bytes([0x70, (CODE>>8)&0xFF, CODE&0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     env = dict(os.environ, BENCH_A=f"{a.labels['A']:04X}", BENCH_B=f"{a.labels['B']:04X}")
+    if regs:
+        env["BENCH_REGS"] = ",".join(f"{r:02X}" for r in regs)
     sc = "wait 2500\npress AC\nwait 500\nwait 1500\n"
     open("/tmp/claude-0/bench.txt", "w").write(sc)
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/bench.txt"],
                          capture_output=True, text=True, env=env).stderr
+    cyc = None; rd = {}
     for line in out.splitlines():
         if line.startswith("BENCH "):
-            return int(line.split()[1])
-    return None
+            cyc = int(line.split()[1])
+        elif line.startswith("REGS "):
+            for tok in line.split()[1:]:
+                k, v = tok.split("="); rd[int(k, 16)] = int(v, 16)
+    return (cyc, rd) if regs else cyc
 
 K = 200
 
