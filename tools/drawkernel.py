@@ -26,7 +26,7 @@ def span_rows(h, side):
     side 1 = seam column (solid black wall); rows below the wall are floor (black)."""
     top, bot = 32 - (h + 1)//2, 32 + h//2          # wall rows [top, bot)
     rows = set(y for y in range(bot, 64) if y % 2 == 0)   # floor: every other line
-    rows |= set(y for y in range(0, top) if y % 3 == 0)   # ceiling: every third line
+    rows |= set(y for y in range(0, top) if y % 4 == 0)   # ceiling: every fourth line
     for y in range(top, bot):
         wy = 4 - (y + 0.5 - 32)*8/h                  # world height on the wall
         f = (wy/PANEL_H) % 1
