@@ -561,6 +561,20 @@ begin
       end;
       Writeln(StdErr, rline);
     end;
+    rs := GetEnvironmentVariable('BENCH_RAM');
+    if rs <> '' then
+    begin
+      rp := Pos(',', rs);
+      ri := StrToInt('$' + Copy(rs, 1, rp - 1));
+      rix := StrToInt('$' + Copy(rs, rp + 1, 99));
+      rline := 'RAM';
+      while rix > 0 do
+      begin
+        rline := rline + ' ' + IntToHex(ram[ri and $1FFF], 2);
+        Inc(ri); Dec(rix);
+      end;
+      Writeln(StdErr, rline);
+    end;
   end;
   if save then MemSave;
 end.

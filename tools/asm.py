@@ -174,6 +174,21 @@ class Asm:
     def an0(self, reg, imm):            # AND reg, imm8 -> bank 0 (idx $10C); sets NZ
         self._reg_imm(0x0C, reg, imm)
 
+    def st_inc(self, reg, ireg):        # (I<ireg>) += 1 ; [I] <- reg(bank1)  (StMemoReg $80..$82)
+        op0 = 0x80 | (ireg & 3)
+        b1 = _byte1_for_reg(op0, reg) & 0x7F
+        self.buf += bytes([op0, b1])
+
+    def ijmp(self, lo, hi):             # pc <- hi(bank1):lo(bank0)  (NotCond IJMP $50)
+        b1 = _byte1_reg1(lo & 0x3F, hi7=False)
+        self.buf += bytes([0x50, b1, _byte2_reg2(hi)])
+
+    def xr(self, reg, imm):             # XOR reg, imm8 -> bank 1 (idx $107)
+        self._reg_imm(0x07, reg, imm)
+
+    def xorrr(self, dst, src):          # dst(bank1) ^= src(bank0)  (Xreg OpXr $07)
+        self._xreg(0x07, dst, src, hi7=False)
+
     def rod(self, reg):                 # rotate reg right through carry (RotReg OpRod, $F6)
         b1 = _byte1_for_reg(0xF6, reg)
         self.buf += bytes([0xF6, b1])
