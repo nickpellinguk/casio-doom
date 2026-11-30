@@ -70,8 +70,8 @@ def ex(T, L):                       # EXPL with the native clamp
     return 255 if L >= 256 else T["EXPL"][max(L, -256)]
 
 
-def par(u):                         # 8 panels per wall: 'x' = white, 'z' = black
-    return 'z' if (u & 0xFF) >> 5 & 1 else 'x'
+def par(u):                         # 4 panels per wall; 'z' = seam column (black)
+    return 'z' if ((u + 6) & 0x3F) < 12 else 'x'
 
 
 def panel(T, side, fx, fz, lsS, lsC, LDx0, LDx1, LDz0, LDz1, cx, cz):

@@ -224,7 +224,8 @@ def emit_panelbit(a, sub, c, f):
     a.addrr(0x55, 0x1D); a.jmp(dn)
     a.label(ng); a.subrr(0x55, 0x1D)
     a.label(dn)
-    a.an(0x55, 0x20); a.jmp(np, cc="NZ", neg=True); a.xr(0x59, 0x40)
+    a.sb(0x55, 0xFA); a.an(0x55, 0x3F); a.sb(0x55, 12)        # seam: (u+6) & 63 < 12
+    a.jmp(np, cc="C", neg=True); a.xr(0x59, 0x40)
     a.label(np)
 
 
@@ -267,7 +268,8 @@ def emit_farpar(a):
     a.addrr(0x55, 0x1D); a.jmp(done)
     a.label(s2); a.subrr(0x55, 0x1D)
     a.label(done)
-    a.ld0(0x2E, 0); a.an(0x55, 0x20); a.jmp(r, cc="NZ", neg=True); a.ld0(0x2E, 0x40)
+    a.ld0(0x2E, 0); a.sb(0x55, 0xFA); a.an(0x55, 0x3F); a.sb(0x55, 12)
+    a.jmp(r, cc="C", neg=True); a.ld0(0x2E, 0x40)
     a.label(r); a.rtn()
 
 

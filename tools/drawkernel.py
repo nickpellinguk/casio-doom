@@ -18,11 +18,18 @@ COLT = 0x2000             # 8 pages
 SW = 95
 
 
+PANEL_H, SEAM = 3.0, 0.1                 # wall panel height (wall = 8 units), seam fraction
+
+
 def span_rows(h, side):
-    top, bot = 32 - (h + 1)//2, 32 + h//2          # rows [top, bot)
-    rows = set()
+    """Portal-POC look: white wall panels on a black grid, black floor, white ceiling.
+    side 1 = seam column (solid black wall); rows below the wall are floor (black)."""
+    top, bot = 32 - (h + 1)//2, 32 + h//2          # wall rows [top, bot)
+    rows = set(range(bot, 64))
     for y in range(top, bot):
-        if side == 1 or y in (top, bot - 1):          # black panel / outlined white panel
+        wy = 4 - (y + 0.5 - 32)*8/h                  # world height on the wall
+        f = (wy/PANEL_H) % 1
+        if side == 1 or y == top or f < SEAM or f > 1 - SEAM:
             rows.add(y)
     return rows
 
