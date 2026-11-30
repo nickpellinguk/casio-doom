@@ -62,7 +62,7 @@ def tables():
     import math
     atan = bytes(min(128, round(math.atan(2**(l/PM.K))/LC.STEP)) for l in range(-256, 256))
     PM._init()
-    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x1E00, 0x2000], [0x2900, 0x2A00], [0x3F40, 0x4000]]
+    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x1F00, 0x2000], [0x2900, 0x2A00], [0x3F40, 0x4000]]
     sprblobs = []; ptrs = [0]*len(PM.SPR)
     for si in sorted(range(len(PM.SPR)), key=lambda i: -len(PM.SPR[i])):
         spr = bytearray()
@@ -563,6 +563,33 @@ def emit_avatar(a):
     a.movrr(0x57, 0x26); a.movrr0(0x2A, 0x57); a.movrr(0x57, 0x27); a.movrr0(0x2B, 0x57)   # ptr B
 
 
+TP_LO, TP_HI = PM.PLO + 8, PM.PLO + 2*PM.RA - 8      # you fit through between these
+
+
+def emit_teleport(a, sgn):
+    """Step into portal A (z wall) -> out of B, turned +90 deg; into B (x=0) -> out of A, -90."""
+    nA, nB = L("tA"), L("tB")
+    op = a.addrr if sgn > 0 else a.subrr
+    # A: next cz past the wall, cx inside the opening
+    a.movrr(0x58, 0x15); op(0x58, 0x07); a.sb(0x58, Gm.HI + 1); a.jmp(nA, cc="C")
+    a.movrr(0x57, 0x14); a.sb(0x57, TP_LO); a.jmp(nA, cc="C")
+    a.sb(0x57, TP_HI - TP_LO + 1); a.jmp(nA, cc="C", neg=True)
+    a.ld(0x57, 0); a.subrr(0x57, 0x14); a.movrr0(0x15, 0x57)      # cz = 256 - cx
+    a.ld0(0x14, Gm.LO + 2)                                         # just inside B
+    a.ld0(0x24, 0); a.ld0(0x25, 2); a.addm(0x64, 0x24, 2); a.an(0x65, 0x07)   # yaw += 128
+    a.jmp("moved")
+    a.label(nA)
+    # B: next cx past the wall, cz inside the opening
+    a.movrr(0x58, 0x14); op(0x58, 0x06); a.sb(0x58, Gm.LO); a.jmp(nB, cc="C", neg=True)
+    a.movrr(0x57, 0x15); a.sb(0x57, TP_LO); a.jmp(nB, cc="C")
+    a.sb(0x57, TP_HI - TP_LO + 1); a.jmp(nB, cc="C", neg=True)
+    a.ld(0x57, 0); a.subrr(0x57, 0x15); a.movrr0(0x14, 0x57)      # cx = 256 - cz
+    a.ld0(0x15, Gm.HI - 2)                                         # just inside A
+    a.ld0(0x24, 0); a.ld0(0x25, 2); a.subm(0x64, 0x24, 2); a.an(0x65, 0x07)   # yaw -= 128
+    a.jmp("moved")
+    a.label(nB)
+
+
 def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     T, tb = tables()
     s0 = Asm(SUB); emit_portal(s0, 'B', T["LD"][256], tail=0x2A00); emit_pdraw(s0)
@@ -610,8 +637,10 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     for bit, sgn in ((0x20, 1), (0x40, -1)):
         nm = L("nm")
         a.movrr(0x45, 0x17); a.an(0x45, bit); a.jmp(nm, cc="NZ", neg=True)
+        emit_teleport(a, sgn)
         Gm.emit_moveaxis(a, 0x14, 0x06, sgn); Gm.emit_moveaxis(a, 0x15, 0x07, sgn)
         a.label(nm)
+    a.label("moved")
     def emit_ld(dreg):
         a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(dreg, dreg, ireg=0, bank1=False)
         a.ld0(dreg + 1, 0)
