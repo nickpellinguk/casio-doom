@@ -22,10 +22,10 @@ PANEL_H, SEAM = 3.0, 0.1                 # wall panel height (wall = 8 units), s
 
 
 def span_rows(h, side):
-    """Portal-POC look: white wall panels on a black grid, black floor, white ceiling.
+    """Portal-POC look: white wall panels on a black grid, lined floor, white ceiling.
     side 1 = seam column (solid black wall); rows below the wall are floor (black)."""
     top, bot = 32 - (h + 1)//2, 32 + h//2          # wall rows [top, bot)
-    rows = set(range(bot, 64))
+    rows = set(y for y in range(bot, 64) if y % 2 == 0)   # floor: every other line
     for y in range(top, bot):
         wy = 4 - (y + 0.5 - 32)*8/h                  # world height on the wall
         f = (wy/PANEL_H) % 1
