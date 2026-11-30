@@ -35,21 +35,33 @@ def _byte1_for_reg(op0, target):
     raise ValueError(f"no byte1 maps to reg ${target:02X} for opcode ${op0:02X}")
 
 
-def _xy_for_array(op0, first, last, ctrl):
-    """Find (byte1,byte2) giving array [first..last] low-regs and control ctrl."""
+def _xy_for_array(op0, first, last, ctrl, force_high=True):
+    """Find (byte1,byte2) giving array [first..last] low-regs and control ctrl.
+
+    force_high sets bit7 of byte1 (selects the high table half, e.g. STLEM vs
+    GST); clear it for first-half opcodes like LDM. bit7 doesn't affect the
+    Reg1/Rl1/Im6 decode, so it can be set freely.
+    """
     bank = regbank(op0)
     for x in range(256):
         if (bank | reg1(x)) != first:
             continue
-        if (im6(x, 0) & ~0x1F & 0x3F) != (ctrl & ~0x1F & 0x3F):
-            # high bit of ctrl ($20) comes from x; low 5 bits from y
-            pass
         for y in range(256):
             if (bank | rl1(x, y)) == last and im6(x, y) == (ctrl & 0x3F):
-                # force bit7 of byte1 so the opcode lands in the high table
-                # half (STLEM/STLOM, not GST); bit7 doesn't affect the decode.
-                return x | 0x80, y
+                return (x | 0x80) if force_high else (x & 0x7F), y
     raise ValueError(f"no x,y for array ${first:02X}..${last:02X} ctrl ${ctrl:02X}")
+
+
+def _xy_for_regrange(op0, first, last):
+    """(byte1,byte2) for a register range [first..last], bit7 clear (first half)."""
+    bank = regbank(op0)
+    for x in range(128):
+        if (bank | reg1(x)) != first:
+            continue
+        for y in range(256):
+            if (bank | rl1(x, y)) == last:
+                return x & 0x7F, y
+    raise ValueError(f"no x,y for regrange ${first:02X}..${last:02X}")
 
 
 CC = {"": 0, "LZ": 2, "UZ": 3, "NZ": 4, "V": 5, "H": 6, "C": 7}
@@ -114,6 +126,11 @@ class Asm:
     def stlem(self, first, last, ctrl):  # STLEM: 2 nibbles per reg
         op0 = 0xD6
         x, y = _xy_for_array(op0, first, last, ctrl)
+        self.buf += bytes([op0, x, y])
+
+    def ldm(self, first, last, ireg=0):  # LDM regs[first..last] <- (I<ireg>)+
+        op0 = 0xB0 | (ireg & 3)          # PostIncw, first table half
+        x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
     def pst(self, port, imm):            # PST KO/IF/AS/IE, imm8  (PstIm8, 2 bytes)

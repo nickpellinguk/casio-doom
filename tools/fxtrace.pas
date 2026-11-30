@@ -57,6 +57,9 @@ var
 var
   pchist: array[0..$FFFF] of cardinal;
   trc: integer = 0;
+  totcyc: int64 = 0;
+  cyc_start: int64 = -1;
+  cyc_hang: int64 = -1;
 
 procedure Fail (const msg: string);
 begin
@@ -149,7 +152,10 @@ begin
       else x := 1;              { fast mode }
     end;
     x := x * CpuRun;
+    Inc (totcyc, x);
     Inc (pchist[savepc]);
+    if (savepc = $38F7) and (cyc_start < 0) then cyc_start := totcyc;
+    if (savepc = $393A) and (cyc_hang < 0) then cyc_hang := totcyc;
     if (savepc = $38F7) and (trc = 0) then trc := 45;
     if trc > 0 then begin Writeln (StdErr, 'TRC ', IntToHex(savepc,4)); Dec (trc); end;
     Dec (acycles, x);
@@ -547,6 +553,7 @@ begin
   begin
     TraceLcd;
   end;
+  Writeln (StdErr, 'TIMING start=', cyc_start, ' hang=', cyc_hang, ' delta_cycles=', cyc_hang - cyc_start, ' xtal=', XTAL);
   Writeln (StdErr, 'CNT 38F7=', pchist[$38F7], ' 3924=', pchist[$3924], ' 392D=', pchist[$392D], ' B138=', pchist[$B138], ' EEF5=', pchist[$EEF5]);
 end;
 
