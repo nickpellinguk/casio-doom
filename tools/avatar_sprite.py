@@ -13,10 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal_poc as P
 from PIL import Image
 
-# On-screen heights spanning the self-view's measured 14..31 px range
-# (tools/avatar_bounds.py): with orthogonal-wall portals the player is a single
-# bounded copy, so these few scales cover every view.
-HEIGHTS = [14, 17, 21, 26, 31]
+# One sprite per integer pixel height across the whole reachable range
+# (14..31 px, tools/avatar_bounds.py): the figurine scales one pixel at a time
+# as you move, with no popping between sizes. ROM is cheap, so go dense.
+HEIGHTS = list(range(14, 32))
 
 
 def render_sprite(h_px):
