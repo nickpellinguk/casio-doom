@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logcast as LC, logkernel as Kn
 
 K = Kn.K
-RA = 40                      # portal half-width (room units)
+RA = 28                      # portal half-width (room units)
 PLO = 128 - RA
-RB_FRAC = 0.7                # window full height / wall height at the centre
+RB_FRAC = 0.95               # window full height / wall height at the centre
 NA, SW, MID = LC.NA, LC.SW, LC.MID
 
 
