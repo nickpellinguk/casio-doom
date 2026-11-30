@@ -35,37 +35,56 @@ LINK = ((PA, PB), (PB, PA))
 def dot(a, b): return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
 def add(a, b, s=1): return (a[0]+s*b[0], a[1]+s*b[1], a[2]+s*b[2])
 
-# --- the player's avatar: an ORIGINAL simple figure, a shaded sphere (head) on
-#     a cylinder (body), standing at the camera's floor position. It is drawn
-#     ONLY through a portal (bounce >= 1), so you see *yourself* across the room.
-AV_RC, AV_HC, AV_RS = 0.55, 2.4, 1.1       # body radius, body height, head radius
+# --- the player's avatar: an ORIGINAL lathe-swept figurine (a surface of
+#     revolution) with a human-ish profile and a black outline, standing at the
+#     camera's floor position. Drawn ONLY through a portal (bounce >= 1), so you
+#     see *yourself* across the room. Not based on any specific character.
+#     Profile = (height, radius) from the floor up: feet, legs, hips, torso,
+#     shoulders, neck, head.
+AV_PROFILE = [(0.00, 0.42), (0.22, 0.46), (0.32, 0.30), (1.30, 0.28),
+              (1.52, 0.50), (2.30, 0.40), (2.52, 0.58), (2.74, 0.52),
+              (2.90, 0.16), (3.05, 0.20), (3.22, 0.44), (3.52, 0.40),
+              (3.66, 0.00)]
+AV_TOP = 3.66
+AV_RMAX = 0.60
+
+def profile_r(y):
+    if y < 0 or y > AV_TOP:
+        return 0.0
+    for (y0, r0), (y1, r1) in zip(AV_PROFILE, AV_PROFILE[1:]):
+        if y0 <= y <= y1:
+            return r0 + (r1-r0) * ((y-y0)/(y1-y0) if y1 > y0 else 0)
+    return 0.0
 
 def avatar_hit(p, d, ax, az):
-    """Nearest hit of the avatar at floor (ax,az); returns (t, shade) or (inf,None)."""
-    bt, bs = 1e9, None
-    # body: vertical cylinder, clipped to 0..AV_HC
+    """Nearest hit of the lathe figurine at (ax,az); (t, shade) or (inf, None)."""
     ox, oz = p[0]-ax, p[2]-az
     A = d[0]*d[0] + d[2]*d[2]
-    if A > 1e-12:
-        B = 2*(ox*d[0]+oz*d[2]); C = ox*ox+oz*oz-AV_RC*AV_RC
-        disc = B*B-4*A*C
-        if disc >= 0:
-            r = disc**.5
-            for t in ((-B-r)/(2*A), (-B+r)/(2*A)):
-                if 1e-4 < t < bt and 0 <= p[1]+d[1]*t <= AV_HC:
-                    bt = t; bs = 0            # body: solid dark
-    # head: sphere centred above the body
-    cx, cy, cz = ax, AV_HC+AV_RS*0.7, az
-    o = (p[0]-cx, p[1]-cy, p[2]-cz)
-    A = dot(d, d); B = 2*dot(o, d); C = dot(o, o)-AV_RS*AV_RS
-    disc = B*B-4*A*C
-    if disc >= 0:
-        t = (-B-disc**.5)/(2*A)
-        if 1e-4 < t < bt:
-            n = add(add(p, d, t), (cx, cy, cz), -1)        # surface normal
-            lit = (n[0]*-.5 + n[1]*.7 + n[2]*-.5) / AV_RS   # simple key light
-            bt = t; bs = 1 if lit > -0.15 else 0           # lit sphere, shadow crescent
-    return bt, bs
+    if A < 1e-9:
+        return 1e9, None
+    B = 2*(ox*d[0]+oz*d[2]); C = ox*ox+oz*oz - AV_RMAX*AV_RMAX
+    disc = B*B - 4*A*C
+    if disc < 0:
+        return 1e9, None
+    r = disc**.5
+    t0 = max((-B-r)/(2*A), 1e-4); t1 = (-B+r)/(2*A)
+    if t1 < 1e-4:
+        return 1e9, None
+    N = 28
+    for i in range(N+1):
+        t = t0 + (t1-t0)*i/N
+        q = add(p, d, t); y = q[1]
+        if 0 <= y <= AV_TOP:
+            rr = ((q[0]-ax)**2 + (q[2]-az)**2) ** .5
+            pr = profile_r(y)
+            if rr <= pr:
+                # black outline where the view grazes the silhouette
+                if pr - rr < 0.06 * AV_RMAX or pr < 0.05:
+                    return t, 0
+                nx = (q[0]-ax)/max(pr, .01)
+                lit = -nx*0.55 + 0.50               # brighter on the left
+                return t, (1 if lit > 0.32 else 0)
+    return 1e9, None
 
 def trace(p, d, avatar=None):
     for bounce in range(MAXB + 1):

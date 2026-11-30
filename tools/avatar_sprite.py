@@ -17,31 +17,39 @@ HEIGHTS = [10, 16, 24, 34, 46, 58]      # on-screen avatar heights (px)
 
 
 def render_sprite(h_px):
-    w_px = max(6, int(h_px * 0.55))
-    # frame the avatar (floor y=0 .. head top) into an h_px-tall sprite
-    top = P.AV_HC + 2 * P.AV_RS
-    scale = h_px / top
+    """Render the lathe figurine (surface of revolution) at h_px tall, shaded,
+    with a 1-px black outline. Returns (ink, mask)."""
+    scale = h_px / P.AV_TOP
+    w_px = max(6, int(2 * P.AV_RMAX * scale) + 3)
     ink = [[0]*w_px for _ in range(h_px)]
     mask = [[0]*w_px for _ in range(h_px)]
     for j in range(h_px):
-        wy = (h_px - 1 - j) / scale                 # world y (0 at floor)
+        wy = (h_px - 1 - j) / scale                  # world height (0 at floor)
+        pr = P.profile_r(wy)
+        if pr <= 0:
+            continue
         for i in range(w_px):
-            wx = (i - w_px/2) / scale                # world x offset from centre
-            hit = False; shade = 0
-            # body cylinder cross-section
-            if 0 <= wy <= P.AV_HC and abs(wx) <= P.AV_RC:
-                hit = True; shade = 0
-            # head sphere cross-section (centre at AV_HC + 0.7*AV_RS)
-            cy = P.AV_HC + P.AV_RS*0.7
-            dx, dy = wx, wy - cy
-            if dx*dx + dy*dy <= P.AV_RS*P.AV_RS:
-                hit = True
-                nz = (P.AV_RS*P.AV_RS - dx*dx - dy*dy) ** .5
-                lit = (dx*-.5 + dy*.7 + nz*-.5) / P.AV_RS
-                shade = 1 if lit > -0.15 else 0
-            if hit:
-                mask[j][i] = 1; ink[j][i] = shade
-    return ink, mask
+            wx = (i - w_px/2) / scale
+            if abs(wx) <= pr:
+                mask[j][i] = 1
+                nx = wx / pr                          # -1 (left) .. +1 (right)
+                nz = (1 - nx*nx) ** .5                # toward viewer
+                lit = nx*-0.55 + nz*0.80              # key light front-left
+                ink[j][i] = 1 if lit > 0.52 else 0
+    # black outline: any masked pixel touching a non-masked pixel (or the edge)
+    out = [row[:] for row in ink]
+    for j in range(h_px):
+        for i in range(w_px):
+            if not mask[j][i]:
+                continue
+            edge = False
+            for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nj, ni = j+dj, i+di
+                if not (0 <= nj < h_px and 0 <= ni < w_px and mask[nj][ni]):
+                    edge = True; break
+            if edge:
+                out[j][i] = 0
+    return out, mask
 
 
 def pack_cols(bitmap, w, h):
