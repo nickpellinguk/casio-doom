@@ -83,7 +83,7 @@ def leg(T, lca, S1, L, c, f, L1, a2, which):
         legx = LD[hpos if fx2 == 0 else 256 - hpos] + lsS2
     L2, side2 = (legx, 'x') if legz >= legx else (legz, 'z')
     d = abs(L1 - L2); Lt = max(L1, L2) + (T["G"][d] if d < 256 else 0)
-    return (hw, exp_at(T, lca - Lt), side2)
+    return (hw, exp_at(T, lca - Lt), side2, which)
 
 
 def span(h, side):
@@ -91,18 +91,79 @@ def span(h, side):
     return D.span_rows(h, 0 if side == 'x' else 1)
 
 
-def image(cols):
+# ---------------- avatar: you, seen through a portal ----------------
+AV_SIZES = list(range(4, 33, 2))              # sprite heights (px)
+KAV = round(K*math.log2(3.66/8))              # avatar height / wall height
+
+
+def sprites():
+    import avatar_sprite as AS
+    out = []
+    for hs in AV_SIZES:
+        ink, mask = AS.render_sprite(hs)
+        w = len(ink[0]); hwall = round(hs*8/3.66); yb = 31 + hwall//2
+        cols = []
+        for t in range(w):
+            colink = {}; colmask = {}
+            for j in range(hs):
+                y = yb - hs + 1 + j
+                if 0 <= y < 64 and mask[j][t]:
+                    colmask[y] = 1; colink[y] = 0 if ink[j][t] else 1   # lit -> white pixel
+            cols.append((colink, colmask))
+        out.append(cols)
+    return out
+
+
+def avatar(cx, cz, yaw, T):
+    """Per frame: {portal: (sx, w)} and the sprite index (shared by both)."""
+    LDt = lambda d: T["LD"][max(1, d)]
+    ld9 = lambda v: LDt(v >> 1) + 32 if v >= 128 else LDt(v)
+    j0 = (yaw - MID) % NA
+    p, q = 256 - cx - cz, 256 + cx - cz
+    Lp, Lq = ld9(abs(p)), ld9(q)
+    at = lambda l: min(128, round(math.atan(2**(max(-256, min(255, l))/K))/LC.STEP))
+    aA, aB = at(Lp - Lq), at(Lq - Lp)
+    thA = (NA - aA) % NA if p < 0 else aA
+    thB = (NA - aB) % NA if p >= 0 else NA//2 + aB
+    d = abs(Lp - Lq); lt = max(Lp, Lq) + (T["G"][min(2*d, 255)] >> 1)
+    h = exp_at(T, T["LC"][MID] + KAV - lt)
+    size = (min(32, max(4, h)) - 4)//2
+    w = WIDTHS[size]; res = {}
+    for which, th in (('A', thA), ('B', thB)):
+        c9 = (th - j0) % NA
+        if c9 >= NA//2: c9 -= NA
+        vis = -64 <= c9 <= 160
+        res[which] = ((c9 - w//2) & 0xFF, w if vis else 0)
+    return res, size
+
+
+SPR = None
+WIDTHS = None
+def _init():
+    global SPR, WIDTHS
+    if SPR is None:
+        SPR = sprites(); WIDTHS = [len(c) for c in SPR]
+
+
+def image(cols, av=None):
     img = [[0]*96 for _ in range(64)]
     for x, (h1, s1, por) in enumerate(cols):
         near = span(h1, s1)
         if por is None:
             for y in near: img[y][x] = 1
             continue
-        hw, h2, s2 = por
+        hw, h2, s2 = por[:3]
         wt, wb = 32 - (hw + 1)//2, 32 + hw//2
         far = span(h2, s2)
+        spr = None
+        if av is not None:
+            rng, size = av; sx, w = rng[por[3]]
+            t = (x - sx) & 0xFF
+            if t < w: spr = SPR[size][t]
         for y in range(64):
-            if wt + 1 <= y < wb - 1: v = y in far
+            if wt + 1 <= y < wb - 1:
+                v = y in far
+                if spr and y in spr[1]: v = bool(spr[0][y])
             elif wt <= y < wb: v = True            # rim
             else: v = y in near
             img[y][x] = int(v)
@@ -111,11 +172,11 @@ def image(cols):
 
 if __name__ == "__main__":
     from PIL import Image
-    T = tables()
+    T = tables(); _init()
     poses = [(128, 64, 0), (200, 60, 470), (100, 150, 30), (60, 200, 420), (128, 128, 448), (200, 200, 400)]
     sheet = Image.new("L", (96*3*3 + 16, 64*3*2 + 8), 255)
     for n, (cx, cz, yaw) in enumerate(poses):
-        img = image(frame(cx, cz, yaw, T))
+        img = image(frame(cx, cz, yaw, T), avatar(cx, cz, yaw, T))
         im = Image.new("L", (96, 64))
         im.putdata([40 if v else 200 for row in img for v in row])
         sheet.paste(im.resize((288, 192), Image.NEAREST), ((n % 3)*296, (n // 3)*200))
