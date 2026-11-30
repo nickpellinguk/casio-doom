@@ -51,6 +51,59 @@ This repository has:
   and squeezed into the fx-7000G's memory (see below).
 - **`examples/linux/`**, "Linux" for the fx-7000G: a Tux splash, a boot log
   and a login that says PERMISSION DENIED to everyone (see below).
+- **`tools/`**, a machine-code experiment: the corridor redrawn in the
+  calculator's own CPU instructions instead of the built-in language, about
+  57,000 times faster (see below).
+
+## A machine-code corridor
+
+![The corridor walk, drawn by native machine code](media/corridor-native-walk.gif)
+
+The corridor above is drawn by the built-in programming language and takes
+about 14 minutes a frame. `tools/` redraws it in the calculator's **own
+machine code** instead, and the same frame takes about **14 ms** — roughly
+**57,000 times faster**. The walk loop above runs on the emulated fx-7000G
+with no interpreter involved.
+
+The fx-7000G's CPU is a NEC µPD1007 (an "NM-320" core): a 4-bit,
+nibble-oriented calculator chip with no multiply, no divide and no trig in
+its instruction set. Its program ROM is **masked into the processor** and
+can't be changed on real hardware — but the separate external ROM *can* be
+(it's an ordinary chip), and the CPU executes code from it. So this is a
+pure **external-ROM** modification: the internal ROM is never touched.
+
+How it works, all driven from Python:
+
+- **`tools/nm320.py`** — opcode tables parsed straight out of the emulator's
+  `decode.pas`, plus a disassembler for the internal ROM (fixed 3-byte words)
+  and the external ROM (byte-packed, variable length). Used to reverse the
+  boot flow and find a hook point in the idle loop.
+- **`tools/asm.py`** — a small NM-320 assembler. Every operand encoding is
+  self-checked against the emulator's own register/address decoders, so a
+  wrong byte is caught in Python rather than on the (emulated) silicon.
+- **`tools/precompute.py`** — because the corridor's geometry is constant as
+  the camera walks the ring (every `sqrt`/`atan`/`hypot` is
+  rotation-independent), the ray-casting is done once, in Python, and baked
+  into the HD44352 LCD byte layout. The calculator does no geometry at all.
+- **`tools/raycaster.py`** — injects a stub that streams one precomputed frame
+  to the LCD (`LDM` from ROM into registers, `STLEM` from registers to the
+  display controller) and hooks the idle loop so it runs. Pixel-identical to
+  the reference renderer.
+- **`tools/animate.py`** — the walk loop. The ceiling never changes as you
+  walk, so band 0 is blitted once and only the dynamic 672-byte region is
+  streamed per frame, fitting 18 frames in the external ROM's spare space.
+- **`tools/fxtrace.pas`** — a PC-histogram / cycle-timing build of the
+  emulator, used to locate the idle-loop hook and measure the speed-up.
+
+```bash
+./build.sh                                   # build the emulator (needs the ROMs)
+python3 tools/raycaster.py                   # one static frame
+./build/fxrun -d out/rom-raycaster -         # run the patched ROM
+python3 tools/animate.py                     # the walking loop
+```
+
+This only runs on the emulator: on a real fx-7000G there's no way to load
+native code without physically replacing the external ROM chip.
 
 ## Pong
 
