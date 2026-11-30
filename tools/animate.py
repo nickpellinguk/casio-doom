@@ -20,7 +20,10 @@ CODE = 0x38F7
 BAND0 = 0x0000
 FRAMES = 0x0060
 HOOK_OFF = 0x7138
-N = 18                      # frames over the 30-degree loop
+# The scene is exactly periodic every 10 degrees, so one period loops forever.
+N = 6                       # frames over the 10-degree period (~1.67 deg/step)
+PERIOD = 10.0
+DELAY_OUTER = 12            # tuned to ~12 fps (see measurement below)
 
 # register allocation
 PTR = 0                     # index reg I0 = data pointer
@@ -83,7 +86,7 @@ def build_stub():
     blit(a, 288, "d0")                  # 576 nibbles
     gfx_cmd(a, 1, 0)                    # bank1 (rows 32..63)
     blit(a, 384, "d1")                  # 768 nibbles
-    delay(a, 40, "dl")
+    delay(a, DELAY_OUTER, "dl")
     a.sb(FRAMECTR, 1)
     a.jmp("frame", cc="NZ")
     a.jmp("restart")
@@ -105,7 +108,7 @@ def main():
     band0 = precompute.static_band0(0.0)
     blob = bytearray()
     for k in range(N):
-        blob += precompute.frame_dynamic(k * 30.0 / N)
+        blob += precompute.frame_dynamic(k * PERIOD / N)
     assert FRAMES + len(blob) <= 0x3000, f"frame data overruns data block: {len(blob)}"
 
     rom1[CODE:CODE + len(stub)] = stub
