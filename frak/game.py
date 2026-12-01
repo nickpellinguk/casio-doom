@@ -112,10 +112,11 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.label("nb")
     a.movrr(0x57, 0x14); a.movrr0(0x39, 0x57)
     a.movrr0(0x1E, 0x5C); a.ld(0x79, E.BM); a.addrr(0x79, 0x1E)
-    a.ld(0x47, 12)
+    a.ld(0x47, 4)                                             # 12 groups as 4 passes of 3
     a.label("grp")
-    a.ldm(0x48, 0x4F, ireg=1, bank1=True)                    # (LCD bit order: a plain blit)
-    a.stlem(0x48, 0x4F, DAT)
+    for _ in range(3):
+        a.ldm(0x48, 0x4F, ireg=1, bank1=True)                # (LCD bit order: a plain blit)
+        a.stlem(0x48, 0x4F, DAT)
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
     a.label("P_restore")
