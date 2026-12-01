@@ -52,7 +52,8 @@ SCRUBBLY = ["..xxxx..",
             "x-xxxx-x",
             "x-x--x-x",
             "x------x",
-            ".xxxxxx."]
+            ".xxxxxx.",
+            ".x....x."]                 # footpads
 GIRDER_TILE = ["xxx",
                "-x-",
                "xxx"]
