@@ -47,7 +47,7 @@ wait 300
 press AC
 type Prog 0
 press EXE
-record out/teapot-frames 600000
+record out/teapot-frames 300000
 wait 1080000000
 record off
 shot out/teapot-end.pgm
