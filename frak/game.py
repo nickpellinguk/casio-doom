@@ -38,7 +38,7 @@ def model_screen(level, script, ticks=TICKS):
         restarted = False
         for _ in range(ticks):
             k = script[pos] if pos < len(script) else 0; pos += 1
-            t.tick(left=k & 1, right=(k >> 1) & 1, up=(k >> 2) & 1, down=(k >> 3) & 1)
+            t.tick(left=k & 1, right=(k >> 1) & 1, up=(k >> 2) & 1, down=(k >> 3) & 1, yoyo=(k >> 4) & 1)
             if t.dead:
                 pause += 1
                 if pause >= 50: t = T.Trogg(L); pause = 0; restarted = True; break
@@ -56,11 +56,22 @@ def model_screen(level, script, ticks=TICKS):
         if m is None: continue
         x, y = m["X"] >> 8, m["Y"] >> 8
         if not (0 <= x < 1024): continue
-        ink, mask, xo, yo = C.sprite("sBalloon_Beeb" if m["kind"] == T.MV_BALLOON else "sDaggerLR_Beeb")
+        ink, mask, xo, yo = C.sprite(t.L["objs"][m["obj"]]["spr"] if m["kind"] == T.MV_FLYING else
+                                     "sBalloon_Beeb" if m["kind"] == T.MV_BALLOON else "sDaggerLR_Beeb")
         for j, row in enumerate(mask):
             for k, mm in enumerate(row):
                 X, Y = (x >> 2) - xo + k, ((y & 0xFFFF) >> 2) - yo + j
                 if mm and 0 <= X < 256 and 0 <= Y < 64: img[Y][X] = ink[j][k]
+    if t.state >= T.YOYO_OUT:               # the string, a row from his hand, then the yoyo
+        hx = ((t.x + (12 if t.face == 0 else -12)) & 0xFFFF) >> 2; yx = (t.yo_x & 0xFFFF) >> 2
+        r = ((t.yo_y - 1) & 0xFFFF) >> 2 & 0xFF
+        for X in range(min(hx, yx) & 0xFF, (max(hx, yx) & 0xFF) + 1):
+            if r < 64 and X < lv["w"]: img[r][X] = 1
+        ink, mask, xo, yo = C.sprite("sYoyo")
+        for j, row in enumerate(mask):
+            for k, mm in enumerate(row):
+                X, Y = yx - xo + k, ((t.yo_y & 0xFFFF) >> 2) - yo + j
+                if mm and 0 <= X < lv["w"] and 0 <= Y < 64: img[Y][X] = ink[j][k]
     qx, qy = (t.x & 0xFFFF) >> 2, (t.Y // 20) >> 2
     cx = min(max(qx - 48, 0), max(0, lv["w"] - 96))
     ti = t.image()
@@ -91,8 +102,17 @@ if __name__ == "__main__":
     import random
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 3
     random.seed(seed); ok = True
-    cases = [("room_A_1", [4] * 120), ("room_A_1", [4] * 100 + [2] * 60), ("room_A_2", [2] * 80), ("room_E_2", [0] * 20)]
-    for lvl in ("room_A_1", "room_A_2", "room_B_1", "room_E_2", "room_A_3"):
+    yo = [("room_A_4", [1] * 24 + [16] * 12 + [0] * 6), ("room_A_4", [1] * 28 + [16] * 12 + [0] * 2),
+          ("room_A_4", [1] * 24 + [16] * 12 + [0] * 30), ("room_A_4", [0] * 10 + [16] * 30 + [0] * 40), ("room_A_4", [1] * 20 + [16] * 6 + [0] * 30),
+          ("room_A_1", [1] * 30 + [17] * 40 + [0] * 30), ("room_D_1", [2] * 16 + [16] * 50 + [0] * 20)]
+    if len(sys.argv) > 2 and sys.argv[2] == "yoyo":
+        cases = yo
+        for lvl in ("room_A_1", "room_A_4", "room_D_1"):
+            sc = []
+            while len(sc) < 300: sc += [random.choice([0, 1, 2, 4, 16, 17, 18, 0, 16])] * random.randint(2, 30)
+            cases.append((lvl, sc[:300]))
+    else: cases = [("room_A_1", [4] * 120), ("room_A_1", [4] * 100 + [2] * 60), ("room_A_2", [2] * 80), ("room_E_2", [0] * 20)]
+    for lvl in (() if len(sys.argv) > 2 else ("room_A_1", "room_A_2", "room_B_1", "room_E_2", "room_A_3")):
         for _ in range(2):
             sc = []
             while len(sc) < 300: sc += [random.choice([0, 1, 2, 4, 8, 6, 5, 9, 10])] * random.randint(2, 30)

@@ -18,7 +18,7 @@ def emit_init(a):                   # level (re)start: no movers, seed, timers 0
     for v in (T.RNG_SEED[0], T.RNG_SEED[1], 0, 0): a.ld(0x56, v); a.st_inc(0x56, 2)
 
 
-def emit_hazards(a, img_bal, img_dag, xo_bal, yo_bal, xo_dag, yo_dag, spawn="hz_spawn"):
+def emit_hazards(a, spawn="hz_spawn"):
     """'hazards': called every tick after Trogg moves. img_*: collision image offsets (8*index)."""
     a.label("hazards")
     a.ldw(0, HZ); a.ldm(0x10, 0x13, ireg=0, bank1=False)                 # rng lo, hi, bal, dag timers
@@ -38,7 +38,7 @@ def emit_hazards(a, img_bal, img_dag, xo_bal, yo_bal, xo_dag, yo_dag, spawn="hz_
     a.ld(0x65, NM); a.ld0(0x22, 0)                                      # count, record offset
     a.label("hz_mv")
     a.movrr(0x57, 0x22); a.movrr0(0x38, 0x57); a.ld(0x78, MOV >> 8)
-    a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x08, 0x0B, ireg=0, bank1=False)
+    a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x08, 0x0F, ireg=0, bank1=False)   # (img, xo, yo, sprite at 12..15)
     gone, wr, ent = L("hg"), L("hw"), L("he")
     test8(a, 0x00); a.jmp(ent, cc="NZ", neg=True)
     pz = L("hp")
@@ -54,7 +54,17 @@ def emit_hazards(a, img_bal, img_dag, xo_bal, yo_bal, xo_dag, yo_dag, spawn="hz_
         for k in range(3): a.movrr(bk + k, src + k)
         a.addm(bk, d, 3)
         for k in range(3): a.movrr0(src + k, bk + k)
-    kb = L("kb")
+    kb, kf = L("kb"), L("kf")
+    a.movrr(0x57, 0x00); a.xr(0x57, T.MV_FLYING); a.jmp(kf, cc="NZ")
+    # flying meanie: gone off the left of the level, or MOVER_RANGE from Trogg
+    test8(a, 0x04, 0x80); a.jmp(gone, cc="NZ")
+    mov16(a, 0x18, 0x03); sub16(a, 0x18, 0x26)                         # x - tx
+    pn = L("pn"); test8(a, 0x19, 0x80); a.jmp(pn, cc="NZ", neg=True)
+    a.movrr(0x40, 0x18); a.movrr(0x41, 0x19); a.inv(0x40); a.inv(0x41); a.movrr0(0x18, 0x40); a.movrr0(0x19, 0x41)
+    add16i(a, 0x18, 1, k=0x1A)
+    a.label(pn)
+    ld16(a, 0x1A, T.MOVER_RANGE); cmp16(a, 0x18, 0x1A); a.jmp(gone, cc="C", neg=True); a.jmp(wr)
+    a.label(kf)
     a.movrr(0x57, 0x00); a.xr(0x57, T.MV_BALLOON); a.jmp(kb, cc="NZ")
     test8(a, 0x07, 0x80); a.jmp(gone, cc="NZ"); a.jmp(wr)            # balloon: gone above the top
     a.label(kb)                                                         # dagger: bottom, or x < -10
@@ -69,11 +79,8 @@ def emit_hazards(a, img_bal, img_dag, xo_bal, yo_bal, xo_dag, yo_dag, spawn="hz_
     a.label(nb)
     for k in range(8): a.movrr(0x56, k); a.st_inc(0x56, 2)
     a.label(ent)                                                        # collision entry
-    # l = x - xo, t = y - yo, img, kind 3, alive
-    lb = L("lb"); ld16(a, 0x18, xo_dag); ld16(a, 0x1A, yo_dag); a.ld0(0x1C, img_dag)
-    a.movrr(0x57, 0x00); a.xr(0x57, T.MV_BALLOON); a.jmp(lb, cc="NZ")
-    ld16(a, 0x18, xo_bal); ld16(a, 0x1A, yo_bal); a.ld0(0x1C, img_bal)
-    a.label(lb)
+    # l = x - xo, t = y - yo, img, kind 3, alive (image, origin from the record)
+    mov8(a, 0x18, 0x0D); a.ld0(0x19, 0); mov8(a, 0x1A, 0x0E); a.ld0(0x1B, 0); mov8(a, 0x1C, 0x0C)
     mov16(a, 0x14, 0x03); sub16(a, 0x14, 0x18); mov16(a, 0x16, 0x06); sub16(a, 0x16, 0x1A)
     a.movrr(0x57, 0x23); a.sb(0x57, 1); a.movrr0(0x3A, 0x57); a.ld(0x7A, G.OBJ_RAM >> 8)
     nb2 = L("nb"); a.movrr0(0x1D, 0x57); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(nb2, cc="NZ"); a.sb(0x7A, 1)
@@ -88,7 +95,7 @@ def emit_hazards(a, img_bal, img_dag, xo_bal, yo_bal, xo_dag, yo_dag, spawn="hz_
     a.rtn()
 
 
-def emit_spawn(a, rx="hz_rx"):
+def emit_spawn(a, rx="hz_rx", tail_bal=(0, 0, 0, 0), tail_dag=(0, 0, 0, 0)):
     # ---- spawn: kind in bank0 $22 (generator in $10, $11)
     a.label("hz_spawn")
     a.ld0(0x23, 16 * (NM - 1))                                          # find a free slot, 11..0
@@ -138,12 +145,12 @@ def emit_spawn(a, rx="hz_rx"):
     a.movrr(0x56, 0x00); a.st_inc(0x56, 2); a.movrr(0x56, 0x01); a.st_inc(0x56, 2)
     vb = L("vb")
     a.movrr(0x57, 0x22); a.xr(0x57, T.MV_BALLOON); a.jmp(vb, cc="NZ", neg=True)
-    for v in (T.DAG_VX & 0xFF, (T.DAG_VX >> 8) & 0xFF, T.DAG_VY & 0xFF, (T.DAG_VY >> 8) & 0xFF):
-        a.ld(0x56, v); a.st_inc(0x56, 2)
+    for v in (T.DAG_VX & 0xFF, (T.DAG_VX >> 8) & 0xFF, T.DAG_VY & 0xFF, (T.DAG_VY >> 8) & 0xFF) + tuple(tail_dag):
+        a.ld(0x56, v & 0xFF); a.st_inc(0x56, 2)
     a.rtn()
     a.label(vb)
-    for v in (0, 0, T.BAL_VY & 0xFF, (T.BAL_VY >> 8) & 0xFF):
-        a.ld(0x56, v); a.st_inc(0x56, 2)
+    for v in (0, 0, T.BAL_VY & 0xFF, (T.BAL_VY >> 8) & 0xFF) + tuple(tail_bal):
+        a.ld(0x56, v & 0xFF); a.st_inc(0x56, 2)
     a.rtn()
 
 
@@ -172,12 +179,13 @@ def emit_rand(a):
     a.rtn()
 
 
-def emit_draw_movers(a, sid_bal, sid_dag):
+def emit_draw_movers(a, draws="draws"):
     """Each frame: draw (saving) every mover with 0 <= x < 1024."""
+    a.label("draw_movers")
     a.ld0(0x23, 0); a.ld(0x6D, NM)
     a.label("dm_lp")
     a.movrr(0x57, 0x23); a.movrr0(0x38, 0x57); a.ld(0x78, MOV >> 8)
-    a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
     nx = L("dn")
     test8(a, 0x00); a.jmp(nx, cc="NZ", neg=True)
     test8(a, 0x04, 0xFC); a.jmp(nx, cc="NZ")                            # x < 0 or x >= 1024
@@ -185,10 +193,9 @@ def emit_draw_movers(a, sid_bal, sid_dag):
         a.movrr(0x58, lo); a.movrr(0x59, hi)
         for _ in range(2): a.clc(); a.rod(0x59); a.rod(0x58)
         a.movrr0(dst, 0x58)
-    sb = L("sb"); a.ld0(0x12, sid_dag)
-    a.movrr(0x57, 0x00); a.xr(0x57, T.MV_BALLOON); a.jmp(sb, cc="NZ"); a.ld0(0x12, sid_bal)
-    a.label(sb)
-    a.cal("draws")
+    mov8(a, 0x12, 0x0F)
+    a.cal(draws)
     a.label(nx)
     a.movrr(0x57, 0x23); a.sb(0x57, 0xF0); a.movrr0(0x23, 0x57)
     a.sb(0x6D, 1); a.jmp("dm_lp", cc="NZ")
+    a.rtn()

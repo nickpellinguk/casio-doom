@@ -115,6 +115,7 @@ def override(name):
     if name == "sPoglet_Beeb": return hand(enclosed(POGLET), 3, 9)
     if name == "sBalloon_Beeb": return hand(enclosed(BALLOON), 1, 2)
     if name == "sDaggerLR_Beeb": return hand(DAGGER, 0, 0)
+    if name == "sYoyo": return hand(["xx", "xx"], 1, 1)
     m = re.fullmatch(r"sChain(\d)_Beeb", name)
     if m:
         h = round(SPR[name]["h"] / Q)

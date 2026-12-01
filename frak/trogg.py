@@ -15,11 +15,12 @@ STEAM = os.environ.get("STEAMFRAK", os.path.join(os.path.dirname(os.path.abspath
 JUMP, TERMINAL = 25, 80
 KEY, GEM, MEANIE, BULB = 1, 2, 3, 4
 # Balloons and daggers, Easy (the BBC's default): timers in ticks, speeds in 1/256 pixel a tick
-MAX_MOVERS, MV_BALLOON, MV_DAGGER = 12, 1, 2
+MAX_MOVERS, MV_BALLOON, MV_DAGGER, MV_FLYING = 12, 1, 2, 3
 BAL_TIME, DAG_TIME, PAUSE, SPREAD = 180, 220, 60, 270
 BAL_VY, DAG_VX, DAG_VY = -307, -205, 154
 RNG_SEED = (0x01, 0x5A)
-STAND, WALK, FALL, CLIMB = 0, 1, 2, 3
+STAND, WALK, FALL, CLIMB, YOYO_OUT, YOYO_BACK = 0, 1, 2, 3, 4, 5
+YOYO_MAX, YOYO_HIT_SPEED, MOVER_RANGE = 80, 8, 400
 _DATA = None
 
 
@@ -48,7 +49,7 @@ def image(spr, frame):
         used = [i for i, (l, r) in enumerate(sp) if l != 255]
         bb = (min(sp[i][0] for i in used), max(sp[i][1] for i in used), used[0], used[-1]) if used else (255, 0, 255, 0)
         info = _DATA.sprites[spr]
-        _IMG[key] = dict(spans=sp, bbox=bb, h=len(rows), xo=info["xo"], yo=info["yo"], name=spr, frame=frame)
+        _IMG[key] = dict(spans=sp, bbox=bb, h=len(rows), w=info["w"], xo=info["xo"], yo=info["yo"], name=spr, frame=frame)
     return _IMG[key]
 
 
@@ -133,6 +134,7 @@ class Trogg:
         self.alive = [1] * len(L["objs"]); self.gems = self.keys_found = 0; self.won = False
         self.num_keys = sum(1 for o in L["objs"] if o["kind"] == KEY)
         self.rng = list(RNG_SEED); self.bal_timer = self.dag_timer = 0
+        self.yo_db = 0; self.doyoyo = 0; self.yo_t = self.yo_p = 0; self.yo_x = self.yo_y = 0
         self.movers = [None] * MAX_MOVERS     # dict(kind, pause, X, Y, vx, vy): X, Y in 1/256 pixel
 
     # ---- balloons and daggers (ports of spawn_hazards, spawn_balloon/dagger, random_x,
@@ -185,14 +187,72 @@ class Trogg:
             x, y = m["X"] >> 8, m["Y"] >> 8
             if m["kind"] == MV_BALLOON:
                 if y < 0: self.movers[i] = None
+            elif m["kind"] == MV_FLYING:
+                if x < 0 or abs(x - self.x) >= MOVER_RANGE: self.movers[i] = None
             elif y >= self.L["h"] or x < -10: self.movers[i] = None
 
     def mover_image(self, m):
+        if m["kind"] == MV_FLYING: return m["img"]
         return image("sBalloon_Beeb" if m["kind"] == MV_BALLOON else "sDaggerLR_Beeb", 0)
+
+    # ---- the yoyo (ports of start_yoyo, yoyo_out, yoyo_back, yoyo_position, yoyo_collide)
+    def start_yoyo(self):
+        self.state = YOYO_OUT; self.yo_t = 0; self.yo_p = 1
+        self.yoyo_position()
+        if self.yoyo_collide(): self.state = YOYO_BACK; self.yo_db = 1
+        self.yo_p = 0
+
+    def yoyo_out(self):
+        turn = 0
+        if self.doyoyo and self.yo_p < YOYO_MAX:
+            self.yo_t += 3
+            if self.yo_t >= 10: self.yo_t -= 10; self.yo_p += 1
+            self.yo_p += 1
+        else: turn = 1
+        self.yoyo_position()
+        hit = self.yoyo_collide()
+        if hit or turn or self.yo_x < 2: self.state = YOYO_BACK; self.yo_db = 1
+
+    def yoyo_back(self):
+        t, p = self.yo_t - 3, self.yo_p - 1
+        if t < 0: t += 10; p -= 1
+        self.yo_t, self.yo_p = t, p
+        if p < 0 or (p == 0 and t == 0):
+            self.state = STAND; self.yo_t = self.yo_p = 0; return
+        self.yoyo_position(); self.yoyo_collide()
+
+    def yoyo_position(self):
+        d = self.yo_p + 12
+        self.yo_x = self.x + d if self.face == 0 else self.x - d - (1 if self.yo_t else 0)
+        self.yo_y = self.Y // 20 - 11
+
+    def yoyo_collide(self):
+        hit = False
+        bl, br, bt, bb = self.yo_x - 3, self.yo_x + 3, self.yo_y - 7, self.yo_y
+        objs = self.L["objs"]
+        for i in range(len(objs) - 1, -1, -1):
+            o = objs[i]
+            if not self.alive[i] or o["kind"] != MEANIE: continue
+            w, h = o["img"]["w"], o["img"]["h"]
+            if bl >= o["l"] + w or br < o["l"] or bt >= o["t"] + h or bb < o["t"]: continue
+            hit = True; self.alive[i] = 0
+            j = self.find_mover()
+            if j is not None:
+                self.movers[j] = dict(kind=MV_FLYING, pause=0, X=o["x"] * 256, Y=o["y"] * 256,
+                                      vx=(YOYO_HIT_SPEED if self.face == 0 else -YOYO_HIT_SPEED) * 256, vy=0, img=o["img"], obj=i)
+        for i in range(MAX_MOVERS - 1, -1, -1):
+            m = self.movers[i]
+            if m is None: continue
+            mi = self.mover_image(m); left = (m["X"] >> 8) - mi["xo"]; top = (m["Y"] >> 8) - mi["yo"]
+            if br < left or bl >= left + mi["w"] or bb < top or bt >= top + mi["h"]: continue
+            hit = True
+            if m["kind"] != MV_FLYING: self.movers[i] = None
+        return hit
 
     def image(self):
         """trogg_image: the BBC image for his state."""
         if self.state == WALK: return image("sTrogg_wl_Beeb" if self.face else "sTrogg_wr_Beeb", self.anim >> 6)
+        if self.state >= YOYO_OUT: return image("sTrogg_yl_Beeb" if self.face else "sTrogg_yr_Beeb", 0)
         if self.state == CLIMB:
             if self.tclimb == 0: return image("sTrogg_cn_Beeb", 0)
             return image("sTrogg_cu_Beeb" if self.tclimb == 1 else "sTrogg_cd_Beeb", self.anim >> 7)
@@ -221,7 +281,11 @@ class Trogg:
             if not (-64 <= dx <= 63 and -64 <= dy <= 63): continue
             if hit_test(ti, mi, dx, dy) and not self.won: self.dead = True
 
-    def keys(self, left, right, up, down):
+    def keys(self, left, right, up, down, yoyo=0):
+        if self.yo_db:
+            self.doyoyo = 0
+            if not yoyo: self.yo_db = 0
+        else: self.doyoyo = yoyo
         if self.ud_db:
             self.ymove = 0
             if not (up or down): self.ud_db = 0
@@ -231,11 +295,12 @@ class Trogg:
             if not (left or right): self.lr_db = 0
         else: self.xmove = right - left
 
-    def tick(self, left=0, right=0, up=0, down=0):
+    def tick(self, left=0, right=0, up=0, down=0, yoyo=0):
         if self.dead or self.won: return
-        self.keys(left, right, up, down)
+        self.keys(left, right, up, down, yoyo)
         st = self.state
-        {FALL: self.falling, CLIMB: self.climbing}.get(st, self.standing)()
+        {FALL: self.falling, CLIMB: self.climbing, YOYO_OUT: self.yoyo_out,
+         YOYO_BACK: self.yoyo_back}.get(st, self.standing)()
         if st == FALL and self.Y % 20:
             if self.state == STAND: self.Y += 20 - self.Y % 20
             elif self.state == CLIMB:
@@ -259,6 +324,7 @@ class Trogg:
             if self.ymove > 0:
                 self.x = nx; self.xvel = self.xmove; self.tv = JUMP; self.state = FALL; return
         self.x = nx
+        if self.doyoyo: return self.start_yoyo()
         if self.xmove: self.face = 0 if self.xmove > 0 else 1; self.state = WALK; self.anim = (self.anim + 30) & 0xFF
         else: self.state = STAND
 

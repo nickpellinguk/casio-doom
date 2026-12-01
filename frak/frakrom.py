@@ -11,14 +11,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools")); sys.path.insert(0, HERE)
 from asm import Asm, CMD, DAT
 import drawkernel as D
-import fconvert as C, fengine as E, logic as G, trogg as T, hazards as H
+import fconvert as C, fengine as E, logic as G, trogg as T, hazards as H, yoyo as Y, lz
 from mac import *
 
 ROOT = os.path.join(HERE, "..")
 CODE, CODE2, CODE3 = 0x1800, 0x3900, 0x3400
 TICKS = 2
 SEL, PREV = 0x75, 0x6A              # bank 1: menu selection, keys last frame ($6A: test frames, no menu then)
-LEVELS = ["room_A_1", "room_A_3", "room_B_2"]      # one each: Scrubblies, Hooters, Poglets
+LEVELS = ["room_A_4", "room_D_1"]      # Scrubbly levels (and the yoyo)
+RAMC = 0x5400                                   # code run from RAM (copied at boot)
 FREE = [(0x0300, 0x1800)]                       # + what the code areas leave
 
 
@@ -60,10 +61,10 @@ def pack_screen(img):
 class Alloc:
     def __init__(self, regions): self.r = [list(x) for x in regions]
     def put(self, n, align=1):
-        for reg in self.r:
-            p = (reg[0] + align - 1) // align * align
-            if p + n <= reg[1]:
-                reg[0] = p + n; return p
+        fits = [reg for reg in self.r if (reg[0] + align - 1) // align * align + n <= reg[1]]
+        if fits:                                # best fit: the tightest region
+            reg = min(fits, key=lambda r: r[1] - r[0])
+            p = (reg[0] + align - 1) // align * align; reg[0] = p + n; return p
         raise SystemExit(f"out of ROM for {n} bytes (free: {[r[1]-r[0] for r in self.r]})")
 
 
@@ -78,6 +79,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         return cache[(name, frame)]
     tid = bytes(add(n, f)[0] for n, f in G.TROGG_IMGS)
     sid_bal, sid_dag = add("sBalloon_Beeb")[0], add("sDaggerLR_Beeb")[0]
+    sid_yoyo = add("sYoyo")[0]
     # ---------------- collision images (shared page)
     imgs = list(G.TROGG_IMGS) + [("sBalloon_Beeb", 0), ("sDaggerLR_Beeb", 0)]; per = []
     for lvl in levels:
@@ -104,42 +106,52 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         objt = bytearray()
         for o in Lv["objs"]:
             i = imgs.index((o["img"]["name"], o["img"]["frame"]))
-            objt += bytes([o["l"] & 0xFF, (o["l"] >> 8) & 0xFF, o["t"] & 0xFF, (o["t"] >> 8) & 0xFF, 8 * i, o["kind"], 1, 0])
+            objt += bytes([o["l"] & 0xFF, (o["l"] >> 8) & 0xFF, o["t"] & 0xFF, (o["t"] >> 8) & 0xFF, 8 * i, o["kind"], 1,
+                           add(o["spr"])[0]])
         pt, lt = G.tables(Lv)
         lvdata.append(dict(Lv=Lv, lv=lv, lev=bytes(lev), od=bytes(od), objt=bytes(objt), pt=pt, lt=lt))
     # ---------------- code (two passes: the blocks call each other)
     bi, di = imgs.index(("sBalloon_Beeb", 0)), imgs.index(("sDaggerLR_Beeb", 0))
     bim, dim = T.image("sBalloon_Beeb", 0), T.image("sDaggerLR_Beeb", 0)
-    hz = dict(img_bal=8 * bi, img_dag=8 * di, xo_bal=bim["xo"], yo_bal=bim["yo"], xo_dag=dim["xo"], yo_dag=dim["yo"],
-              sid_bal=sid_bal, sid_dag=sid_dag)
+    tail_bal = (8 * bi, bim["xo"], bim["yo"], sid_bal); tail_dag = (8 * di, dim["xo"], dim["yo"], sid_dag)
     def blocks(ext, IMGC, **kw):
-        a, _ = emit_main(levels, script, ticks, ext, hz=hz, **kw)
+        a, _ = emit_main(levels, script, ticks, ext, sid_yoyo=sid_yoyo, **kw)
         b = Asm(CODE2); G.emit_timg(b); G.emit_collide(b, IMGC, restore_one=a.labels["restore_one"])
-        H.emit_spawn(b, rx=ext["hz_rx"])
-        c = Asm(CODE3); H.emit_rand(c)
-        return a, b, c
-    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": CODE2, "hz_rx": CODE3}
-    for _pass in range(2):
-        a, b, c = blocks(ext, 0x0300, tid_addr=0x0300, menu_addr=0x0300, hdrt=0x0300, ks=0x0300)
-        main, code2, code3 = a.assemble(), b.assemble(), c.assemble()
+        H.emit_spawn(b, rx=ext["hz_rx"], tail_bal=tail_bal, tail_dag=tail_dag)
+        c = Asm(CODE3); lz.emit_unlz(c)
+        d = Asm(RAMC); H.emit_rand(d); H.emit_hazards(d, spawn=ext["hz_spawn"]); H.emit_draw_movers(d, draws=a.labels["draws"])
+        Y.emit_yoyo(d, IMGC, a.labels["restore_one"])
+        Y.emit_glue(d, a.labels["standing"])
+        return a, b, c, d
+    RL = ("hazards", "draw_movers", "yo_keys", "yo_disp", "start_yoyo", "yo_init")
+    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": CODE2, "hz_rx": CODE3, "unlz": CODE3,
+           "ramsrc": 0x0300, "ramlen": 8, **{k: RAMC for k in RL}}
+    for _pass in range(3):
+        a, b, c, d = blocks(ext, 0x0300, tid_addr=0x0300, menu_addr=0x0300, hdrt=0x0300, ks=RAMC + ext["ramlen"])
+        main, code2, code3, ramc = a.assemble(), b.assemble(), c.assemble(), d.assemble()
         ext = {"collide_all": b.labels["collide_all"], "timg": b.labels["timg"], "restore_one": a.labels["restore_one"],
-               "hz_spawn": b.labels["hz_spawn"], "hz_rx": c.labels["hz_rx"]}
+               "hz_spawn": b.labels["hz_spawn"], "hz_rx": d.labels["hz_rx"], "unlz": c.labels["unlz"], "ramsrc": 0x0300, "ramlen": len(ramc),
+               **{k: d.labels[k] for k in RL}}
     print(f"main code {len(main)} bytes (to ${CODE + len(main):04X}), block 2 {len(code2)} (to ${CODE2 + len(code2):04X}), "
-          f"block 3 {len(code3)}, sprite data {len(spd)}")
+          f"block 3 {len(code3)}, RAM code {len(ramc)} (to ${RAMC + len(ramc):04X}), sprite data {len(spd)}")
+    scr = (bytes(script) + b"\0") if script is not None else b""
+    assert RAMC + len(ramc) + len(scr) <= 0x6000, "RAM code + script"
     assert CODE + len(main) <= 0x3000, f"main code {len(main)} bytes"
     assert CODE2 + len(code2) <= 0x4000, f"collision code {len(code2)} bytes"
     assert CODE3 + len(code3) <= 0x3500, f"random code {len(code3)} bytes"
     # ---------------- data placement
-    al = Alloc(FREE + [(CODE + len(main), 0x3000), (CODE2 + len(code2), 0x4000)])
+    al = Alloc(FREE + [(CODE + len(main), 0x3000), (CODE2 + len(code2), 0x4000), (CODE3 + len(code3), 0x3540),
+                       (0x33C0, 0x3400),                                 # (the firmware's padding)
+                       (E.SPT + 4 * cnt[0], E.SPT + 0x100), (E.SPT + 0x100 + 4 * cnt[0], E.SPT + 0x200)])
     SPD0 = E.SPD
     assert SPD0 + len(spd) <= 0x1800
     al.r[0][0] = SPD0 + len(spd)
-    IMGC = al.put(256 + 2 * 64 * 34 * 0 + 256, align=256) if False else None
     page = bytearray(256); spans = bytearray()
     IMGC = al.put(256, align=256)
+    al.r.append([IMGC + 8 * len(imgs), IMGC + 0xC0]); al.r.append([IMGC + 0xC0 + 2 * len(imgs), IMGC + 0x100])
     for i, (name, f) in enumerate(imgs):
         im = T.image(name, f); bx0, bx1, by0, by1 = im["bbox"]
-        page[8 * i: 8 * i + 8] = bytes([im["h"], bx0, bx1, by0, by1, im["xo"], im["yo"], 0])
+        page[8 * i: 8 * i + 8] = bytes([im["h"], bx0, bx1, by0, by1, im["xo"], im["yo"], im["w"]])
         sb = bytes(v for l, r in im["spans"] for v in (l, r))
         # share: reuse it if it's already in the blob (at an even offset), else overlap the blob's end
         at = next((p for p in range(0, len(spans) - len(sb) + 1, 2) if spans[p:p + len(sb)] == sb), None)
@@ -149,7 +161,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         im["_off"] = at
     print("spans", len(spans), "bytes (unshared", sum(2 * len(T.image(n, k)["spans"]) for n, k in imgs), ")")
     # everything else: biggest first (the free space comes in pieces)
-    items = [("spans", bytes(spans)), ("tids", tid), ("menu", pack_screen(menu_screen(levels)))]
+    items = [("spans", bytes(spans)), ("tids", tid), ("ramc", lz.compress(ramc + scr)), ("menu", pack_screen(menu_screen(levels))[:384])]
     for i, d in enumerate(lvdata):
         for k in ("lev", "od", "objt", "pt", "lt"): items.append(((i, k), d[k] or b"\0"))
     items.append(("hdrt", bytes(32 * len(lvdata))))
@@ -158,19 +170,24 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     SPANS, TIDS, MENU, HDRT = at["spans"], at["tids"], at["menu"], at["hdrt"]
     for i, (name, f) in enumerate(imgs):
         p = SPANS + T.image(name, f)["_off"]; page[0xC0 + 2 * i: 0xC2 + 2 * i] = bytes([p & 0xFF, p >> 8])
-    blobs = [(E.TT, bytes(E.lcd_bits(v) for v in range(256))), (E.SPT, bytes(spt)), (SPD0, bytes(spd)),
-             (IMGC, bytes(page)), (SPANS, bytes(spans)), (TIDS, tid), (MENU, dict(items)["menu"])]
+    n4, ni = 4 * cnt[0], len(imgs)
+    blobs = [(E.TT, bytes(E.lcd_bits(v) for v in range(256))), (E.SPT, bytes(spt[:n4])),
+             (E.SPT + 0x100, bytes(spt[0x100:0x100 + n4])), (SPD0, bytes(spd)),
+             (IMGC, bytes(page[:8 * ni])), (IMGC + 0xC0, bytes(page[0xC0:0xC0 + 2 * ni])), (SPANS, bytes(spans)), (TIDS, tid), (MENU, dict(items)["menu"])]
     hdrs = bytearray()
     for i, d in enumerate(lvdata):
         P = {k: at[(i, k)] for k in ("lev", "od", "objt", "pt", "lt")}
         for k in P: blobs.append((P[k], d[k] or b"\0"))
         hdrs += G.header(d["Lv"], P["pt"], P["lt"], P["lev"], P["od"], P["objt"], len(d["objt"]), d["lv"]["w"])
     blobs.append((HDRT, bytes(hdrs)))
-    KS = None
-    if script is not None: KS = al.put(len(script) + 1); blobs.append((KS, bytes(script) + b"\0"))
+    KS = RAMC + len(ramc)
     # ---------------- final assembly with the real addresses
-    a, b, c = blocks(ext, IMGC, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=KS or 0)
-    main2, code2, code3 = a.assemble(), b.assemble(), c.assemble(); assert len(main2) == len(main)
+    ext["ramsrc"] = at["ramc"]
+    a, b, c, d = blocks(ext, IMGC, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=KS or 0)
+    main2, code2, code3, ramc2 = a.assemble(), b.assemble(), c.assemble(), d.assemble()
+    assert len(main2) == len(main) and ramc2 == ramc[:0] + ramc2 and len(ramc2) == len(ramc)
+    assert all(d.labels[k] == ext[k] for k in RL)
+    blobs.append((at["ramc"], lz.compress(ramc2 + scr)))
     assert b.labels["collide_all"] == ext["collide_all"] and b.labels["hz_spawn"] == ext["hz_spawn"]
     blobs += [(CODE, main2), (CODE2, code2), (CODE3, code3)]
     dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)
@@ -189,9 +206,10 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
                                data=sum(len(b) for _, b in blobs) - len(main2) - len(code2), free=free)
 
 
-def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None):
+def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoyo=0):
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
+    a.ldw(0, ext["ramsrc"]); a.ldw(2, RAMC - 1); a.cal(ext["unlz"])     # RAM code (compressed)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     if script is not None:
         a.ldw(1, ks); a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x68 + 1, 0x1D)
@@ -211,10 +229,13 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None
     a.label(b4)
     a.ld(0x47, 12)
     hl = L("hl")
-    a.movrr(0x57, 0x1F); a.sb(0x57, 1); a.movrr0(0x1E, 0x57); a.movrr(0x57, SEL) if False else None
+    a.movrr(0x57, 0x1F); a.sb(0x57, 1); a.movrr0(0x1E, 0x57)
     a.movrr0(0x1D, SEL); a.movrr(0x56, 0x1E); a.subrr(0x56, 0x1D); a.movrr0(0x1E, 0x56)   # band - 1 - sel
     a.label("mn_grp")
     a.ldm(0x48, 0x4F, ireg=1, bank1=True)
+    lo = L("lo"); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp(lo, cc="NZ", neg=True)   # bands 4..7: blank
+    for k in range(8): a.ld(0x48 + k, 0)
+    a.label(lo)
     nh = L("nh"); test8(a, 0x1E); a.jmp(nh, cc="NZ")
     for k in range(8): a.xr(0x48 + k, 0xFF)                   # the selected line, inverted
     a.label(nh)
@@ -288,7 +309,7 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None
     a.st_inc(E.SP_LO, 2); a.st_inc(E.SP_HI, 2); a.movrr(0x56, 0x1F); a.st_inc(0x56, 2)
     a.sb(0x6E, 0xFF); a.sb(0x6B, 1); a.jmp("od_obj", cc="NZ")
     a.label("restart")
-    G.init_state(a); a.ld(0x6C, 0); H.emit_init(a)
+    G.init_state(a); a.ld(0x6C, 0); H.emit_init(a); a.cal(ext["yo_init"])
     # ---------------- the frame
     a.label("frame"); a.label("A"); a.label("P_keys")
     E.reset_stack(a)
@@ -302,6 +323,9 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None
             for kb, bit in ((0x08, 1), (0x10, 2), (0x20, 4), (0x40, 8)):
                 nk = L("nk"); a.movrr(0x57, 0x1D); a.an(0x57, kb); a.jmp(nk, cc="NZ", neg=True)
                 a.xr(0x56, bit); a.label(nk)
+            a.pst("KO", 0x42); a.gst_ki(0x45); a.movrr0(0x1D, 0x45)    # EXE: the yoyo
+            ny = L("ny"); a.movrr(0x57, 0x1D); a.an(0x57, 0x08); a.jmp(ny, cc="NZ", neg=True)
+            a.xr(0x56, 16); a.label(ny)
             a.movrr0(0x1E, 0x56)
         else:
             a.movrr0(0x39, 0x68); a.movrr0(0x1D, 0x69); a.movrr(0x79, 0x1D)
@@ -317,7 +341,7 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None
         a.sb(0x6C, 0xFF); a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.sb(0x57, 60); a.jmp("menu", cc="C", neg=True)
         a.label(nw)
     E.reset_stack(a)
-    H.emit_draw_movers(a, hz["sid_bal"], hz["sid_dag"])            # balloons and daggers, then Trogg
+    a.cal(ext["draw_movers"]); a.cal("yo_draw")                 # balloons and daggers, the yoyo, then Trogg
     a.label("P_camera")
     for dst, src in ((0x10, 0x26), (0x11, 0x36)):
         a.movrr(0x58, src); a.movrr(0x59, src + 1)
@@ -355,10 +379,9 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None
     if script is not None:
         a.sb(0x6A, 1); a.jmp("frame", cc="NZ"); a.label("halt"); a.jmp("halt")
     a.jmp("frame")
-    E.emit_draw(a); E.emit_draw(a, save=True); E.emit_restore(a)
-    G.emit_logic(a, IMGC=ext["collide_all"], hazards="hazards")
-    H.emit_hazards(a, hz["img_bal"], hz["img_dag"], hz["xo_bal"], hz["yo_bal"], hz["xo_dag"], hz["yo_dag"],
-                   spawn=ext["hz_spawn"])
+    E.emit_draw(a); E.emit_draw(a, save=True); E.emit_restore(a); Y.emit_yoyo_draw(a, "draws", sid_yoyo)
+    G.emit_logic(a, IMGC=ext["collide_all"], hazards=ext["hazards"],
+                 yo=dict(YO=Y.YO, start_yoyo=ext["start_yoyo"], yo_keys=ext["yo_keys"], yo_disp=ext["yo_disp"]))
     return a, None
 
 

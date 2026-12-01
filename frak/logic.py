@@ -52,7 +52,7 @@ def hdr(a, off, first, last=None):  # bank-0 registers first..last <- header byt
     a.ldw(0, HDR + off); a.ldm(first, first if last is None else last, ireg=0, bank1=False)
 TROGG_IMGS = ([("sTrogg_sr_Beeb", 0), ("sTrogg_sl_Beeb", 0)] + [("sTrogg_wr_Beeb", f) for f in range(4)]
               + [("sTrogg_wl_Beeb", f) for f in range(4)] + [("sTrogg_cn_Beeb", 0)]
-              + [("sTrogg_cu_Beeb", f) for f in range(2)] + [("sTrogg_cd_Beeb", f) for f in range(2)])
+              + [("sTrogg_cu_Beeb", f) for f in range(2)] + [("sTrogg_cd_Beeb", f) for f in range(2)] + [("sTrogg_yr_Beeb", 0), ("sTrogg_yl_Beeb", 0)])
 
 
 def coll_tables(Lv, IMGC):
@@ -76,7 +76,7 @@ def coll_tables(Lv, IMGC):
     return bytes(page + spans), bytes(obj)
 
 
-def emit_logic(a, IMGC=None, hazards=None):
+def emit_logic(a, IMGC=None, hazards=None, yo=None):
 
     # ---------------- platform_find: [Y1, Y2) in twentieths, column qx
     a.label("pfind")
@@ -240,6 +240,9 @@ def emit_logic(a, IMGC=None, hazards=None):
     mov16(a, 0x26, 0x10); mov8(a, 0x2E, 0x34); a.ld0(0x2D, T.JUMP); a.ld0(0x2F, FALL); a.rtn()
     a.label(wk)
     mov16(a, 0x26, 0x10)
+    if yo:                                                              # doyoyo: start the yoyo
+        a.ldw(0, yo["YO"] + 7); a.ldm(0x08, 0x08, ireg=0, bank1=False)
+        test8(a, 0x08); a.jmp(yo["start_yoyo"], cc="NZ")
     st_, fr = L("st"), L("fr")
     test8(a, 0x34); a.jmp(st_, cc="NZ", neg=True)
     a.ld0(0x30, 0); test8(a, 0x34, 0x80); a.jmp(fr, cc="NZ", neg=True); a.ld0(0x30, 1)
@@ -372,12 +375,13 @@ def emit_logic(a, IMGC=None, hazards=None):
     a.label(nl2)
     a.movrr0(0x1D, 0x58); a.subrr(0x56, 0x1D); a.movrr0(0x34, 0x56)
     a.label(lr2)
+    if yo: a.cal(yo["yo_keys"])
     a.movrr(0x66, 0x2F)
     f_, c_ = L("tf"), L("tc")
     a.movrr(0x57, 0x2F); a.xr(0x57, FALL); a.jmp(f_, cc="NZ"); a.cal("falling"); a.jmp("tk_rd")
     a.label(f_)
     a.movrr(0x57, 0x2F); a.xr(0x57, CLIMB); a.jmp(c_, cc="NZ"); a.cal("climbing"); a.jmp("tk_rd")
-    a.label(c_); a.cal("standing")
+    a.label(c_); a.cal(yo["yo_disp"] if yo else "standing")
     a.label("tk_rd")
     # landing rounding: was falling, f != 0
     a.movrr0(0x1D, 0x66); a.movrr(0x57, 0x1D); a.xr(0x57, FALL); a.jmp("tk_ret", cc="NZ")
@@ -406,7 +410,9 @@ def emit_timg(a):
     wk, cl, done = L("ti_w"), L("ti_c"), L("ti_d")
     a.movrr(0x57, 0x2F); a.xr(0x57, WALK); a.jmp(wk, cc="NZ", neg=True)
     a.movrr(0x57, 0x2F); a.xr(0x57, CLIMB); a.jmp(cl, cc="NZ", neg=True)
+    yy = L("ti_y"); a.movrr(0x57, 0x2F); a.sb(0x57, T.YOYO_OUT); a.jmp(yy, cc="C", neg=True)
     a.movrr(IMGI, 0x30); a.rtn()                                       # stand: sr / sl
+    a.label(yy); a.movrr(IMGI, 0x30); a.sb(IMGI, (256 - 15) & 0xFF); a.rtn()   # yoyo: yr / yl
     a.label(wk)                                                         # 2 + 4*face + anim>>6
     a.movrr0(0x1D, ANIM); a.movrr(0x57, 0x1D)
     for _ in range(6): a.clc(); a.rod(0x57)
