@@ -43,6 +43,16 @@ GEM = ["xxx",
 KEY = ["....xxx",
        "xxxxx-x",
        "xx..xxx"]
+SCRUBBLY = ["..xxxx..",
+            "...xx...",
+            "..x--x..",
+            ".x----x.",
+            "x-x--x-x",
+            "x------x",
+            "x-xxxx-x",
+            "x-x--x-x",
+            "x------x",
+            ".xxxxxx."]
 GIRDER_TILE = ["xxx",
                "-x-",
                "xxx"]
@@ -57,6 +67,7 @@ def hand(rows, xo, yo):
 def override(name):
     if name == "sGem_Beeb": return hand(GEM, 1, 2)                     # (bottom row on the gem's y)
     if name == "sKey_Beeb": return hand(KEY, 3, 2)
+    if name == "sScrubbly_Beeb": return hand(SCRUBBLY, 4, 10)
     m = re.fullmatch(r"sGirder(\d)_Beeb", name)
     if m:
         w = round(SPR[name]["w"] / Q)
