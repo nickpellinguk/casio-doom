@@ -19,11 +19,12 @@ HOOK, CODE = 0x7138, 0x1800
 BG, FTAB, IMGT, SPR0 = 0x0000, 0x0300, 0x0480, 0x0500
 R = 12                      # ball radius (px)
 W = 2*R + 6                 # sprite width incl. shadow offset
-SHX, SHY = 6, 3             # shadow offset
+SHX = 3                     # shadow centre offset (right of the ball)
+SHY0, SHRY = 54, 3.4        # shadow centre row on the floor, half-height
 N = 24                      # frames per bounce (= images)
 S = 3*N                     # frames per sweep (left -> right)
 XMIN, XMAX = 2, 95 - W - 1
-YTOP, YBOT = 4, 38          # ball top row at apex / at the floor
+YTOP, YBOT = 1, 31          # ball top row at apex / when it lands on its shadow
 FLOOR = 44                  # floor line row
 TILT = math.radians(18)
 CELL = math.pi/6               # checker cell (longitude and latitude)
@@ -46,14 +47,17 @@ def background():
     return img
 
 
-def ball(phase):
-    """(ink, mask) of the spinning ball incl. shadow, size W x (2R+SHY+1)."""
-    H = 2*R + SHY + 1
+def ball(phase, y0):
+    """(ink, mask) of the spinning ball with its floor shadow; rows y0 .. below the shadow."""
+    H = max(2*R, int(SHY0 + SHRY + 1) - y0 + 1)
     ink = [[0]*W for _ in range(H)]; mask = [[0]*W for _ in range(H)]
     inside = lambda x, y: (x - R + 0.5)**2 + (y - R + 0.5)**2 <= R*R
-    for y in range(H):                                   # shadow: dither, keeps background
+    lift = (YBOT - y0)/(YBOT - YTOP)                     # 0 on the floor .. 1 at the apex
+    rx = R*(1.15 - 0.45*lift); ry = SHRY*(1.0 - 0.35*lift)
+    for y in range(H):                                   # shadow: dither on the floor, keeps background
         for x in range(W):
-            if inside(x - SHX, y - SHY) and (x + y) % 2 == 0: ink[y][x] = 1; mask[y][x] = 0
+            if ((x + 0.5 - R - SHX)/rx)**2 + ((y0 + y + 0.5 - SHY0)/ry)**2 <= 1 and (x + y0 + y) % 2 == 0:
+                ink[y][x] = 1; mask[y][x] = 0
     for y in range(2*R):
         for x in range(2*R):
             if not inside(x, y): continue
@@ -88,8 +92,9 @@ def images():
     """Per image: top band, band count, packed [ink, ~mask]... band-major, and (top row) for the model."""
     out = []
     for k in range(N):
-        ink, mask = ball(2*CELL*k/N)                      # one checker pair per bounce (seamless loop)
-        y0 = path(k); H = len(ink)
+        y0 = path(k)
+        ink, mask = ball(2*CELL*k/N, y0)                  # one checker pair per bounce (seamless loop)
+        H = len(ink)
         b0, b1 = y0 // 8, (y0 + H - 1) // 8
         data = bytearray()
         for b in range(b0, b1 + 1):
@@ -131,11 +136,13 @@ def model_frame(f, bg, ims, seq):
 # ---------------- native ----------------
 def build(stop_after=None):
     bg = background(); ims = images(); seq = frame_seq()
-    ptr = SPR0; imgt = bytearray(); blobs = []
+    regions = [[SPR0, 0x1800], [0x1C00, 0x3000], [0x3900, 0x4000]]   # code lives at $1800..$1BFF
+    imgt = bytearray(); blobs = []
     for im in ims:
-        if ptr + len(im["data"]) > 0x1800 and ptr < 0x1800: ptr = 0x2000   # skip the code area
+        reg = next(r for r in regions if r[1] - r[0] >= len(im["data"]))
+        ptr = reg[0]; reg[0] += len(im["data"])
         imgt += bytes([ptr & 0xFF, ptr >> 8, im["b0"], im["nb"]])
-        blobs.append((ptr, im["data"])); ptr += len(im["data"])
+        blobs.append((ptr, im["data"]))
     ftab = bytearray()
     for x0, k in seq: ftab += bytes([x0, (IMGT & 0xFF) + k*4])
 
@@ -211,7 +218,7 @@ def build(stop_after=None):
     a.sb(0x6F, 1); a.jmp("frame", cc="NZ"); a.jmp("cycle")
     a.label("halt"); a.jmp("halt")
     code = a.assemble()
-    assert CODE + len(code) <= 0x2000, len(code)
+    assert CODE + len(code) <= 0x1C00, len(code)
     dst = os.path.join(ROOT, "out", "rom-bounce"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -231,7 +238,7 @@ def build(stop_after=None):
 def run_until(nframes, shot):
     labels, dst, cs, ds, M = build(stop_after=nframes)
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
-    open("/tmp/claude-0/bn.txt", "w").write(f"wait 2500\npress AC\nwait {200 + nframes*40}\nscale 1\nshot {shot}\n")
+    open("/tmp/claude-0/bn.txt", "w").write(f"wait 2500\npress AC\nwait {500 + nframes*70}\nscale 1\nshot {shot}\n")
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/bn.txt"],
                          capture_output=True, text=True, env=env).stderr
     cyc = next((int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")), None)
