@@ -59,7 +59,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     if script is not None:
         a.ldw(1, KS); a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x69, 0x1D)
         a.ld(0x6A, len(script) // ticks)
-    a.label("frame"); a.label("A")
+    a.label("frame"); a.label("A"); a.label("P_keys")
     for _ in range(ticks):
         tk = L("tk")
         if script is None:
@@ -78,6 +78,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
         test8(a, 0x31); a.jmp(tk, cc="NZ", neg=True)
         a.sb(0x6C, 0xFF); a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.sb(0x57, 50); a.jmp("restart", cc="C", neg=True)
         a.label(tk)
+    a.label("P_camera")
     # quarter position: qx = tx >> 2, qy = ty >> 2
     for dst, src in ((0x10, 0x26), (0x11, 0x36)):
         a.movrr(0x58, src); a.movrr(0x59, src + 1)
@@ -101,6 +102,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.movrr(0x60, 0x16); a.movrr(0x61, 0x19); a.movrr(0x62, 0x20)
     a.movrr(0x63, 0x16)                                       # (draw left X advanced; recompute below)
     # copy the window
+    a.label("P_copy")
     a.ld(0x5C, 0)
     a.label("band")
     a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x03); a.jmp("nb", cc="NZ")
@@ -118,6 +120,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.stlem(0x48, 0x4F, DAT)
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
+    a.label("P_restore")
     # restore Trogg's columns (3 pages from his top page) from the clean copy
     a.movrr0(0x16, 0x60); a.movrr0(0x19, 0x61); a.movrr0(0x1A, 0x62)
     a.movrr(0x5E, 0x1A); a.movrr(0x57, 0x16); a.movrr0(0x16, 0x57)
