@@ -35,6 +35,52 @@ def _byte1_for_reg(op0, target):
     raise ValueError(f"no byte1 maps to reg ${target:02X} for opcode ${op0:02X}")
 
 
+def reg2(x):               # exec.pas Reg2 (direct-register form only)
+    if x & 0x10:
+        return None        # indirect (via asreg) -- not used by the assembler
+    return (((x >> 5) | ((x << 3) & 0x38)) | 0x40)
+
+
+def _byte1_reg1(src, hi7):
+    """byte1 whose Reg1 == src (0..3F), with bit7 set per the table half."""
+    for b in range(256):
+        if reg1(b) == src and ((b >> 7) & 1) == (1 if hi7 else 0):
+            return b
+    raise ValueError(f"no byte1 Reg1==${src:02X}")
+
+
+def _byte2_reg2(dst):
+    """byte2 (direct form, bit4 clear) whose Reg2 == dst (bank-1 $40..$7F)."""
+    for x in range(256):
+        if (x & 0x10) == 0 and reg2(x) == dst:
+            return x
+    raise ValueError(f"no byte2 Reg2==${dst:02X}")
+
+
+def reg3(x1, x2):          # exec.pas Reg3 (direct array form)
+    if x2 & 0x10:
+        return None
+    return (((x1 & 7) | ((x2 << 3) & 0x38)) | 0x40)
+
+
+def _xy_for_aluarr(dstf, srcf, n):
+    """(byte1,byte2) for an n-register array ALU op: dst[dstf..] op= src[srcf..].
+
+    src array in bank 0 (Reg1/Rl1), dst array in bank 1 (Reg3), direct form
+    (AsLimit = none, so dst length follows src). bit7 of byte1 clear -> first
+    table half (ADM/SBM at $12/$13).
+    """
+    for x1 in range(128):                      # bit7 clear
+        if reg1(x1) != srcf:
+            continue
+        for x2 in range(256):
+            if x2 & 0x10:
+                continue
+            if rl1(x1, x2) == srcf + (n - 1) and reg3(x1, x2) == dstf:
+                return x1, x2
+    raise ValueError(f"no x,y for array dst${dstf:02X} src${srcf:02X} n{n}")
+
+
 def _xy_for_array(op0, first, last, ctrl, force_high=True):
     """Find (byte1,byte2) giving array [first..last] low-regs and control ctrl.
 
@@ -87,8 +133,10 @@ class Asm:
             return 0, 0
         return (dst >> 8) & 0xFF, dst & 0xFF
 
-    def jmp(self, dst, cc=""):
-        op0 = 0x70 | CC[cc]
+    def jmp(self, dst, cc="", neg=False):
+        # cc="" -> unconditional ($70). cc + neg=False -> Cond (jump if flag&cc).
+        # cc + neg=True -> NotCond (jump if not flag&cc).
+        op0 = (0x78 if neg else 0x70) | CC[cc]
         hi, lo = self._target(dst)
         self.buf += bytes([op0, hi, lo])
 
@@ -108,14 +156,60 @@ class Asm:
         b1 = _byte1_for_reg(op0, reg) | 0x80   # ensure bit8 set
         self.buf += bytes([op0, b1, imm & 0xFF])
 
-    def ld(self, reg, imm):             # LD reg, imm8   (idx $156)
+    def ld(self, reg, imm):             # LD reg, imm8 -> bank 1   (idx $156)
         self._reg_imm(0x56, reg, imm)
+
+    def ld0(self, reg, imm):            # LD reg, imm8 -> bank 0   (idx $15E)
+        self._reg_imm(0x5E, reg, imm)
 
     def sb(self, reg, imm):             # SB reg, imm8   (idx $103) sets flags
         self._reg_imm(0x03, reg, imm)
 
     def ad(self, reg, imm):             # AD reg, imm8   (idx $10A)
         self._reg_imm(0x0A, reg, imm)
+
+    def an(self, reg, imm):             # AND reg, imm8 -> bank 1 (idx $104); sets NZ
+        self._reg_imm(0x04, reg, imm)
+
+    def an0(self, reg, imm):            # AND reg, imm8 -> bank 0 (idx $10C); sets NZ
+        self._reg_imm(0x0C, reg, imm)
+
+    def st_inc(self, reg, ireg):        # (I<ireg>) += 1 ; [I] <- reg(bank1)  (StMemoReg $80..$82)
+        op0 = 0x80 | (ireg & 3)
+        b1 = _byte1_for_reg(op0, reg) & 0x7F
+        self.buf += bytes([op0, b1])
+
+    def ijmp(self, lo, hi):             # pc <- hi(bank1):lo(bank0)  (NotCond IJMP $50)
+        b1 = _byte1_reg1(lo & 0x3F, hi7=False)
+        self.buf += bytes([0x50, b1, _byte2_reg2(hi)])
+
+    def xr(self, reg, imm):             # XOR reg, imm8 -> bank 1 (idx $107)
+        self._reg_imm(0x07, reg, imm)
+
+    def xorrr(self, dst, src):          # dst(bank1) ^= src(bank0)  (Xreg OpXr $07)
+        self._xreg(0x07, dst, src, hi7=False)
+
+    def rod(self, reg):                 # rotate reg right through carry (RotReg OpRod, $F6)
+        b1 = _byte1_for_reg(0xF6, reg)
+        self.buf += bytes([0xF6, b1])
+
+    def stc(self, scratch=0x5F):        # set carry (flag <- C_bit from a reg)
+        self.ld(scratch, 0x80); self.pstfl(scratch)
+
+    def inv(self, reg):                 # one's complement reg (UnReg OpInv, $F0)
+        b1 = _byte1_for_reg(0xF0, reg)
+        self.buf += bytes([0xF0, b1])
+
+    def rou(self, reg):                 # rotate reg left through carry (RotReg OpRou, $E6)
+        b1 = _byte1_for_reg(0xE6, reg)
+        self.buf += bytes([0xE6, b1])
+
+    def clc(self, scratch=0x5F):        # clear carry (flag <- 0 from a zero reg, bank 1)
+        self.ld(scratch, 0x00); self.pstfl(scratch)
+
+    def gst_ki(self, reg):              # GST reg <- ki  (key input port, idx $151)
+        b1 = _byte1_reg1(reg & 0x3F, hi7=True)
+        self.buf += bytes([0x51, b1])
 
     # --- LCD block transfers ---
     def stlom(self, first, last, ctrl):  # STLOM: 1 nibble (low) per reg, OP from ctrl
@@ -128,14 +222,47 @@ class Asm:
         x, y = _xy_for_array(op0, first, last, ctrl)
         self.buf += bytes([op0, x, y])
 
-    def ldm(self, first, last, ireg=0):  # LDM regs[first..last] <- (I<ireg>)+
-        op0 = 0xB0 | (ireg & 3)          # PostIncw, first table half
+    def ldm(self, first, last, ireg=0, bank1=True):  # LDM regs <- (I<ireg>)+
+        op0 = (0xB0 if bank1 else 0xB8) | (ireg & 3)  # PostIncw; B0->bank1, B8->bank0
         x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
     def pst(self, port, imm):            # PST KO/IF/AS/IE, imm8  (PstIm8, 2 bytes)
         op0 = {"KO": 0xC0, "IF": 0xC1, "AS": 0xC2, "IE": 0xC3}[port]
         self.buf += bytes([op0, imm & 0xFF])
+
+    # --- register-to-register (Xreg: dst in bank 1, src in bank 0) ---
+    def _xreg(self, op0, dst, src, hi7):
+        b1 = _byte1_reg1(src & 0x3F, hi7)
+        b2 = _byte2_reg2(dst)
+        self.buf += bytes([op0, b1, b2])
+
+    def movrr(self, dst, src):           # dst(bank1) <- src(bank0)  (Xreg OpLd $154)
+        self._xreg(0x54, dst, src, hi7=True)
+
+    def movrr0(self, dst, src):          # dst(bank0) <- src(bank1)  (Yreg OpLd $15C)
+        b1 = _byte1_reg1(dst & 0x3F, hi7=True)
+        b2 = _byte2_reg2(src)
+        self.buf += bytes([0x5C, b1, b2])
+
+    def addrr(self, dst, src):           # dst <- dst + src  (Xreg OpAd, $02)
+        self._xreg(0x02, dst, src, hi7=False)
+
+    def subrr(self, dst, src):           # dst <- dst - src  (Xreg OpSb, $03)
+        self._xreg(0x03, dst, src, hi7=False)
+
+    def pstfl(self, src):                # flag register <- src  (PstReg OpFl, $C5, first half)
+        b1 = _byte1_for_reg(0xC5, src) & 0x7F   # bit7 clear -> $C5 (not $1C5 = LDLO)
+        self.buf += bytes([0xC5, b1])
+
+    # --- multi-byte (array) ALU: dst[bank1] op= src[bank0], carry chained ---
+    def addm(self, dstf, srcf, n=2):     # ADM: n-byte add (Xary OpAd, $12)
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([0x12, x1, x2])
+
+    def subm(self, dstf, srcf, n=2):     # SBM: n-byte subtract (Xary OpSb, $13)
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([0x13, x1, x2])
 
     def raw(self, *bytes_):
         self.buf += bytes(bytes_)
@@ -164,3 +291,9 @@ if __name__ == "__main__":
     a.stlom(0x40, 0x44, CMD)
     a.stlem(0x48, 0x4F, DAT)
     print(" ".join(f"{b:02X}" for b in a.assemble()))
+
+
+def _andrr(self, dst, src): self._xreg(0x04, dst, src, hi7=False)   # dst(b1) &= src(b0)
+def _orrr(self, dst, src): self._xreg(0x06, dst, src, hi7=False)    # dst(b1) |= src(b0)
+Asm.andrr = _andrr
+Asm.orrr = _orrr
