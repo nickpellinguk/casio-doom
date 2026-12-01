@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 from asm import Asm, CMD, DAT
 import drawkernel as D
-import convert as C
+import fconvert as C
 
 ROOT = os.path.join(HERE, "..")
 HOOK, CODE = 0x7138, 0x1800
@@ -32,24 +32,34 @@ def lcd_bits(v):                                # bit k = row k  ->  LCD byte
     return out
 
 
+def pieces(spr):
+    """A sprite as stacked pieces of at most 16 rows: [(ink, mask, xo, yo)]."""
+    ink, mask, xo, yo = spr; out = []
+    for r0 in range(0, len(ink), 16):
+        out.append((ink[r0:r0 + 16], mask[r0:r0 + 16], xo, yo - r0))
+    return out
+
+
 def build_data(level):
     lv = C.levels()[level]; sprites = {}; names = []
-    objs = sorted(lv["objs"], key=lambda t: ORDER[C.kind_of(t[0])])
+    objs = sorted((t for t in lv["objs"] if t[0] != "oTrogg"), key=lambda t: ORDER[C.kind_of(t[0])])
     for o, *_ in objs:
-        s = C.OBJS[o]["sprite"] if o != "oTrogg" else "sTrogg_sr_Beeb"
-        if s not in sprites: sprites[s] = C.sprite(s); names.append(s)
-    spt = bytearray(); spd = bytearray()
+        s = C.OBJS[o]["sprite"]
+        if s not in sprites: sprites[s] = pieces(C.sprite(s)); names.append(s)
+    spt = bytearray(); spd = bytearray(); first = {}
     for s in names:
-        ink, mask, xo, yo = sprites[s]; w = len(ink[0]); p = SPD + len(spd)
-        assert len(ink) <= 16
-        for i in range(w):
-            iv = sum(ink[j][i] << j for j in range(len(ink))); mv = sum(mask[j][i] << j for j in range(len(ink)))
-            spd += bytes([iv & 0xFF, iv >> 8, mv & 0xFF, mv >> 8])
-        spt += bytes([w, xo & 0xFF, yo & 0xFF, 0, p & 0xFF, p >> 8, 0, 0])
+        first[s] = len(spt)
+        for ink, mask, xo, yo in sprites[s]:
+            w = len(ink[0]); p = SPD + len(spd)
+            for i in range(w):
+                iv = sum(ink[j][i] << j for j in range(len(ink))); mv = sum(mask[j][i] << j for j in range(len(ink)))
+                spd += bytes([iv & 0xFF, iv >> 8, mv & 0xFF, mv >> 8])
+            spt += bytes([w, xo & 0xFF, yo & 0xFF, 0, p & 0xFF, p >> 8, 0, 0])
     lev = bytearray()
     for o, x, y, _ in objs:
-        s = C.OBJS[o]["sprite"] if o != "oTrogg" else "sTrogg_sr_Beeb"
-        lev += bytes([names.index(s) * 8, x & 0xFF, y & 0xFF])
+        s = C.OBJS[o]["sprite"]
+        for k in range(len(sprites[s])):
+            lev += bytes([first[s] + 8 * k, x & 0xFF, y & 0xFF])
     lev += b"\xff"
     return lv, bytes(lcd_bits(v) for v in range(256)), spt, spd, lev
 

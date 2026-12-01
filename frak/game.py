@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Frak! (quarter scale) on the fx-7000G: playable level with Trogg's movement.
+
+Frame: keys -> TICKS game ticks (logic.py) -> camera on Trogg -> draw Trogg into the working
+bitmap -> copy the window to the LCD -> restore his columns from the clean copy.
+Bitmaps: working $48-$4F (guards $47, $50), clean copy $52-$59 (guards $51, $5A).
+"""
+import os, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools")); sys.path.insert(0, HERE)
+from asm import Asm, CMD, DAT
+import drawkernel as D
+import fconvert as C, fengine as E, logic as G, trogg as T
+from mac import *
+
+ROOT = os.path.join(HERE, "..")
+CODE = 0x1800
+TICKS = 2
+CLEAN = 0x0A                       # clean copy = working page + $0A
+TROGG = ["sTrogg_sr_Beeb", "sTrogg_sl_Beeb", "sTrogg_cn_Beeb"]
+
+
+def build(level="room_A_1", ticks=TICKS, script=None):
+    lv, tt, spt, spd, lev = E.build_data(level)
+    # Trogg's frames appended to the sprite table
+    spt = bytearray(spt); spd = bytearray(spd); tid = []
+    for s in TROGG:
+        ink, mask, xo, yo = C.sprite(s); w = len(ink[0]); p = E.SPD + len(spd)
+        for i in range(w):
+            iv = sum(ink[j][i] << j for j in range(len(ink))); mv = sum(mask[j][i] << j for j in range(len(ink)))
+            spd += bytes([iv & 0xFF, iv >> 8, mv & 0xFF, mv >> 8])
+        tid.append(len(spt)); spt += bytes([w, xo & 0xFF, yo & 0xFF, 0, p & 0xFF, p >> 8, 0, 0])
+    assert len(spt) <= 0x100
+    LEV = E.SPD + len(spd)
+    Lv = T.level(level); pt, lt = G.tables(Lv)
+    PT = (LEV + len(lev) + 0xFF) & ~0xFF; LT = PT + len(pt); KS = (LT + len(lt) + 0xFF) & ~0xFF
+    a = Asm(CODE)
+    a.pst("IE", 0); a.pst("IF", 0x01)
+    a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    # clear both bitmaps ($47..$5A)
+    a.ldw(2, ((E.BM - 1) << 8) - 1); a.ld(0x56, 0); a.ld(0x5E, 20); a.ld(0x5F, 0)
+    a.label("clr"); a.st_inc(0x56, 2); a.sb(0x5F, 1); a.jmp("clr", cc="NZ"); a.sb(0x5E, 1); a.jmp("clr", cc="NZ")
+    a.ldw(1, LEV)
+    a.label("obj")
+    a.ldm(0x12, 0x12, ireg=1, bank1=False)
+    a.movrr(0x57, 0x12); a.xr(0x57, 0xFF); a.jmp("objd", cc="NZ", neg=True)
+    a.ldm(0x10, 0x11, ireg=1, bank1=False)
+    a.movrr(0x5C, 0x39); a.movrr0(0x1C, 0x79)
+    a.cal("draw")
+    a.movrr0(0x39, 0x5C); a.movrr(0x79, 0x1C)
+    a.jmp("obj")
+    a.label("objd")
+    # clean copy: pages $47..$50 -> $51..$5A
+    a.ldw(1, (E.BM - 1) << 8); a.ldw(2, ((E.BM - 1 + CLEAN) << 8) - 1); a.ld(0x5E, 10); a.ld(0x5F, 0)
+    a.label("cpy"); a.ldm(0x56, 0x56, ireg=1, bank1=True); a.st_inc(0x56, 2)
+    a.sb(0x5F, 1); a.jmp("cpy", cc="NZ"); a.sb(0x5E, 1); a.jmp("cpy", cc="NZ")
+    a.label("restart")
+    G.init_state(a, Lv); a.ld(0x6C, 0)                       # $6C: death pause
+    if script is not None:
+        a.ldw(1, KS); a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x69, 0x1D)
+        a.ld(0x6A, len(script) // ticks)
+    a.label("frame"); a.label("A")
+    for _ in range(ticks):
+        tk = L("tk")
+        if script is None:
+            # keys: KO3 -> bit0 left, 1 right, 2 up, 3 down
+            a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.ld(0x56, 0)
+            for kb, bit in ((0x08, 1), (0x10, 2), (0x20, 4), (0x40, 8)):
+                nk = L("nk"); a.movrr(0x57, 0x1D); a.an(0x57, kb); a.jmp(nk, cc="NZ", neg=True)
+                a.xr(0x56, bit); a.label(nk)
+            a.movrr0(0x1E, 0x56)
+        else:
+            a.movrr0(0x39, 0x68); a.movrr0(0x1D, 0x69); a.movrr(0x79, 0x1D)
+            a.ldm(0x56, 0x56, ireg=1, bank1=True); a.movrr0(0x1E, 0x56)
+            a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x69, 0x1D)
+        a.cal("tick")
+        # dead: count 50 ticks, then restart
+        test8(a, 0x31); a.jmp(tk, cc="NZ", neg=True)
+        a.sb(0x6C, 0xFF); a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.sb(0x57, 50); a.jmp("restart", cc="C", neg=True)
+        a.label(tk)
+    # quarter position: qx = tx >> 2, qy = ty >> 2
+    for dst, src in ((0x10, 0x26), (0x11, 0x36)):
+        a.movrr(0x58, src); a.movrr(0x59, src + 1)
+        for _ in range(2): a.clc(); a.rod(0x59); a.rod(0x58)
+        a.movrr0(dst, 0x58)
+    # camera: cx = clamp(qx - 48, 0, W - 96)
+    cl0, cl1 = L("c0"), L("c1")
+    a.movrr(0x57, 0x10); a.sb(0x57, 48); a.jmp(cl0, cc="C", neg=True); a.ld(0x57, 0)
+    a.label(cl0); a.movrr0(0x14, 0x57)
+    a.sb(0x57, (lv["w"] - 96 + 1) & 0xFF); a.jmp(cl1, cc="C"); a.ld(0x57, max(0, lv["w"] - 96)); a.movrr0(0x14, 0x57)
+    a.label(cl1)
+    if lv["w"] <= 96: a.ld0(0x14, 0)
+    # Trogg's frame: climbing -> cn, else facing
+    fr, fd = L("fr"), L("fd")
+    a.ld0(0x12, tid[0])
+    a.movrr(0x57, 0x2F); a.xr(0x57, T.CLIMB); a.jmp(fr, cc="NZ"); a.ld0(0x12, tid[2]); a.jmp(fd)
+    a.label(fr); test8(a, 0x30); a.jmp(fd, cc="NZ", neg=True); a.ld0(0x12, tid[1])
+    a.label(fd)
+    a.cal("draw")
+    # remember where he went (first column, page, width) for the restore
+    a.movrr(0x60, 0x16); a.movrr(0x61, 0x19); a.movrr(0x62, 0x20)
+    a.movrr(0x63, 0x16)                                       # (draw left X advanced; recompute below)
+    # copy the window
+    a.ld(0x5C, 0)
+    a.label("band")
+    a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x03); a.jmp("nb", cc="NZ")
+    a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x04); a.jmp("b1", cc="NZ")
+    D.gfx_cmd(a, 0); a.jmp("nb")
+    a.label("b1"); D.gfx_cmd(a, 1)
+    a.label("nb")
+    a.movrr(0x57, 0x14); a.movrr0(0x39, 0x57)
+    a.movrr0(0x1E, 0x5C); a.ld(0x79, E.BM); a.addrr(0x79, 0x1E)
+    a.ld(0x47, 12)
+    a.label("grp")
+    a.ldm(0x48, 0x4F, ireg=1, bank1=True)
+    for k in range(8):
+        a.movrr0(0x38, 0x48 + k); a.ld(0x78, E.TT >> 8); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+    a.stlem(0x48, 0x4F, DAT)
+    a.sb(0x47, 1); a.jmp("grp", cc="NZ")
+    a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
+    # restore Trogg's columns (3 pages from his top page) from the clean copy
+    a.movrr0(0x16, 0x60); a.movrr0(0x19, 0x61); a.movrr0(0x1A, 0x62)
+    a.movrr(0x5E, 0x1A); a.movrr(0x57, 0x16); a.movrr0(0x16, 0x57)
+    a.movrr0(0x1E, 0x62)
+    # X0 = (X after draw) - w
+    a.movrr(0x57, 0x16); a.subrr(0x57, 0x1A); a.movrr0(0x16, 0x57)
+    a.label("rs_c")
+    for k in range(3):
+        a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x19)
+        a.sb(0x79, (256 - (CLEAN + k)) & 0xFF)
+        a.ldm(0x56, 0x56, ireg=1, bank1=True)
+        a.movrr(0x57, 0x16); a.sb(0x57, 1); a.movrr0(0x3A, 0x57); a.movrr(0x7A, 0x19)
+        if k: a.sb(0x7A, (256 - k) & 0xFF)
+        nb = L("rb"); a.movrr0(0x1E, 0x57); a.movrr(0x57, 0x1E); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ"); a.sb(0x7A, 1)
+        a.label(nb); a.st_inc(0x56, 2)
+    a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)
+    a.sb(0x5E, 1); a.jmp("rs_c", cc="NZ")
+    a.label("B")
+    if script is not None:                                    # test mode: stop after len(script)/ticks frames
+        a.sb(0x6A, 1); a.jmp("frame", cc="NZ"); a.label("halt"); a.jmp("halt")
+    a.jmp("frame")
+    E.emit_draw(a)
+    G.emit_logic(a, PT, LT, Lv)
+    code = a.assemble()
+    assert CODE + len(code) <= 0x3000, len(code)
+    dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)
+    for f in os.listdir(os.path.join(ROOT, "rom")):
+        open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
+    rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
+    blobs = [(CODE, code), (E.TT, tt), (E.SPT, bytes(spt)), (E.SPD, bytes(spd)), (LEV, lev), (PT, pt), (LT, lt)]
+    if script is not None: blobs.append((KS, bytes(script)))
+    for adr, blob in blobs:
+        assert all(b == 0xFF for b in rom1[adr:adr + len(blob)]), hex(adr)
+        rom1[adr:adr + len(blob)] = blob
+    rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
+    open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
+    return a.labels, dst, lv, Lv, len(code), tid
+
+
+def model_screen(level, script, ticks=TICKS):
+    lv = C.levels()[level]; lv = dict(lv, objs=[t for t in lv["objs"] if t[0] != "oTrogg"])
+    img = C.render(lv, {})
+    t = T.Trogg(T.level(level)); dead_pause = 0
+    for k in script:
+        if t.dead:
+            dead_pause += 1
+        t.tick(left=k & 1, right=(k >> 1) & 1, up=(k >> 2) & 1, down=(k >> 3) & 1)
+        if t.dead:
+            dead_pause += 0
+    qx, qy = (t.x & 0xFFFF) >> 2, (t.Y // 20) >> 2
+    cx = min(max(qx - 48, 0), max(0, lv["w"] - 96))
+    s = TROGG[2] if t.state == T.CLIMB else TROGG[t.face]
+    ink, mask, xo, yo = C.sprite(s)
+    for j, row in enumerate(mask):
+        for i, m in enumerate(row):
+            X, Y = qx - xo + i, qy - yo + j
+            if m and 0 <= X < lv["w"] and 0 <= Y < 64: img[Y][X] = ink[j][i]
+    return [[img[y][cx + x] if cx + x < lv["w"] else 0 for x in range(96)] for y in range(64)], (t.x, t.Y, t.state)
+
+
+def run_script(level, script, shot):
+    labels, dst, lv, Lv, cs, tid = build(level, script=script)
+    env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}", BENCH_REGS="26,27,28,29,2F")
+    open("/tmp/claude-0/frak/g.txt", "w").write(f"wait 2500\npress AC\nwait {3000 + len(script) * 50}\nscale 1\nshot {shot}\n")
+    out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/frak/g.txt"],
+                         capture_output=True, text=True, env=env).stderr
+    rd = {}
+    for l in out.splitlines():
+        if l.startswith("REGS"):
+            for tkn in l.split()[1:]:
+                k, v = tkn.split("="); rd[int(k, 16)] = int(v, 16)
+    cyc = next((int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")), None)
+    return (rd[0x26] | rd[0x27] << 8, rd[0x28] | rd[0x29] << 8, rd[0x2F]), cyc, cs
+
+
+if __name__ == "__main__":
+    import random
+    random.seed(3); ok = True
+    cases = [("room_A_1", [4] * 120), ("room_A_1", [4] * 100 + [2] * 60), ("room_A_2", [2] * 80), ("room_E_2", [0] * 20)]
+    for lvl in ("room_A_2", "room_B_1"):
+        sc = []
+        while len(sc) < 120: sc += [random.choice([0, 1, 2, 4, 8, 6, 5])] * random.randint(2, 20)
+        cases.append((lvl, sc[:120]))
+    for lvl, sc in cases:
+        pose, cyc, cs = run_script(lvl, sc, "/tmp/claude-0/frak/t.pgm")
+        want, mpose = model_screen(lvl, sc)
+        got = D.read_pgm("/tmp/claude-0/frak/t.pgm")
+        diff = sum(got[y][x] != want[y][x] for y in range(64) for x in range(96))
+        ok &= diff == 0 and pose == mpose
+        print(f"{lvl} {len(sc)} ticks: native pose {pose} model {mpose}  pixel diffs {diff}  frame {cyc} cyc")
+    print("code", cs, "all exact:", ok)
