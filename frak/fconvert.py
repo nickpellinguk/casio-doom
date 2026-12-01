@@ -50,7 +50,9 @@ def sprite(name, frame=0):
             if len(op) * 3 < len(px): continue
             mask[j][i] = 1
             dark = sum(1 for p in op if (p[0] + p[1] + p[2]) < 200)
-            ink[j][i] = 1 if dark * 2 >= len(op) else 0
+            # thin sprites (ropes, chains: 1-2 columns at this scale) keep any outline pixel,
+            # or their twisting outline breaks up into dots on the white background
+            ink[j][i] = 1 if (dark and W <= 2) or dark * 2 >= len(op) else 0
     return ink, mask, round(d.get("xo", 0) / Q), round(d.get("yo", 0) / Q)
 
 
