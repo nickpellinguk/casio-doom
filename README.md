@@ -405,18 +405,22 @@ calculator program.
 shapes fitted to Martin Newell's 1975 Bezier data: the body profile as two
 quadratics, the rim's lip, the lid as a cosine curve, the knob, and the
 spout and handle as tubes along straight pieces through the real centre
-lines. Rays are orthographic, so the march only steps z; the spout and
-handle are only tested close to z = 0, on rays beside the body. Body and
-lid carry a cylindrical checkerboard, and misses next to hits are outline.
-It's three programs, 1012 bytes (too big for the fx-7000G), and takes about
-three and a quarter days.
+lines. The spout thins towards its tip and is cut flat on top; the handle
+is a thin tube of eight pieces. Rays are orthographic, so the march only
+steps z; the spout and handle are only tested close to z = 0, on rays beside
+the body. Body and lid carry a cylindrical checkerboard, the knob four
+sectors, and the spout and handle bands, one per tube piece. Misses next to
+hits are outline, and so are knob, spout and handle pixels next to another
+part. It's three programs, 1358 bytes (88 bytes free on the FX-8000G), and
+takes about 137 hours, just under six days.
 
 ```bash
 ./build/fxrun examples/teapot/run.txt
 ```
 
-`model2.py` mirrors the calculator program; `teapot.py` and `model.py` are
-the earlier, looser teapot.
+`utah.py` is the Python reference and `calc_model.py` mirrors the calculator
+program statement for statement (its render matches the emulator's to within
+6 pixels). `model2.py`, `teapot.py` and `model.py` are earlier teapots.
 
 ## Binary column renderer
 
