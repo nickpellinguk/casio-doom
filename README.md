@@ -28,6 +28,7 @@ This repository has:
 - **`examples/glass/`**, a ray-traced refracting glass ball (see below).
 - **`examples/blocks/`**, a valley of blocks drawn by grid ray traversal (see below).
 - **`examples/city/`**, a top-down procedural city of leaning buildings (see below).
+- **`examples/teapot/`**, the Utah teapot, ray marched on the FX-8000G (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -395,6 +396,27 @@ It's 421 bytes over two programs, with three constants set beforehand
 
 `city.py` is the Python test renderer and `city_model.py` mirrors the
 calculator program.
+
+## The Utah teapot
+
+![The Utah teapot with a checkerboard body, ray marched on the calculator](media/teapot.png)
+
+`examples/teapot/` ray marches the Utah teapot on the FX-8000G, with its
+shapes fitted to Martin Newell's 1975 Bezier data: the body profile as two
+quadratics, the rim's lip, the lid as a cosine curve, the knob, and the
+spout and handle as tubes along straight pieces through the real centre
+lines. Rays are orthographic, so the march only steps z; the spout and
+handle are only tested close to z = 0, on rays beside the body. Body and
+lid carry a cylindrical checkerboard, and misses next to hits are outline.
+It's three programs, 1012 bytes (too big for the fx-7000G), and takes about
+three and a quarter days.
+
+```bash
+./build/fxrun examples/teapot/run.txt
+```
+
+`model2.py` mirrors the calculator program; `teapot.py` and `model.py` are
+the earlier, looser teapot.
 
 ## Binary column renderer
 
