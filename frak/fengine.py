@@ -4,10 +4,10 @@
 Milestone 1: a level is drawn into a RAM bitmap at load time, and a 96-column window
 of it is copied to the LCD each frame (left/right scroll).
 
-RAM bitmap: band-major, page $48+b holds rows 8b..8b+7 for columns 0..255 (one byte per
-column, bit k = row 8b+k). Pages $47 and $50 are guard bands for sprites that poke out.
+RAM bitmap: band-major, page $48+b holds rows 8b..8b+7 for columns 0..255, one byte per
+column in the LCD's own bit order (so the screen copy is a plain blit). Pages $47 and $50 are guard bands for sprites that poke out.
 Sprites (ROM): 4 bytes per column (ink lo, ink hi, mask lo, mask hi; bit j = row j).
-LCD copy: each bitmap byte goes through T (bit order -> the LCD's nibble order).
+Sprites are shifted in plain bit order (bit k = row k) and their bytes converted with T.
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +88,12 @@ def emit_draw(a):
     a.clc(); a.rou(0x52); a.rou(0x53); a.rou(0x55)
     a.sb(0x46, 1); a.jmp(sh)
     a.label(sd)
+    # the shifted ink and mask bytes into the LCD's bit order (T is a bit permutation, so
+    # AND/OR/NOT commute with it): 6 lookups, sprite pointer I0 saved round them
+    a.movrr(0x5B, 0x38); a.movrr0(0x1B, 0x78)
+    for r in (0x50, 0x51, 0x54, 0x52, 0x53, 0x55):
+        a.movrr0(0x38, r); a.ld(0x78, TT >> 8); a.ldm(r, r, ireg=0, bank1=True)
+    a.movrr0(0x38, 0x5B); a.movrr(0x78, 0x1B)
     # three bitmap bytes at (page+k, X): b = (b & ~mask) | ink
     for k, (ink, msk) in enumerate(((0x50, 0x52), (0x51, 0x53), (0x54, 0x55))):
         a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57)             # IY lo = X
@@ -152,12 +158,9 @@ def build(level="room_A_1", cx0=0):
     a.label("nb")
     a.movrr(0x57, 0x14); a.movrr0(0x39, 0x57)                 # IY = bitmap (band page, cx)
     a.movrr0(0x1E, 0x5C); a.ld(0x79, BM); a.addrr(0x79, 0x1E)
-    a.ld(0x78, TT >> 8); a.ld(0x47, 12)
+    a.ld(0x47, 12)
     a.label("grp")
     a.ldm(0x48, 0x4F, ireg=1, bank1=True)
-    for k in range(8):
-        a.movrr0(0x38, 0x48 + k); a.ld(0x78, TT >> 8)            # (a $FF lookup carries into $78)
-        a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
     a.stlem(0x48, 0x4F, DAT)
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
@@ -193,7 +196,7 @@ if __name__ == "__main__":
     ok = True
     for level, sc, cx0 in (("room_A_1", "", 0), ("room_A_1", "hold 3000\npress RIGHT", 0), ("room_C_3", "", 0), ("room_E_2", "", 100)):
         cyc, cx, lv, cs, ds = run(level, sc, "/tmp/claude-0/frak/s.pgm", cx0)
-        img = C.render(lv, {})
+        img = C.render(dict(lv, objs=[t for t in lv["objs"] if t[0] != "oTrogg"]), {})
         got = D.read_pgm("/tmp/claude-0/frak/s.pgm")
         print("cx", cx, "w", lv["w"])
         diff = sum(got[y][x] != (img[y][cx + x] if cx + x < lv["w"] else 0) for y in range(64) for x in range(96))

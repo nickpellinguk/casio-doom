@@ -3,7 +3,7 @@
 
 Frame: keys -> TICKS game ticks (logic.py) -> camera on Trogg -> draw Trogg into the working
 bitmap -> copy the window to the LCD -> restore his columns from the clean copy.
-Bitmaps: working $48-$4F (guards $47, $50), clean copy $52-$59 (guards $51, $5A).
+Bitmaps (LCD bit order): working $48-$4F (guards $47, $50), clean copy $52-$59 (guards $51, $5A).
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -114,9 +114,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.movrr0(0x1E, 0x5C); a.ld(0x79, E.BM); a.addrr(0x79, 0x1E)
     a.ld(0x47, 12)
     a.label("grp")
-    a.ldm(0x48, 0x4F, ireg=1, bank1=True)
-    for k in range(8):
-        a.movrr0(0x38, 0x48 + k); a.ld(0x78, E.TT >> 8); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+    a.ldm(0x48, 0x4F, ireg=1, bank1=True)                    # (LCD bit order: a plain blit)
     a.stlem(0x48, 0x4F, DAT)
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
