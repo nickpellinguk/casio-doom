@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Frak! (quarter scale) on the fx-7000G: playable level with Trogg's movement.
 
-Frame: keys -> TICKS game ticks (logic.py) -> camera on Trogg -> draw Trogg into the working
-bitmap -> copy the window to the LCD -> restore his columns from the clean copy.
-Bitmaps (LCD bit order): working $48-$4F (guards $47, $50), clean copy $52-$59 (guards $51, $5A).
+Frame: keys -> TICKS game ticks (logic.py) -> camera on Trogg -> draw the moving sprites into the
+level bitmap, pushing the bytes under them onto a side stack -> copy the window straight to the
+LCD -> pop the side stack to put the level back.
+Bitmap (LCD bit order): $48-$4F (guards $47, $50). Side stack: $4600 up.
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,7 +17,6 @@ from mac import *
 ROOT = os.path.join(HERE, "..")
 CODE = 0x1800
 TICKS = 2
-CLEAN = 0x0A                       # clean copy = working page + $0A
 TROGG = ["sTrogg_sr_Beeb", "sTrogg_sl_Beeb", "sTrogg_cn_Beeb"]
 
 
@@ -38,7 +38,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     # clear both bitmaps ($47..$5A)
-    a.ldw(2, ((E.BM - 1) << 8) - 1); a.ld(0x56, 0); a.ld(0x5E, 20); a.ld(0x5F, 0)
+    a.ldw(2, ((E.BM - 1) << 8) - 1); a.ld(0x56, 0); a.ld(0x5E, 10); a.ld(0x5F, 0)
     a.label("clr"); a.st_inc(0x56, 2); a.sb(0x5F, 1); a.jmp("clr", cc="NZ"); a.sb(0x5E, 1); a.jmp("clr", cc="NZ")
     a.ldw(1, LEV)
     a.label("obj")
@@ -50,16 +50,13 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.movrr0(0x39, 0x5C); a.movrr(0x79, 0x1C)
     a.jmp("obj")
     a.label("objd")
-    # clean copy: pages $47..$50 -> $51..$5A
-    a.ldw(1, (E.BM - 1) << 8); a.ldw(2, ((E.BM - 1 + CLEAN) << 8) - 1); a.ld(0x5E, 10); a.ld(0x5F, 0)
-    a.label("cpy"); a.ldm(0x56, 0x56, ireg=1, bank1=True); a.st_inc(0x56, 2)
-    a.sb(0x5F, 1); a.jmp("cpy", cc="NZ"); a.sb(0x5E, 1); a.jmp("cpy", cc="NZ")
     a.label("restart")
     G.init_state(a, Lv); a.ld(0x6C, 0)                       # $6C: death pause
     if script is not None:
         a.ldw(1, KS); a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x69, 0x1D)
         a.ld(0x6A, len(script) // ticks)
     a.label("frame"); a.label("A"); a.label("P_keys")
+    E.reset_stack(a)
     for _ in range(ticks):
         tk = L("tk")
         if script is None:
@@ -97,10 +94,7 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.movrr(0x57, 0x2F); a.xr(0x57, T.CLIMB); a.jmp(fr, cc="NZ"); a.ld0(0x12, tid[2]); a.jmp(fd)
     a.label(fr); test8(a, 0x30); a.jmp(fd, cc="NZ", neg=True); a.ld0(0x12, tid[1])
     a.label(fd)
-    a.cal("draw")
-    # remember where he went (first column, page, width) for the restore
-    a.movrr(0x60, 0x16); a.movrr(0x61, 0x19); a.movrr(0x62, 0x20)
-    a.movrr(0x63, 0x16)                                       # (draw left X advanced; recompute below)
+    a.cal("draws")                                            # Trogg, with the bytes under him saved
     # copy the window
     a.label("P_copy")
     a.ld(0x5C, 0)
@@ -120,28 +114,12 @@ def build(level="room_A_1", ticks=TICKS, script=None):
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
     a.label("P_restore")
-    # restore Trogg's columns (3 pages from his top page) from the clean copy
-    a.movrr0(0x16, 0x60); a.movrr0(0x19, 0x61); a.movrr0(0x1A, 0x62)
-    a.movrr(0x5E, 0x1A); a.movrr(0x57, 0x16); a.movrr0(0x16, 0x57)
-    a.movrr0(0x1E, 0x62)
-    # X0 = (X after draw) - w
-    a.movrr(0x57, 0x16); a.subrr(0x57, 0x1A); a.movrr0(0x16, 0x57)
-    a.label("rs_c")
-    for k in range(3):
-        a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x19)
-        a.sb(0x79, (256 - (CLEAN + k)) & 0xFF)
-        a.ldm(0x56, 0x56, ireg=1, bank1=True)
-        a.movrr(0x57, 0x16); a.sb(0x57, 1); a.movrr0(0x3A, 0x57); a.movrr(0x7A, 0x19)
-        if k: a.sb(0x7A, (256 - k) & 0xFF)
-        nb = L("rb"); a.movrr0(0x1E, 0x57); a.movrr(0x57, 0x1E); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ"); a.sb(0x7A, 1)
-        a.label(nb); a.st_inc(0x56, 2)
-    a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)
-    a.sb(0x5E, 1); a.jmp("rs_c", cc="NZ")
+    a.cal("restore_all")
     a.label("B")
     if script is not None:                                    # test mode: stop after len(script)/ticks frames
         a.sb(0x6A, 1); a.jmp("frame", cc="NZ"); a.label("halt"); a.jmp("halt")
     a.jmp("frame")
-    E.emit_draw(a)
+    E.emit_draw(a); E.emit_draw(a, save=True); E.emit_restore(a)
     G.emit_logic(a, PT, LT, Lv)
     code = a.assemble()
     assert CODE + len(code) <= 0x3000, len(code)

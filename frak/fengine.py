@@ -64,9 +64,21 @@ def build_data(level):
     return lv, bytes(lcd_bits(v) for v in range(256)), spt, spd, lev
 
 
-def emit_draw(a):
-    """Sprite at ($10 x, $11 y) with table entry offset $12: OR its columns into the bitmap."""
-    a.label("draw")
+SAVE_BASE = 0x4600                  # side stack of saved bytes (grows up, pre-increment)
+SP_LO, SP_HI = 0x76, 0x77           # bank 1: stack pointer (last byte written)
+
+
+def _push(a, reg):                  # push a bank-1 byte onto the side stack (uses IZ)
+    a.movrr0(0x3A, SP_LO); a.movrr0(0x1D, SP_HI); a.movrr(0x7A, 0x1D); a.st_inc(reg, 2)
+    a.movrr(SP_LO, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(SP_HI, 0x1D)
+
+
+def emit_draw(a, save=False):
+    """Sprite at ($10 x, $11 y) with table entry offset $12: masked into the bitmap.
+    save=True ("draws"): each overwritten byte is pushed onto the side stack first, then a
+    header [X0, page, w], so restore_all can put the level back."""
+    p = "draws" if save else "draw"
+    a.label(p)
     a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57); a.ld(0x78, SPT >> 8)
     a.ldm(0x20, 0x25, ireg=0, bank1=False)                   # w, xo, yo, -, ptr lo, ptr hi
     # X = x - xo ; Y' = y - yo + 8 ; page = $47 + Y'>>3 ; s = Y' & 7
@@ -76,9 +88,10 @@ def emit_draw(a):
     a.movrr(0x57, 0x17)
     for _ in range(3): a.clc(); a.rod(0x57)
     a.sb(0x57, (256 - (BM - 1)) & 0xFF); a.movrr0(0x19, 0x57)                      # page
+    if save: a.movrr(0x60, 0x16); a.movrr(0x61, 0x19); a.movrr(0x62, 0x20)          # header
     a.movrr(0x57, 0x24); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x25)                # I0 = column data
     a.movrr(0x5E, 0x20)                                                             # columns left
-    a.label("dcol")
+    a.label(p + "_col")
     a.ldm(0x50, 0x53, ireg=0, bank1=True)                    # ink lo,hi ; mask lo,hi
     a.ld(0x54, 0); a.ld(0x55, 0)                              # 3rd bytes
     a.movrr(0x46, 0x18)                                       # (not $5F: clc uses it)
@@ -100,20 +113,64 @@ def emit_draw(a):
         a.movrr(0x79, 0x19)
         if k: a.sb(0x79, (256 - k) & 0xFF)                    # page + k
         a.ldm(0x56, 0x56, ireg=1, bank1=True)                 # b
+        if save: _push(a, 0x56)
         a.movrr0(0x1E, msk); a.movrr(0x5D, 0x1E); a.inv(0x5D); a.movrr0(0x1E, 0x5D); a.andrr(0x56, 0x1E)
         a.movrr0(0x1E, ink); a.orrr(0x56, 0x1E)
-        a.movrr(0x57, 0x16); a.sb(0x57, 1); a.movrr0(0x3A, 0x57)          # IZ = addr - 1
-        a.movrr(0x7A, 0x19)
-        if k: a.sb(0x7A, (256 - k) & 0xFF)
-        nb = L("nb"); a.movrr0(0x1E, 0x57); a.movrr(0x57, 0x1E); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ")
-        a.sb(0x7A, 1)                                         # X = 0: the byte before is on the page below
-        a.label(nb)
-        a.st_inc(0x56, 2)
+        emit_bm_store(a, k)
     a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)                    # X += 1
-    a.label("dnext")
-    a.sb(0x5E, 1); a.jmp("dcol", cc="NZ")
-    a.label("drawr")
+    a.sb(0x5E, 1); a.jmp(p + "_col", cc="NZ")
+    if save:
+        for r in (0x60, 0x61, 0x62): _push(a, r)
     a.rtn()
+
+
+def emit_bm_store(a, k):
+    """Store bank-1 $56 at bitmap (page $19 + k, column $16), via IZ (pre-increment)."""
+    a.movrr(0x57, 0x16); a.sb(0x57, 1); a.movrr0(0x3A, 0x57)          # IZ = addr - 1
+    a.movrr(0x7A, 0x19)
+    if k: a.sb(0x7A, (256 - k) & 0xFF)
+    nb = L("nb"); a.movrr0(0x1E, 0x57); a.movrr(0x57, 0x1E); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ")
+    a.sb(0x7A, 1)                                             # X = 0: the byte before is on the page below
+    a.label(nb)
+    a.st_inc(0x56, 2)
+
+
+def emit_restore(a):
+    """Pop the side stack (last sprite first) and write the saved bytes back."""
+    from mac import ld16, mov16, sub16, add16
+    a.label("restore_all")
+    a.label("rs_top")
+    # empty? (stack pointer == base - 1)
+    a.movrr0(0x0C, SP_LO); a.movrr0(0x0D, SP_HI)
+    ld16(a, 0x0A, SAVE_BASE - 1)
+    ne = L("ne")
+    a.movrr(0x57, 0x0C); a.xr(0x57, (SAVE_BASE - 1) & 0xFF); a.jmp(ne, cc="NZ")
+    a.movrr(0x57, 0x0D); a.xr(0x57, (SAVE_BASE - 1) >> 8); a.jmp(ne, cc="NZ")
+    a.rtn()
+    a.label(ne)
+    ld16(a, 0x0A, 2); sub16(a, 0x0C, 0x0A)                   # header at sp - 2
+    a.movrr(0x57, 0x0C); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x0D)
+    a.ldm(0x60, 0x62, ireg=1, bank1=True)                    # X0, page, w
+    a.movrr0(0x16, 0x60); a.movrr0(0x19, 0x61)
+    # data start = header - 3w
+    a.movrr0(0x0A, 0x62); a.ld0(0x0B, 0)
+    sub16(a, 0x0C, 0x0A); sub16(a, 0x0C, 0x0A); sub16(a, 0x0C, 0x0A)
+    a.movrr(0x57, 0x0C); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x0D)
+    a.movrr(0x5E, 0x0A)                                       # columns
+    a.label("rs_col")
+    for k in range(3):
+        a.ldm(0x56, 0x56, ireg=1, bank1=True)
+        emit_bm_store(a, k)
+    a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)
+    a.sb(0x5E, 1); a.jmp("rs_col", cc="NZ")
+    # sp = data start - 1
+    ld16(a, 0x0A, 1); sub16(a, 0x0C, 0x0A)
+    a.movrr(SP_LO, 0x0C); a.movrr(SP_HI, 0x0D)
+    a.jmp("rs_top")
+
+
+def reset_stack(a):
+    a.ld(SP_LO, (SAVE_BASE - 1) & 0xFF); a.ld(SP_HI, (SAVE_BASE - 1) >> 8)
 
 
 def build(level="room_A_1", cx0=0):
