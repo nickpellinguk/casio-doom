@@ -61,14 +61,14 @@ HOOTER = ["_xx_xx_",           # (your design: '_' cells reachable from outside 
           "xxxxxxx",
           "_x___x_",
           "xxx_xxx"]
-POGLET = ["..xx..",            # outline first (from its silhouette)
-          ".xx...",
-          ".x_xx.",
-          "x__x..",
-          "x__x..",
-          ".x__x.",
-          "x____x",
-          "xxxxxx"]
+POGLET = ["..xxx..",           # outline first (from its silhouette, 7 wide)
+          ".xx....",
+          ".x_xxx.",
+          "x____x.",
+          ".x__x..",
+          ".x___x.",
+          "x_____x",
+          "xxxxxxx"]
 CHAIN_TILE = [".x.",          # one link: the joins narrow, the holes white
               "x-x",
               "x-x"]
