@@ -54,6 +54,9 @@ SCRUBBLY = ["..xxxx..",
             "x------x",
             ".xxxxxx.",
             "..x..x.."]                 # footpads
+CHAIN_TILE = [".x.",          # one link: the joins narrow, the holes white
+              "x-x",
+              "x-x"]
 GIRDER_TILE = ["xxx",
                "-x-",
                "xxx"]
@@ -69,6 +72,10 @@ def override(name):
     if name == "sGem_Beeb": return hand(GEM, 1, 2)                     # (bottom row on the gem's y)
     if name == "sKey_Beeb": return hand(KEY, 3, 2)
     if name == "sScrubbly_Beeb": return hand(SCRUBBLY, 4, 10)
+    m = re.fullmatch(r"sChain(\d)_Beeb", name)
+    if m:
+        h = round(SPR[name]["h"] / Q)
+        return hand([CHAIN_TILE[r % 3] for r in range(h)], 1, 0)
     m = re.fullmatch(r"sGirder(\d)_Beeb", name)
     if m:
         w = round(SPR[name]["w"] / Q)
