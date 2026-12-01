@@ -4,8 +4,8 @@ Same orthographic march as the calculator version, but each hit reports
 which part it is and where on it, so that:
 - the handle and spout are thinner (closer to Newell's patches) and carry a
   checkerboard too: stripes along the tube and two halves around it;
-- the spout ends in its distinctive flared lip;
-- the knob has a checkerboard and an outline;
+- the spout thins towards its end, which is cut off flat at the top;
+- the knob has a few broad sectors and an outline;
 - an outline is drawn wherever a part meets the background *or* a part
   behind it (handle against body, spout against body, knob against lid).
 """
@@ -17,9 +17,11 @@ UNIT, XC, YC = .068, .15, 1.2
 DZ = .03
 
 # spout centre line (x, y) and radius, through the midpoints of Newell's
-# inner and outer spout curves; the last piece is the flared lip
+# inner and outer spout curves; it thins all the way to the end, which is
+# cut off flat at SPOUT_TOP
 SPOUT = [(1.7, .862, .35), (2.15, .981, .30), (2.404, 1.197, .25), (2.537, 1.472, .20),
-         (2.63, 1.765, .165), (2.758, 2.038, .16), (3.0, 2.25, .19), (3.16, 2.33, .27)]
+         (2.63, 1.765, .17), (2.758, 2.038, .15), (3.0, 2.25, .13), (3.25, 2.42, .12)]
+SPOUT_TOP = 2.3           # the pouring end is cut off flat at this height
 SPOUT_DEPTH = .8          # front-to-back depth as a fraction of the radius
 HANDLE = [(-1.55, 2.138), (-2.1, 2.13), (-2.519, 2.095), (-2.78, 1.98), (-2.85, 1.8),
           (-2.8, 1.5), (-2.634, 1.254), (-2.35, .98), (-1.95, .75)]
@@ -45,7 +47,7 @@ def part_at(A, B, Z):
     if 2.4 <= B <= 2.7 and R < (1.3 if B < 2.42 else .75 + .55 * math.cos(math.radians(600 * (B - 2.42)))): return 'lid', None
     if 2.7 < B < 2.9 and R < .2: return 'knob', None
     if (R / .36) ** 2 + ((B - 3.0) / .15) ** 2 < 1: return 'knob', None
-    if A > 1.3 and abs(Z) < .4:
+    if A > 1.3 and abs(Z) < .4 and B < SPOUT_TOP:
         u = tube(A, B, Z, SPOUT, lambda k, s: SPOUT[k][2] + (SPOUT[k + 1][2] - SPOUT[k][2]) * s, lambda r: SPOUT_DEPTH * r)
         if u is not None: return 'spout', u
     if A < -1.4 and abs(Z) < HD:
@@ -69,8 +71,10 @@ def shade(p, u, A, B, Z):
         side = 1 if Z > 0 else 0                               # front / back halves... front shows
         across = 1 if (B > 0 and (p == 'handle')) else 0
         return (along + side) % 2
+    if p == 'knob':                                           # four broad sectors, no bands
+        return int(math.degrees(math.atan(Z / A)) / 45 + 2) % 2 if A else 1
     sec = int(math.degrees(math.atan(Z / A)) / 30 + 3) if A else 0
-    band = int(B / (.3 if p != 'knob' else .1))
+    band = int(B / .3)
     return 0 if (sec + band) % 2 == 0 else 1
 
 def render(w=95, h=63, scale=1):
