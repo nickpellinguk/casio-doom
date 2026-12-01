@@ -5,11 +5,15 @@
 # and the spout and handle as tubes along straight pieces (Prog 2).
 # Rays are orthographic, looking down at 25 degrees: x is fixed along a ray
 # and y rises .4663 for every unit of z, so the march just steps z.
+# Spout and handle are only tested near z = 0 (they are at most .41 and
+# .25 deep), and only for rays to the right or left of the body.
 # A x  B y  Z z  R distance from the axis  L y where the ray crosses z = 0
 .068M-3.114→A:0→W
 A<(-)3.05⇒Goto 9
 A>3.35⇒Goto 9
 .07503N-1.201→L:2.05→Z
+L-.956>3.15⇒Goto 9
+L+.956<.15⇒Goto 9
 Lbl 1
 L+.4663Z→B:√(A²+Z²)→R
 B>=.15⇒B<=.9⇒R<(-).9117B²+1.6647B+1.2451⇒Goto 5
@@ -19,8 +23,8 @@ B>=2.4⇒B<=2.42⇒R<1.3⇒Goto 5
 B>2.42⇒B<=2.7⇒R<.75+.55cos (600(B-2.42))⇒Goto 5
 B>2.7⇒B<2.9⇒R<.2⇒Goto 7
 (R÷.36)²+((B-3)÷.15)²<1⇒Goto 7
-A>1.3⇒Goto 2
-A<(-)1.4⇒Goto 3
+Abs Z<.42⇒A>1.3⇒Goto 2
+Abs Z<.26⇒A<(-)1.4⇒Goto 3
 Lbl 4
 Z-.07→Z
 Z>=(-)2.05⇒Goto 1

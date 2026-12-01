@@ -41,6 +41,7 @@ def trace(M, N, stats=None):
     A = UNIT * (M - 48) + XC
     if A < -3.05 or A > 3.35: return 0
     B0 = YC + UNIT * (N - 32) / CE           # y where the ray crosses z = 0
+    if B0 - .956 > 3.15 or B0 + .956 < .15: return 0
     Z = 2.05
     while Z >= -2.05:
         if stats is not None: stats[0] += 1
@@ -52,10 +53,10 @@ def trace(M, N, stats=None):
         if 2.4 <= B <= 2.7 and R < (1.3 if B < 2.42 else .75 + .55 * math.cos(math.radians(600 * (B - 2.42)))): return 3
         if 2.7 < B < 2.9 and R < .2: return 1                                              # neck
         if (R / .36) ** 2 + ((B - 3.0) / .15) ** 2 < 1: return 1                           # knob
-        if A > 1.3:
+        if abs(Z) < .42 and A > 1.3:
             for (x0, y0, r0), (x1, y1, r1) in zip(SPOUT, SPOUT[1:]):
                 if tube(A, B, Z, x0, y0, x1, y1, r0, r1, 0): return 1
-        if A < -1.4:
+        if abs(Z) < .26 and A < -1.4:
             for (x0, y0), (x1, y1) in zip(HANDLE, HANDLE[1:]):
                 if tube(A, B, Z, x0, y0, x1, y1, .15, .15, .25): return 1
         Z -= DZ
