@@ -11,15 +11,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools")); sys.path.insert(0, HERE)
 from asm import Asm, CMD, DAT
 import drawkernel as D
-import fconvert as C, fengine as E, logic as G, trogg as T
+import fconvert as C, fengine as E, logic as G, trogg as T, hazards as H
 from mac import *
 
 ROOT = os.path.join(HERE, "..")
-CODE, CODE2 = 0x1800, 0x3900
+CODE, CODE2, CODE3 = 0x1800, 0x3900, 0x3400
 TICKS = 2
 SEL, PREV = 0x75, 0x6A              # bank 1: menu selection, keys last frame ($6A: test frames, no menu then)
-LEVELS = ["room_A_1", "room_A_3", "room_B_2", "room_E_2"]
-FREE = [(0x0300, 0x1800), (0x3400, 0x3500)]      # + what the code areas leave
+LEVELS = ["room_A_1", "room_A_3", "room_B_2"]      # one each: Scrubblies, Hooters, Poglets
+FREE = [(0x0300, 0x1800)]                       # + what the code areas leave
 
 
 def level_names():
@@ -64,7 +64,7 @@ class Alloc:
             p = (reg[0] + align - 1) // align * align
             if p + n <= reg[1]:
                 reg[0] = p + n; return p
-        raise SystemExit(f"out of ROM for {n} bytes")
+        raise SystemExit(f"out of ROM for {n} bytes (free: {[r[1]-r[0] for r in self.r]})")
 
 
 def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
@@ -77,8 +77,9 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
             cache[(name, frame)] = (first, len(ps))
         return cache[(name, frame)]
     tid = bytes(add(n, f)[0] for n, f in G.TROGG_IMGS)
+    sid_bal, sid_dag = add("sBalloon_Beeb")[0], add("sDaggerLR_Beeb")[0]
     # ---------------- collision images (shared page)
-    imgs = list(G.TROGG_IMGS); per = []
+    imgs = list(G.TROGG_IMGS) + [("sBalloon_Beeb", 0), ("sDaggerLR_Beeb", 0)]; per = []
     for lvl in levels:
         Lv = T.level(lvl); lv = C.levels()[lvl]
         for o in Lv["objs"]:
@@ -107,17 +108,27 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         pt, lt = G.tables(Lv)
         lvdata.append(dict(Lv=Lv, lv=lv, lev=bytes(lev), od=bytes(od), objt=bytes(objt), pt=pt, lt=lt))
     # ---------------- code (two passes: the blocks call each other)
-    ext = {"collide_all": 0x3900, "timg": 0x3900, "restore_one": 0x1800}
+    bi, di = imgs.index(("sBalloon_Beeb", 0)), imgs.index(("sDaggerLR_Beeb", 0))
+    bim, dim = T.image("sBalloon_Beeb", 0), T.image("sDaggerLR_Beeb", 0)
+    hz = dict(img_bal=8 * bi, img_dag=8 * di, xo_bal=bim["xo"], yo_bal=bim["yo"], xo_dag=dim["xo"], yo_dag=dim["yo"],
+              sid_bal=sid_bal, sid_dag=sid_dag)
+    def blocks(ext, IMGC, **kw):
+        a, _ = emit_main(levels, script, ticks, ext, hz=hz, **kw)
+        b = Asm(CODE2); G.emit_timg(b); G.emit_collide(b, IMGC, restore_one=a.labels["restore_one"])
+        H.emit_spawn(b, rx=ext["hz_rx"])
+        c = Asm(CODE3); H.emit_rand(c)
+        return a, b, c
+    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": CODE2, "hz_rx": CODE3}
     for _pass in range(2):
-        a, labels_needed = emit_main(levels, script, ticks, ext, tid_addr=0x0300, menu_addr=0x0300,
-                                     hdrt=0x0300, ks=0x0300)
-        main = a.assemble()
-        b = Asm(CODE2); G.emit_timg(b); b.label("collide_all_x")
-        G.emit_collide(b, 0x0300, restore_one=a.labels["restore_one"]); code2 = b.assemble()
-        ext = {"collide_all": b.labels["collide_all"], "timg": b.labels["timg"], "restore_one": a.labels["restore_one"]}
-    print(f"main code {len(main)} bytes (to ${CODE + len(main):04X}), collisions {len(code2)} bytes, sprite data {len(spd)}")
+        a, b, c = blocks(ext, 0x0300, tid_addr=0x0300, menu_addr=0x0300, hdrt=0x0300, ks=0x0300)
+        main, code2, code3 = a.assemble(), b.assemble(), c.assemble()
+        ext = {"collide_all": b.labels["collide_all"], "timg": b.labels["timg"], "restore_one": a.labels["restore_one"],
+               "hz_spawn": b.labels["hz_spawn"], "hz_rx": c.labels["hz_rx"]}
+    print(f"main code {len(main)} bytes (to ${CODE + len(main):04X}), block 2 {len(code2)} (to ${CODE2 + len(code2):04X}), "
+          f"block 3 {len(code3)}, sprite data {len(spd)}")
     assert CODE + len(main) <= 0x3000, f"main code {len(main)} bytes"
     assert CODE2 + len(code2) <= 0x4000, f"collision code {len(code2)} bytes"
+    assert CODE3 + len(code3) <= 0x3500, f"random code {len(code3)} bytes"
     # ---------------- data placement
     al = Alloc(FREE + [(CODE + len(main), 0x3000), (CODE2 + len(code2), 0x4000)])
     SPD0 = E.SPD
@@ -129,33 +140,39 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     for i, (name, f) in enumerate(imgs):
         im = T.image(name, f); bx0, bx1, by0, by1 = im["bbox"]
         page[8 * i: 8 * i + 8] = bytes([im["h"], bx0, bx1, by0, by1, im["xo"], im["yo"], 0])
-        spans_at = len(spans)
-        for l, r in im["spans"]: spans += bytes([l, r])
-        page[0xC0 + 2 * i: 0xC2 + 2 * i] = bytes([0, 0])          # (filled below)
-        im["_off"] = spans_at
-    SPANS = al.put(len(spans))
+        sb = bytes(v for l, r in im["spans"] for v in (l, r))
+        # share: reuse it if it's already in the blob (at an even offset), else overlap the blob's end
+        at = next((p for p in range(0, len(spans) - len(sb) + 1, 2) if spans[p:p + len(sb)] == sb), None)
+        if at is None:
+            ov = next((k for k in range(min(len(sb), len(spans)), 0, -2) if spans[-k:] == sb[:k]), 0)
+            at = len(spans) - ov; spans += sb[ov:]
+        im["_off"] = at
+    print("spans", len(spans), "bytes (unshared", sum(2 * len(T.image(n, k)["spans"]) for n, k in imgs), ")")
+    # everything else: biggest first (the free space comes in pieces)
+    items = [("spans", bytes(spans)), ("tids", tid), ("menu", pack_screen(menu_screen(levels)))]
+    for i, d in enumerate(lvdata):
+        for k in ("lev", "od", "objt", "pt", "lt"): items.append(((i, k), d[k] or b"\0"))
+    items.append(("hdrt", bytes(32 * len(lvdata))))
+    at = {}
+    for key, data in sorted(items, key=lambda t: -len(t[1])): at[key] = al.put(len(data))
+    SPANS, TIDS, MENU, HDRT = at["spans"], at["tids"], at["menu"], at["hdrt"]
     for i, (name, f) in enumerate(imgs):
         p = SPANS + T.image(name, f)["_off"]; page[0xC0 + 2 * i: 0xC2 + 2 * i] = bytes([p & 0xFF, p >> 8])
     blobs = [(E.TT, bytes(E.lcd_bits(v) for v in range(256))), (E.SPT, bytes(spt)), (SPD0, bytes(spd)),
-             (IMGC, bytes(page)), (SPANS, bytes(spans))]
-    TIDS = al.put(len(tid)); blobs.append((TIDS, tid))
-    MENU = al.put(768); blobs.append((MENU, pack_screen(menu_screen(levels))))
+             (IMGC, bytes(page)), (SPANS, bytes(spans)), (TIDS, tid), (MENU, dict(items)["menu"])]
     hdrs = bytearray()
-    for d in lvdata:
-        P = {}
-        for k in ("lev", "od", "objt", "pt", "lt"):
-            P[k] = al.put(max(1, len(d[k]))); blobs.append((P[k], d[k]))
+    for i, d in enumerate(lvdata):
+        P = {k: at[(i, k)] for k in ("lev", "od", "objt", "pt", "lt")}
+        for k in P: blobs.append((P[k], d[k] or b"\0"))
         hdrs += G.header(d["Lv"], P["pt"], P["lt"], P["lev"], P["od"], P["objt"], len(d["objt"]), d["lv"]["w"])
-    HDRT = al.put(len(hdrs)); blobs.append((HDRT, bytes(hdrs)))
+    blobs.append((HDRT, bytes(hdrs)))
     KS = None
     if script is not None: KS = al.put(len(script) + 1); blobs.append((KS, bytes(script) + b"\0"))
     # ---------------- final assembly with the real addresses
-    a, _ = emit_main(levels, script, ticks, ext, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=KS or 0)
-    main2 = a.assemble(); assert len(main2) == len(main)
-    b = Asm(CODE2); G.emit_timg(b); b.label("collide_all_x")
-    G.emit_collide(b, IMGC, restore_one=a.labels["restore_one"]); code2 = b.assemble()
-    assert b.labels["collide_all"] == ext["collide_all"] and b.labels["timg"] == ext["timg"]
-    blobs += [(CODE, main2), (CODE2, code2)]
+    a, b, c = blocks(ext, IMGC, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=KS or 0)
+    main2, code2, code3 = a.assemble(), b.assemble(), c.assemble(); assert len(main2) == len(main)
+    assert b.labels["collide_all"] == ext["collide_all"] and b.labels["hz_spawn"] == ext["hz_spawn"]
+    blobs += [(CODE, main2), (CODE2, code2), (CODE3, code3)]
     dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -168,11 +185,11 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     free = sum(r[1] - r[0] for r in al.r)
-    return a.labels, dst, dict(main=len(main2), code2=len(code2), sprites=cnt[0], imgs=len(imgs),
+    return a.labels, dst, dict(main=len(main2), code2=len(code2), code3=len(code3), sprites=cnt[0], imgs=len(imgs),
                                data=sum(len(b) for _, b in blobs) - len(main2) - len(code2), free=free)
 
 
-def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks):
+def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, hz=None):
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -271,7 +288,7 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks):
     a.st_inc(E.SP_LO, 2); a.st_inc(E.SP_HI, 2); a.movrr(0x56, 0x1F); a.st_inc(0x56, 2)
     a.sb(0x6E, 0xFF); a.sb(0x6B, 1); a.jmp("od_obj", cc="NZ")
     a.label("restart")
-    G.init_state(a); a.ld(0x6C, 0)
+    G.init_state(a); a.ld(0x6C, 0); H.emit_init(a)
     # ---------------- the frame
     a.label("frame"); a.label("A"); a.label("P_keys")
     E.reset_stack(a)
@@ -300,6 +317,7 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks):
         a.sb(0x6C, 0xFF); a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.sb(0x57, 60); a.jmp("menu", cc="C", neg=True)
         a.label(nw)
     E.reset_stack(a)
+    H.emit_draw_movers(a, hz["sid_bal"], hz["sid_dag"])            # balloons and daggers, then Trogg
     a.label("P_camera")
     for dst, src in ((0x10, 0x26), (0x11, 0x36)):
         a.movrr(0x58, src); a.movrr(0x59, src + 1)
@@ -338,7 +356,9 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks):
         a.sb(0x6A, 1); a.jmp("frame", cc="NZ"); a.label("halt"); a.jmp("halt")
     a.jmp("frame")
     E.emit_draw(a); E.emit_draw(a, save=True); E.emit_restore(a)
-    G.emit_logic(a, IMGC=ext["collide_all"])
+    G.emit_logic(a, IMGC=ext["collide_all"], hazards="hazards")
+    H.emit_hazards(a, hz["img_bal"], hz["img_dag"], hz["xo_bal"], hz["yo_bal"], hz["xo_dag"], hz["yo_dag"],
+                   spawn=ext["hz_spawn"])
     return a, None
 
 

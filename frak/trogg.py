@@ -14,6 +14,11 @@ import convert as _c                        # (name clash guard)
 STEAM = os.environ.get("STEAMFRAK", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../steamfrak"))
 JUMP, TERMINAL = 25, 80
 KEY, GEM, MEANIE, BULB = 1, 2, 3, 4
+# Balloons and daggers, Easy (the BBC's default): timers in ticks, speeds in 1/256 pixel a tick
+MAX_MOVERS, MV_BALLOON, MV_DAGGER = 12, 1, 2
+BAL_TIME, DAG_TIME, PAUSE, SPREAD = 180, 220, 60, 270
+BAL_VY, DAG_VX, DAG_VY = -307, -205, 154
+RNG_SEED = (0x01, 0x5A)
 STAND, WALK, FALL, CLIMB = 0, 1, 2, 3
 _DATA = None
 
@@ -127,6 +132,63 @@ class Trogg:
         self.anim = 0; self.tclimb = 0
         self.alive = [1] * len(L["objs"]); self.gems = self.keys_found = 0; self.won = False
         self.num_keys = sum(1 for o in L["objs"] if o["kind"] == KEY)
+        self.rng = list(RNG_SEED); self.bal_timer = self.dag_timer = 0
+        self.movers = [None] * MAX_MOVERS     # dict(kind, pause, X, Y, vx, vy): X, Y in 1/256 pixel
+
+    # ---- balloons and daggers (ports of spawn_hazards, spawn_balloon/dagger, random_x,
+    #      random, update_movers, and the moving half of check_collisions)
+    def random(self):                           # 16-bit xorshift (7/9/8), exactly as the 6502 does it
+        lo, hi = self.rng
+        a = ((hi & 1) << 7) | (lo >> 1); c = lo & 1
+        a ^= hi; hi = a
+        a = (c << 7) | (a >> 1); a ^= lo; lo = a
+        hi ^= lo; self.rng = [lo, hi]
+
+    def random_x(self, mid, spread):
+        while True:
+            self.random(); t = ((self.rng[1] & 1) << 8) | self.rng[0]
+            if not spread < t: break
+        return mid + t - (spread >> 1)
+
+    def find_mover(self):
+        for i in range(MAX_MOVERS - 1, -1, -1):
+            if self.movers[i] is None: return i
+        return None
+
+    def spawn_hazards(self):
+        if self.bal_timer == 0 or self._dec("bal_timer"):
+            self.spawn(MV_BALLOON); self.bal_timer = BAL_TIME
+        if self.dag_timer == 0 or self._dec("dag_timer"):
+            self.spawn(MV_DAGGER); self.dag_timer = DAG_TIME
+
+    def _dec(self, name):                       # dec; True if it reached 0
+        v = getattr(self, name) - 1; setattr(self, name, v); return v == 0
+
+    def spawn(self, kind):
+        i = self.find_mover()
+        if i is None: return
+        if kind == MV_BALLOON:
+            x = self.random_x(self.x, SPREAD)
+            self.movers[i] = dict(kind=kind, pause=PAUSE, X=x * 256, Y=(self.L["h"] - 4) * 256, vx=0, vy=BAL_VY)
+        else:
+            h = max(0, self.Y // 20 - 4)
+            mid = self.x + h + ((h * 85) >> 8)
+            x = self.random_x(mid, SPREAD)
+            self.movers[i] = dict(kind=kind, pause=PAUSE, X=x * 256, Y=4 * 256, vx=DAG_VX, vy=DAG_VY)
+
+    def update_movers(self):
+        for i in range(MAX_MOVERS - 1, -1, -1):
+            m = self.movers[i]
+            if m is None: continue
+            if m["pause"]: m["pause"] -= 1; continue
+            m["X"] += m["vx"]; m["Y"] += m["vy"]
+            x, y = m["X"] >> 8, m["Y"] >> 8
+            if m["kind"] == MV_BALLOON:
+                if y < 0: self.movers[i] = None
+            elif y >= self.L["h"] or x < -10: self.movers[i] = None
+
+    def mover_image(self, m):
+        return image("sBalloon_Beeb" if m["kind"] == MV_BALLOON else "sDaggerLR_Beeb", 0)
 
     def image(self):
         """trogg_image: the BBC image for his state."""
@@ -151,6 +213,13 @@ class Trogg:
             elif o["kind"] == KEY:
                 self.keys_found += 1
                 if self.keys_found == self.num_keys: self.won = True
+        for i in range(MAX_MOVERS - 1, -1, -1):
+            m = self.movers[i]
+            if m is None: continue
+            mi = self.mover_image(m)
+            dx, dy = (m["X"] >> 8) - mi["xo"] - tl, (m["Y"] >> 8) - mi["yo"] - tt
+            if not (-64 <= dx <= 63 and -64 <= dy <= 63): continue
+            if hit_test(ti, mi, dx, dy) and not self.won: self.dead = True
 
     def keys(self, left, right, up, down):
         if self.ud_db:
@@ -173,6 +242,7 @@ class Trogg:
                 f = self.Y % 20; y = self.Y // 20
                 if f > 10 or (f == 10 and y & 1): y += 1
                 self.Y = 20 * y
+        self.spawn_hazards(); self.update_movers()
         if not self.dead: self.collisions()
 
     def standing(self):

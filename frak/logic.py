@@ -21,7 +21,7 @@ STAND, WALK, FALL, CLIMB = T.STAND, T.WALK, T.FALL, T.CLIMB
 def tables(Lv):
     pt = bytearray()
     for (x, y, w) in Lv["plats"]:
-        pt += bytes([x & 0xFF, x >> 8, (x + w) & 0xFF, (x + w) >> 8, (20 * y) & 0xFF, (20 * y) >> 8, 0, 0])
+        pt += bytes([x & 0xFF, x >> 8, (x + w) & 0xFF, (x + w) >> 8, (20 * y) & 0xFF, (20 * y) >> 8])   # 6 bytes
     lt = bytearray()
     for (lx, top, ln, ext) in Lv["ladders"]:
         v = [lx, 20 * top, 20 * (top + ext), 20 * (top + ln), 20 * (top + ln - 1)]
@@ -32,8 +32,8 @@ def tables(Lv):
 ANIM, TCLIMB, KEYS, GEMS, WON, IMGI = 0x70, 0x71, 0x72, 0x73, 0x74, 0x6F     # bank 1
 OBJ_RAM, SAVE_TAB, OBJ_SAVE = 0x4400, 0x4500, 0x4000   # object table copy, per-object save info, save area
 HDR = 0x4580                        # the current level's header (copied from ROM), see header()
-H_PT, H_LT, H_H20, H_HM1, H_XMAX, H_NOBJ, H_NKEYS, H_START, H_SY, H_CAM, H_LEV, H_OD, H_OT, H_OTLEN = \
-    0, 3, 6, 8, 10, 12, 13, 14, 18, 20, 21, 23, 25, 27
+H_PT, H_LT, H_H20, H_HM1, H_XMAX, H_NOBJ, H_NKEYS, H_START, H_SY, H_CAM, H_LEV, H_OD, H_OT, H_OTLEN, H_H = \
+    0, 3, 6, 8, 10, 12, 13, 14, 18, 20, 21, 23, 25, 27, 28
 
 
 def header(Lv, PT, LT, LEV, OD, OT, otlen, qw):
@@ -44,7 +44,7 @@ def header(Lv, PT, LT, LEV, OD, OT, otlen, qw):
     w16(H_H20, 20 * Lv["h"]); w16(H_HM1, 20 * (Lv["h"] - 1)); w16(H_XMAX, Lv["w"] - 10)
     h[H_NOBJ] = len(Lv["objs"]); h[H_NKEYS] = sum(1 for o in Lv["objs"] if o["kind"] == T.KEY)
     w16(H_START, x); w16(H_START + 2, 20 * y); w16(H_SY, y); h[H_CAM] = max(0, qw - 96)
-    w16(H_LEV, LEV); w16(H_OD, OD); w16(H_OT, OT); h[H_OTLEN] = otlen
+    w16(H_LEV, LEV); w16(H_OD, OD); w16(H_OT, OT); h[H_OTLEN] = otlen; w16(H_H, Lv["h"])
     return bytes(h)
 
 
@@ -76,7 +76,7 @@ def coll_tables(Lv, IMGC):
     return bytes(page + spans), bytes(obj)
 
 
-def emit_logic(a, IMGC=None):
+def emit_logic(a, IMGC=None, hazards=None):
 
     # ---------------- platform_find: [Y1, Y2) in twentieths, column qx
     a.label("pfind")
@@ -86,7 +86,7 @@ def emit_logic(a, IMGC=None):
         test8(a, 0x02); a.jmp("pf_ret", cc="NZ", neg=True)
         a.movrr(0x57, 0x00); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x01); a.movrr(0x5E, 0x02); a.ld0(0x22, 0)
         a.label("pf_lp")
-        a.ldm(0x00, 0x07, ireg=1, bank1=False)
+        a.ldm(0x00, 0x05, ireg=1, bank1=False)
         nx = "pf_nx"
         cmp16(a, 0x04, 0x12); a.jmp(nx, cc="C")                       # py20 < Y1
         cmp16(a, 0x04, 0x16); a.jmp(nx, cc="C", neg=True)             # py20 >= Y2
@@ -396,6 +396,7 @@ def emit_logic(a, IMGC=None):
     a.label("tk_ret")
     if IMGC is None: a.rtn()
     else:                                   # IMGC = the address of collide_all (other code block)
+        if hazards is not None: a.cal(hazards)         # balloons and daggers (even if he just died)
         test8(a, 0x31); a.jmp("tk_rt", cc="NZ"); a.jmp(IMGC)
 
 
@@ -425,10 +426,7 @@ def emit_collide(a, IMGC, restore_one="restore_one"):
     """Port of check_collisions/hit_test/collide for the static objects (gems, keys, bulbs,
     static meanies). Object count and keys from the level header."""
     a.label("collide_all")
-    hdr(a, H_NOBJ, 0x1E)
-    test8(a, 0x1E); a.jmp("co_none", cc="NZ")
-    a.rtn()
-    a.label("co_none")
+    hdr(a, H_NOBJ, 0x1E); a.ad(0x1E, 12)                               # the level's objects + 12 movers
     a.movrr(0x6B, 0x1E)                                                 # n (bank 1)
     a.label("co_start")
     a.cal("timg")

@@ -70,6 +70,12 @@ POGLET = ["..xxx..",           # hook
           ".x___x.",
           "x_xxx_x",           # mouth
           "xxxxxxx"]
+BALLOON = ["_x_",
+           "x_x",
+           "_x_"]
+DAGGER = [".xx",               # hilt top right, blade down to the left
+          ".x.",
+          "x.."]
 CHAIN_TILE = [".x.",          # one link: the joins narrow, the holes white
               "x-x",
               "x-x"]
@@ -107,6 +113,8 @@ def override(name):
     if name == "sScrubbly_Beeb": return hand(SCRUBBLY, 4, 10)
     if name == "sHooter_Beeb": return hand(enclosed(HOOTER), 3, 6)
     if name == "sPoglet_Beeb": return hand(enclosed(POGLET), 3, 9)
+    if name == "sBalloon_Beeb": return hand(enclosed(BALLOON), 1, 2)
+    if name == "sDaggerLR_Beeb": return hand(DAGGER, 0, 0)
     m = re.fullmatch(r"sChain(\d)_Beeb", name)
     if m:
         h = round(SPR[name]["h"] / Q)

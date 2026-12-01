@@ -52,6 +52,15 @@ def model_screen(level, script, ticks=TICKS):
             for k, m in enumerate(row):
                 X, Y = ox - xo + k, oy - yo + j
                 if m and 0 <= X < lv["w"] and 0 <= Y < 64: img[Y][X] = ink[j][k]
+    for m in t.movers:                       # balloons and daggers, in slot order, before Trogg
+        if m is None: continue
+        x, y = m["X"] >> 8, m["Y"] >> 8
+        if not (0 <= x < 1024): continue
+        ink, mask, xo, yo = C.sprite("sBalloon_Beeb" if m["kind"] == T.MV_BALLOON else "sDaggerLR_Beeb")
+        for j, row in enumerate(mask):
+            for k, mm in enumerate(row):
+                X, Y = (x >> 2) - xo + k, ((y & 0xFFFF) >> 2) - yo + j
+                if mm and 0 <= X < 256 and 0 <= Y < 64: img[Y][X] = ink[j][k]
     qx, qy = (t.x & 0xFFFF) >> 2, (t.Y // 20) >> 2
     cx = min(max(qx - 48, 0), max(0, lv["w"] - 96))
     ti = t.image()
@@ -66,7 +75,7 @@ def model_screen(level, script, ticks=TICKS):
 def run_script(level, script, shot):
     labels, dst, lv, Lv, cs, tid = build(level, script=script)
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}", BENCH_REGS="26,27,28,29,2F,73,72")
-    open("/tmp/claude-0/frak/g.txt", "w").write(f"wait 2500\npress AC\nwait {3000 + len(script) * 50}\nscale 1\nshot {shot}\n")
+    open("/tmp/claude-0/frak/g.txt", "w").write(f"wait 2500\npress AC\nwait {3000 + len(script) * 120}\nscale 1\nshot {shot}\n")
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/frak/g.txt"],
                          capture_output=True, text=True, env=env).stderr
     rd = {}
