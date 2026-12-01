@@ -18,7 +18,7 @@ import fconvert as C
 
 ROOT = os.path.join(HERE, "..")
 HOOK, CODE = 0x7138, 0x1800
-TT, SPT, SPD = 0x0000, 0x0100, 0x0200          # LCD bit-order table, sprite table, sprite data
+TT, SPT, SPD = 0x0000, 0x0100, 0x0300          # bit-order table, sprite table (2 pages), sprite data
 BM = 0x48                                       # bitmap pages $48..$4F (guards $47, $50)
 _n = [0]
 def L(s): _n[0] += 1; return f"{s}{_n[0]}"
@@ -49,22 +49,29 @@ def build_data(level, static_only=False):
     for o, *_ in objs:
         s = C.OBJS[o]["sprite"]
         if s not in sprites: sprites[s] = pieces(C.sprite(s)); names.append(s)
-    spt = bytearray(); spd = bytearray(); first = {}
+    spt = bytearray(512); spd = bytearray(); first = {}; n = 0
     for s in names:
-        first[s] = len(spt)
+        first[s] = 4 * n
         for ink, mask, xo, yo in sprites[s]:
-            w = len(ink[0]); p = SPD + len(spd)
-            for i in range(w):
-                iv = sum(ink[j][i] << j for j in range(len(ink))); mv = sum(mask[j][i] << j for j in range(len(ink)))
-                spd += bytes([iv & 0xFF, iv >> 8, mv & 0xFF, mv >> 8])
-            spt += bytes([w, xo & 0xFF, yo & 0xFF, 0, p & 0xFF, p >> 8, 0, 0])
+            n = add_piece(spt, spd, n, ink, mask, xo, yo)
     lev = bytearray()
     for o, x, y, _ in objs:
         s = C.OBJS[o]["sprite"]
         for k in range(len(sprites[s])):
-            lev += bytes([first[s] + 8 * k, x & 0xFF, y & 0xFF])
+            lev += bytes([first[s] + 4 * k, x & 0xFF, y & 0xFF])
     lev += b"\xff"
     return lv, bytes(lcd_bits(v) for v in range(256)), spt, spd, lev
+
+
+def add_piece(spt, spd, n, ink, mask, xo, yo):
+    """Append sprite piece n (columns: ink lo/hi, mask lo/hi) to the 2-page table; returns n + 1."""
+    assert n < 64 and len(ink) <= 16
+    w = len(ink[0]); p = SPD + len(spd)
+    for i in range(w):
+        iv = sum(ink[j][i] << j for j in range(len(ink))); mv = sum(mask[j][i] << j for j in range(len(ink)))
+        spd += bytes([iv & 0xFF, iv >> 8, mv & 0xFF, mv >> 8])
+    spt[4 * n: 4 * n + 3] = bytes([w, xo & 0xFF, yo & 0xFF]); spt[0x100 + 4 * n: 0x102 + 4 * n] = bytes([p & 0xFF, p >> 8])
+    return n + 1
 
 
 SAVE_BASE = 0x4600                  # side stack of saved bytes (grows up, pre-increment)
@@ -82,8 +89,9 @@ def emit_draw(a, save=False):
     header [X0, page, w], so restore_all can put the level back."""
     p = "draws" if save else "draw"
     a.label(p)
-    a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57); a.ld(0x78, SPT >> 8)
-    a.ldm(0x20, 0x25, ireg=0, bank1=False)                   # w, xo, yo, -, ptr lo, ptr hi
+    # sprite id = 4 * index: [w, xo, yo, -] at SPT + id, [ptr lo, ptr hi] at SPT + $100 + id
+    a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57); a.ld(0x78, SPT >> 8); a.ldm(0x20, 0x22, ireg=0, bank1=False)
+    a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57); a.ld(0x78, (SPT >> 8) + 1); a.ldm(0x24, 0x25, ireg=0, bank1=False)
     # X = x - xo ; Y' = y - yo + 8 ; page = $47 + Y'>>3 ; s = Y' & 7
     a.movrr(0x57, 0x10); a.subrr(0x57, 0x21); a.movrr0(0x16, 0x57)                 # X
     a.movrr(0x57, 0x11); a.subrr(0x57, 0x22); a.sb(0x57, 0xF8); a.movrr0(0x17, 0x57)   # Y'

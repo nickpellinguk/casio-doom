@@ -25,13 +25,31 @@ def tables(Lv):
     lt = bytearray()
     for (lx, top, ln, ext) in Lv["ladders"]:
         v = [lx, 20 * top, 20 * (top + ext), 20 * (top + ln), 20 * (top + ln - 1)]
-        for q in v: lt += bytes([q & 0xFF, (q >> 8) & 0xFF])
-        lt += bytes(6)
+        for q in v: lt += bytes([q & 0xFF, (q >> 8) & 0xFF])        # 10 bytes
     return bytes(pt), bytes(lt)
 
 
 ANIM, TCLIMB, KEYS, GEMS, WON, IMGI = 0x70, 0x71, 0x72, 0x73, 0x74, 0x6F     # bank 1
 OBJ_RAM, SAVE_TAB, OBJ_SAVE = 0x4400, 0x4500, 0x4000   # object table copy, per-object save info, save area
+HDR = 0x4580                        # the current level's header (copied from ROM), see header()
+H_PT, H_LT, H_H20, H_HM1, H_XMAX, H_NOBJ, H_NKEYS, H_START, H_SY, H_CAM, H_LEV, H_OD, H_OT, H_OTLEN = \
+    0, 3, 6, 8, 10, 12, 13, 14, 18, 20, 21, 23, 25, 27
+
+
+def header(Lv, PT, LT, LEV, OD, OT, otlen, qw):
+    """32-byte level header: tables, counts, limits, start, camera range."""
+    x, y = Lv["trogg"]; h = bytearray(32)
+    def w16(o, v): h[o], h[o + 1] = v & 0xFF, (v >> 8) & 0xFF
+    w16(H_PT, PT); h[H_PT + 2] = len(Lv["plats"]); w16(H_LT, LT); h[H_LT + 2] = len(Lv["ladders"])
+    w16(H_H20, 20 * Lv["h"]); w16(H_HM1, 20 * (Lv["h"] - 1)); w16(H_XMAX, Lv["w"] - 10)
+    h[H_NOBJ] = len(Lv["objs"]); h[H_NKEYS] = sum(1 for o in Lv["objs"] if o["kind"] == T.KEY)
+    w16(H_START, x); w16(H_START + 2, 20 * y); w16(H_SY, y); h[H_CAM] = max(0, qw - 96)
+    w16(H_LEV, LEV); w16(H_OD, OD); w16(H_OT, OT); h[H_OTLEN] = otlen
+    return bytes(h)
+
+
+def hdr(a, off, first, last=None):  # bank-0 registers first..last <- header bytes (via I0)
+    a.ldw(0, HDR + off); a.ldm(first, first if last is None else last, ireg=0, bank1=False)
 TROGG_IMGS = ([("sTrogg_sr_Beeb", 0), ("sTrogg_sl_Beeb", 0)] + [("sTrogg_wr_Beeb", f) for f in range(4)]
               + [("sTrogg_wl_Beeb", f) for f in range(4)] + [("sTrogg_cn_Beeb", 0)]
               + [("sTrogg_cu_Beeb", f) for f in range(2)] + [("sTrogg_cd_Beeb", f) for f in range(2)])
@@ -58,17 +76,15 @@ def coll_tables(Lv, IMGC):
     return bytes(page + spans), bytes(obj)
 
 
-def emit_logic(a, PT, LT, Lv, IMGC=None):
-    np_, nl = len(Lv["plats"]), len(Lv["ladders"])
-    H20, HM1 = 20 * Lv["h"], Lv["h"] - 1
-    XMAX = Lv["w"] - 10
+def emit_logic(a, IMGC=None):
 
     # ---------------- platform_find: [Y1, Y2) in twentieths, column qx
     a.label("pfind")
     a.ld0(0x23, 0)
-    if np_ == 0: a.rtn()
-    else:
-        a.ldw(1, PT); a.ld(0x5E, np_); a.ld0(0x22, 0)
+    if True:
+        hdr(a, H_PT, 0x00, 0x02)
+        test8(a, 0x02); a.jmp("pf_ret", cc="NZ", neg=True)
+        a.movrr(0x57, 0x00); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x01); a.movrr(0x5E, 0x02); a.ld0(0x22, 0)
         a.label("pf_lp")
         a.ldm(0x00, 0x07, ireg=1, bank1=False)
         nx = "pf_nx"
@@ -83,7 +99,7 @@ def emit_logic(a, PT, LT, Lv, IMGC=None):
         a.ld0(0x23, 1); mov16(a, 0x20, 0x04)
         a.label(nx)
         a.sb(0x5E, 1); a.jmp("pf_lp", cc="NZ")
-        a.rtn()
+        a.label("pf_ret"); a.rtn()
 
     # ---------------- ladder_find: qx, Y1 -> Y2; onplat $63, jump $64. -> $1C, rx $1A, RY $18
     a.label("lfind")
@@ -97,11 +113,12 @@ def emit_logic(a, PT, LT, Lv, IMGC=None):
     cmp16(a, 0x16, 0x12); a.jmp(ne, cc="C")
     a.rtn()
     a.label(ne)
-    if nl == 0: a.rtn()
-    else:
-        a.ldw(1, LT); a.ld(0x5E, nl)
+    if True:
+        hdr(a, H_LT, 0x00, 0x02)
+        test8(a, 0x02); a.jmp("pf_ret", cc="NZ", neg=True)
+        a.movrr(0x57, 0x00); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x01); a.movrr(0x5E, 0x02)
         a.label("lf_lp")
-        a.ldm(0x00, 0x07, ireg=1, bank1=False); a.ldm(0x08, 0x0F, ireg=1, bank1=False)
+        a.ldm(0x00, 0x07, ireg=1, bank1=False); a.ldm(0x08, 0x09, ireg=1, bank1=False)
         nx = "lf_nx"
         # d = qx - lx in [-6, 6]
         mov16(a, 0x24, 0x10); sub16(a, 0x24, 0x00)
@@ -235,7 +252,7 @@ def emit_logic(a, PT, LT, Lv, IMGC=None):
     c1, c2 = L("c1"), L("c2")
     ld16(a, 0x24, 12); cmp16(a, 0x26, 0x24); a.jmp(c1, cc="C", neg=True); ld16(a, 0x26, 12)
     a.label(c1)
-    ld16(a, 0x24, XMAX); cmp16(a, 0x24, 0x26); a.jmp(c2, cc="C", neg=True); ld16(a, 0x26, XMAX)
+    hdr(a, H_XMAX, 0x24, 0x25); cmp16(a, 0x24, 0x26); a.jmp(c2, cc="C", neg=True); mov16(a, 0x26, 0x24)
     a.label(c2)
     mov16(a, 0x10, 0x26)
     a.movrr(0x67, 0x2D)                                                # tv_prev
@@ -266,8 +283,8 @@ def emit_logic(a, PT, LT, Lv, IMGC=None):
     a.label(to2)
     setY_from(0x16)
     a.label("bottom")
-    ld16(a, 0x24, H20); cmp16(a, 0x28, 0x24); a.jmp("bt_ok", cc="C")
-    ld16(a, 0x24, 20 * HM1); setY_from(0x24); a.ld0(0x2E, 0); a.ld0(0x31, 1)
+    hdr(a, H_H20, 0x24, 0x25); cmp16(a, 0x28, 0x24); a.jmp("bt_ok", cc="C")
+    hdr(a, H_HM1, 0x24, 0x25); setY_from(0x24); a.ld0(0x2E, 0); a.ld0(0x31, 1)
     a.label("bt_ok"); a.rtn()
 
     # ---------------- climbing
@@ -378,9 +395,8 @@ def emit_logic(a, PT, LT, Lv, IMGC=None):
     a.label(rdn); setY_from(0x2A)
     a.label("tk_ret")
     if IMGC is None: a.rtn()
-    else:
-        test8(a, 0x31); a.jmp("tk_rt", cc="NZ"); a.jmp("collide_all")
-        emit_timg(a); emit_collide(a, Lv, IMGC)
+    else:                                   # IMGC = the address of collide_all (other code block)
+        test8(a, 0x31); a.jmp("tk_rt", cc="NZ"); a.jmp(IMGC)
 
 
 def emit_timg(a):
@@ -405,16 +421,19 @@ def emit_timg(a):
     a.sb(0x57, (256 - 11) & 0xFF); a.movrr0(0x1D, 0x57); a.movrr(IMGI, 0x1D); a.rtn()
 
 
-def emit_collide(a, Lv, IMGC):
+def emit_collide(a, IMGC, restore_one="restore_one"):
     """Port of check_collisions/hit_test/collide for the static objects (gems, keys, bulbs,
-    static meanies)."""
-    n = len(Lv["objs"]); nkeys = sum(1 for o in Lv["objs"] if o["kind"] == T.KEY)
+    static meanies). Object count and keys from the level header."""
     a.label("collide_all")
-    if n == 0: a.rtn(); return
+    hdr(a, H_NOBJ, 0x1E)
+    test8(a, 0x1E); a.jmp("co_none", cc="NZ")
+    a.rtn()
+    a.label("co_none")
+    a.movrr(0x6B, 0x1E)                                                 # n (bank 1)
     a.label("co_start")
     a.cal("timg")
     a.cal("co_trec")
-    a.ld(0x65, n); a.ld(0x63, OBJ_RAM & 0xFF); a.ld(0x64, OBJ_RAM >> 8)
+    a.movrr0(0x1E, 0x6B); a.movrr(0x65, 0x1E); a.ld(0x63, OBJ_RAM & 0xFF); a.ld(0x64, OBJ_RAM >> 8)
     a.label("co_lp")
     a.movrr0(0x39, 0x63); a.movrr0(0x1D, 0x64); a.movrr(0x79, 0x1D)
     a.ldm(0x10, 0x17, ireg=1, bank1=False)                              # l, t, img, kind, alive
@@ -500,16 +519,17 @@ def emit_collide(a, Lv, IMGC):
     a.movrr(0x57, 0x24); a.xr(0x57, T.GEM); a.jmp(ng, cc="NZ"); a.sb(GEMS, 0xFF)
     a.label(ng)
     a.movrr(0x57, 0x24); a.xr(0x57, T.KEY); a.jmp(nk, cc="NZ"); a.sb(KEYS, 0xFF)
-    a.movrr0(0x1D, KEYS); a.movrr(0x57, 0x1D); a.xr(0x57, nkeys); a.jmp(nk, cc="NZ"); a.ld(WON, 1)
+    hdr(a, H_NKEYS, 0x1E)
+    a.movrr0(0x1D, KEYS); a.movrr(0x57, 0x1D); a.subrr(0x57, 0x1E); a.jmp(nk, cc="NZ"); a.ld(WON, 1)
     a.label(nk)
     # restore its background: SP = save info [sp lo, sp hi, pieces] at SAVE_TAB + 4 * index
-    a.movrr0(0x1D, 0x65); a.ld(0x57, n); a.subrr(0x57, 0x1D)            # index = n - remaining
+    a.movrr0(0x1D, 0x65); a.movrr0(0x1E, 0x6B); a.movrr(0x57, 0x1E); a.subrr(0x57, 0x1D)   # index = n - remaining
     for _ in range(2): a.clc(); a.rou(0x57)
     a.movrr0(0x39, 0x57); a.ld(0x79, SAVE_TAB >> 8)
     a.ldm(0x5A, 0x5C, ireg=1, bank1=True)
     a.movrr0(0x1D, 0x5A); a.movrr(0x76, 0x1D); a.movrr0(0x1D, 0x5B); a.movrr(0x77, 0x1D)
     a.movrr0(0x1D, 0x5C); a.movrr(0x66, 0x1D)
-    a.label("co_pp"); a.cal("restore_one"); a.sb(0x66, 1); a.jmp("co_pp", cc="NZ")
+    a.label("co_pp"); a.cal(restore_one); a.sb(0x66, 1); a.jmp("co_pp", cc="NZ")
     # restore_one clobbered the Trogg box: recompute it, and go on with the next object
     a.cal("co_box"); a.jmp(nx)
     a.label("co_box")
@@ -526,9 +546,8 @@ def emit_collide(a, Lv, IMGC):
     a.rtn()
 
 
-def init_state(a, Lv):
-    x, y = Lv["trogg"]
-    ld16(a, 0x26, x); ld16(a, 0x28, 20 * y); ld16(a, 0x2A, 20 * y); ld16(a, 0x36, y)
+def init_state(a, Lv=None):
+    hdr(a, H_START, 0x26, 0x27); hdr(a, H_START + 2, 0x28, 0x29); mov16(a, 0x2A, 0x28); hdr(a, H_SY, 0x36, 0x37)
     for r in (0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33): a.ld0(r, 0)
     for r in (ANIM, TCLIMB, KEYS, GEMS, WON): a.ld(r, 0)
 
@@ -538,7 +557,11 @@ ROOT = os.path.join(HERE, "..")
 def build_test(level, script, CODE=0x1800):
     Lv = T.level(level); pt, lt = tables(Lv)
     PT = 0x0100; LT = PT + len(pt); KS = (LT + len(lt) + 0xFF) & ~0xFF
+    HD = KS + len(script) + 1
+    hd = header(Lv, PT, LT, 0, 0, 0, 0, 96)
     a = Asm(CODE); a.pst("IE", 0)
+    a.ldw(1, HD); a.ldw(2, HDR - 1); a.ld(0x5E, 32)
+    a.label("hc"); a.ldm(0x56, 0x56, ireg=1, bank1=True); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("hc", cc="NZ")
     init_state(a, Lv)
     a.ldw(1, KS); a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x69, 0x1D)
     a.ld(0x6A, len(script) & 0xFF); a.ld(0x6B, (len(script) >> 8) + 1)
@@ -549,13 +572,13 @@ def build_test(level, script, CODE=0x1800):
     a.cal("tick")
     a.sb(0x6A, 1); a.jmp("loop", cc="NZ"); a.sb(0x6B, 1); a.jmp("loop", cc="NZ")
     a.label("halt"); a.jmp("halt")
-    emit_logic(a, PT, LT, Lv)
+    emit_logic(a)
     code = a.assemble()
     dst = os.path.join(ROOT, "out", "rom-frak-logic"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    for adr, blob in ((CODE, code), (PT, pt), (LT, lt), (KS, bytes(script))):
+    for adr, blob in ((CODE, code), (PT, pt), (LT, lt), (KS, bytes(script)), (HD, hd)):
         rom1[adr:adr + len(blob)] = blob
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
@@ -580,7 +603,7 @@ def run_test(level, script):
 
 
 def model(level, script):
-    t = T.Trogg(T.level(level))
+    t = T.Trogg(dict(T.level(level), objs=[]))      # (movement only: this harness has no collisions)
     for k in script: t.tick(left=k & 1, right=(k >> 1) & 1, up=(k >> 2) & 1, down=(k >> 3) & 1)
     return dict(x=t.x, Y=t.Y, tv=t.tv, state=t.state, dead=int(t.dead), face=t.face, ty=t.Y // 20)
 
