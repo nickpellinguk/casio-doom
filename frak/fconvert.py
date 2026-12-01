@@ -61,11 +61,12 @@ HOOTER = ["_xx_xx_",           # (your design: '_' cells reachable from outside 
           "xxxxxxx",
           "_x___x_",
           "xxx_xxx"]
-POGLET = ["..xxx..",           # (7 wide, from its silhouette) hook
+POGLET = ["..xxx..",           # hook
           ".xx....",
-          ".x_xxx.",
-          "x_x_xx.",           # eyes
-          ".x__x..",
+          ".x_xxx.",           # head
+          "x_____x",
+          "x_x_x_x",           # eyes
+          ".x___x.",
           ".x___x.",
           "x_xxx_x",           # mouth
           "xxxxxxx"]
@@ -105,7 +106,7 @@ def override(name):
     if name == "sKey_Beeb": return hand(KEY, 3, 2)
     if name == "sScrubbly_Beeb": return hand(SCRUBBLY, 4, 10)
     if name == "sHooter_Beeb": return hand(enclosed(HOOTER), 3, 6)
-    if name == "sPoglet_Beeb": return hand(enclosed(POGLET), 3, 8)
+    if name == "sPoglet_Beeb": return hand(enclosed(POGLET), 3, 9)
     m = re.fullmatch(r"sChain(\d)_Beeb", name)
     if m:
         h = round(SPR[name]["h"] / Q)
