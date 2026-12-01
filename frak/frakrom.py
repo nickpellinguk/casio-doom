@@ -316,17 +316,24 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     if script is None:                                        # AC: back to the menu
         a.pst("KO", 0x41); a.gst_ki(0x45); a.movrr0(0x1D, 0x45)
         test8(a, 0x1D, 0x01); a.jmp("menu", cc="NZ")
+    if script is None:                                        # keys, once a frame (kept in PREV)
+        a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.ld(0x56, 0)
+        for kb, bit in ((0x08, 1), (0x10, 2), (0x20, 4), (0x40, 8)):
+            nk = L("nk"); a.movrr(0x57, 0x1D); a.an(0x57, kb); a.jmp(nk, cc="NZ", neg=True)
+            a.xr(0x56, bit); a.label(nk)
+        a.pst("KO", 0x42); a.gst_ki(0x45); a.movrr0(0x1D, 0x45)    # EXE: the yoyo
+        ny = L("ny"); a.movrr(0x57, 0x1D); a.an(0x57, 0x08); a.jmp(ny, cc="NZ", neg=True)
+        a.xr(0x56, 16); a.label(ny)
+        nj = L("nj")                                   # SHIFT: jump the way he faces
+        a.movrr(0x57, 0x1D); a.an(0x57, 0x01); a.jmp(nj, cc="NZ", neg=True)
+        a.an(0x56, 0xF8); a.xr(0x56, 4 | 2)
+        test8(a, 0x30); a.jmp(nj, cc="NZ", neg=True); a.xr(0x56, 3)
+        a.label(nj)
+        a.movrr0(0x1D, 0x56); a.movrr(PREV, 0x1D)
     for _ in range(ticks):
         tk = L("tk")
         if script is None:
-            a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.ld(0x56, 0)
-            for kb, bit in ((0x08, 1), (0x10, 2), (0x20, 4), (0x40, 8)):
-                nk = L("nk"); a.movrr(0x57, 0x1D); a.an(0x57, kb); a.jmp(nk, cc="NZ", neg=True)
-                a.xr(0x56, bit); a.label(nk)
-            a.pst("KO", 0x42); a.gst_ki(0x45); a.movrr0(0x1D, 0x45)    # EXE: the yoyo
-            ny = L("ny"); a.movrr(0x57, 0x1D); a.an(0x57, 0x08); a.jmp(ny, cc="NZ", neg=True)
-            a.xr(0x56, 16); a.label(ny)
-            a.movrr0(0x1E, 0x56)
+            a.movrr0(0x1E, PREV)
         else:
             a.movrr0(0x39, 0x68); a.movrr0(0x1D, 0x69); a.movrr(0x79, 0x1D)
             a.ldm(0x56, 0x56, ireg=1, bank1=True); a.movrr0(0x1E, 0x56)
