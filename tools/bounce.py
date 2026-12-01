@@ -17,14 +17,14 @@ import drawkernel as D
 ROOT = Kn.ROOT
 HOOK, CODE = 0x7138, 0x1800
 BG, FTAB, IMGT, SPR0 = 0x0000, 0x0300, 0x0500, 0x0600
-R = 12                      # ball radius (px)
+R = 15                      # ball radius (px)
 W = 2*R + 6                 # sprite width incl. shadow offset
 SHX = 3                     # shadow centre offset (right of the ball)
 SHY0, SHRY = 54, 3.4        # shadow centre row on the floor, half-height
 N = 24                      # frames per bounce (= images)
 S = 3*N                     # frames per sweep (left -> right)
 XMIN, XMAX = 2, 95 - W - 1
-YTOP, YBOT = 1, 31          # ball top row at apex / when it lands on its shadow
+YTOP, YBOT = 1, 26          # ball top row at apex / when it lands on its shadow
 FLOOR = 44                  # floor line row
 TILT = math.radians(18)
 CELL = math.pi/6               # checker cell (longitude and latitude)
