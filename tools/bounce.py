@@ -23,7 +23,8 @@ SHX = 3                     # shadow centre offset (right of the ball)
 SHY0, SHRY = 54, 3.4        # shadow centre row on the floor, half-height
 N = 24                      # frames per bounce (= images)
 S = 3*N                     # frames per sweep (left -> right)
-XMIN, XMAX = 2, 95 - W - 1
+XMIN = 2                    # gap left of the ball at the left end
+XMAX = 96 - 2*R - XMIN      # same gap right of the ball at the right end
 YTOP, YBOT = 1, 26          # ball top row at apex / when it lands on its shadow
 FLOOR = 44                  # floor line row
 TILT = math.radians(18)
