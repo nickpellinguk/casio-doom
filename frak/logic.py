@@ -30,7 +30,35 @@ def tables(Lv):
     return bytes(pt), bytes(lt)
 
 
-def emit_logic(a, PT, LT, Lv):
+ANIM, TCLIMB, KEYS, GEMS, WON, IMGI = 0x70, 0x71, 0x72, 0x73, 0x74, 0x6F     # bank 1
+OBJ_RAM, SAVE_TAB, OBJ_SAVE = 0x4400, 0x4500, 0x4000   # object table copy, per-object save info, save area
+TROGG_IMGS = ([("sTrogg_sr_Beeb", 0), ("sTrogg_sl_Beeb", 0)] + [("sTrogg_wr_Beeb", f) for f in range(4)]
+              + [("sTrogg_wl_Beeb", f) for f in range(4)] + [("sTrogg_cn_Beeb", 0)]
+              + [("sTrogg_cu_Beeb", f) for f in range(2)] + [("sTrogg_cd_Beeb", f) for f in range(2)])
+
+
+def coll_tables(Lv, IMGC):
+    """Collision image records (16 bytes, page IMGC) + spans, and the object table (8 bytes each)."""
+    imgs = list(TROGG_IMGS)
+    for o in Lv["objs"]:
+        k = (o["img"]["name"], o["img"]["frame"])
+        if k not in imgs: imgs.append(k)
+    assert len(imgs) <= 24
+    page = bytearray(256); spans = bytearray(); SP0 = IMGC + 256
+    for i, (name, f) in enumerate(imgs):           # 8-byte records; span pointers at +$C0
+        im = T.image(name, f); p = SP0 + len(spans)
+        bx0, bx1, by0, by1 = im["bbox"]
+        page[8 * i: 8 * i + 8] = bytes([im["h"], bx0, bx1, by0, by1, im["xo"], im["yo"], 0])
+        page[0xC0 + 2 * i: 0xC2 + 2 * i] = bytes([p & 0xFF, p >> 8])
+        for l, r in im["spans"]: spans += bytes([l, r])
+    obj = bytearray()
+    for o in Lv["objs"]:
+        i = imgs.index((o["img"]["name"], o["img"]["frame"]))
+        obj += bytes([o["l"] & 0xFF, (o["l"] >> 8) & 0xFF, o["t"] & 0xFF, (o["t"] >> 8) & 0xFF, 8 * i, o["kind"], 1, 0])
+    return bytes(page + spans), bytes(obj)
+
+
+def emit_logic(a, PT, LT, Lv, IMGC=None):
     np_, nl = len(Lv["plats"]), len(Lv["ladders"])
     H20, HM1 = 20 * Lv["h"], Lv["h"] - 1
     XMAX = Lv["w"] - 10
@@ -153,6 +181,19 @@ def emit_logic(a, PT, LT, Lv):
     def face_from_xvel():
         fl = L("fl"); a.ld0(0x30, 0); test8(a, 0x2E, 0x80); a.jmp(fl, cc="NZ", neg=True); a.ld0(0x30, 1); a.label(fl)
 
+    # ---------------- start_climbing (state, tclimb from ymove) and the climbing label (+ animate)
+    a.label("sclimb")
+    a.ld0(0x2F, CLIMB); a.ld(TCLIMB, 0)
+    sc1 = L("sc1")
+    test8(a, 0x35); a.jmp(sc1, cc="NZ", neg=True)
+    a.ld(TCLIMB, 1); test8(a, 0x35, 0x80); a.jmp(sc1, cc="NZ", neg=True); a.ld(TCLIMB, 2)
+    a.label(sc1); a.rtn()
+    a.label("clab")
+    a.cal("sclimb")
+    a.movrr0(0x1D, TCLIMB); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp("cl_ret", cc="NZ", neg=True)
+    a.sb(ANIM, 0xE2)
+    a.label("cl_ret"); a.rtn()
+
     # ---------------- standing
     a.label("standing")
     qx_is_x_plus(0x34); mov16(a, 0x12, 0x28); y_plus(0x16, 20); a.cal("pfind")
@@ -176,7 +217,7 @@ def emit_logic(a, PT, LT, Lv):
     setb(0x63, 1); setb(0x64, 1); a.cal("lfind")
     nl_ = L("nl")
     test8(a, 0x1C); a.jmp(nl_, cc="NZ", neg=True)
-    mov16(a, 0x26, 0x1A); setY_from(0x18); a.ld0(0x2F, CLIMB); a.rtn()
+    mov16(a, 0x26, 0x1A); setY_from(0x18); a.jmp("sclimb")
     a.label(nl_)
     test8(a, 0x35, 0x80); a.jmp(wk, cc="NZ")
     mov16(a, 0x26, 0x10); mov8(a, 0x2E, 0x34); a.ld0(0x2D, T.JUMP); a.ld0(0x2F, FALL); a.rtn()
@@ -185,7 +226,7 @@ def emit_logic(a, PT, LT, Lv):
     st_, fr = L("st"), L("fr")
     test8(a, 0x34); a.jmp(st_, cc="NZ", neg=True)
     a.ld0(0x30, 0); test8(a, 0x34, 0x80); a.jmp(fr, cc="NZ", neg=True); a.ld0(0x30, 1)
-    a.label(fr); a.ld0(0x2F, WALK); a.rtn()
+    a.label(fr); a.ld0(0x2F, WALK); a.sb(ANIM, 0xE2); a.rtn()          # anim += 30
     a.label(st_); a.ld0(0x2F, STAND); a.rtn()
 
     # ---------------- falling
@@ -208,7 +249,7 @@ def emit_logic(a, PT, LT, Lv):
     mov16(a, 0x12, 0x28); y_minus_tv(0x16); setb(0x63, 0); setb(0x64, 1); a.cal("lfind")
     test8(a, 0x1C); a.jmp(gr, cc="NZ", neg=True)
     mov16(a, 0x26, 0x1A); setY_from(0x18); a.ld0(0x2E, 0); a.ld0(0x2D, 0); a.ld0(0x33, 1)
-    a.ld0(0x2F, CLIMB); a.rtn()
+    a.jmp("sclimb")
     a.label(gr)
     y_minus_tv(0x16)
     to2 = L("to2")
@@ -252,21 +293,20 @@ def emit_logic(a, PT, LT, Lv):
     mov16(a, 0x12, 0x28); y_plus(0x16, -20); a.cal("lfind"); moved()
     un = L("un")
     test8(a, 0x1D); a.jmp(un, cc="NZ", neg=True)
-    mov16(a, 0x26, 0x1A); setY_from(0x18); step_off(None); a.rtn()
+    mov16(a, 0x26, 0x1A); setY_from(0x18); step_off(None); a.jmp("clab")
     a.label(un)
     y_plus(0x12, -20); y_plus(0x16, 40); a.cal("pfind"); a.ld0(0x32, 1)
-    test8(a, 0x23); a.jmp("cl_ret", cc="NZ", neg=True)
+    test8(a, 0x23); a.jmp("clab", cc="NZ", neg=True)
     ld16(a, 0x24, 0x10000 - 20); mov16(a, 0x16, 0x28); add16(a, 0x16, 0x24); setY_from(0x16)
     a.ld0(0x2D, 0); a.ld0(0x2F, FALL); face_from_xvel(); a.rtn()
-    a.label("cl_ret"); a.rtn()
     # still
     a.label("cl_still")
     mov16(a, 0x12, 0x28); y_plus(0x16, 40); a.cal("lfind"); moved()
     sn = L("sn")
     test8(a, 0x1D); a.jmp(sn, cc="NZ", neg=True)
-    mov16(a, 0x26, 0x1A); step_off(None); a.rtn()
+    mov16(a, 0x26, 0x1A); step_off(None); a.jmp("clab")
     a.label(sn)
-    test8(a, 0x34); a.jmp("cl_ret", cc="NZ", neg=True)
+    test8(a, 0x34); a.jmp("clab", cc="NZ", neg=True)
     mov8(a, 0x2E, 0x34); a.ld0(0x2D, 0); a.ld0(0x2F, FALL); face_from_xvel(); a.rtn()
     # down
     a.label(dn_)
@@ -278,14 +318,16 @@ def emit_logic(a, PT, LT, Lv):
     mov16(a, 0x12, 0x28); y_plus(0x16, 20); a.cal("lfind"); moved()
     dno = L("dno")
     test8(a, 0x1D); a.jmp(dno, cc="NZ", neg=True)
-    mov16(a, 0x26, 0x1A); setY_from(0x18); step_off(None); a.rtn()
+    mov16(a, 0x26, 0x1A); setY_from(0x18); step_off(None); a.jmp("clab")
     a.label(dno)
     a.ld0(0x2E, 0); y_plus(0x16, 20); setY_from(0x16); a.ld0(0x32, 1)
     a.ld0(0x2D, (256 - 20) & 0xFF); a.ld0(0x2F, FALL); a.ld0(0x30, 0); a.rtn()
 
     # ---------------- tick: keys in bank0 $1E (bit0 left, 1 right, 2 up, 3 down)
     a.label("tick")
-    test8(a, 0x31); a.jmp("tk_live", cc="NZ", neg=True); a.rtn()
+    test8(a, 0x31); a.jmp("tk_rt", cc="NZ")
+    a.movrr0(0x1D, WON); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp("tk_live", cc="NZ", neg=True)
+    a.label("tk_rt"); a.rtn()
     a.label("tk_live")
     def key(bit): a.movrr(0x57, 0x1E); a.an(0x57, bit)
     # ud debounce
@@ -325,22 +367,170 @@ def emit_logic(a, PT, LT, Lv):
     test8(a, 0x2C); a.jmp("tk_ret", cc="NZ", neg=True)
     sr = L("sr")
     a.movrr(0x57, 0x2F); a.xr(0x57, STAND); a.jmp(sr, cc="NZ")
-    mov16(a, 0x24, 0x2A); add16i(a, 0x24, 20, k=0x0E); setY_from(0x24); a.rtn()
+    mov16(a, 0x24, 0x2A); add16i(a, 0x24, 20, k=0x0E); setY_from(0x24); a.jmp("tk_ret")
     a.label(sr)
     a.movrr(0x57, 0x2F); a.xr(0x57, CLIMB); a.jmp("tk_ret", cc="NZ")
     rup, rdn = L("ru"), L("rd")
     a.movrr(0x57, 0x2C); a.sb(0x57, 11); a.jmp(rup, cc="C", neg=True)       # f > 10
     a.movrr(0x57, 0x2C); a.xr(0x57, 10); a.jmp(rdn, cc="NZ")
     test8(a, 0x36, 0x01); a.jmp(rdn, cc="NZ", neg=True)                       # f == 10, ty odd
-    a.label(rup); mov16(a, 0x24, 0x2A); add16i(a, 0x24, 20, k=0x0E); setY_from(0x24); a.rtn()
+    a.label(rup); mov16(a, 0x24, 0x2A); add16i(a, 0x24, 20, k=0x0E); setY_from(0x24); a.jmp("tk_ret")
     a.label(rdn); setY_from(0x2A)
-    a.label("tk_ret"); a.rtn()
+    a.label("tk_ret")
+    if IMGC is None: a.rtn()
+    else:
+        test8(a, 0x31); a.jmp("tk_rt", cc="NZ"); a.jmp("collide_all")
+        emit_timg(a); emit_collide(a, Lv, IMGC)
+
+
+def emit_timg(a):
+    """Trogg's image index (TROGG_IMGS order) -> bank 1 IMGI."""
+    a.label("timg")
+    wk, cl, done = L("ti_w"), L("ti_c"), L("ti_d")
+    a.movrr(0x57, 0x2F); a.xr(0x57, WALK); a.jmp(wk, cc="NZ", neg=True)
+    a.movrr(0x57, 0x2F); a.xr(0x57, CLIMB); a.jmp(cl, cc="NZ", neg=True)
+    a.movrr(IMGI, 0x30); a.rtn()                                       # stand: sr / sl
+    a.label(wk)                                                         # 2 + 4*face + anim>>6
+    a.movrr0(0x1D, ANIM); a.movrr(0x57, 0x1D)
+    for _ in range(6): a.clc(); a.rod(0x57)
+    a.sb(0x57, 0xFE); a.movrr0(0x1D, 0x57); a.movrr(IMGI, 0x1D)
+    nf = L("nf"); test8(a, 0x30); a.jmp(nf, cc="NZ", neg=True); a.sb(IMGI, 0xFC)
+    a.label(nf); a.rtn()
+    a.label(cl)
+    a.movrr0(0x1D, TCLIMB); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp(done, cc="NZ")
+    a.ld(IMGI, 10); a.rtn()
+    a.label(done)                                                       # 11 + 2*(tclimb-1) + anim>>7
+    a.movrr0(0x1D, ANIM); a.movrr(0x57, 0x1D); a.clc(); a.rou(0x57); a.ld(0x57, 0); a.rou(0x57)
+    a.movrr0(0x1D, TCLIMB); a.movrr(0x56, 0x1D); a.sb(0x56, 1); a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)
+    a.sb(0x57, (256 - 11) & 0xFF); a.movrr0(0x1D, 0x57); a.movrr(IMGI, 0x1D); a.rtn()
+
+
+def emit_collide(a, Lv, IMGC):
+    """Port of check_collisions/hit_test/collide for the static objects (gems, keys, bulbs,
+    static meanies)."""
+    n = len(Lv["objs"]); nkeys = sum(1 for o in Lv["objs"] if o["kind"] == T.KEY)
+    a.label("collide_all")
+    if n == 0: a.rtn(); return
+    a.label("co_start")
+    a.cal("timg")
+    a.cal("co_trec")
+    a.ld(0x65, n); a.ld(0x63, OBJ_RAM & 0xFF); a.ld(0x64, OBJ_RAM >> 8)
+    a.label("co_lp")
+    a.movrr0(0x39, 0x63); a.movrr0(0x1D, 0x64); a.movrr(0x79, 0x1D)
+    a.ldm(0x10, 0x17, ireg=1, bank1=False)                              # l, t, img, kind, alive
+    a.movrr(0x67, 0x15)                                                 # kind -> bank1 $67
+    nx = "co_nx"
+    test8(a, 0x16); a.jmp(nx, cc="NZ", neg=True)
+    def rng(dst, src, base):        # dst pair = src - base; carry-free range check [-64, 63] else next
+        mov16(a, dst, src); sub16(a, dst, base)
+        p, ok = L("rp"), L("rk")
+        test8(a, dst + 1); a.jmp(p, cc="NZ", neg=True)
+        a.movrr(0x57, dst + 1); a.xr(0x57, 0xFF); a.jmp(nx, cc="NZ")
+        a.movrr(0x57, dst); a.sb(0x57, 0xC0); a.jmp(nx, cc="C"); a.jmp(ok)
+        a.label(p); a.movrr(0x57, dst); a.sb(0x57, 64); a.jmp(nx, cc="C", neg=True)
+        a.label(ok)
+    rng(0x18, 0x10, 0x0C)                                               # dx -> $18
+    rng(0x1A, 0x12, 0x0E)                                               # dy -> $1A
+    # biased dx, dy (bank0 $1C, $1D... use $19, $1B: high bytes no longer needed)
+    a.movrr(0x57, 0x18); a.xr(0x57, 0x80); a.movrr0(0x1F, 0x57)         # dxb -> $1F
+    a.movrr(0x57, 0x1A); a.xr(0x57, 0x80); a.movrr0(0x17, 0x57)         # dyb -> $17
+    # object image record -> $20..$24 (h bx0 bx1 by0 by1), spans -> $0A  ($26.. is Trogg's state)
+    a.movrr(0x57, 0x14); a.movrr0(0x38, 0x57); a.ld(0x78, IMGC >> 8); a.ldm(0x20, 0x24, ireg=0, bank1=False)
+    a.movrr(0x57, 0x14); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.sb(0x57, 0x40)  # $C0 + img/4
+    a.movrr0(0x38, 0x57); a.ld(0x78, IMGC >> 8); a.ldm(0x0A, 0x0B, ireg=0, bank1=False)
+    def le_biased(o_reg, t_reg, bias):  # need (o + bias) <= (t | $80), else next
+        a.movrr(0x57, o_reg); a.addrr(0x57, bias); a.movrr0(0x1D, 0x57)
+        a.movrr(0x56, t_reg); a.xr(0x56, 0x80); a.subrr(0x56, 0x1D); a.jmp(nx, cc="C")
+    def ge_biased(o_reg, t_reg, bias):  # need (o + bias) >= (t | $80)
+        a.movrr(0x56, t_reg); a.xr(0x56, 0x80); a.movrr0(0x1D, 0x56)
+        a.movrr(0x57, o_reg); a.addrr(0x57, bias); a.subrr(0x57, 0x1D); a.jmp(nx, cc="C")
+    le_biased(0x21, 0x02, 0x1F); ge_biased(0x22, 0x01, 0x1F)           # x boxes
+    le_biased(0x23, 0x04, 0x17); ge_biased(0x24, 0x03, 0x17)           # y boxes
+    # rows: rs = max(0, dy); e = dy + oh; re = min(th, e)
+    a.ld0(0x1C, 0); rp = L("rp")
+    test8(a, 0x1A, 0x80); a.jmp(rp, cc="NZ"); mov8(a, 0x1C, 0x1A)
+    a.label(rp)                                                         # rs in $1C
+    a.movrr(0x57, 0x1A); a.addrr(0x57, 0x20); a.an(0x57, 0xFF)          # e
+    a.movrr0(0x1D, 0x57); test8(a, 0x1D, 0x80); a.jmp(nx, cc="NZ")
+    rk = L("rk")
+    a.movrr(0x57, 0x1D); a.subrr(0x57, 0x00); a.jmp(rk, cc="C"); mov8(a, 0x1D, 0x00)
+    a.label(rk)                                                         # re in $1D
+    a.movrr(0x57, 0x1D); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C"); a.jmp(nx, cc="NZ", neg=True)
+    a.movrr(0x5E, 0x1D); a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D)      # rows
+    # I0 = trogg spans + 2*rs ; IZ = object spans + 2*(rs - dy)
+    mov8(a, 0x24, 0x1C); a.ld0(0x25, 0); mov16(a, 0x14, 0x08); add16(a, 0x14, 0x24); add16(a, 0x14, 0x24)
+    a.movrr(0x57, 0x14); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x15)
+    mov8(a, 0x24, 0x1C); a.ld0(0x25, 0); sub16(a, 0x24, 0x1A)          # rs - dy (16-bit: dy sign-extended in $1A..)
+    mov16(a, 0x14, 0x0A); add16(a, 0x14, 0x24); add16(a, 0x14, 0x24)
+    a.movrr(0x57, 0x14); a.movrr0(0x3A, 0x57); a.movrr(0x7A, 0x15)     # IZ = object spans (LDM reads at IZ)
+    a.label("co_row")
+    a.ldm(0x5A, 0x5B, ireg=0, bank1=True)                              # trogg l, r
+    # IZ is pre-increment for stores, post-increment for LDM? read 2 bytes at IZ+1..: use IZ via st order
+    a.ldm(0x5C, 0x5D, ireg=2, bank1=True)                              # object l, r
+    sk = L("sk")
+    a.movrr0(0x1D, 0x5A); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(sk, cc="NZ", neg=True)
+    a.movrr0(0x1D, 0x5C); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(sk, cc="NZ", neg=True)
+    a.movrr0(0x1D, 0x5C); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1F); a.movrr0(0x1D, 0x57)   # ol + dxb
+    a.movrr0(0x1E, 0x5B); a.movrr(0x56, 0x1E); a.xr(0x56, 0x80); a.subrr(0x56, 0x1D); a.jmp(sk, cc="C")
+    a.movrr0(0x1E, 0x5A); a.movrr(0x56, 0x1E); a.xr(0x56, 0x80); a.movrr0(0x1E, 0x56)
+    a.movrr0(0x1D, 0x5D); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1F); a.subrr(0x57, 0x1E); a.jmp(sk, cc="C")
+    a.jmp("co_hit")
+    a.label(sk)
+    a.sb(0x5E, 1); a.jmp("co_row", cc="NZ")
+    a.label(nx)
+    a.movrr0(0x1D, 0x63); a.movrr(0x57, 0x1D); a.sb(0x57, 0xF8); a.movrr0(0x1D, 0x57); a.movrr(0x63, 0x1D)
+    nc = L("nc"); a.jmp(nc, cc="C"); a.sb(0x64, 0xFF)                  # (+8: carry -> next page)
+    a.label(nc)
+    a.sb(0x65, 1); a.jmp("co_lp", cc="NZ")
+    a.rtn()
+    # ---- a hit
+    a.label("co_hit")
+    nm = L("nm")
+    a.movrr0(0x24, 0x67)                                                # kind
+    a.movrr(0x57, 0x24); a.xr(0x57, T.MEANIE); a.jmp(nm, cc="NZ")
+    nw = L("nw")
+    a.movrr0(0x1D, WON); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp(nx, cc="NZ")
+    a.ld0(0x31, 1); a.jmp(nx)
+    a.label(nm)
+    # alive = 0 (record byte 6)
+    a.movrr0(0x3A, 0x63); a.movrr0(0x1D, 0x64); a.movrr(0x7A, 0x1D)
+    for _ in range(5): a.movrr(0x57, 0x3A); a.sb(0x57, 0xFF); a.movrr0(0x3A, 0x57)
+    a.ld(0x56, 0); a.st_inc(0x56, 2)                                    # (IZ was record+5)
+    ng, nk = L("ng"), L("nk")
+    a.movrr(0x57, 0x24); a.xr(0x57, T.GEM); a.jmp(ng, cc="NZ"); a.sb(GEMS, 0xFF)
+    a.label(ng)
+    a.movrr(0x57, 0x24); a.xr(0x57, T.KEY); a.jmp(nk, cc="NZ"); a.sb(KEYS, 0xFF)
+    a.movrr0(0x1D, KEYS); a.movrr(0x57, 0x1D); a.xr(0x57, nkeys); a.jmp(nk, cc="NZ"); a.ld(WON, 1)
+    a.label(nk)
+    # restore its background: SP = save info [sp lo, sp hi, pieces] at SAVE_TAB + 4 * index
+    a.movrr0(0x1D, 0x65); a.ld(0x57, n); a.subrr(0x57, 0x1D)            # index = n - remaining
+    for _ in range(2): a.clc(); a.rou(0x57)
+    a.movrr0(0x39, 0x57); a.ld(0x79, SAVE_TAB >> 8)
+    a.ldm(0x5A, 0x5C, ireg=1, bank1=True)
+    a.movrr0(0x1D, 0x5A); a.movrr(0x76, 0x1D); a.movrr0(0x1D, 0x5B); a.movrr(0x77, 0x1D)
+    a.movrr0(0x1D, 0x5C); a.movrr(0x66, 0x1D)
+    a.label("co_pp"); a.cal("restore_one"); a.sb(0x66, 1); a.jmp("co_pp", cc="NZ")
+    # restore_one clobbered the Trogg box: recompute it, and go on with the next object
+    a.cal("co_box"); a.jmp(nx)
+    a.label("co_box")
+    a.cal("timg")
+    a.label("co_trec")                  # Trogg's record -> $00.. (h bx0 bx1 by0 by1 xo yo), spans $08
+    a.movrr0(0x1D, IMGI); a.movrr(0x57, 0x1D)
+    for _ in range(3): a.clc(); a.rou(0x57)                             # *8
+    a.movrr0(0x38, 0x57); a.ld(0x78, IMGC >> 8); a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    a.movrr0(0x1D, IMGI); a.movrr(0x57, 0x1D); a.clc(); a.rou(0x57); a.sb(0x57, 0x40)   # $C0 + 2i
+    a.movrr0(0x38, 0x57); a.ld(0x78, IMGC >> 8); a.ldm(0x08, 0x09, ireg=0, bank1=False)
+    # tl = tx - xo -> $0C ; tt = ty - yo -> $0E
+    mov8(a, 0x24, 0x05); a.ld0(0x25, 0); mov16(a, 0x0C, 0x26); sub16(a, 0x0C, 0x24)
+    mov8(a, 0x24, 0x06); a.ld0(0x25, 0); mov16(a, 0x0E, 0x36); sub16(a, 0x0E, 0x24)
+    a.rtn()
 
 
 def init_state(a, Lv):
     x, y = Lv["trogg"]
     ld16(a, 0x26, x); ld16(a, 0x28, 20 * y); ld16(a, 0x2A, 20 * y); ld16(a, 0x36, y)
     for r in (0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33): a.ld0(r, 0)
+    for r in (ANIM, TCLIMB, KEYS, GEMS, WON): a.ld(r, 0)
 
 
 # ---------------- test harness: scripted keys (one byte a tick, from ROM), then halt

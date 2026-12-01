@@ -40,9 +40,12 @@ def pieces(spr):
     return out
 
 
-def build_data(level):
+def build_data(level, static_only=False):
+    """static_only: leave out what the game draws itself (Trogg, pickups, meanies)."""
     lv = C.levels()[level]; sprites = {}; names = []
-    objs = sorted((t for t in lv["objs"] if t[0] != "oTrogg"), key=lambda t: ORDER[C.kind_of(t[0])])
+    skip = ("oTrogg", "oPickup", "oMeanie") if static_only else ("oTrogg",)
+    objs = sorted((t for t in lv["objs"] if t[0] != "oTrogg" and C.kind_of(t[0]) not in skip),
+                  key=lambda t: ORDER[C.kind_of(t[0])])
     for o, *_ in objs:
         s = C.OBJS[o]["sprite"]
         if s not in sprites: sprites[s] = pieces(C.sprite(s)); names.append(s)
@@ -148,6 +151,9 @@ def emit_restore(a):
     a.movrr(0x57, 0x0D); a.xr(0x57, (SAVE_BASE - 1) >> 8); a.jmp(ne, cc="NZ")
     a.rtn()
     a.label(ne)
+    a.cal("restore_one"); a.jmp("rs_top")
+    a.label("restore_one")                                    # pop one sprite (stack not empty)
+    a.movrr0(0x0C, SP_LO); a.movrr0(0x0D, SP_HI)
     ld16(a, 0x0A, 2); sub16(a, 0x0C, 0x0A)                   # header at sp - 2
     a.movrr(0x57, 0x0C); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x0D)
     a.ldm(0x60, 0x62, ireg=1, bank1=True)                    # X0, page, w
@@ -166,7 +172,7 @@ def emit_restore(a):
     # sp = data start - 1
     ld16(a, 0x0A, 1); sub16(a, 0x0C, 0x0A)
     a.movrr(SP_LO, 0x0C); a.movrr(SP_HI, 0x0D)
-    a.jmp("rs_top")
+    a.rtn()
 
 
 def reset_stack(a):

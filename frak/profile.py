@@ -9,7 +9,7 @@ REGIONS = [("clr", "load: clear bitmaps"), ("obj", "load: draw level"), ("cpy", 
            ("P_copy", "copy window to LCD"), ("P_restore", "restore (side stack)"), ("restore_all", "restore (side stack)"), ("draws", "draw Trogg (saving)"), ("B", "frame end"),
            ("draw", "draw sprite (Trogg / level)"), ("pfind", "platform_find"), ("lfind", "ladder_find"),
            ("lf_found", "ladder_find (found)"), ("norm", "normalise y"), ("standing", "standing"),
-           ("falling", "falling"), ("climbing", "climbing"), ("tick", "tick (keys, dispatch)")]
+           ("falling", "falling"), ("climbing", "climbing"), ("tick", "tick (keys, dispatch)"), ("collide_all", "collisions"), ("timg", "Trogg image select"), ("restore_one", "restore (side stack)")]
 
 
 def profile(level, keys, secs):
