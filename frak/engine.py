@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Frak! on the Casio fx-7000G (quarter scale), native engine, built from external ROM.
+
+Milestone 1: a level is drawn into a RAM bitmap at load time, and a 96-column window
+of it is copied to the LCD each frame (left/right scroll).
+
+RAM bitmap: band-major, page $48+b holds rows 8b..8b+7 for columns 0..255 (one byte per
+column, bit k = row 8b+k). Pages $47 and $50 are guard bands for sprites that poke out.
+Sprites (ROM): 4 bytes per column (ink lo, ink hi, mask lo, mask hi; bit j = row j).
+LCD copy: each bitmap byte goes through T (bit order -> the LCD's nibble order).
+"""
+import os, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+from asm import Asm, CMD, DAT
+import drawkernel as D
+import convert as C
+
+ROOT = os.path.join(HERE, "..")
+HOOK, CODE = 0x7138, 0x1800
+TT, SPT, SPD = 0x0000, 0x0100, 0x0200          # LCD bit-order table, sprite table, sprite data
+BM = 0x48                                       # bitmap pages $48..$4F (guards $47, $50)
+_n = [0]
+def L(s): _n[0] += 1; return f"{s}{_n[0]}"
+ORDER = {"oLadder": 0, "oPlatform": 1, "oStaticObject": 1, "oPickup": 2, "oMeanie": 3, "oTrogg": 4}
+
+
+def lcd_bits(v):                                # bit k = row k  ->  LCD byte
+    out = 0
+    for w in range(8):
+        if v >> w & 1: out |= (0x8 >> (w % 4)) << (4 * (w // 4))
+    return out
+
+
+def build_data(level):
+    lv = C.levels()[level]; sprites = {}; names = []
+    objs = sorted(lv["objs"], key=lambda t: ORDER[C.kind_of(t[0])])
+    for o, *_ in objs:
+        s = C.OBJS[o]["sprite"] if o != "oTrogg" else "sTrogg_sr_Beeb"
+        if s not in sprites: sprites[s] = C.sprite(s); names.append(s)
+    spt = bytearray(); spd = bytearray()
+    for s in names:
+        ink, mask, xo, yo = sprites[s]; w = len(ink[0]); p = SPD + len(spd)
+        assert len(ink) <= 16
+        for i in range(w):
+            iv = sum(ink[j][i] << j for j in range(len(ink))); mv = sum(mask[j][i] << j for j in range(len(ink)))
+            spd += bytes([iv & 0xFF, iv >> 8, mv & 0xFF, mv >> 8])
+        spt += bytes([w, xo & 0xFF, yo & 0xFF, 0, p & 0xFF, p >> 8, 0, 0])
+    lev = bytearray()
+    for o, x, y, _ in objs:
+        s = C.OBJS[o]["sprite"] if o != "oTrogg" else "sTrogg_sr_Beeb"
+        lev += bytes([names.index(s) * 8, x & 0xFF, y & 0xFF])
+    lev += b"\xff"
+    return lv, bytes(lcd_bits(v) for v in range(256)), spt, spd, lev
+
+
+def emit_draw(a):
+    """Sprite at ($10 x, $11 y) with table entry offset $12: OR its columns into the bitmap."""
+    a.label("draw")
+    a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57); a.ld(0x78, SPT >> 8)
+    a.ldm(0x20, 0x25, ireg=0, bank1=False)                   # w, xo, yo, -, ptr lo, ptr hi
+    # X = x - xo ; Y' = y - yo + 8 ; page = $47 + Y'>>3 ; s = Y' & 7
+    a.movrr(0x57, 0x10); a.subrr(0x57, 0x21); a.movrr0(0x16, 0x57)                 # X
+    a.movrr(0x57, 0x11); a.subrr(0x57, 0x22); a.sb(0x57, 0xF8); a.movrr0(0x17, 0x57)   # Y'
+    a.an(0x57, 0x07); a.movrr0(0x18, 0x57)                                          # s
+    a.movrr(0x57, 0x17)
+    for _ in range(3): a.clc(); a.rod(0x57)
+    a.sb(0x57, (256 - (BM - 1)) & 0xFF); a.movrr0(0x19, 0x57)                      # page
+    a.movrr(0x57, 0x24); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x25)                # I0 = column data
+    a.movrr(0x5E, 0x20)                                                             # columns left
+    a.label("dcol")
+    a.ldm(0x50, 0x53, ireg=0, bank1=True)                    # ink lo,hi ; mask lo,hi
+    a.ld(0x54, 0); a.ld(0x55, 0)                              # 3rd bytes
+    a.movrr(0x46, 0x18)                                       # (not $5F: clc uses it)
+    sh, sd = L("sh"), L("sd")
+    a.label(sh); a.an(0x46, 0xFF); a.jmp(sd, cc="NZ", neg=True)
+    a.clc(); a.rou(0x50); a.rou(0x51); a.rou(0x54)
+    a.clc(); a.rou(0x52); a.rou(0x53); a.rou(0x55)
+    a.sb(0x46, 1); a.jmp(sh)
+    a.label(sd)
+    # three bitmap bytes at (page+k, X): b = (b & ~mask) | ink
+    for k, (ink, msk) in enumerate(((0x50, 0x52), (0x51, 0x53), (0x54, 0x55))):
+        a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57)             # IY lo = X
+        a.movrr(0x79, 0x19)
+        if k: a.sb(0x79, (256 - k) & 0xFF)                    # page + k
+        a.ldm(0x56, 0x56, ireg=1, bank1=True)                 # b
+        a.movrr0(0x1E, msk); a.movrr(0x5D, 0x1E); a.inv(0x5D); a.movrr0(0x1E, 0x5D); a.andrr(0x56, 0x1E)
+        a.movrr0(0x1E, ink); a.orrr(0x56, 0x1E)
+        a.movrr(0x57, 0x16); a.sb(0x57, 1); a.movrr0(0x3A, 0x57)          # IZ = addr - 1
+        a.movrr(0x7A, 0x19)
+        if k: a.sb(0x7A, (256 - k) & 0xFF)
+        nb = L("nb"); a.movrr0(0x1E, 0x57); a.movrr(0x57, 0x1E); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ")
+        a.sb(0x7A, 1)                                         # X = 0: the byte before is on the page below
+        a.label(nb)
+        a.st_inc(0x56, 2)
+    a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)                    # X += 1
+    a.label("dnext")
+    a.sb(0x5E, 1); a.jmp("dcol", cc="NZ")
+    a.label("drawr")
+    a.rtn()
+
+
+def build(level="room_A_1", cx0=0):
+    lv, tt, spt, spd, lev = build_data(level)
+    LEV = SPD + len(spd)
+    a = Asm(CODE)
+    a.pst("IE", 0); a.pst("IF", 0x01)
+    a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    # clear pages $47..$50
+    a.ldw(2, ((BM - 1) << 8) - 1); a.ld(0x56, 0); a.ld(0x5E, 10); a.ld(0x5F, 0)
+    a.label("clr"); a.st_inc(0x56, 2); a.sb(0x5F, 1); a.jmp("clr", cc="NZ"); a.sb(0x5E, 1); a.jmp("clr", cc="NZ")
+    # draw the level's objects
+    a.ldw(1, LEV)
+    a.label("obj")
+    a.ldm(0x12, 0x12, ireg=1, bank1=False)
+    a.movrr(0x57, 0x12); a.xr(0x57, 0xFF); a.jmp("objd", cc="NZ", neg=True)
+    a.ldm(0x10, 0x11, ireg=1, bank1=False)
+    a.movrr(0x5C, 0x39); a.movrr0(0x1C, 0x79)                # save list pointer
+    a.cal("draw")
+    a.movrr0(0x39, 0x5C); a.movrr(0x79, 0x1C)
+    a.jmp("obj")
+    a.label("objd")
+    a.ld0(0x14, cx0)                                          # camera x
+    a.label("frame"); a.label("A")
+    # keys: left/right scroll by 2
+    a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45)
+    nl, nr = L("nl"), L("nr")
+    a.movrr(0x57, 0x1D); a.an(0x57, 0x08); a.jmp(nl, cc="NZ", neg=True)
+    a.movrr(0x57, 0x14); a.sb(0x57, 2); a.jmp(nl, cc="C"); a.movrr0(0x14, 0x57)
+    a.label(nl)
+    a.movrr(0x57, 0x1D); a.an(0x57, 0x10); a.jmp(nr, cc="NZ", neg=True)
+    a.movrr(0x57, 0x14); a.sb(0x57, 0xFE); a.movrr0(0x1E, 0x57)
+    a.sb(0x57, (lv["w"] - 96 + 1) & 0xFF); a.jmp(nr, cc="C", neg=True); a.movrr(0x57, 0x1E); a.movrr0(0x14, 0x57)
+    a.label(nr)
+    # copy the window: band b, columns cx..cx+95, through T
+    a.ld(0x5C, 0)                                             # band
+    a.label("band")
+    a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x03); a.jmp("nb", cc="NZ")
+    a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x04); a.jmp("b1", cc="NZ")
+    D.gfx_cmd(a, 0); a.jmp("nb")
+    a.label("b1"); D.gfx_cmd(a, 1)
+    a.label("nb")
+    a.movrr(0x57, 0x14); a.movrr0(0x39, 0x57)                 # IY = bitmap (band page, cx)
+    a.movrr0(0x1E, 0x5C); a.ld(0x79, BM); a.addrr(0x79, 0x1E)
+    a.ld(0x78, TT >> 8); a.ld(0x47, 12)
+    a.label("grp")
+    a.ldm(0x48, 0x4F, ireg=1, bank1=True)
+    for k in range(8):
+        a.movrr0(0x38, 0x48 + k); a.ld(0x78, TT >> 8)            # (a $FF lookup carries into $78)
+        a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+    a.stlem(0x48, 0x4F, DAT)
+    a.sb(0x47, 1); a.jmp("grp", cc="NZ")
+    a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
+    a.label("B")
+    a.jmp("frame")
+    emit_draw(a)
+    code = a.assemble()
+    assert CODE + len(code) <= 0x3000 and LEV + len(lev) <= 0x1800
+    dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)
+    for f in os.listdir(os.path.join(ROOT, "rom")):
+        open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
+    rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
+    for adr, blob in ((CODE, code), (TT, tt), (SPT, spt), (SPD, spd), (LEV, lev)):
+        assert all(b == 0xFF for b in rom1[adr:adr + len(blob)]), hex(adr)
+        rom1[adr:adr + len(blob)] = blob
+    rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
+    open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
+    return a.labels, dst, lv, len(code), len(spd) + len(spt) + len(lev)
+
+
+def run(level, script, shot, cx0=0):
+    labels, dst, lv, cs, ds = build(level, cx0)
+    env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}", BENCH_REGS="14")
+    open("/tmp/claude-0/frak/run.txt", "w").write("wait 2500\npress AC\nwait 1500\n" + script + "\nwait 600\nscale 1\nshot " + shot + "\n")
+    out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/frak/run.txt"],
+                         capture_output=True, text=True, env=env).stderr
+    cyc = next((int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")), None)
+    cx = next((int(l.split("14=")[1][:2], 16) for l in out.splitlines() if l.startswith("REGS")), None)
+    return cyc, cx, lv, cs, ds
+
+
+if __name__ == "__main__":
+    ok = True
+    for level, sc, cx0 in (("room_A_1", "", 0), ("room_A_1", "hold 3000\npress RIGHT", 0), ("room_C_3", "", 0), ("room_E_2", "", 100)):
+        cyc, cx, lv, cs, ds = run(level, sc, "/tmp/claude-0/frak/s.pgm", cx0)
+        img = C.render(lv, {})
+        got = D.read_pgm("/tmp/claude-0/frak/s.pgm")
+        print("cx", cx, "w", lv["w"])
+        diff = sum(got[y][x] != (img[y][cx + x] if cx + x < lv["w"] else 0) for y in range(64) for x in range(96))
+        ok &= diff == 0
+        print(f"{level} cx={cx}: pixel diffs {diff}   frame {cyc} cyc = {910000/cyc:.1f} fps   code {cs} B, data {ds} B")
+    print("all exact:", ok)
