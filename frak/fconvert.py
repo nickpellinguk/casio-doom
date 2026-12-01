@@ -54,13 +54,13 @@ SCRUBBLY = ["..xxxx..",
             "x------x",
             ".xxxxxx.",
             "..x..x.."]                 # footpads
-HOOTER = ["x.....x",           # ear tufts
+HOOTER = ["_xx_xx_",           # (your design: '_' cells reachable from outside are transparent,
+          "x_xxx_x",           #  enclosed ones white)
+          "_xx_xx_",
+          "xx___xx",
           "xxxxxxx",
-          "x-x-x-x",           # eyes
-          "x--x--x",           # beak
-          "x-----x",
-          ".xxxxx.",
-          ".x...x."]           # feet
+          "_x___x_",
+          "xxx_xxx"]
 CHAIN_TILE = [".x.",          # one link: the joins narrow, the holes white
               "x-x",
               "x-x"]
@@ -75,11 +75,28 @@ def hand(rows, xo, yo):
     return ink, mask, xo, yo
 
 
+def enclosed(rows):
+    """'_' cells not reachable (4-way) from the edge become white '-', the rest transparent '.'."""
+    h, w = len(rows), len(rows[0]); out = [list(r) for r in rows]; seen = set()
+    todo = [(y, x) for y in range(h) for x in range(w) if (y in (0, h - 1) or x in (0, w - 1)) and rows[y][x] == "_"]
+    while todo:
+        y, x = todo.pop()
+        if (y, x) in seen: continue
+        seen.add((y, x))
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ny, nx = y + dy, x + dx
+            if 0 <= ny < h and 0 <= nx < w and rows[ny][nx] == "_": todo.append((ny, nx))
+    for y in range(h):
+        for x in range(w):
+            if rows[y][x] == "_": out[y][x] = "." if (y, x) in seen else "-"
+    return ["".join(r) for r in out]
+
+
 def override(name):
     if name == "sGem_Beeb": return hand(GEM, 1, 2)                     # (bottom row on the gem's y)
     if name == "sKey_Beeb": return hand(KEY, 3, 2)
     if name == "sScrubbly_Beeb": return hand(SCRUBBLY, 4, 10)
-    if name == "sHooter_Beeb": return hand(HOOTER, 3, 6)
+    if name == "sHooter_Beeb": return hand(enclosed(HOOTER), 3, 6)
     m = re.fullmatch(r"sChain(\d)_Beeb", name)
     if m:
         h = round(SPR[name]["h"] / Q)
