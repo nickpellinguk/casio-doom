@@ -1,4 +1,4 @@
-# Types the teapot into Prog 0 and Prog 1, sets it up, and draws it.
+# Types the Utah teapot into Prog 0, 1 and 2, sets it up, and draws it.
 # Run with:  ./build/fxrun examples/teapot/run.txt
 
 wait 1500
@@ -11,7 +11,13 @@ program examples/teapot/trace.fx
 press AC
 press MODE 2
 wait 300
-press RIGHT*9
+press RIGHT
+press EXE
+program examples/teapot/tube.fx
+press AC
+press MODE 2
+wait 300
+press RIGHT*8
 press EXE
 program examples/teapot/screen.fx
 press AC

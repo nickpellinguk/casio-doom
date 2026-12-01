@@ -1,9 +1,7 @@
-# Ray-marched teapot for the Casio FX-8000G (Prog 0, with Prog 1).
-# The body, rim, lid and knob are surfaces of revolution about the
-# vertical axis: a squashed sphere, a short cylinder (a dark band), a domed
-# lid and a ball. The handle is part of an upright ring (a torus) and the
-# spout a tapering tube. Body and lid carry a 12-sector cylindrical
-# checkerboard; handle, spout and knob are plain white.
+# Ray-marched Utah teapot for the Casio FX-8000G (Prog 0, with Prog 1 and
+# Prog 2), its shapes fitted to Newell's original Bezier data. Body and lid
+# carry a 12-sector cylindrical checkerboard; rim, knob, spout and handle
+# are plain white.
 # Outline: a pixel whose ray misses is plotted if a neighbour's ray hits.
 95→I
 Lbl 1
