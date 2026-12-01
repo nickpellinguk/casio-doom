@@ -36,8 +36,34 @@ def kind_of(o):
     return None
 
 
+# Hand-drawn quarter-scale sprites: 'x' black, '-' white, '.' transparent.
+GEM = ["xxx",
+       "x-x",
+       ".x."]
+GIRDER_TILE = ["xxx",
+               "-x-",
+               "xxx"]
+
+
+def hand(rows, xo, yo):
+    ink = [[1 if c == "x" else 0 for c in r] for r in rows]
+    mask = [[0 if c == "." else 1 for c in r] for r in rows]
+    return ink, mask, xo, yo
+
+
+def override(name):
+    if name == "sGem_Beeb": return hand(GEM, 1, 2)                     # (bottom row on the gem's y)
+    m = re.fullmatch(r"sGirder(\d)_Beeb", name)
+    if m:
+        w = round(SPR[name]["w"] / Q)
+        return hand([(t * (w // 3 + 1))[:w] for t in GIRDER_TILE], 0, 0)
+    return None
+
+
 def sprite(name, frame=0):
     """Quarter-scale (ink, mask, xo, yo) of a BBC sprite frame. ink: 1 = black pixel."""
+    ov = override(name)
+    if ov: return ov
     d = SPR[name]; w, h = d["w"], d["h"]
     im = Image.open(os.path.join(S, "assets/sprites", name + ".png")).convert("RGBA")
     im = im.crop((frame * w, 0, frame * w + w, h)) if im.width >= (frame + 1) * w else im.crop((0, 0, w, h))
