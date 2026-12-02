@@ -19,7 +19,7 @@ def checker(wx, wy, c=0.25):                 # squares a quarter of a map cell a
 
 def patches(wx, wy, r=0.07, c=0.25):         # a dark ellipse (circle on the floor) every quarter cell
     fx, fy = wx % c - c / 2, wy % c - c / 2
-    return 1 if fx * fx + fy * fy < r * r else 0
+    return 0 if fx * fx + fy * fy < r * r else 1        # (inverted: white patches on black)
 
 
 def hexgrid(wx, wy, size=0.25, edge=0.025):    # hexagon edges, pointy-top, cell 'size' across flats
@@ -34,7 +34,7 @@ def hexgrid(wx, wy, size=0.25, edge=0.025):    # hexagon edges, pointy-top, cell
     cx = s * SQ3 * (rx + rz / 2); cy = s * 1.5 * rz
     px, py = wx - cx, wy - cy                 # distance from the centre to the nearest edge
     d = max(abs(px), abs(px) * 0.5 + abs(py) * SQ3 / 2)
-    return 1 if d > size / 2 - edge else 0
+    return 0 if d > size / 2 - edge else 1              # (inverted: white edges, black tiles)
 
 
 STYLES = [("checkerboard", checker), ("elliptical patches", patches), ("hexagonal edges", hexgrid)]
