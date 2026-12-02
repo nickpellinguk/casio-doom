@@ -69,36 +69,26 @@ def emit_floor(a, ad):
     # (the far floor grey and WMAX come from the column renderer)
     # ---- rows 39..62
     a.ld0(YR, S.Y0); a.ld(0x6E, S.H - S.Y0)
-    a.movrr(0x57, CD); a.ld(0x56, 0); a.an(0x57, 0xFF); a.jmp("ix0", cc="NZ", neg=True); a.ld(0x56, 24)
-    a.label("ix0"); a.movrr0(IX, 0x56)                                  # 24 cd (+ row)
+    b1 = ad["ROWREC"] + 9 * (S.H - S.Y0)                                # row records for cd = 0, then cd = 1
+    a.ld0(RP, ad["ROWREC"] & 0xFF); a.ld(0x6F, ad["ROWREC"] >> 8)
+    a.movrr(0x57, CD); a.an(0x57, 0xFF); a.jmp("ix0", cc="NZ", neg=True)
+    a.ld0(RP, b1 & 0xFF); a.ld(0x6F, b1 >> 8)
+    a.label("ix0")
     a.label("rw_lp")
-    # row record (DR, U0, PER) at ROWREC + 3 ix
-    a.movrr(0x57, IX); a.movrr0(0x1D, 0x57); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)
-    a.sb(0x57, (256 - (ad["ROWREC"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ad["ROWREC"] >> 8)
-    a.ldm(0x48, 0x4A, ireg=0, bank1=True)
+    # row record: DR U0 PER PG NM SHBlo SHBhi PTlo PThi (stepped through in order)
+    a.movrr(0x57, RP); a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x6F); a.movrr(0x78, 0x1D)
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.ldm(0x50, 0x50, ireg=0, bank1=True)
+    a.movrr(0x57, 0x38); a.movrr0(RP, 0x57); a.movrr0(0x1D, 0x78); a.movrr(0x6F, 0x1D)
     a.movrr0(0x1D, 0x48); a.movrr(0x57, PFL); a.addrr(0x57, 0x1D)
     for _ in range(3): a.clc(); a.rod(0x57)
     a.movrr0(PH, 0x57)                                                  # phase 0..31
     a.movrr0(0x1D, 0x49); a.movrr(0x57, PRL); a.addrr(0x57, 0x1D)
     for _ in range(3): a.clc(); a.rod(0x57)
     a.movrr0(F0, 0x57)                                                  # f0 0..31
-    a.movrr0(PER, 0x4A)
-    # shrink table: SHT + 32 ix (page-aligned blocks of 32)
-    a.movrr(0x58, IX); a.ld(0x59, 0)
-    for _ in range(5): a.clc(); a.rou(0x58); a.rou(0x59)
-    a.movrr0(SHB, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - (ad["SHT"] >> 8)) & 0xFF)
-    a.movrr0(SHB + 1, 0x57)
-    # row page and mask
-    a.movrr(0x57, YR)
-    for _ in range(3): a.clc(); a.rod(0x57)
-    a.sb(0x57, (256 - N.BM) & 0xFF); a.movrr0(PG, 0x57)
-    a.movrr(0x57, YR); a.an(0x57, 7); a.sb(0x57, (256 - (ad["NMT"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
-    a.ld(0x78, ad["NMT"] >> 8); a.ldm(0x48, 0x48, ireg=0, bank1=True); a.movrr0(NM, 0x48)
-    # this row's pre-shrunk runs: pointer at PTAB + 64 ix + 2 phase (page-aligned) -> [n, gap, len, ...]
-    a.movrr(0x58, IX); a.ld(0x59, 0)
-    for _ in range(6): a.clc(); a.rou(0x58); a.rou(0x59)
-    a.movrr(0x57, PH); a.addrr(0x57, PH); a.movrr0(0x1D, 0x57); a.addrr(0x58, 0x1D)
-    a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (ad["PTAB"] >> 8)) & 0xFF)
+    a.movrr0(PER, 0x4A); a.movrr0(PG, 0x4B); a.movrr0(NM, 0x4C); a.movrr0(SHB, 0x4D); a.movrr0(SHB + 1, 0x4E)
+    # this row's pre-shrunk runs: pointer at PT + 2 phase (PT a multiple of 64) -> [n, total, gap, len, ...]
+    a.movrr(0x57, PH); a.addrr(0x57, PH); a.movrr0(0x1D, 0x4F); a.addrr(0x57, 0x1D)
+    a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x50); a.movrr(0x78, 0x1D)
     a.ldm(0x48, 0x49, ireg=0, bank1=True)
     a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
     a.ldm(0x4A, 0x4B, ireg=0, bank1=True); a.movrr0(SLN, 0x4A); a.movrr0(RI, 0x4B)   # count, total width
@@ -214,13 +204,20 @@ def shr1s(a, r):                                    # arithmetic >> 1 of a bank-
 
 def layout(floor_len):
     T = tables(); ptr = T.pop("_ptr")
-    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, WBK=N.WBK, NMT=0x8100, GREYW=0x8108,
+    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x8200, WBK=N.WBK, NMT=0x8100, GREYW=0x8108,
               PTAB=0x9000, PRUNS=0xA100)
-    assert N.FLOOR + floor_len <= 0x4000 and ad["ROWREC"] + len(T["ROWREC"]) <= 0x17F0
+    assert N.FLOOR + floor_len <= 0x4000 and ad["ROWREC"] + 9 * 48 <= 0x8800
     assert len(ptr) == 1536 and ad["PRUNS"] + len(T["PRUNS"]) <= 0xB100
     sp = bytearray()
     for off in ptr:
         adr = ad["PRUNS"] + off; sp += bytes([adr & 0xFF, adr >> 8])
+    rr = bytearray(); k = 0                                            # row records (cd, row): DR U0 PER PG NM SHB PT
+    for cd in (0, 1):
+        for y in range(S.Y0, S.H):
+            dr, u0, per = T["ROWREC"][3 * k: 3 * k + 3]
+            shb, pt = ad["SHT"] + 32 * k, ad["PTAB"] + 64 * k
+            rr += bytes([dr, u0, per, N.BM + y // 8, T["NMT"][y % 8], shb & 0xFF, shb >> 8, pt & 0xFF, pt >> 8]); k += 1
+    T["ROWREC"] = bytes(rr)
     blobs = [(ad[k], v) for k, v in T.items()] + [(ad["PTAB"], bytes(sp))]
     return ad, blobs
 
