@@ -38,7 +38,8 @@ def tables():
             sh = T[cd]["rows"][y]["SH"]
             for ph in range(32):
                 runs = T[cd]["sl"][ph]
-                l = bytes([len(runs)] + [v for g, n in runs for v in (sh[g], sh[n])])
+                rs = [v for g, n in runs for v in (sh[g], sh[n])]
+                l = bytes([len(runs), min(255, sum(rs))] + rs)            # [count, total width, gap, len, ...]
                 if l not in lists: lists[l] = sum(len(k) for k in lists)
                 ptr.append(lists[l])
     out["PRUNS"] = b"".join(lists); out["_ptr"] = ptr
@@ -100,7 +101,7 @@ def emit_floor(a, ad):
     a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (ad["PTAB"] >> 8)) & 0xFF)
     a.ldm(0x48, 0x49, ireg=0, bank1=True)
     a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
-    a.ldm(0x4A, 0x4A, ireg=0, bank1=True); a.movrr0(SLN, 0x4A)
+    a.ldm(0x4A, 0x4B, ireg=0, bank1=True); a.movrr0(SLN, 0x4A); a.movrr0(RI, 0x4B)   # count, total width
     a.movrr(0x57, 0x38); a.movrr0(SLP, 0x57); a.movrr0(0x1D, 0x78); a.movrr(0x57, 0x1D); a.movrr0(SLP + 1, 0x57)
     test8(a, SLN); a.jmp("rw_nx", cc="NZ", neg=True)
     # start = -2 shrink[f0] (half pixels, 16-bit: per period only)
@@ -112,6 +113,24 @@ def emit_floor(a, ad):
     # x = (start >> 1) + 64: one byte for the whole period
     mov16(a, TA, ST); shr1s(a, TA); a.movrr(0x57, TA); a.sb(0x57, 0xC0); a.movrr0(X2, 0x57)
     a.movrr(0x5B, SLN)                                                  # run count
+    # fast path: row below every wall and the whole period on screen (x >= 64, x + total <= 63 + W)
+    a.movrr(0x57, YR); a.movrr0(0x1D, WMAX); a.subrr(0x57, 0x1D); a.jmp("pd_slow", cc="C")
+    a.movrr(0x57, X2); a.sb(0x57, 64); a.jmp("pd_slow", cc="C")
+    a.movrr(0x57, X2); a.addrr(0x57, RI); a.jmp("pd_slow", cc="C"); a.sb(0x57, 64 + W); a.jmp("pd_slow", cc="C", neg=True)
+    a.movrr(0x57, SLP); a.movrr0(0x38, 0x57); a.movrr(0x78, SLP + 1)
+    a.movrr(0x57, X2); a.sb(0x57, 62); a.movrr0(0x39, 0x57)              # IY = x - 64 + 2 (one past)
+    a.movrr(0x79, PG); a.movrr(0x7A, PG)
+    a.label("fr_lp")
+    a.ldm(0x00, 0x01, ireg=0, bank1=False)                              # gap, len
+    a.movrr(0x57, 0x39); a.addrr(0x57, 0x00); a.sb(0x57, 1); a.movrr0(0x39, 0x57)   # IY = x + gap - 64 + 1
+    a.sb(0x57, 1); a.movrr0(0x3A, 0x57)                                 # IZ = IY - 1 (pre-increment)
+    a.movrr(0x5E, 0x01); a.sb(0x5E, 0xFF)                               # len + 1 pixels (as the slow path)
+    a.label("fp_lp")
+    a.ldm(0x5A, 0x5A, ireg=1, bank1=True); a.andrr(0x5A, NM); a.st_inc(0x5A, 2)
+    a.sb(0x5E, 1); a.jmp("fp_lp", cc="NZ")
+    a.sb(0x5B, 1); a.jmp("fr_lp", cc="NZ")
+    mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
+    a.label("pd_slow")
     a.movrr(0x57, SLP); a.movrr0(0x39, 0x57); a.movrr(0x79, SLP + 1)
     a.label("rn_lp")
     a.ldm(0x5C, 0x5D, ireg=1, bank1=True)                               # shrunk gap, len (pixels)
