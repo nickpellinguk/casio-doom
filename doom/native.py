@@ -13,6 +13,8 @@ ROOT = os.path.join(HERE, "..")
 CODE = 0x1800
 LOGM, EXPM, SINT = 0x0000, 0x0100, 0x0200          # tables (one page each)
 COLTAB = 0x0300                                   # 256 entries x 8 bytes: pre-built columns
+CTLO, CTHI = 0x9C00, 0x9D00                        # entry k -> COLTAB + 8k (lo, hi)
+GTAB = 0x8400                                      # grey columns, finished: GTAB + 128 (x & 3) + 8 h
 HIDX = 0x0B00                                     # height -> entry
 SCR = 0x7000 - 0x4000                            # (unused)
 
@@ -543,11 +545,19 @@ def emit_render(a, floor=False):
         a.movrr0(0x1C, WMAX); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
         mx = L("mx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX, 0x1D)
         a.label(mx)
-    a.ld(0x59, 0)
-    for _ in range(3): a.clc(); a.rou(0x58); a.rou(0x59)
-    a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (COLTAB >> 8)) & 0xFF)
+    gn = L("gn"); a.an(0x6B, 0xFF); a.jmp(gn, cc="NZ", neg=True)        # grey: the finished bytes from GTAB
+    a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D)
+    for _ in range(3): a.clc(); a.rou(0x57)                             # 8h
+    a.movrr(0x56, XR); a.an(0x56, 1); a.clc(); a.rod(0x56); a.rod(0x56)  # (x & 1) << 7
+    a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D); a.movrr0(0x38, 0x57)
+    a.movrr(0x56, XR); a.an(0x56, 2); a.clc(); a.rod(0x56); a.sb(0x56, (256 - (GTAB >> 8)) & 0xFF)
+    a.movrr0(0x1D, 0x56); a.movrr(0x78, 0x1D); a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.jmp("rc_st")
+    a.label(gn)
+    a.movrr0(0x38, 0x58); a.ld(0x78, CTLO >> 8); a.ldm(0x5A, 0x5A, ireg=0, bank1=True)
+    a.movrr0(0x38, 0x58); a.ld(0x78, CTHI >> 8); a.ldm(0x5D, 0x5D, ireg=0, bank1=True)
+    a.movrr0(0x38, 0x5A); a.movrr0(0x1D, 0x5D); a.movrr(0x78, 0x1D)
     a.ldm(0x48, 0x4F, ireg=0, bank1=True)
-    gr = L("gr"); a.an(0x6B, 0xFF); a.jmp(gr, cc="NZ", neg=True)
+    gr = L("gr"); a.jmp(gr)
     a.movrr(0x57, XR); a.an(0x57, 3); a.ld(0x56, GREYT & 0xFF); a.movrr0(0x1D, 0x57); a.addrr(0x56, 0x1D)
     a.movrr0(0x38, 0x56); a.ld(0x78, GREYT >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True); a.movrr0(0x1D, 0x56)
     for b in range(8): a.andrr(0x48 + b, 0x1D); a.inv(0x48 + b)
@@ -567,6 +577,7 @@ def emit_render(a, floor=False):
         a.ld(0x78, GREYW >> 8); a.ldm(0x5C, 0x5C, ireg=0, bank1=True)
         a.movrr0(0x1D, 0x5C); a.andrr(0x5B, 0x1D); a.inv(0x5B); a.movrr0(0x1D, 0x5B); a.andrr(0x4C, 0x1D)
         a.label(ng)
+    a.label("rc_st")
     a.movrr(0x57, XR); a.movrr0(0x3A, 0x57)
     for b in range(8):
         a.ld(0x7A, BM + b); a.st_inc(0x48 + b, 2)
@@ -592,12 +603,37 @@ def emit_copy(a):
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
 
 
-def build_data(entries, faces, poses, cull=False):
+def grey_table(ct, floor):
+    """The render's grey path done offline for each height h < GREY_BELOW and x & 3 (see emit_render)."""
+    out = bytearray(512)
+    if floor:
+        import nfloor2
+        T = nfloor2.tables(); WBKT, GREYW = T["WBK"], T["GREYW"]
+    for x3 in range(4):
+        for h in range(M.GREY_BELOW):
+            k = M.hidx(h); e = ct[8 * k: 8 * k + 8]
+            b = [~(v & M.GREYB[x3]) & 0xFF for v in e]
+            for i in range(3): b[i] &= PATM
+            t = 8 - ((h + 1) >> 1)
+            if t == 8:                                # (h = 0: the native code reads the byte after MASKFROM, $17F8)
+                mf = open(os.path.join(ROOT, "rom", "rom1.bin"), "rb").read()[MFROMT + 8]
+            else: mf = M.MASKFROM[t]
+            b[3] &= (PATM | mf) if t != 0 else PATM
+            if floor:
+                wb = WBKT[k]
+                if wb < 39: b[4] &= ~(M.MASKFROM[wb - 32] & GREYW[x3]) & 0xFF
+            o = 128 * x3 + 8 * h; out[o: o + 8] = bytes(b)
+    return bytes(out)
+
+
+def build_data(entries, faces, poses, cull=False, floor=False):
     blobs = tables()
     blobs.append((GREYT, bytes(M.GREYB))); blobs.append((MFROMT, bytes(M.MASKFROM)))
     P = M.planes(); ct = bytearray()
     for k in range(256): ct += bytes(P[b][k] if (k < 244 or k == 255) else 0xFF for b in range(8))
     blobs.append((COLTAB, bytes(ct)))
+    blobs += [(CTLO, bytes((COLTAB + 8 * k) & 0xFF for k in range(256))), (CTHI, bytes((COLTAB + 8 * k) >> 8 for k in range(256)))]
+    blobs.append((GTAB, grey_table(ct, floor)))
     blobs.append((HIDX, bytes(M.hidx(h) for h in range(256))))
     zm = bytearray([0xFF] * 144)
     for i, (x0, y0, x1, y1) in enumerate(Z.ZONES):
@@ -658,7 +694,7 @@ def build(poses, name="rom-zdoom", floor=False):
         import nfloor2
         fcode, fblobs = nfloor2.floor_block()
         extra = fblobs + [(FLOOR, fcode)]
-    dst = make_rom(build_data(entries, faces, poses, cull=floor) + [(CODE, code)] + extra, name)
+    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + [(CODE, code)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
