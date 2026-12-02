@@ -480,16 +480,16 @@ def emit_frame(a, nframes):
     # columns
     a.movrr(0x57, XHI); a.subrr(0x57, XLO); a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D)
     mov8(a, XR, XLO); cv_ix(a, XLO)
+    a.movrr(0x68, HC); a.movrr(0x69, HC + 1)                           # height in bank 1 ($68,$69): one addm a column
     a.label("cl_lp")
     a.ldm(0x55, 0x56, ireg=0, bank1=True); a.an(0x55, 0xFF); cn = L("cn"); a.jmp(cn, cc="NZ")
     a.movrr(0x57, XR); a.addrr(0x57, XR); a.movrr0(0x3A, 0x57); a.ld(0x7A, CV >> 8)   # IZ = CV + 2x
     a.ld(0x56, M.SIDBASE[M.PLAIN] + 1); sp = L("sp")
     a.movrr(0x57, XR); a.subrr(0x57, SC); a.jmp(sp, cc="NZ"); a.ld(0x56, M.SIDBASE[M.SEAM] + 1)
-    a.label(sp); a.st_inc(0x56, 2); a.movrr(0x56, HC + 1); a.st_inc(0x56, 2)
+    a.label(sp); a.st_inc(0x56, 2); a.st_inc(0x69, 2)
     a.sb(REM, 1)
     a.label(cn)
-    add16(a, HC, STEP)
-    a.movrr(0x57, XR); a.sb(0x57, 0xFF); a.movrr0(XR, 0x57)
+    a.addm(0x68, STEP, 2); a.ad(XR, 1)
     a.sb(0x5E, 1); a.jmp("cl_lp", cc="NZ")
     a.jmp("FL")
     a.label("FL_done")
