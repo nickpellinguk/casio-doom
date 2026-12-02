@@ -16,7 +16,7 @@ ROM (rom1, firmware blanked as in extrom.py):
   $8000 cast, comp, colinit, avcols, avatar   $9900 + L: EXPL clamped (L -256..511)
   $9C00 + L: EXPL mod 256   $A100/$A200 LDX lo/hi for distance 256 + k   $A300 ANG2 [lsS, 0, lsC, 0] x 512
   $AC00 COLV (8 band bytes per hs)   $B140 HWV ([NOUT, WIN, RIM] x 8 per window height)
-  $B740 pointers into COLV / HWV, and each column's offset in OUT
+  $B740 pointers into COLV / HWV   $B900 each column's offset in OUT
 RAM: $4101 hs per group of 8 + flag   $4280 window height   $4380 far hs
      $4580/$4680 avatar column pointer   $4780 PFLAG   $4800 far list (count, then [x | B, 256 - hpos])
      $4901 + 257b: column-table page for band b (copied near bytes $00-$7F, portal slots $80 + x)
@@ -42,7 +42,7 @@ ANG2 = 0xA300             # [lsS, 0, lsC, 0] per angle
 LIST = 0x4800             # far list (RAM); LIST+0 = 2 * entries
 PG = 0x4901               # RAM column-table pages: band b at PG + 257b (near hs 0..$7F, portal slot $80 + x)
 COLV, HWV = 0xAC00, 0xB140          # column-major: 8 band bytes per hs; [NOUT, WIN, RIM] x 8 per hw
-CPL, CPH, HPL, HPH, XO = 0xB740, 0xB7C0, 0xB840, 0xB880, 0xB8C0   # pointers to those; OUT offset of x
+CPL, CPH, HPL, HPH, XO = 0xB740, 0xB7C0, 0xB840, 0xB880, 0xB900   # pointers to those; OUT offset of x (page-aligned)
 OUT = 0x4101             # lo >= 1: comp stores pre-increment from OUT + off - 1
 SW, MID, NA = 95, 47, 512
 L = Kn.L
@@ -117,9 +117,9 @@ def tables():
         n = [wnt[b*256 + 0xC0 + hw] for b in range(8)]; w = [wnt[b*256 + 0x80 + hw] for b in range(8)]
         hwv += bytes(n) + bytes(w) + bytes(~(p | q) & 0xFF for p, q in zip(n, w))
     ptrs2 = bytes([(COLV + 8*i) & 0xFF for i in range(128)] + [(COLV + 8*i) >> 8 for i in range(128)]
-                  + [(HWV + 24*i) & 0xFF for i in range(64)] + [(HWV + 24*i) >> 8 for i in range(64)]
-                  + [9*(x//8) + x % 8 for x in range(SW)])
-    return T, dict(colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
+                  + [(HWV + 24*i) & 0xFF for i in range(64)] + [(HWV + 24*i) >> 8 for i in range(64)])
+    xo = bytes(9*(x//8) + x % 8 for x in range(SW))
+    return T, dict(colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, xo=xo, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
 
 
 def mv00(a, dst, src): a.movrr(0x57, src); a.movrr0(dst, 0x57)
@@ -643,7 +643,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     for f in os.listdir(os.path.join(Kn.ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(Kn.ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    blobs = ((KERNEL, code), (HIGH, high_code), (EXPLC - 0x100, tb["explc"]), (EXPLW - 0x100, tb["explw"]), (LDXL, tb["ldxl"]), (LDXH, tb["ldxh"]), (ANG2, tb["ang2"]), (COLV, tb["colv"]), (HWV, tb["hwv"]), (CPL, tb["ptrs2"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
+    blobs = ((KERNEL, code), (HIGH, high_code), (EXPLC - 0x100, tb["explc"]), (EXPLW - 0x100, tb["explw"]), (LDXL, tb["ldxl"]), (LDXH, tb["ldxh"]), (ANG2, tb["ang2"]), (COLV, tb["colv"]), (HWV, tb["hwv"]), (CPL, tb["ptrs2"]), (XO, tb["xo"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
              (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (ATAN, tb["atan"]), (SZT, tb["szt"])) + tuple(tb["sprblobs"])
     X.wipe(rom1); X.place(rom1, blobs)
