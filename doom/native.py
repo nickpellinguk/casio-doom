@@ -264,22 +264,34 @@ STEPLEN, RADIUS = 96, 64                           # 3/8 cell a frame; keep the 
 
 
 def poll_keys(a):
-    a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.orrr(KLATCH, 0x1D)
+    """Latch the keys held now: arrows (KO3: left $08, right $10, up $20, down $40) and 7, 9
+    (KO7, bits $01, $04: forward + turn left / right)."""
+    a.pst("KO", 0x44); a.gst_ki(0x45); a.an(0x45, 0x78); a.movrr0(0x1D, 0x45); a.orrr(KLATCH, 0x1D)
+    a.pst("KO", 0x81); a.gst_ki(0x45); a.an(0x45, 0x05); a.movrr0(0x1D, 0x45); a.orrr(KLATCH, 0x1D)
 
 
-def emit_input(a):
-    """Arrow keys (strobe KO3): LEFT/RIGHT turn 30 degrees, UP/DOWN step forward/back, sliding along walls."""
-    a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.orrr(KLATCH, 0x1D)  # now, or any time last frame
+def emit_input(a, demo=False):
+    """LEFT/RIGHT turn 30 degrees a tap, UP/DOWN step forward/back, 7/9 turn and step forward every
+    frame while held; sliding along walls. demo: the keys come from the DEMO table, one byte a frame."""
+    if demo:                                                           # (the last byte repeats)
+        a.movrr0(0x38, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x78, 0x1D); a.ldm(KLATCH, KLATCH, ireg=0, bank1=True)
+        a.movrr0(0x1D, KLATCH); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); de = L("de"); a.jmp(de, cc="NZ", neg=True)
+        a.movrr(PPLO, 0x38); a.movrr0(0x1D, 0x78); a.movrr(PPHI, 0x1D); a.jmp(de + "x")
+        a.label(de); a.ld(KLATCH, 0)
+        a.label(de + "x")
+    else: poll_keys(a)                                                 # now, or any time last frame
     a.movrr0(0x1D, KLATCH); a.movrr(0x6E, 0x1D); a.ld(KLATCH, 0)           # held
     a.movrr(0x6F, 0x1D); a.movrr0(0x1D, KPREV); a.movrr(0x57, 0x1D); a.inv(0x57)
     a.movrr0(0x1D, 0x57); a.andrr(0x6F, 0x1D)                            # newly pressed (turns: one step a tap)
     a.movrr0(0x1D, 0x6E); a.movrr(KPREV, 0x1D)
+    a.an(0x6F, 0x18); a.movrr0(0x1D, 0x6E); a.movrr(0x57, 0x1D); a.an(0x57, 0x05)   # turns: arrows newly pressed,
+    a.movrr0(0x1D, 0x57); a.orrr(0x6F, 0x1D)                             # 7/9 held ($01 left, $04 right)
     def key(bit, no, reg=0x6E):
         a.movrr0(0x1D, reg); a.movrr(0x57, 0x1D); a.an(0x57, bit); a.jmp(no, cc="NZ", neg=True)
     nl, nr = L("kl"), L("kr")
-    key(0x08, nl, 0x6F); a.sb(KVIEW, 1); a.jmp(nl, cc="C", neg=True); a.ld(KVIEW, 11)
+    key(0x09, nl, 0x6F); a.sb(KVIEW, 1); a.jmp(nl, cc="C", neg=True); a.ld(KVIEW, 11)
     a.label(nl)
-    key(0x10, nr, 0x6F); a.sb(KVIEW, 0xFF); a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.xr(0x57, 12)
+    key(0x14, nr, 0x6F); a.sb(KVIEW, 0xFF); a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.xr(0x57, 12)
     a.jmp(nr, cc="NZ"); a.ld(KVIEW, 0)
     a.label(nr)
     a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - (AKT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
@@ -287,7 +299,7 @@ def emit_input(a):
     # step: direction d = view (UP) or view + 6 (DOWN)
     nu, nd, mv, dn = L("ku"), L("kd"), L("km"), L("kn")
     a.movrr0(0x1D, KVIEW); a.movrr(0x56, 0x1D)
-    key(0x20, nu); a.jmp(mv)
+    key(0x25, nu); a.jmp(mv)
     a.label(nu); key(0x40, dn); a.sb(0x56, 256 - 6); a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D); a.sb(0x57, 12)
     a.jmp(mv, cc="C"); a.movrr0(0x1D, 0x57); a.movrr(0x56, 0x1D)
     a.label(mv)
@@ -394,7 +406,7 @@ def clip_code(a, ci, zi, cj, zj, lzi, near_mode, si=None, sj=None):
     add16i(a, 0x02, M.LM, k=KP); a.cal("EXP"); mov16(a, MZ0, 0x00); a.ld(MOD0, 1)
 
 
-def emit_frame(a, nframes, cull=False, game=None):
+def emit_frame(a, nframes, cull=False, game=None, demo=False):
     W = M.W
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01)
@@ -405,12 +417,13 @@ def emit_frame(a, nframes, cull=False, game=None):
     if game:
         gx, gy, gk = game
         ld16(a, PX, gx); ld16(a, PY, gy); a.ld(KVIEW, gk); a.ld(FRAMES, 255); a.ld(KLATCH, 0); a.ld(KPREV, 0)
+        if demo: a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8)                # (the key script)
     else:
         a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8); a.ld(FRAMES, nframes)
     a.label("A")
     a.label("FRAME")
     if game:
-        emit_input(a)
+        emit_input(a, demo)
     else:
         # ---- pose, trig
         a.movrr0(0x39, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x79, 0x1D)
@@ -789,8 +802,10 @@ def build_data(entries, faces, poses, cull=False, floor=False):
     return blobs
 
 
-def build(poses, name="rom-zdoom", floor=False, game=None):
-    """game = (px, py, view): play from the keys instead of the pose list (endless)."""
+def build(poses, name="rom-zdoom", floor=False, game=None, demo=None):
+    """game = (px, py, view): play from the keys instead of the pose list (endless). demo: key bytes,
+    one a frame (as KLATCH; $FF ends), played instead of the keyboard."""
+    if demo is not None: poses = []
     lists = [Z.build_zone(z) for z in Z.ZONES]
     straddle = [{f for f in l if Z.straddles(z, f)} for z, l in zip(Z.ZONES, lists)]
     entries = M.face_list_entries(lists, straddle)
@@ -800,11 +815,12 @@ def build(poses, name="rom-zdoom", floor=False, game=None):
     if floor:                                                          # (culling assumes the exact 30-degree views)
         import zfloor as FZ
         assert all(len(p) > 3 and p[2] == FZ.AK[p[3]] for p in poses)
-    emit_frame(a, len(poses), cull=floor, game=game)
-    if game: poll_keys(a)
+    emit_frame(a, len(poses), cull=floor, game=game, demo=demo is not None)
+    live = game and demo is None
+    if live: poll_keys(a)
     emit_render(a, floor)
     if floor: a.cal(FLOOR)
-    if game: poll_keys(a)
+    if live: poll_keys(a)
     emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")
     if game:                                                           # (corner cache stamps wrap: clear and go on)
@@ -823,7 +839,7 @@ def build(poses, name="rom-zdoom", floor=False, game=None):
         import nfloor2
         fcode, fblobs = nfloor2.floor_block()
         extra = fblobs + [(FLOOR, fcode)]
-    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + (game_tables() if game else []) + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code), (STRIPS, scode)] + extra, name)
+    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + (game_tables() if game else []) + ([(POSES, bytes(demo) + b"\xff")] if demo is not None else []) + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code), (STRIPS, scode)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
