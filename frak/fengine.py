@@ -83,7 +83,111 @@ def _push(a, reg):                  # push a bank-1 byte onto the side stack (us
     a.movrr(SP_LO, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(SP_HI, 0x1D)
 
 
-def emit_draw(a, save=False):
+def variants(ink, mask):
+    """A sprite piece pre-shifted down by s = 0..7 rows, in the LCD's bit order: for s, nb bands
+    (8-row bitmap pages) of w columns each, band by band, [ink, ~mask] a column."""
+    w, h = len(ink[0]), len(ink); out = []
+    for s in range(8):
+        nb = (h + s + 7) // 8; d = bytearray()
+        for k in range(nb):
+            for i in range(w):
+                iv = sum(ink[j][i] << j for j in range(h)) << s; mv = sum(mask[j][i] << j for j in range(h)) << s
+                d += bytes([lcd_bits(iv >> 8 * k & 0xFF), lcd_bits(~(mv >> 8 * k) & 0xFF)])
+        out.append((nb, bytes(d)))
+    return out
+
+
+def emit_split(a):
+    """$5C = w1, $5D = w2: the w columns from X ($16, bank 0; w in bank-0 $20) up to the page's end, then
+    the rest (wrapped to column 0 of the same page, as one column at a time would)."""
+    a.movrr(0x5C, 0x20); a.ld(0x5D, 0)
+    dn = L("sp")
+    a.movrr(0x57, 0x16); a.an(0x57, 0xFF); a.jmp(dn, cc="NZ", neg=True)        # X = 0: no wrap
+    a.ld(0x57, 0); a.subrr(0x57, 0x16)                                          # room = 256 - X
+    a.movrr0(0x1D, 0x57); a.movrr(0x56, 0x20); a.subrr(0x56, 0x1D)              # w - room
+    a.jmp(dn, cc="C"); a.jmp(dn, cc="NZ", neg=True)
+    a.movrr0(0x1E, 0x56); a.movrr(0x5D, 0x1E); a.movrr(0x5C, 0x1D)
+    a.label(dn)
+
+
+def _seg(a, body, wreg, wrap):
+    """body over the w1 ($5C) columns, then (if any) wrap() and body over the w2 ($5D)."""
+    lp = L("lp"); a.movrr0(0x1D, wreg); a.movrr(0x5E, 0x1D)
+    a.label(lp); body(); a.sb(0x5E, 1); a.jmp(lp, cc="NZ")
+
+
+def emit_band_ptrs(a, read=True, write=True):
+    """IY = (page $19, X $16) to read; IZ = the same less 1 to write (pre-increment)."""
+    if read: a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x19)
+    if write:
+        a.movrr(0x57, 0x16); a.sb(0x57, 1); a.movrr0(0x3A, 0x57); a.movrr(0x7A, 0x19)
+        nb = L("pz"); a.jmp(nb, cc="C", neg=True); a.sb(0x7A, 1)               # X = 0: page below
+        a.label(nb)
+
+
+def emit_save_band(a):
+    """Push the band's bytes (page $19, X $16, w1/w2 in $5C/$5D) onto the side stack."""
+    emit_band_ptrs(a, write=False)
+    a.movrr0(0x3A, SP_LO); a.movrr0(0x1D, SP_HI); a.movrr(0x7A, 0x1D)
+    body = lambda: (a.ldm(0x56, 0x56, ireg=1, bank1=True), a.st_inc(0x56, 2))
+    _seg(a, body, 0x5C, None)
+    w2 = L("w2"); a.an(0x5D, 0xFF); a.jmp(w2, cc="NZ", neg=True)
+    a.sb(0x79, 1); _seg(a, body, 0x5D, None)
+    a.label(w2)
+    a.movrr(SP_LO, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(SP_HI, 0x1D)
+
+
+def emit_draw(a, save=False, vt=0x0300):
+    """Sprite at ($10 x, $11 y) with table entry offset $12: masked into the bitmap, band by band,
+    from its pre-shifted variant (VT page + s: [ptr lo, ptr hi, nb] at the entry offset).
+    save=True ("draws"): each band's bytes are pushed onto the side stack first, then a header
+    [X0, page, w, nb], so restore_all can put the level back."""
+    p = "draws" if save else "draw"
+    a.label(p)
+    a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57); a.ld(0x78, SPT >> 8); a.ldm(0x20, 0x22, ireg=0, bank1=False)
+    # X = x - xo ; Y' = y - yo + 8 ; page = $47 + Y'>>3 ; s = Y' & 7
+    a.movrr(0x57, 0x10); a.subrr(0x57, 0x21); a.movrr0(0x16, 0x57)                 # X
+    a.movrr(0x57, 0x11); a.subrr(0x57, 0x22); a.sb(0x57, 0xF8); a.movrr0(0x17, 0x57)   # Y'
+    a.an(0x57, 0x07); a.sb(0x57, (256 - (vt >> 8)) & 0xFF); a.movrr0(0x1D, 0x57)   # VT page + s
+    a.movrr(0x57, 0x17)
+    for _ in range(3): a.clc(); a.rod(0x57)
+    a.sb(0x57, (256 - (BM - 1)) & 0xFF); a.movrr0(0x19, 0x57)                      # page
+    a.movrr(0x78, 0x1D); a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57)
+    a.ldm(0x21, 0x22, ireg=0, bank1=False); a.ldm(0x1A, 0x1A, ireg=0, bank1=False)  # variant: ptr, nb
+    a.movrr(0x5B, 0x1A)                                                             # bands
+    # clip to the bitmap and its guard pages ($47..$50): bands below $50 would land on the RAM
+    # after it (a page past $50, or wrapped above the top: one band into the guard page instead)
+    cl, ok = L("cl"), L("cok")
+    a.movrr(0x57, 0x19); a.sb(0x57, BM + 9); a.jmp(cl, cc="C")
+    a.ld0(0x19, BM + 8); a.ld(0x5B, 1); a.jmp(ok)
+    a.label(cl)
+    a.ld(0x57, BM + 9); a.subrr(0x57, 0x19); a.movrr0(0x1D, 0x57)                 # room = $51 - page
+    a.movrr0(0x1E, 0x5B); a.movrr(0x56, 0x1E); a.subrr(0x56, 0x1D); a.jmp(ok, cc="C")
+    a.movrr(0x5B, 0x1D)                                                             # nb = room
+    a.label(ok)
+    if save: a.movrr0(0x1D, 0x5B); a.movrr(0x5F, 0x1D)
+    a.movrr(0x57, 0x21); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x22)                # IX = its data
+    emit_split(a)
+    if save: a.movrr(0x60, 0x16); a.movrr(0x61, 0x19); a.movrr(0x62, 0x20)       # header
+    a.label(p + "_band")
+    if save: emit_save_band(a)
+    emit_band_ptrs(a)
+    def body():
+        a.ldm(0x1A, 0x1B, ireg=0, bank1=False); a.ldm(0x56, 0x56, ireg=1, bank1=True)
+        a.andrr(0x56, 0x1B); a.orrr(0x56, 0x1A); a.st_inc(0x56, 2)
+    _seg(a, body, 0x5C, None)
+    w2 = L("w2"); a.an(0x5D, 0xFF); a.jmp(w2, cc="NZ", neg=True)
+    a.sb(0x79, 1); a.sb(0x7A, 1); _seg(a, body, 0x5D, None)
+    a.label(w2)
+    a.ad(0x19, 1); a.sb(0x5B, 1); a.jmp(p + "_band", cc="NZ")
+    if save:
+        a.movrr0(0x3A, SP_LO); a.movrr0(0x1D, SP_HI); a.movrr(0x7A, 0x1D)
+        for r in (0x60, 0x61, 0x62, 0x5F): a.st_inc(r, 2)
+        a.movrr(SP_LO, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(SP_HI, 0x1D)
+    a.rtn()
+
+
+def emit_draw_shift(a, save=False):
     """Sprite at ($10 x, $11 y) with table entry offset $12: masked into the bitmap.
     save=True ("draws"): each overwritten byte is pushed onto the side stack first, then a
     header [X0, page, w], so restore_all can put the level back."""
@@ -160,23 +264,26 @@ def emit_restore(a):
     a.rtn()
     a.label(ne)
     a.cal("restore_one"); a.jmp("rs_top")
-    a.label("restore_one")                                    # pop one sprite (stack not empty)
+    a.label("restore_one")                                    # pop one entry (stack not empty)
     a.movrr0(0x0C, SP_LO); a.movrr0(0x0D, SP_HI)
-    ld16(a, 0x0A, 2); sub16(a, 0x0C, 0x0A)                   # header at sp - 2
+    ld16(a, 0x0A, 3); sub16(a, 0x0C, 0x0A)                   # header at sp - 3
     a.movrr(0x57, 0x0C); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x0D)
-    a.ldm(0x60, 0x62, ireg=1, bank1=True)                    # X0, page, w
-    a.movrr0(0x16, 0x60); a.movrr0(0x19, 0x61)
-    # data start = header - 3w
-    a.movrr0(0x0A, 0x62); a.ld0(0x0B, 0)
-    sub16(a, 0x0C, 0x0A); sub16(a, 0x0C, 0x0A); sub16(a, 0x0C, 0x0A)
+    a.ldm(0x60, 0x62, ireg=1, bank1=True); a.ldm(0x5F, 0x5F, ireg=1, bank1=True)   # X0, page, w, nb
+    a.movrr0(0x16, 0x60); a.movrr0(0x19, 0x61); a.movrr0(0x20, 0x62)
+    # data start = header - nb w
+    a.movrr0(0x0A, 0x62); a.ld0(0x0B, 0); a.movrr0(0x1D, 0x5F); a.movrr(0x5B, 0x1D)
+    sz = L("sz"); a.label(sz); sub16(a, 0x0C, 0x0A); a.sb(0x5B, 1); a.jmp(sz, cc="NZ")
     a.movrr(0x57, 0x0C); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x0D)
-    a.movrr(0x5E, 0x0A)                                       # columns
-    a.label("rs_col")
-    for k in range(3):
-        a.ldm(0x56, 0x56, ireg=1, bank1=True)
-        emit_bm_store(a, k)
-    a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)
-    a.sb(0x5E, 1); a.jmp("rs_col", cc="NZ")
+    emit_split(a)
+    a.movrr0(0x1D, 0x5F); a.movrr(0x5B, 0x1D)
+    a.label("rs_band")
+    emit_band_ptrs(a, read=False)
+    body = lambda: (a.ldm(0x56, 0x56, ireg=1, bank1=True), a.st_inc(0x56, 2))
+    _seg(a, body, 0x5C, None)
+    w2 = L("w2"); a.an(0x5D, 0xFF); a.jmp(w2, cc="NZ", neg=True)
+    a.sb(0x7A, 1); _seg(a, body, 0x5D, None)
+    a.label(w2)
+    a.ad(0x19, 1); a.sb(0x5B, 1); a.jmp("rs_band", cc="NZ")
     # sp = data start - 1
     ld16(a, 0x0A, 1); sub16(a, 0x0C, 0x0A)
     a.movrr(SP_LO, 0x0C); a.movrr(SP_HI, 0x0D)
@@ -238,7 +345,7 @@ def build(level="room_A_1", cx0=0):
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
     a.label("B")
     a.jmp("frame")
-    emit_draw(a)
+    emit_draw_shift(a)
     code = a.assemble()
     assert CODE + len(code) <= 0x3000 and LEV + len(lev) <= 0x1800
     dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)

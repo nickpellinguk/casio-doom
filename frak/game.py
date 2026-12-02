@@ -112,7 +112,7 @@ if __name__ == "__main__":
             while len(sc) < 300: sc += [random.choice([0, 1, 2, 4, 16, 17, 18, 0, 16])] * random.randint(2, 30)
             cases.append((lvl, sc[:300]))
     else: cases = [("room_A_1", [4] * 120), ("room_A_1", [4] * 100 + [2] * 60), ("room_A_2", [2] * 80), ("room_E_2", [0] * 20)]
-    for lvl in (() if len(sys.argv) > 2 else ("room_A_1", "room_A_2", "room_B_1", "room_E_2", "room_A_3")):
+    for lvl in (() if len(sys.argv) > 2 else ("room_A_1", "room_A_2", "room_B_1", "room_E_2", "room_A_3", "room_A_6", "room_A_9", "room_F_2")):
         for _ in range(2):
             sc = []
             while len(sc) < 300: sc += [random.choice([0, 1, 2, 4, 8, 6, 5, 9, 10])] * random.randint(2, 30)

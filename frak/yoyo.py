@@ -88,10 +88,10 @@ def emit_yoyo(a, IMGC, restore_one):
     G.hdr(a, G.H_NOBJ, 0x1E)
     nob = L("nob"); test8(a, 0x1E); a.jmp(nob, cc="NZ", neg=True)
     a.movrr(0x65, 0x1E)
-    a.movrr(0x57, 0x1E); a.sb(0x57, 1); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57)
-    a.movrr0(0x1D, 0x57); a.movrr(0x63, 0x1D)                          # record offset of the last object
+    a.movrr(0x57, 0x1E); a.sb(0x57, 1)
+    a.movrr0(0x1D, 0x57); a.movrr(0x63, 0x1D)                          # index of the last object
     a.label("yc_lp")
-    a.movrr0(0x38, 0x63); a.ld(0x78, G.OBJ_RAM >> 8); a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    a.movrr0(0x1F, 0x63); G.obj_ptr(a, 0x1F, 0); a.ldm(0x00, 0x07, ireg=0, bank1=False)
     nx = L("ynx")
     test8(a, 0x06); a.jmp(nx, cc="NZ", neg=True)
     a.movrr(0x57, 0x05); a.xr(0x57, T.MEANIE); a.jmp(nx, cc="NZ")
@@ -101,15 +101,13 @@ def emit_yoyo(a, IMGC, restore_one):
     mov16(a, 0x16, 0x00); mov16(a, 0x0A, 0x02); mov8(a, 0x09, 0x0F); hit(nx)
     # hit: gone from the level (its background back), and launched flying
     a.ld(0x53, 1)
-    a.movrr0(0x3A, 0x63); a.ld(0x7A, G.OBJ_RAM >> 8)
+    a.movrr0(0x1F, 0x63); G.obj_ptr(a, 0x1F, 2)
     for _ in range(5): a.movrr(0x57, 0x3A); a.sb(0x57, 0xFF); a.movrr0(0x3A, 0x57)
     a.ld(0x56, 0); a.st_inc(0x56, 2)
     # flying mover: x = l + xo, y = t + yo, from slot 11 down (none free: it just vanishes)
     mov8(a, 0x24, 0x0D); a.ld0(0x25, 0); add16(a, 0x00, 0x24)
     mov8(a, 0x24, 0x0E); a.ld0(0x25, 0); add16(a, 0x02, 0x24)
-    a.movrr0(0x1E, 0x63); a.movrr(0x57, 0x1E)
-    for _ in range(3): a.clc(); a.rod(0x57)
-    a.movrr0(0x1F, 0x57)                                               # object index (for its save info)
+    a.movrr0(0x1F, 0x63)                                               # object index (for its save info)
     a.ld0(0x23, 16 * (T.MAX_MOVERS - 1)); a.ld(0x66, T.MAX_MOVERS)
     a.label("yf_find")
     a.movrr(0x57, 0x23); a.movrr0(0x38, 0x57); a.ld(0x78, H.MOV >> 8); a.ldm(0x1E, 0x1E, ireg=0, bank1=False)
@@ -143,7 +141,7 @@ def emit_yoyo(a, IMGC, restore_one):
     a.label("yc_pp"); a.cal(restore_one); a.sb(0x66, 1); a.jmp("yc_pp", cc="NZ")
     a.cal("yc_box")
     a.label(nx)
-    a.movrr0(0x1D, 0x63); a.movrr(0x57, 0x1D); a.sb(0x57, 8); a.movrr0(0x1D, 0x57); a.movrr(0x63, 0x1D)
+    a.sb(0x63, 1)
     a.sb(0x65, 1); a.jmp("yc_lp", cc="NZ")
     a.label(nob)
     # movers, 11..0: anything but a flying meanie is destroyed
@@ -203,7 +201,7 @@ def emit_yoyo_draw(a, draws, sid):
     sw = L("sw"); a.movrr(0x57, 0x11); a.subrr(0x57, 0x10); a.jmp(sw, cc="C", neg=True)
     mov8(a, 0x0E, 0x10); mov8(a, 0x10, 0x11); mov8(a, 0x11, 0x0E)     # x0 <= x1
     a.label(sw)
-    # side-stack entry, one byte a column: data, then [X0, page | $80, w]
+    # side-stack entry: the band's bytes, then [X0, page, w, 1]
     a.movrr(0x57, 0x12); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57)
     a.sb(0x57, (256 - E.BM) & 0xFF); a.movrr0(0x19, 0x57)              # page
     # the bit for the row, in the LCD's order: T[1 << (row & 7)]
@@ -214,18 +212,17 @@ def emit_yoyo_draw(a, draws, sid):
     a.movrr0(0x38, 0x5D); a.ld(0x78, E.TT >> 8); a.ldm(0x5D, 0x5D, ireg=0, bank1=True)
     a.movrr0(0x1B, 0x5D)                                                # bit
     a.movrr(0x57, 0x11); a.subrr(0x57, 0x10); a.sb(0x57, 0xFF); a.movrr0(0x1A, 0x57)   # w
-    mov8(a, 0x16, 0x10); a.movrr(0x5E, 0x1A)
+    mov8(a, 0x16, 0x10); mov8(a, 0x20, 0x1A); E.emit_split(a); E.emit_save_band(a)
+    a.movrr(0x5E, 0x1A)
     a.label("yd_col")
-    for k in range(3):
-        a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x19)
-        if k: a.sb(0x79, (256 - k) & 0xFF)
-        a.ldm(0x56, 0x56, ireg=1, bank1=True); E._push(a, 0x56)
     a.movrr(0x57, 0x16); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x19); a.ldm(0x56, 0x56, ireg=1, bank1=True)
     a.orrr(0x56, 0x1B); E.emit_bm_store(a, 0)
     a.movrr(0x57, 0x16); a.sb(0x57, 0xFF); a.movrr0(0x16, 0x57)
     a.sb(0x5E, 1); a.jmp("yd_col", cc="NZ")
-    a.movrr(0x60, 0x10); a.movrr(0x61, 0x19); a.movrr(0x62, 0x1A)
-    for r in (0x60, 0x61, 0x62): E._push(a, r)
+    a.movrr(0x60, 0x10); a.movrr(0x61, 0x19); a.movrr(0x62, 0x1A); a.ld(0x5F, 1)
+    a.movrr0(0x3A, E.SP_LO); a.movrr0(0x1D, E.SP_HI); a.movrr(0x7A, 0x1D)
+    for r in (0x60, 0x61, 0x62, 0x5F): a.st_inc(r, 2)
+    a.movrr(E.SP_LO, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(E.SP_HI, 0x1D)
     # the yoyo
     q(0x10, 0x02); q(0x11, 0x04); a.ld0(0x12, sid); a.jmp(draws)
 

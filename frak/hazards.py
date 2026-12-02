@@ -16,6 +16,12 @@ def emit_init(a):                   # level (re)start: no movers, seed, timers 0
     a.label("hz_clr"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("hz_clr", cc="NZ")
     a.ldw(2, HZ - 1)
     for v in (T.RNG_SEED[0], T.RNG_SEED[1], 0, 0): a.ld(0x56, v); a.st_inc(0x56, 2)
+    # the movers' collision entries (after the level's objects): dead until one is spawned
+    G.hdr(a, G.H_NOBJ, 0x1E); mov8(a, 0x23, 0x1E); a.ld(0x65, NM)
+    a.label("hz_ce"); G.obj_ptr(a, 0x23, 2, pre=True)
+    for _ in range(6): a.ld(0x56, 0); a.st_inc(0x56, 2)                   # (l, t, img, kind: 0; alive 0 at +6)
+    a.ld(0x56, 0); a.st_inc(0x56, 2)
+    a.movrr(0x57, 0x23); a.sb(0x57, 0xFF); a.movrr0(0x23, 0x57); a.sb(0x65, 1); a.jmp("hz_ce", cc="NZ")
 
 
 def emit_hazards(a, spawn="hz_spawn"):
@@ -33,14 +39,14 @@ def emit_hazards(a, spawn="hz_spawn"):
     for r in (0x10, 0x11, 0x12, 0x13): a.movrr(0x56, r); a.st_inc(0x56, 2)
     # ---- move them, and write their collision entries
     G.hdr(a, G.H_NOBJ, 0x1E)
-    a.movrr(0x57, 0x1E); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57)   # 8n
-    a.movrr0(0x23, 0x57)                                                # entry offset (low byte)
+    mov8(a, 0x23, 0x1E)                                                 # entry index
     a.ld(0x65, NM); a.ld0(0x22, 0)                                      # count, record offset
     a.label("hz_mv")
     a.movrr(0x57, 0x22); a.movrr0(0x38, 0x57); a.ld(0x78, MOV >> 8)
     a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x08, 0x0F, ireg=0, bank1=False)   # (img, xo, yo, sprite at 12..15)
     gone, wr, ent = L("hg"), L("hw"), L("he")
-    test8(a, 0x00); a.jmp(ent, cc="NZ", neg=True)
+    nxt = L("hx")
+    test8(a, 0x00); a.jmp(nxt, cc="NZ", neg=True)                      # empty: its entry is already dead
     pz = L("hp")
     test8(a, 0x01); a.jmp(pz, cc="NZ", neg=True)
     a.movrr(0x57, 0x01); a.sb(0x57, 1); a.movrr0(0x01, 0x57); a.jmp(wr)
@@ -82,15 +88,14 @@ def emit_hazards(a, spawn="hz_spawn"):
     # l = x - xo, t = y - yo, img, kind 3, alive (image, origin from the record)
     mov8(a, 0x18, 0x0D); a.ld0(0x19, 0); mov8(a, 0x1A, 0x0E); a.ld0(0x1B, 0); mov8(a, 0x1C, 0x0C)
     mov16(a, 0x14, 0x03); sub16(a, 0x14, 0x18); mov16(a, 0x16, 0x06); sub16(a, 0x16, 0x1A)
-    a.movrr(0x57, 0x23); a.sb(0x57, 1); a.movrr0(0x3A, 0x57); a.ld(0x7A, G.OBJ_RAM >> 8)
-    nb2 = L("nb"); a.movrr0(0x1D, 0x57); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(nb2, cc="NZ"); a.sb(0x7A, 1)
-    a.label(nb2)
+    G.obj_ptr(a, 0x23, 2, pre=True)
     for r in (0x14, 0x15, 0x16, 0x17, 0x1C): a.movrr(0x56, r); a.st_inc(0x56, 2)
     a.ld(0x56, T.MEANIE); a.st_inc(0x56, 2)
     a.ld(0x56, 0); al = L("al"); test8(a, 0x00); a.jmp(al, cc="NZ", neg=True); a.ld(0x56, 1)
     a.label(al); a.st_inc(0x56, 2)
+    a.label(nxt)
     a.movrr(0x57, 0x22); a.sb(0x57, 0xF0); a.movrr0(0x22, 0x57)        # next record (+16)
-    a.movrr(0x57, 0x23); a.sb(0x57, 0xF8); a.movrr0(0x23, 0x57)        # next entry (+8)
+    a.movrr(0x57, 0x23); a.sb(0x57, 0xFF); a.movrr0(0x23, 0x57)        # next entry
     a.sb(0x65, 1); a.jmp("hz_mv", cc="NZ")
     a.rtn()
 

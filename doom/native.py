@@ -84,15 +84,7 @@ def tables():
             (SINT, bytes(v & 0xFF for v in M.SIN64))]
 
 
-# Casio firmware in rom1 that the boot path still runs (rom1 offsets, with a margin): the rest of
-# the firmware is blanked and reused. CPU addresses $8000-$BFFF are rom1 offsets $4000-$7FFF.
-KEEP = [(0x5FD0, 0x6000), (0x6070, 0x60A0), (0x7120, 0x7140)]
-WIPE = [(0x3000, 0x3900), (0x4000, 0x8000)]
-
-
-def rom_offset(cpu):
-    assert cpu < 0x4000 or 0x8000 <= cpu < 0xC000, hex(cpu)
-    return cpu if cpu < 0x4000 else cpu - 0x4000
+from extrom import KEEP, WIPE, rom_offset, wipe, place
 
 
 def make_rom(blobs, name, hook=CODE):
@@ -100,16 +92,7 @@ def make_rom(blobs, name, hook=CODE):
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    for lo, hi in WIPE:
-        for o in range(lo, hi):
-            if not any(a <= o < b for a, b in KEEP): rom1[o] = 0xFF
-    used = []
-    for cpu, b in blobs:
-        adr = rom_offset(cpu)
-        assert not any(adr < k1 and adr + len(b) > k0 for k0, k1 in KEEP), f"{cpu:04X} overlaps kept firmware"
-        assert not any(adr < u1 and adr + len(b) > u0 for u0, u1 in used), f"{cpu:04X} overlaps"
-        assert all(x == 0xFF for x in rom1[adr:adr + len(b)]), hex(cpu)
-        used.append((adr, adr + len(b))); rom1[adr:adr + len(b)] = b
+    wipe(rom1); place(rom1, blobs)
     rom1[0x7138:0x713B] = bytes([0x70, hook >> 8, hook & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst
