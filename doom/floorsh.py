@@ -128,3 +128,64 @@ if __name__ == "__main__":
     frames[0].save(os.path.join(out, "floorsh_walk.gif"), save_all=True, append_images=frames[1:], duration=110, loop=0)
     n = sum(len(r) for cd in SL.values() for r in cd)
     print(f"slices: {n} runs over 2 x {PH} phases (~{2 * n} bytes); shrink tables 24 rows x {REF + 1} = {24 * (REF + 1)} bytes")
+
+
+# ---------------------------------------------------------------- integer version (what the Casio runs)
+IREF = 32                                       # reference units per period
+
+
+def int_tables():
+    """Slices (gap, len) in IREF units per (cd, phase); per (cd, row): DR, U0, PER, shrink[0..IREF]."""
+    global SL
+    if SL is None: SL = build()
+    T = {}
+    for cd, (Lf, Ll) in F.DIRS.items():
+        sl = []
+        for runs in SL[cd]:
+            sl.append([(min(IREF - 1, round(g * IREF / REF)), min(IREF - 1, round(l * IREF / REF))) for g, l in runs])
+        rows = {}
+        s0 = (1 / W - 1) * PLANE
+        for y in range(Y0, H):
+            d = K / (2 * (y - HOR)); S2 = Ll * W / (2 * d * PLANE) * 2
+            rows[y] = dict(DR=round(d / Lf * 256) & 0xFFFF, U0=round(d * s0 / Ll * 256) & 0xFFFF, PER=round(S2),
+                           SH=[min(255, round(L * S2 / IREF)) for L in range(IREF + 1)])
+        T[cd] = dict(sl=sl, rows=rows)
+    return T
+
+
+IT = None
+
+
+def floor_int(img, cols, px, py, k, st=None):
+    """px, py in 1/256 cell. Mirrors the native routine exactly."""
+    global IT
+    if IT is None: IT = int_tables()
+    cd, (ca, cb, cr, cs) = FZ.view_consts(k); T = IT[cd]
+    pf = ((px * ca + py * cb) >> 12) & 0xFFFF
+    pr = ((px * cr + py * cs) >> 12) & 0xFFFF
+    wb = [FZ.wall_bottom(c) for c in cols]
+    for y in range(HOR + 1, Y0):
+        for x in range(W):
+            if y >= wb[x]: img[y][x] = FZ.GREYROW[y % 4][x % 4]
+    for y in range(Y0, H):
+        rt = T["rows"][y]; sh = rt["SH"]
+        ph = ((pf + rt["DR"]) & 0xFF) >> 3
+        f0 = ((pr + rt["U0"]) & 0xFF) >> 3
+        runs = T["sl"][ph]
+        if not runs: continue
+        start = -sh[f0]
+        while start < 2 * W:
+            x2 = start
+            for gap, ln in runs:
+                x2 += sh[gap]; n = sh[ln]
+                for xx in range(max(0, x2 >> 1), min(W - 1, (x2 + n) >> 1) + 1):
+                    if y >= wb[xx]: img[y][xx] = 0
+                x2 += n
+            start += rt["PER"]
+    return img
+
+
+def frame_int(px, py, k, E):
+    cols = M.frame_simple(px, py, FZ.AK[k], E)
+    img = M.to_image(cols); floor_int(img, cols, px, py, k)
+    return img
