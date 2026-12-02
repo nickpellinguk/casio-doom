@@ -118,19 +118,21 @@ import zones as Z
 BM = 0x48                                          # bitmap pages $48..$4F (as Frak)
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
 COV, COLH, COLS = 0x5100, 0x5200, 0x5300
+CACHE = 0x4000                                     # per corner: stamp, c, z, Lz, mz, X, h (16 bytes)
 GREYT = 0x0CA0
 ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x1100
 
 # bank-0 registers
 C0, Z0, C1, Z1 = 0x08, 0x0A, 0x0C, 0x0E
 LZ0, LZ1, XA, XB = 0x10, 0x12, 0x14, 0x16
-H0, H1, STEP, HC = 0x18, 0x1A, 0x04, 0x3E                # (not $1C-$1E: scratch)
+H0, H1, STEP, HC = 0x18, 0x1A, 0x04, 0x28                # (not $1C-$1E: scratch; $3F is the stack pointer)
 XLO, XHI, SC, CLIPA = 0x20, 0x21, 0x22, 0x23
 T1, T2, T3 = 0x06, 0x24, 0x26
 S0, S1 = 0x2C, 0x2E
 PX, PY, ANG, R0, R1, F0, F1 = 0x30, 0x32, 0x34, 0x35, 0x36, 0x37, 0x3B
 # bank-1
 FA, FB, KIND = 0x53, 0x54, 0x55
+MZ0, MZ1, MOD0, MOD1, CID = 0x04, 0x28, 0x70, 0x71, 0x74    # (MZ in the step / height pairs)
 LCNT, LPLO, LPHI, REM, FIDX, FRAMES, PPLO, PPHI = 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67
 
 
@@ -233,6 +235,7 @@ def clip_code(a, ci, zi, cj, zj, lzi, near_mode, si=None, sj=None):
         mov16(a, T1, zj); sub16(a, T1, zi); logabs(a, T1, FA)
         add16(a, 0x02, 0x3C); expsgn(a, FA, T1); add16(a, zi, T1)
     logpos(a, zi); mov16(a, lzi, 0x02)
+    add16i(a, 0x02, M.LM, k=0x3C); a.cal("EXP"); mov16(a, MZ0, 0x00); a.ld(MOD0, 1)
 
 
 def emit_frame(a, nframes):
@@ -241,6 +244,10 @@ def emit_frame(a, nframes):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8); a.ld(FRAMES, nframes)
+    a.ldw(2, CACHE - 1); a.ld(0x56, 0); a.ld(0x5D, 128)                 # clear the corner cache
+    a.label("cc_o"); a.ld(0x5E, 16)
+    a.label("cc_i"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cc_i", cc="NZ")
+    a.sb(0x5D, 1); a.jmp("cc_o", cc="NZ")
     a.label("A")
     a.label("FRAME")
     # ---- pose, trig
@@ -289,7 +296,7 @@ def emit_frame(a, nframes):
     a.ld(0x78, FACES >> 8)
     for _ in range(5): a.clc(); a.rod(0x57)
     a.movrr0(0x1C, 0x57); a.addrr(0x78, 0x1C)
-    a.ldm(0x68, 0x6D, ireg=0, bank1=True)                              # ax3 ay3 bx3 by3 kind coord
+    a.ldm(0x68, 0x6F, ireg=0, bank1=True)                              # ax3 ay3 bx3 by3 kind coord aid bid
     # facing test (straddling faces only)
     fr = L("fr")
     a.movrr0(0x1D, FIDX); test8(a, 0x1D, 0x80); a.jmp(fr, cc="NZ", neg=True)
@@ -301,10 +308,23 @@ def emit_frame(a, nframes):
         a.label(nk)
     a.label(fr)
     # corners
-    a.movrr0(0x1D, 0x68); a.movrr(0x5C, 0x1D); a.movrr0(0x1D, 0x69); a.movrr(0x5D, 0x1D); a.cal("CORNER")
-    mov16(a, C0, T1); mov16(a, Z0, T3)
-    a.movrr0(0x1D, 0x6A); a.movrr(0x5C, 0x1D); a.movrr0(0x1D, 0x6B); a.movrr(0x5D, 0x1D); a.cal("CORNER")
-    mov16(a, C1, T1); mov16(a, Z1, T3)
+    a.ld(MOD0, 0); a.ld(MOD1, 0)
+    for rx, ry, rid, regs in ((0x68, 0x69, 0x6E, (C0, Z0, LZ0, MZ0, XA, H0)), (0x6A, 0x6B, 0x6F, (C1, Z1, LZ1, MZ1, XB, H1))):
+        for src, dst in ((rx, 0x5C), (ry, 0x5D), (rid, CID)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
+        a.cal("GETC")
+        for i, r in enumerate(regs): a.movrr0(r, 0x48 + 2 * i); a.movrr0(r + 1, 0x49 + 2 * i)
+    # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen)
+    def outside(c, z, sg, no):                    # falls through if sg*c - z/2 - z/4 > 2, else jumps to no
+        isneg(a, z); a.jmp(no, cc="NZ")
+        mov16(a, T2, c)
+        if sg < 0: neg16(a, T2)
+        mov16(a, 0x00, z); a.movrr(0x58, 0x00); a.movrr(0x59, 0x01)
+        a.clc(); a.rod(0x59); a.rod(0x58); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); sub16(a, T2, 0x00)
+        a.clc(); a.rod(0x59); a.rod(0x58); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); sub16(a, T2, 0x00)
+        add16i(a, T2, 0x10000 - 3, k=0x3C); isneg(a, T2); a.jmp(no, cc="NZ")
+    for sg in (1, -1):
+        nx = L("qx"); outside(C0, Z0, sg, nx); outside(C1, Z1, sg, nx); a.jmp("FL")
+        a.label(nx)
     # near plane
     def below_near(z, yes):                       # jump to yes if z < NEAR (signed)
         mov16(a, T2, z); add16i(a, T2, 0x10000 - M.NEAR, k=0x3C); isneg(a, T2); a.jmp(yes, cc="NZ")
@@ -312,18 +332,17 @@ def emit_frame(a, nframes):
     n0, n1, nd = L("n0"), L("n1"), L("nd")
     below_near(Z0, n0); below_near(Z1, n1); a.jmp(nd)
     a.label(n0); below_near(Z1, "FL")
-    a.ld0(CLIPA, 1); a.cal("NCLIP0"); logpos(a, Z1); mov16(a, LZ1, 0x02); a.jmp("nc_done")
-    a.label(n1); a.cal("SWAP"); a.cal("NCLIP0"); a.cal("SWAP"); logpos(a, Z0); mov16(a, LZ0, 0x02); a.jmp("nc_done")
-    a.label(nd); logpos(a, Z0); mov16(a, LZ0, 0x02); logpos(a, Z1); mov16(a, LZ1, 0x02)
+    a.ld0(CLIPA, 1); a.cal("NCLIP0"); a.jmp("nc_done")
+    a.label(n1); a.cal("SWAP"); a.cal("NCLIP0"); a.cal("SWAP")
+    a.label(nd)
     a.label("nc_done")
     # side planes
     for sg in (1, -1):
-        def sval(dst, c, lz):
-            mov16(a, 0x02, lz); add16i(a, 0x02, M.LM, k=0x3C); a.cal("EXP")
+        def sval(dst, c, mz):
             mov16(a, dst, c)
             if sg < 0: neg16(a, dst)
-            sub16(a, dst, 0x00)
-        sval(S0, C0, LZ0); sval(S1, C1, LZ1)
+            sub16(a, dst, mz)
+        sval(S0, C0, MZ0); sval(S1, C1, MZ1)
         def pos(r, yes):                          # jump to yes if r > 0
             no = L("np"); isneg(a, r); a.jmp(no, cc="NZ")
             test8(a, r); a.jmp(yes, cc="NZ"); test8(a, r + 1); a.jmp(yes, cc="NZ")
@@ -335,8 +354,11 @@ def emit_frame(a, nframes):
         a.label(p1); a.cal("SWAP"); a.cal("SCLIP0"); a.cal("SWAP")
         a.label(sd)
     # projection
-    mov16(a, T1, C0); mov16(a, T3, LZ0); a.cal("PROJ"); mov16(a, XA, T1)
-    mov16(a, T1, C1); mov16(a, T3, LZ1); a.cal("PROJ"); mov16(a, XB, T1)
+    for mod, c, lz, X, Hh in ((MOD0, C0, LZ0, XA, H0), (MOD1, C1, LZ1, XB, H1)):   # (clipped ends only)
+        sk_ = L("pj"); a.an(mod, 0xFF); a.jmp(sk_, cc="NZ", neg=True)
+        mov16(a, T1, c); mov16(a, T3, lz); a.cal("PROJ"); mov16(a, X, T1)
+        ld16(a, 0x02, M.LK); sub16(a, 0x02, lz); a.cal("EXP"); mov16(a, Hh, 0x00)
+        a.label(sk_)
     mov16(a, T1, XA); sub16(a, T1, XB)
     test8(a, T1); ne = L("ne"); a.jmp(ne, cc="NZ"); test8(a, T1 + 1); a.jmp("FL", cc="NZ", neg=True)
     a.label(ne)
@@ -352,7 +374,7 @@ def emit_frame(a, nframes):
     a.label(sk)
     # order: X0 = XA, X1 = XB, with logs of z for the heights in LZ0, LZ1
     ok = L("ok"); isneg(a, T1); a.jmp(ok, cc="NZ")
-    for r0, r1 in ((XA, XB), (LZ0, LZ1)):
+    for r0, r1 in ((XA, XB), (LZ0, LZ1), (H0, H1)):
         mov16(a, T2, r0); mov16(a, r0, r1); mov16(a, r1, T2)
     a.label(ok)
     # columns xa = max(0, (X0+15)>>4), xb = min(W, (X1+15)>>4)
@@ -374,9 +396,6 @@ def emit_frame(a, nframes):
     a.label("uc_lp"); a.ldm(0x56, 0x56, ireg=0, bank1=True); a.an(0x56, 0xFF); a.jmp("uc_yes", cc="NZ", neg=True)
     a.sb(0x5E, 1); a.jmp("uc_lp", cc="NZ"); a.jmp("FL")
     a.label("uc_yes")
-    # heights
-    for lz, h in ((LZ0, H0), (LZ1, H1)):
-        ld16(a, 0x02, M.LK); sub16(a, 0x02, lz); a.cal("EXP"); mov16(a, h, 0x00)
     # slope
     a.ld(FB, 0); cmp16(a, H1, H0)
     pz, ng = L("pz"), L("ng"); a.jmp(ng, cc="C")
@@ -487,11 +506,12 @@ def build_data(entries, faces, poses):
         for y in range(y0, y1 + 1):
             for x in range(x0, x1 + 1): zm[y * 16 + x] = i
     blobs.append((ZMAP, bytes(zm)))
-    fr = bytearray()
+    fr = bytearray(); corners = sorted({c for f in faces for c in M.face_info(f)})
+    assert len(corners) <= 128
     for f in faces:
         a_, b_ = M.face_info(f); (x0, y0), _ = Z.face_ends(f); k = f[2]
         kind = "WENS".index(k); coord = x0 if k in "WE" else y0
-        fr += bytes([3 * a_[0], 3 * a_[1], 3 * b_[0], 3 * b_[1], kind, coord, 0, 0])
+        fr += bytes([3 * a_[0], 3 * a_[1], 3 * b_[0], 3 * b_[1], kind, coord, corners.index(a_), corners.index(b_)])
     blobs.append((FACES, bytes(fr)))
     zp, ls = bytearray(), bytearray()
     for e in entries:
@@ -544,15 +564,50 @@ def emit_subs(a):
     a.label("NCLIP0"); clip_code(a, C0, Z0, C1, Z1, LZ0, True); a.rtn()
     a.label("SCLIP0"); clip_code(a, C0, Z0, C1, Z1, LZ0, False, S0, S1); a.rtn()
     a.label("SWAP")
-    for r0, r1 in ((C0, C1), (Z0, Z1), (LZ0, LZ1), (S0, S1)):
+    for r0, r1 in ((C0, C1), (Z0, Z1), (LZ0, LZ1), (S0, S1), (MZ0, MZ1), (XA, XB), (H0, H1)):
         mov16(a, T2, r0); mov16(a, r0, r1); mov16(a, r1, T2)
+    a.movrr0(0x1C, MOD0); a.movrr0(0x1D, MOD1); a.movrr(MOD0, 0x1D); a.movrr(MOD1, 0x1C)
     a.rtn()
+    emit_getc(a)
     a.label("PROJ")                                   # T1 = 752 +- EXP(log|T1| - T3 + LS)
     logabs(a, T1, FA); sub16(a, 0x02, T3); add16i(a, 0x02, M.LS, k=0x3C)
     expsgn(a, FA, T1); add16i(a, T1, 752, k=0x3C); a.rtn()
+
+
+def emit_getc(a):
+    """GETC: corner ($5C = 3ex, $5D = 3ey, CID = id) -> bank-1 $48.. c z Lz mz X h, from the cache
+    or computed (and cached) once a frame."""
+    def addr():                                    # I0 = CACHE + 16 id
+        a.movrr0(0x1D, CID); a.movrr(0x58, 0x1D); a.ld(0x59, 0)
+        for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59)
+        a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (CACHE >> 8)) & 0xFF)
+    a.label("GETC")
+    addr(); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+    a.movrr0(0x1D, 0x56)
+    a.movrr0(0x1C, FRAMES); a.movrr(0x57, 0x1D); a.subrr(0x57, 0x1C); a.jmp("gc_new", cc="NZ")
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.ldm(0x50, 0x53, ireg=0, bank1=True); a.rtn()
+    a.label("gc_new")
+    a.cal("CORNER"); mov16(a, S0, T1); mov16(a, S1, T3)
+    for i, r in enumerate((S0, S1)): a.movrr(0x48 + 2 * i, r); a.movrr(0x49 + 2 * i, r + 1)
+    for r in range(0x4C, 0x54): a.ld(r, 0)
+    mov16(a, T2, S1); add16i(a, T2, 0x10000 - M.NEAR, k=0x3C); isneg(a, T2); a.jmp("gc_st", cc="NZ")
+    logpos(a, S1); mov16(a, T2, 0x02); a.movrr(0x4C, 0x02); a.movrr(0x4D, 0x03)
+    add16i(a, 0x02, M.LM, k=0x3C); a.cal("EXP"); a.movrr(0x4E, 0x00); a.movrr(0x4F, 0x01)
+    mov16(a, T1, S0); mov16(a, T3, T2); a.cal("PROJ"); a.movrr(0x50, T1); a.movrr(0x51, T1 + 1)
+    ld16(a, 0x02, M.LK); sub16(a, 0x02, T2); a.cal("EXP"); a.movrr(0x52, 0x00); a.movrr(0x53, 0x01)
+    a.label("gc_st")
+    addr()
+    a.movrr0(0x1D, 0x58); a.movrr(0x57, 0x1D); a.sb(0x57, 1); a.movrr0(0x3A, 0x57)
+    a.movrr0(0x1D, 0x78); a.movrr(0x7A, 0x1D)
+    nb = L("gc"); a.movrr0(0x1D, 0x57); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ"); a.sb(0x7A, 1)
+    a.label(nb)
+    a.st_inc(FRAMES, 2)
+    for r in range(0x48, 0x54): a.st_inc(r, 2)
+    a.rtn()
 
 
 if __name__ == "__main__" and len(sys.argv) == 1:
     test_logexp()
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "frame":
     compare([(2.0, 3.5, 0), (3.5, 1.6, 14), (8.5, 2.5, 0), (4.5, 6.5, 192), (5.0, 7.5, 0), (13.5, 3.5, 128)])
+
