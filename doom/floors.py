@@ -77,7 +77,10 @@ def matched_grey(style, n=200):
     return [[1 if R.BAYER[y % 4][x % 4] < lv else 0 for x in range(4)] for y in range(4)]
 
 
-def room(px, py, ang, floor=hexgrid, ceiling=patches, fov=math.radians(66)):
+def sparse_patches(wx, wy): return patches(wx, wy, r=0.07, c=0.5)     # same lights, twice the spacing
+
+
+def room(px, py, ang, floor=hexgrid, ceiling=sparse_patches, invert_walls=True, fov=math.radians(66)):
     """Floor and ceiling both cast per pixel (the ceiling mirrors the floor about the horizon)."""
     img, _ = R.render(px, py, ang, fov)
     plane = math.tan(fov / 2); gf, gc = matched_grey(floor), matched_grey(ceiling)
@@ -85,6 +88,8 @@ def room(px, py, ang, floor=hexgrid, ceiling=patches, fov=math.radians(66)):
         cam = (2 * x + 1) / W - 1; a = ang + math.atan(cam * plane)
         d, _ = R.cast(px, py, a); d *= math.cos(a - ang); h = K / max(d, 1e-3)
         top, bottom = round(HOR + 0.5 - h / 2), round(HOR + 0.5 + h / 2)
+        if invert_walls:
+            for y in range(max(0, top), min(H, bottom)): img[y][x] ^= 1
         for y in list(range(0, min(top, HOR + 1))) + list(range(max(bottom, HOR + 1), H)):
             pd = K / (2 * abs(y + 0.5 - (HOR + 0.5)))
             fn, grey = (ceiling, gc) if y <= HOR else (floor, gf)
