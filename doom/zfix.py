@@ -355,3 +355,48 @@ def column_bytes(c, x):
     out = [_PL[b][k] for b in range(8)]
     if h < GREY_BELOW: out = [~(v & GREYB[x & 3]) & 0xFF for v in out]
     return out
+
+
+# ---------------------------------------------------------------- ceiling: horizontal lines, B B B W
+def ceil_pixel(y): return 0 if y % 4 == 3 else 1
+
+
+def with_ceiling(col8, top):
+    """Column bytes with rows above `top` replaced by the ceiling lines."""
+    inv = {lcd_bits(1 << r): r for r in range(8)}; out = []
+    for b, v in enumerate(col8):
+        for bit, r in inv.items():
+            y = 8 * b + r
+            if y < top: v = (v | bit) if ceil_pixel(y) else (v & ~bit & 0xFF)
+        out.append(v)
+    return out
+
+
+def top_of(h): return ROWS[T0][h]
+
+
+EMPTY_COL = with_ceiling([0xFF] * 8, HOR + 1)
+
+
+def planes():
+    P = [bytearray(256) for _ in range(8)]
+    for sid, base in SIDBASE.items():
+        for i in range(116):
+            col = with_ceiling(raw_column(sid, hrep(i), False), top_of(hrep(i)))
+            for b, v in enumerate(col): P[b][base + i] = v
+    for h in range(GREY_BELOW):
+        for b, v in enumerate(raw_column(0, h, True)): P[b][232 + h] = v
+    for b in range(8): P[b][255] = EMPTY_COL[b]
+    return [bytes(p) for p in P]
+
+
+_PL = None
+def column_bytes(c, x):
+    global _PL
+    if _PL is None: _PL = planes()
+    if c is None: return list(EMPTY_COL)
+    _, h88, sid = c; h = h88 >> 8
+    k = hidx(h) + (0 if h < GREY_BELOW else SIDBASE[sid])
+    out = [_PL[b][k] for b in range(8)]
+    if h < GREY_BELOW: out = with_ceiling([~(v & GREYB[x & 3]) & 0xFF for v in out], top_of(h))
+    return out

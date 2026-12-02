@@ -119,6 +119,9 @@ BM = 0x48                                          # bitmap pages $48..$4F (as F
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
 COV, COLH, COLS = 0x5100, 0x5200, 0x5300
 GREYT = 0x0CA0
+WBA, WBK = 0x5400, 0x3F00                      # wall bottom per column (RAM); per table entry (ROM)
+MFROMT = 0x17F0                                # rows r..7 of a byte (LCD order)
+PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF  # ceiling lines: rows 3, 7 of each band white
 ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x3400   # poses: 6 bytes (px, py, ang, view)
 
 # bank-0 registers. Each corner endpoint's values are laid out so a cache hit is two LDMs:
@@ -451,6 +454,8 @@ def emit_render(a):
     load_at(a, COLS >> 8, XR, 0x56); a.movrr0(0x1D, 0x56); a.addrr(0x58, 0x1D); a.jmp("rc_k")
     a.label(gy); a.ld(0x6B, 1)
     a.label("rc_k")                                                     # entry address COLTAB + 8k
+    a.movrr0(0x38, 0x58); a.ld(0x78, WBK >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)   # wall bottom row
+    store_at(a, WBA >> 8, XR, 0x56)                                     # (shared with the floor)
     a.ld(0x59, 0)
     for _ in range(3): a.clc(); a.rou(0x58); a.rou(0x59)
     a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (COLTAB >> 8)) & 0xFF)
@@ -459,6 +464,12 @@ def emit_render(a):
     a.movrr(0x57, XR); a.an(0x57, 3); a.ld(0x56, GREYT & 0xFF); a.movrr0(0x1D, 0x57); a.addrr(0x56, 0x1D)
     a.movrr0(0x38, 0x56); a.ld(0x78, GREYT >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True); a.movrr0(0x1D, 0x56)
     for b in range(8): a.andrr(0x48 + b, 0x1D); a.inv(0x48 + b)
+    for b in range(3): a.an(0x48 + b, PATM)                              # ceiling lines above a distant wall
+    a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 0xFF); a.clc(); a.rod(0x57)   # (h + 1) / 2
+    a.movrr0(0x1D, 0x57); a.ld(0x56, 8); a.subrr(0x56, 0x1D); c3 = L("c3"); a.jmp(c3, cc="NZ", neg=True)  # top - 24
+    a.movrr0(0x38, 0x56); a.ad(0x38, MFROMT & 0xFF); a.ld(0x78, MFROMT >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+    a.movrr0(0x1D, 0x56); a.ld(0x56, PATM); a.orrr(0x56, 0x1D); a.movrr0(0x1D, 0x56); a.andrr(0x4B, 0x1D); a.jmp(gr)
+    a.label(c3); a.an(0x4B, PATM)
     a.label(gr)
     for b in range(8):
         a.movrr(0x57, XR); a.movrr0(0x3A, 0x57); a.ld(0x7A, BM + b); a.st_inc(0x48 + b, 2)
@@ -485,9 +496,9 @@ def emit_copy(a):
 
 def build_data(entries, faces, poses):
     blobs = tables()
-    blobs.append((GREYT, bytes(M.GREYB)))
+    blobs.append((GREYT, bytes(M.GREYB))); blobs.append((MFROMT, bytes(M.MASKFROM)))
     P = M.planes(); ct = bytearray()
-    for k in range(256): ct += bytes(P[b][k] if k < 244 else 0xFF for b in range(8))
+    for k in range(256): ct += bytes(P[b][k] if (k < 244 or k == 255) else 0xFF for b in range(8))
     blobs.append((COLTAB, bytes(ct)))
     blobs.append((HIDX, bytes(M.hidx(h) for h in range(256))))
     zm = bytearray([0xFF] * 144)

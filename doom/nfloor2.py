@@ -7,6 +7,7 @@ from native import isneg, neg16
 import floorsh as S, zfloor as FZ, zfix as M
 
 WBA = 0x5400
+PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF        # ceiling lines: rows 3, 7 of each band white
 RUNS = 0x5480                                      # RAM: this row's runs, pre-shrunk (gap, len)
 KV = 0x75
 PFL, PRL, YR, CD, IX, PER, F0, PH = 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
@@ -30,17 +31,19 @@ def tables():
     out["ROWREC"], out["SHT"] = bytes(rr), bytes(sh)
     out["NMT"] = bytes(~M.lcd_bits(1 << r) & 0xFF for r in range(8))
     out["GREYW"] = bytes(M.lcd_bits(sum(1 << r for r in range(7) if FZ.GREYROW[(32 + r) % 4][x] == 0)) for x in range(4))
-    out["MFROM"] = bytes(M.MASKFROM)
     sl, ptr = bytearray(), []
     for cd in (0, 1):
         for runs in T[cd]["sl"]:
             ptr.append((len(sl), len(runs)))
             for g, l in runs: sl += bytes([g, l])
     out["SLICES"] = bytes(sl); out["_ptr"] = ptr
+    out["WBK"] = bytes(FZ.wall_bottom(None) if k == 255 else
+                       min(63, max(32, (2 * 32 + (k - 232 if k >= 232 else M.hrep(k % 116))) // 2)) for k in range(256))
     return out
 
 
 def emit_floor(a, ad):
+    ad = dict(ad, MFROM=N.MFROMT)
     W, H = 95, 63
     a.label("FLOOR")
     # ---- low bytes of the along / across positions: ((px C1 + py C2) >> 12) & $FF
@@ -57,25 +60,11 @@ def emit_floor(a, ad):
         for _ in range(4): a.clc(); a.rod(0x59); a.rod(0x58)
         a.movrr0(dst, 0x58)
     a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.movrr0(CD, 0x57)
-    # ---- wall bottoms (from the column heights) and the far grey, rows 32..38
+    # ---- per column: distant grey walls get their ceiling lines; the far floor grey (rows 32..38)
     a.ld0(XX, 0); a.ld(0x5E, W)
     a.label("wb_lp")
-    N.load_at(a, N.COV >> 8, XX, 0x56); a.ld(0x69, H); a.an(0x56, 0xFF); a.jmp("wb_st", cc="NZ", neg=True)
-    N.load_at(a, N.COLH >> 8, XX, 0x6A)
-    a.movrr0(0x38, 0x6A); a.ld(0x78, N.HIDX >> 8); a.ldm(0x6B, 0x6B, ireg=0, bank1=True)
-    a.movrr0(0x1D, 0x6A); a.movrr(0x57, 0x1D); a.sb(0x57, M.GREY_BELOW); a.jmp("wb_g", cc="C")
-    a.movrr0(0x1D, 0x6B); a.movrr(0x57, 0x1D); a.sb(0x57, 52); a.jmp("wb_a", cc="C")
-    a.movrr0(0x1D, 0x6B); a.movrr(0x57, 0x1D); a.sb(0x57, 84); a.jmp("wb_b", cc="C")
-    a.movrr0(0x1D, 0x6B); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)
-    a.sb(0x57, 208); a.jmp("wb_h")
-    a.label("wb_b"); a.movrr0(0x1D, 0x6B); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.sb(0x57, 40); a.jmp("wb_h")
-    a.label("wb_a"); a.movrr0(0x1D, 0x6B); a.movrr(0x57, 0x1D); a.sb(0x57, 0xF4); a.jmp("wb_h")
-    a.label("wb_g"); a.movrr0(0x1D, 0x6A); a.movrr(0x57, 0x1D)
-    a.label("wb_h")
-    a.clc(); a.rod(0x57); a.sb(0x57, 0xE0)
-    a.movrr0(0x1D, 0x57); a.movrr(0x69, 0x1D); a.sb(0x57, H); a.jmp("wb_st", cc="C"); a.ld(0x69, H)
-    a.label("wb_st")
-    N.store_at(a, WBA >> 8, XX, 0x69)
+    N.load_at(a, WBA >> 8, XX, 0x69)                                   # wall bottom (from the renderer)
+    a.label("cg_n")
     a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp("wb_n", cc="C", neg=True)
     a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 32)
     a.sb(0x57, (256 - (ad["MFROM"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ad["MFROM"] >> 8)
@@ -83,9 +72,7 @@ def emit_floor(a, ad):
     a.movrr(0x57, XX); a.an(0x57, 3); a.sb(0x57, (256 - (ad["GREYW"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
     a.ld(0x78, ad["GREYW"] >> 8); a.ldm(0x6C, 0x6C, ireg=0, bank1=True)
     a.movrr0(0x1D, 0x6C); a.andrr(0x6B, 0x1D); a.inv(0x6B)
-    a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(0x39, 0x57); a.ld(0x79, N.BM + 4); a.ldm(0x6C, 0x6C, ireg=1, bank1=True)
-    a.movrr0(0x1D, 0x6B); a.andrr(0x6C, 0x1D)
-    a.movrr(0x57, XX); a.movrr0(0x3A, 0x57); a.ld(0x7A, N.BM + 4); a.st_inc(0x6C, 2)
+    band_and(a, 4)
     a.label("wb_n")
     a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(XX, 0x57)
     a.sb(0x5E, 1); a.jmp("wb_lp", cc="NZ")
@@ -174,6 +161,7 @@ def emit_floor(a, ad):
     a.label("rw_nx")
     a.ad(YR, 1); a.ad(IX, 1); a.sb(0x6E, 1); a.jmp("rw_lp", cc="NZ")
     a.rtn()
+    emit_band(a)
     # SHR: $01 = shrink[$00] of this row
     a.label("SHR")
     a.movrr(0x57, SHB); a.addrr(0x57, 0x00); a.movrr0(0x38, 0x57)
@@ -198,6 +186,19 @@ def emit_floor(a, ad):
     a.label(sb_); a.subm(0x50, 0x28, 4); a.rtn()
 
 
+def band_and(a, b):                                 # bitmap byte (band b, column XX) &= bank-1 $6B
+    a.ld(0x70, N.BM + b); a.cal("BAND")
+
+
+def emit_band(a):
+    a.label("BAND")
+    a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(0x39, 0x57); a.movrr0(0x1D, 0x70); a.movrr(0x79, 0x1D)
+    a.ldm(0x6C, 0x6C, ireg=1, bank1=True)
+    a.movrr0(0x1D, 0x6B); a.andrr(0x6C, 0x1D)
+    a.movrr(0x57, XX); a.movrr0(0x3A, 0x57); a.movrr0(0x1D, 0x70); a.movrr(0x7A, 0x1D); a.st_inc(0x6C, 2)
+    a.rtn()
+
+
 def shr1s(a, r):                                    # arithmetic >> 1 of a bank-0 pair
     a.movrr(0x58, r); a.movrr(0x59, r + 1); a.movrr(0x5C, r + 1); a.an(0x5C, 0x80)
     a.pstfl(0x5C); a.rod(0x59); a.rod(0x58)
@@ -207,8 +208,8 @@ def shr1s(a, r):                                    # arithmetic >> 1 of a bank-
 def layout(floor_len, main_end=0x2E00):
     T = tables(); ptr = T.pop("_ptr")
     ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, SLPTR=0x2E00, SLICES=0x2EC0,
-              NMT=0x2F90, GREYW=0x2F98, MFROM=0x2F9C)
-    assert main_end <= 0x2E00 and 0x3900 + floor_len <= 0x4000 and ad["ROWREC"] + len(T["ROWREC"]) <= 0x1800
+              NMT=0x2F90, GREYW=0x2F98, WBK=N.WBK)
+    assert main_end <= 0x2E00 and 0x3900 + floor_len <= N.WBK and ad["ROWREC"] + len(T["ROWREC"]) <= 0x1800
     assert ad["SLICES"] + len(T["SLICES"]) <= ad["NMT"]
     sp = bytearray()
     for off, cnt in ptr:
@@ -218,7 +219,7 @@ def layout(floor_len, main_end=0x2E00):
 
 
 def floor_block():
-    ad, _ = layout(1600)
+    ad, _ = layout(1400)
     for _ in range(2):
         b = Asm(0x3900); emit_floor(b, ad); code = b.assemble(); ad, blobs = layout(len(code))
     b = Asm(0x3900); emit_floor(b, ad); code = b.assemble()
