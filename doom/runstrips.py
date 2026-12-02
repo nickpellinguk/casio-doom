@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Run-length wall strips for a 95x63 1-bit Doom-style view (Python model).
+
+Walls are tech panels: each texture column is stored as its colour-change rows ("flips") in
+texture space (32 texels tall). A column is drawn by XORing one bit into a flip buffer per
+flip (scaled by a shared row table), then the fill pass turns flips into pixels: each pixel
+= its flip bit XOR the pixel above. Distant walls (short) are a light grey dither instead,
+at the panel's overall darkness. Floor and ceiling are left white.
+"""
+import math, os, sys
+from PIL import Image
+
+W, H, HOR = 95, 63, 31            # screen, horizon row
+TH = 32                           # texture height (texels)
+K = 46.0                          # wall height = K / distance
+GREY_BELOW = 12                   # walls shorter than this are drawn as grey dither
+
+# ---- the tech panel (16 texels wide, 32 tall): x black, . white
+PANEL = [
+    "xxxxxxxxxxxxxxxx",
+    "x..............x",
+    "x.xxxxxxxxxxxx.x",
+    "x.x..........x.x",
+    "x.x.xxxxxxxx.x.x",
+    "x.x.xxxxxxxx.x.x",
+    "x.x..........x.x",
+    "x.xxxxxxxxxxxx.x",
+    "x..............x",
+    "x..............x",
+    "xxxxxxxxxxxxxxxx",
+    "x..x........x..x",
+    "x..x.xxxxxx.x..x",
+    "x..x........x..x",
+    "x..x.xxxxxx.x..x",
+    "x..x........x..x",
+    "x..x.xxxxxx.x..x",
+    "x..x........x..x",
+    "x..x.xxxxxx.x..x",
+    "x..x........x..x",
+    "x..x.xxxxxx.x..x",
+    "x..x........x..x",
+    "xxxxxxxxxxxxxxxx",
+    "x..............x",
+    "x.xx.xx.xx.xx..x",
+    "x..............x",
+    "x..............x",
+    "x....xxxxxx....x",
+    "x....x....x....x",
+    "x....xxxxxx....x",
+    "x..............x",
+    "xxxxxxxxxxxxxxxx",
+]
+PW = len(PANEL[0])
+
+
+def flips_of(col):                 # texel colours (top to bottom) -> rows where the colour changes
+    out, prev = [], 0
+    for t, c in enumerate(col):
+        if c != prev: out.append(t); prev = c
+    if prev: out.append(TH)        # back to white below the panel
+    return out
+
+
+COLS = [[1 if PANEL[t][u] == "x" else 0 for t in range(TH)] for u in range(PW)]
+STRIPS, SEQ = [], []               # unique strips, and the panel as a sequence of strip ids
+for c in COLS:
+    f = flips_of(c)
+    if f not in STRIPS: STRIPS.append(f)
+    SEQ.append(STRIPS.index(f))
+DENSITY = sum(map(sum, COLS)) / (PW * TH)
+
+BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+GREY = [[1 if BAYER[y % 4][x % 4] < round(16 * DENSITY) else 0 for x in range(4)] for y in range(4)]
+
+# ---- the map
+MAP = [
+    "##########",
+    "#........#",
+    "#..##....#",
+    "#..##....#",
+    "#........#",
+    "#....#####",
+    "#....#",
+    "#....#",
+    "######",
+]
+
+
+def cast(px, py, ang):
+    """DDA: (perpendicular distance, texture u in [0, 1))."""
+    dx, dy = math.cos(ang), math.sin(ang)
+    mx, my = int(px), int(py)
+    sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+    ddx = abs(1 / dx) if dx else 1e30; ddy = abs(1 / dy) if dy else 1e30
+    tx = ((mx + 1 - px) if dx > 0 else (px - mx)) * ddx
+    ty = ((my + 1 - py) if dy > 0 else (py - my)) * ddy
+    while True:
+        if tx < ty: mx += sx; d = tx; tx += ddx; side = 0
+        else: my += sy; d = ty; ty += ddy; side = 1
+        if MAP[my][mx] == "#": break
+    u = (py + d * dy) % 1 if side == 0 else (px + d * dx) % 1
+    if (side == 0 and dx < 0) or (side == 1 and dy > 0): u = 1 - u
+    return d, u
+
+
+def render(px, py, ang, fov=math.radians(66)):
+    flip = [[0] * W for _ in range(H)]; grey = [None] * W; start = [0] * W
+    stats = dict(flips=0, grey=0)
+    plane = math.tan(fov / 2)
+    for x in range(W):
+        cam = (2 * x + 1) / W - 1
+        a = ang + math.atan(cam * plane)
+        d, u = cast(px, py, a)
+        d *= math.cos(a - ang)
+        h = K / max(d, 1e-3)
+        top = HOR + 0.5 - h / 2
+        if h < GREY_BELOW:                                   # grey: one span, no flips
+            grey[x] = (max(0, round(top)), min(H, round(top + h))); stats["grey"] += 1; continue
+        for t in STRIPS[SEQ[min(PW - 1, int(u * PW))]]:
+            y = round(top + t * h / TH)                      # (native: a per-height row table)
+            if y < 0: start[x] ^= 1                          # above the screen: the starting colour
+            elif y < H: flip[y][x] ^= 1; stats["flips"] += 1
+    # fill: pixel = flip XOR pixel above (native: per byte, a table lookup + a carried bit)
+    img = [[0] * W for _ in range(H)]
+    for x in range(W):
+        c = start[x]
+        for y in range(H):
+            c ^= flip[y][x]; img[y][x] = c
+        if grey[x]:
+            for y in range(*grey[x]): img[y][x] = GREY[y % 4][x % 4]
+    return img, stats
+
+
+def direct(px, py, ang, fov=math.radians(66)):
+    """Reference: sample the texture per pixel (to check the flip/fill renderer)."""
+    img = [[0] * W for _ in range(H)]; plane = math.tan(fov / 2)
+    for x in range(W):
+        cam = (2 * x + 1) / W - 1; a = ang + math.atan(cam * plane)
+        d, u = cast(px, py, a); d *= math.cos(a - ang); h = K / max(d, 1e-3); top = HOR + 0.5 - h / 2
+        if h < GREY_BELOW:
+            for y in range(max(0, round(top)), min(H, round(top + h))): img[y][x] = GREY[y % 4][x % 4]
+            continue
+        f = STRIPS[SEQ[min(PW - 1, int(u * PW))]]
+        rows = [round(top + t * h / TH) for t in f]
+        for y in range(H):
+            img[y][x] = sum(1 for r in rows if r <= y) & 1
+    return img
+
+
+def save(img, path, s=4):
+    im = Image.new("L", (W, H))
+    im.putdata([0 if v else 200 for row in img for v in row])
+    im.resize((W * s, H * s), Image.NEAREST).save(path)
+
+
+if __name__ == "__main__":
+    out = sys.argv[1] if len(sys.argv) > 1 else "."
+    views = [(1.5, 4.5, -math.pi / 2), (6.5, 1.6, math.pi), (1.6, 1.6, math.radians(30)),
+             (3.0, 7.2, -math.radians(70)), (8.5, 3.5, math.radians(200)), (4.5, 1.3, math.radians(90))]
+    tiles, tot = [], dict(flips=0, grey=0)
+    for i, v in enumerate(views):
+        img, st = render(*v)
+        assert img == direct(*v), f"view {i}: fill renderer differs from per-pixel reference"
+        tiles.append(img); tot = {k: tot[k] + st[k] for k in tot}
+        print(f"view {i}: {st['flips']} flips, {st['grey']} grey columns")
+    s = 4; g = 8
+    sheet = Image.new("L", (3 * W * s + 2 * g, 2 * H * s + g), 255)
+    for i, img in enumerate(tiles):
+        im = Image.new("L", (W, H)); im.putdata([0 if v else 200 for row in img for v in row])
+        sheet.paste(im.resize((W * s, H * s), Image.NEAREST), ((i % 3) * (W * s + g), (i // 3) * (H * s + g)))
+    sheet.save(os.path.join(out, "runstrips.png"))
+    tex = Image.new("L", (PW, TH)); tex.putdata([0 if c == "x" else 200 for r in PANEL for c in r])
+    tex.resize((PW * 8, TH * 8), Image.NEAREST).save(os.path.join(out, "panel.png"))
+    nf = sum(len(f) for f in STRIPS)
+    print(f"panel {PW}x{TH}: {len(STRIPS)} unique strips, {nf} flip bytes in all; darkness {DENSITY:.2f}")
+    print(f"average {tot['flips'] / len(views):.0f} flips a frame; row table for heights {GREY_BELOW}..63: "
+          f"{(64 - GREY_BELOW) * TH} bytes")
