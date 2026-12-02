@@ -141,19 +141,18 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     def blocks(ext, IMGC, **kw):
         a, _ = emit_main(levels, script, ticks, ext, sid_yoyo=sid_yoyo, vt=VT[0], **kw)
         b = Asm(CODE2); G.emit_timg(b); G.emit_collide(b, IMGC, restore_one=a.labels["restore_one"])
-        H.emit_spawn(b, rx=ext["hz_rx"], tail_bal=tail_bal, tail_dag=tail_dag)
-        d = Asm(RAMC); H.emit_rand(d); H.emit_hazards(d, spawn=ext["hz_spawn"]); H.emit_draw_movers(d, draws=a.labels["draws"])
+        d = Asm(RAMC); H.emit_spawn(d, rx=ext["hz_rx"], tail_bal=tail_bal, tail_dag=tail_dag); H.emit_rand(d); H.emit_hazards(d, spawn=ext["hz_spawn"]); H.emit_draw_movers(d, draws=a.labels["draws"])
         Y.emit_yoyo(d, IMGC, a.labels["restore_one"])
         Y.emit_glue(d, a.labels["standing"])
         return a, b, d
     RL = ("hazards", "draw_movers", "yo_keys", "yo_disp", "start_yoyo", "yo_init")
-    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": CODE2, "hz_rx": RAMC,
+    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": RAMC, "hz_rx": RAMC,
            **{k: RAMC for k in RL}}
     for _pass in range(3):
         a, b, d = blocks(ext, 0x0300, tid_addr=0x0300, menu_addr=0x0300, hdrt=0x0300, ks=0x0300)
         main, code2, ramc = a.assemble(), b.assemble(), d.assemble()
         ext = {"collide_all": b.labels["collide_all"], "timg": b.labels["timg"], "restore_one": a.labels["restore_one"],
-               "hz_spawn": b.labels["hz_spawn"], "hz_rx": d.labels["hz_rx"], **{k: d.labels[k] for k in RL}}
+               "hz_spawn": d.labels["hz_spawn"], "hz_rx": d.labels["hz_rx"], **{k: d.labels[k] for k in RL}}
     print(f"main code {len(main)} bytes (to ${CODE + len(main):04X}), block 2 {len(code2)} (to ${CODE2 + len(code2):04X}), "
           f"hazards/yoyo code {len(ramc)} (to ${RAMC + len(ramc):04X}), sprite data {len(spd)}")
     scr = (bytes(script) + bytes(64)) if script is not None else b""   # (a restart re-runs a frame: zeros after)
@@ -215,7 +214,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     assert len(main2) == len(main) and len(ramc2) == len(ramc)
     assert all(d.labels[k] == ext[k] for k in RL)
     if script is not None: blobs.append((at["script"], scr))
-    assert b.labels["collide_all"] == ext["collide_all"] and b.labels["hz_spawn"] == ext["hz_spawn"]
+    assert b.labels["collide_all"] == ext["collide_all"] and d.labels["hz_spawn"] == ext["hz_spawn"]
     blobs += [(CODE, main2), (CODE2, code2), (RAMC, ramc2)]
     dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):

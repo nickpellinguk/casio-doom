@@ -458,10 +458,22 @@ def emit_collide(a, IMGC, restore_one="restore_one"):
     a.movrr0(0x1E, 0x6B); a.movrr(0x65, 0x1E); a.ld(0x63, OBJ_RAM & 0xFF); a.ld(0x64, OBJ_RAM >> 8)
     a.label("co_lp")
     a.movrr0(0x39, 0x63); a.movrr0(0x1D, 0x64); a.movrr(0x79, 0x1D)
+    mov16(a, 0x1A, 0x0C); add16i(a, 0x1A, 0x10000 - 64, k=0x18)         # window start: tl - 64
+    # fast scan, IY streaming: skip dead entries and those outside l - tl in [-64, 63]
+    sk, cand = L("cs"), L("cc")
+    a.label("co_scan")
     a.ldm(0x10, 0x17, ireg=1, bank1=False)                              # l, t, img, kind, alive
+    test8(a, 0x16); a.jmp(sk, cc="NZ", neg=True)
+    mov16(a, 0x18, 0x10); sub16(a, 0x18, 0x1A)
+    test8(a, 0x19); a.jmp(sk, cc="NZ")
+    test8(a, 0x18, 0x80); a.jmp(cand, cc="NZ", neg=True)
+    a.label(sk); a.sb(0x65, 1); a.jmp("co_scan", cc="NZ"); a.rtn()
+    a.label(cand)                                                       # entry pointer = IY - 8
+    a.movrr0(0x1D, 0x79); a.movrr(0x64, 0x1D)
+    a.movrr(0x57, 0x39); a.sb(0x57, 8); nb = L("cb"); a.jmp(nb, cc="C", neg=True); a.sb(0x64, 1)
+    a.label(nb); a.movrr0(0x1D, 0x57); a.movrr(0x63, 0x1D)
     a.movrr(0x67, 0x15)                                                 # kind -> bank1 $67
     nx = "co_nx"
-    test8(a, 0x16); a.jmp(nx, cc="NZ", neg=True)
     def rng(dst, src, base):        # dst pair = src - base; carry-free range check [-64, 63] else next
         mov16(a, dst, src); sub16(a, dst, base)
         p, ok = L("rp"), L("rk")
