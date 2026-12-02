@@ -939,11 +939,19 @@ def emit_strips(labels):
     a.movrr0(0x1D, DIRF); a.xorrr(0x56, 0x1D)
     a.ld(0x6D, 0); a.jmp(bd, cc="NZ"); a.ld(0x6D, 95)
     a.label(bd)
-    # d = b - a; acc (bank 1: c $48, z $4A) = k d, stepped k = 1, 2, 3, then on to 14 (kb on the way)
+    # 24-bit accumulators (bank 1: c $48-$4A, z $50-$52) = (a << 8) + 16 k d: bytes 1-2 are
+    # a + ((d k) >> 4), the edge at texel k. Steps 16d in bank 0 (c $20-$22, z $28-$2A).
     sub16(a, C1, C0); sub16(a, Z1, Z0)
-    for r in range(4): a.movrr(0x48 + r, C1 + (r & 1) if r < 2 else Z1 + (r & 1))
-    def addd(): a.addm(0x48, C1, 2); a.addm(0x4A, Z1, 2)
-    addd(); a.cal("BND"); a.movrr(0x4C, NC)
+    for src, dst in ((Z1, 0x28), (C1, 0x20)):                           # (z first: $22 is Z1's low byte)
+        sx = L("sx"); a.movrr(0x58, src); a.movrr(0x59, src + 1); a.ld(0x5A, 0)
+        test8(a, src + 1, 0x80); a.jmp(sx, cc="NZ", neg=True); a.ld(0x5A, 0xFF)
+        a.label(sx)
+        for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59); a.rou(0x5A)
+        for r in range(3): a.movrr0(dst + r, 0x58 + r)
+    a.ld(0x48, 0); a.movrr(0x49, C0); a.movrr(0x4A, C0 + 1)
+    a.ld(0x50, 0); a.movrr(0x51, Z0); a.movrr(0x52, Z0 + 1)
+    def addd(): a.addm(0x48, 0x20, 3); a.addm(0x50, 0x28, 3)
+    addd(); addd(); a.cal("BND"); a.movrr(0x4C, NC)
     addd(); addd(); a.cal("BND"); a.movrr(0x4D, NC)
     a.movrr0(0x1D, 0x4E); a.movrr(0x4F, 0x1D); a.sb(0x4F, 4)               # k2 - 4 steps
     lp = L("ad"); a.label(lp); addd(); a.sb(0x4F, 1); a.jmp(lp, cc="NZ")
@@ -966,26 +974,30 @@ def emit_strips(labels):
     put([E_, 0x6F, 0x52, 0x6B, 0x51, 0x6A, 0x50, 0x4D, E_, 0x4C, S_, ("i", 255)]); a.rtn()
     # BND: column of the boundary at acc -> NC (bank 0)
     a.label("BND")
-    a.movrr0(T1, 0x48); a.movrr0(T1 + 1, 0x49); shr4s(a, T1); add16(a, T1, C0)   # c_k
-    a.movrr0(0x00, 0x4A); a.movrr0(0x01, 0x4B); shr4s(a, 0x00); add16(a, 0x00, Z0)   # z_k
+    a.movrr0(0x00, 0x51); a.movrr0(0x01, 0x52)                           # z_k
     bh, ok_ = L("bh"), L("bo")
     a.movrr(0x57, 0x01); a.an(0x57, 0xFF); hz2 = L("bz"); a.jmp(hz2, cc="NZ", neg=True)
     a.an(0x57, 0x80); a.jmp(bh, cc="NZ"); a.jmp(ok_)
     a.label(hz2); a.movrr(0x57, 0x00); a.sb(0x57, M.NEAR); a.jmp(bh, cc="C")
     a.label(ok_)
-    a.cal(LOG); mov16(a, T3, 0x02)
-    logabs(a, T1, FA); sub16(a, 0x02, T3); add16i(a, 0x02, M.LS, k=KP); a.cal(EXP)
-    cl = L("cl"); ld16(a, KP, 4001); cmp16(a, 0x00, KP); a.jmp(cl, cc="C"); ld16(a, 0x00, 4000)
-    a.label(cl)
-    sp = L("sp"); a.an(FA, 0xFF); a.jmp(sp, cc="NZ", neg=True); neg16(a, 0x00)
-    a.label(sp); add16i(a, 0x00, 752 + 15, k=KP); shr4s(a, 0x00)
-    lo_, hi_, dn2 = L("c0"), L("c9"), L("cd")
-    isneg(a, 0x00); a.jmp(lo_, cc="NZ")
-    test8(a, 0x01); a.jmp(hi_, cc="NZ")
-    a.movrr(0x57, 0x00); a.sb(0x57, 96); a.jmp(hi_, cc="C", neg=True)
-    mov8(a, NC, 0x00); a.rtn()
-    a.label(lo_); a.ld0(NC, 0); a.rtn()
-    a.label(hi_); a.ld0(NC, 95); a.rtn()
+    a.cal(LOG); ld16(a, KP, M.LS); sub16(a, KP, 0x02)                   # KP = LS - log z
+    a.movrr0(0x00, 0x49); a.movrr0(0x01, 0x4A); a.ld(FA, 0)              # c_k
+    ps = L("ps"); isneg(a, 0x00); a.jmp(ps, cc="NZ", neg=True); a.ld(FA, 1); neg16(a, 0x00)
+    a.label(ps); a.cal(LOG); add16(a, 0x02, KP)                         # L = log|c| - log z + LS
+    # |X - 752| > 768 (L > 2454): the column is 0 or 95 by the sign, no EXP
+    sm, cg = L("sm"), L("cg")
+    test8(a, 0x03, 0x80); a.jmp(sm, cc="NZ")
+    ld16(a, T1, 2455); cmp16(a, 0x02, T1); a.jmp(sm, cc="C")
+    a.an(FA, 0xFF); a.jmp(cg, cc="NZ"); a.ld0(NC, 95); a.rtn()
+    a.label(cg); a.ld0(NC, 0); a.rtn()
+    a.label(sm); a.cal(EXP)                                             # v <= 768
+    a.ld(0x58, 767 & 0xFF); a.ld(0x59, 767 >> 8); ng, sh = L("ng"), L("sh")
+    a.an(FA, 0xFF); a.jmp(ng, cc="NZ")
+    a.addm(0x58, 0x00, 2); a.jmp(sh)
+    a.label(ng); a.subm(0x58, 0x00, 2); a.jmp(cg, cc="C")               # 767 - v < 0: column 0
+    a.label(sh); a.clc()
+    for _ in range(4): a.rod(0x59); a.rod(0x58)                         # (767 +- v) >> 4 (< 96)
+    a.movrr0(NC, 0x58); a.rtn()
     a.label(bh); a.movrr0(NC, 0x6D); a.rtn()
     return a.assemble()
 
