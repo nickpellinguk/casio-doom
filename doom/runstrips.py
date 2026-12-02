@@ -63,7 +63,8 @@ def flips_of(col):                 # texel colours (top to bottom) -> rows where
 
 def make_panel(w, side):
     """The recess with its inner side wall (w texels) showing on the left (side -1) or right (+1):
-    the reveal you see is always on the side of the panel away from you."""
+    the reveal you see is always on the side of the panel away from you. As on the BBC Master,
+    only the far side and the underside of the top show: no near or bottom edge."""
     g = [["." for _ in range(PW)] for _ in range(TH)]
     for t in range(TH):
         for u in range(PW):
@@ -72,7 +73,6 @@ def make_panel(w, side):
                 if t <= 6: g[t][u] = "x"                                 # the top reveal
                 elif side > 0 and u > 13 - w: g[t][u] = "x"              # far reveal, right
                 elif side < 0 and u < 3 + w: g[t][u] = "x"               # far reveal, left
-                elif u == 3 or u == 13 or t == 27: g[t][u] = "x"         # thin edges
     return ["".join(r) for r in g]
 
 
@@ -137,7 +137,7 @@ DYNAMIC = [True]                   # pick the reveal from the view angle (False:
 def strip_for(u):
     if not DYNAMIC[0]: return STRIPS[SEQ[min(PW - 1, int(u * PW))]]
     along, across = LAST[0]
-    w = min(MAXW, round(REVEAL_DEPTH * abs(along) / max(across, 1e-6)))
+    w = max(1, min(MAXW, round(REVEAL_DEPTH * abs(along) / max(across, 1e-6))))   # (always a sliver)
     return STRIPS[VARIANTS[(w, 1 if along > 0 else -1)][min(PW - 1, int(u * PW))]]
 
 
