@@ -16,7 +16,7 @@ ROM (rom1, firmware blanked as in extrom.py):
   $8000 cast, comp, colinit, avcols, avatar   $9900 + L: EXPL clamped (L -256..511)
   $9C00 + L: EXPL mod 256   $A100/$A200 LDX lo/hi for distance 256 + k   $A300 ANG2 [lsS, 0, lsC, 0] x 512
   $AC00 COLV (8 band bytes per hs)   $B140 HWV ([NOUT, WIN, RIM] x 8 per window height)
-  $B740 pointers into COLV / HWV
+  $B740 pointers into COLV / HWV   $B900/$BB00 SPLE/SPLO corner tables
 RAM: $4101 hs per column (95, then a pad)   $4280 window height   $4380 far hs
      $4580/$4680 avatar column pointer   $4780 PFLAG   $4800 far list (count, then [x | B, 256 - hpos])
      $4901 + 257b: column-table page for band b (copied near bytes $00-$7F, portal slots $80 + x)
@@ -43,6 +43,7 @@ LIST = 0x4800             # far list (RAM); LIST+0 = 2 * entries
 PG = 0x4901               # RAM column-table pages: band b at PG + 257b (near hs 0..$7F, portal slot $80 + x)
 COLV, HWV = 0xAC00, 0xB140          # column-major: 8 band bytes per hs; [NOUT, WIN, RIM] x 8 per hw
 CPL, CPH, HPL, HPH = 0xB740, 0xB7C0, 0xB840, 0xB880   # pointers into COLV / HWV
+SPLE, SPLO = 0xB900, 0xBB00     # + 256 + LDx - LDz: the corner, as an angle within an even / odd quadrant
 OUT = 0x4101             # lo >= 1: comp stores pre-increment from OUT + off - 1
 SW, MID, NA = 95, 47, 512
 L = Kn.L
@@ -118,7 +119,10 @@ def tables():
         hwv += bytes(n) + bytes(w) + bytes(~(p | q) & 0xFF for p, q in zip(n, w))
     ptrs2 = bytes([(COLV + 8*i) & 0xFF for i in range(128)] + [(COLV + 8*i) >> 8 for i in range(128)]
                   + [(HWV + 24*i) & 0xFF for i in range(64)] + [(HWV + 24*i) >> 8 for i in range(64)])
-    return T, dict(colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
+    g = lambda j: PM.rec(T, j)[1] - PM.rec(T, j)[0]                       # z side iff g < LDx - LDz
+    sple = bytes(sum(g(i) < k - 256 for i in range(128)) for k in range(512))          # z-side prefix
+    splo = bytes(128 - sum(g(128 + i) < k - 256 for i in range(128)) for k in range(512))   # x-side prefix
+    return T, dict(sple=sple, splo=splo, colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
 
 
 _PN = [0]
@@ -162,53 +166,84 @@ def emit_choose(a):
     return zs
 
 
-def emit_near_variant(a, q, xdone):
+def side_info(q, side):
+    """(u's base register, minus?, portal-eligible?, which portal) for wall `side` in quadrant q."""
     fx, fz = q >= 2, q in (1, 2)
-    eligA, eligB = not fz, fx                      # portal A: z side, fz = 0; portal B: x side, fx = 1
-    lp, st = L("nl"), L("nst")
-    a.label(f"q{q}")
-    mv00(a, 0x00, 0x10 if fx else 0x11); a.ld0(0x01, 0)
-    mv00(a, 0x02, 0x12 if fz else 0x13); a.ld0(0x03, 0)
+    return (0x15, fz, fx, "B") if side == "x" else (0x14, fx, not fz, "A")
+
+
+def emit_run(a, q, side, done):
+    """A run of $6C columns on wall `side` (with the portal test only on the portal's wall)."""
+    emit_near_side(a, q, side, side_info(q, side)[2]); a.jmp(done)
+
+
+def emit_near_side(a, q, side, portal):
+    """One single-wall loop of the near pass: $6C columns on wall `side`, then falls through."""
+    fx, fz = q >= 2, q in (1, 2)
+    lp = L("nl")
     a.label(lp)
-    prof(a, "near: record, LCT, X and Z")
+    prof(a, "near: record, LCT, M")
     a.ldm(0x04, 0x07, ireg=1, bank1=False)                                   # lsS, 0, lsC, 0
     a.movrr0(0x38, 0x6D); a.ld(0x78, LCT >> 8); a.ldm(0x4E, 0x4F, ireg=0, bank1=True); a.sb(0x6D, 0xFE)
-    a.movrr(0x44, 0x00); a.ld(0x45, 0); a.addm(0x44, 0x04, 2)                # X
-    a.movrr(0x46, 0x02); a.ld(0x47, 0); a.addm(0x46, 0x06, 2)                # Z
-    prof(a, "near: min and side branch")
-    zs = emit_choose(a)
-    for side in ("x", "z"):
-        if side == "z":
-            a.label(zs); prof(a, "near: min and side branch"); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
-        prof(a, "near: h = EXP[LCT - M]")
-        a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x56, 0x4E)                  # h
-        prof(a, "near: L, off, u")
-        if side == "x":                                                       # L = M - lsC
-            a.movrr(0x46, 0x0E); a.movrr(0x47, 0x0F); a.subm(0x46, 0x06, 2); lp_ = 0x46
-            c, minus, elig, which = 0x15, fz, eligB, "B"
-        else:                                                                 # L = M - lsS
-            a.movrr(0x44, 0x0E); a.movrr(0x45, 0x0F); a.subm(0x44, 0x04, 2); lp_ = 0x44
-            c, minus, elig, which = 0x14, fx, eligA, "A"
-        emit_lookup16(a, 0x5A, lp_, base=EXPLC)                                # off (clamped at 255)
-        a.movrr0(0x1E, 0x5A); a.movrr(0x5B, c); (a.subrr if minus else a.addrr)(0x5B, 0x1E)   # u
+    if side == "x":                                                           # M = X = LDx + lsS
+        a.movrr(0x44, 0x00); a.ld(0x45, 0); a.addm(0x44, 0x04, 2); a.movrr0(0x0E, 0x44); a.movrr0(0x0F, 0x45)
+    else:                                                                     # M = Z = LDz + lsC
+        a.movrr(0x46, 0x02); a.ld(0x47, 0); a.addm(0x46, 0x06, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+    prof(a, "near: h = EXP[LCT - M]")
+    a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x56, 0x4E)                      # h
+    prof(a, "near: L, off, u")
+    if side == "x":                                                           # L = M - lsC
+        a.movrr(0x46, 0x0E); a.movrr(0x47, 0x0F); a.subm(0x46, 0x06, 2); lp_ = 0x46
+        c, minus, elig, which = side_info(q, side)                            # portal B: x side, fx = 1
+    else:                                                                     # L = M - lsS
+        a.movrr(0x44, 0x0E); a.movrr(0x45, 0x0F); a.subm(0x44, 0x04, 2); lp_ = 0x44
+        c, minus, elig, which = side_info(q, side)                            # portal A: z side, fz = 0
+    emit_lookup16(a, 0x5A, lp_, base=EXPLC)                                    # off (clamped at 255)
+    a.movrr0(0x1E, 0x5A); a.movrr(0x5B, c); (a.subrr if minus else a.addrr)(0x5B, 0x1E)   # u
+    if elig and portal:
         prof(a, "near: portal range test")
-        if elig:
-            np_ = L("np")
-            a.jmp(np_, cc="C")                                                # hpos off the wall
-            a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, PM.PLO); a.jmp(np_, cc="C")
-            a.sb(0x57, 2*PM.RA); a.jmp(np_, cc="C", neg=True)
-            a.sb(0x57, (-2*PM.RA) & 0xFF)                                     # u - PLO
-            prof(a, "near: portal column bookkeeping")
-            emit_portal_col(a, which)
-            a.label(np_)
-        prof(a, "near: seam, store, loop")
-        emit_seam(a, 0x56)
-        if side == "x": a.jmp(st)
-    a.label(st); prof(a, "near: seam, store, loop")
+        np_ = L("np")
+        a.jmp(np_, cc="C")                                                    # hpos off the wall
+        a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, PM.PLO); a.jmp(np_, cc="C")
+        a.sb(0x57, 2*PM.RA); a.jmp(np_, cc="C", neg=True)
+        a.sb(0x57, (-2*PM.RA) & 0xFF)                                         # u - PLO
+        prof(a, "near: portal column bookkeeping")
+        emit_portal_col(a, which)
+        a.label(np_)
+    prof(a, "near: seam, store, loop")
+    emit_seam(a, 0x56)
     a.st_inc(0x56, 2)
     a.ad(0x2F, 1)
     a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
-    a.jmp(xdone)
+
+
+def emit_near_variant(a, q, xdone):
+    """Quadrant q: the walls are fixed, and which one a column hits changes at most once (the
+    corner), so SPLIT gives the run lengths and each run is a loop specialised for its wall."""
+    fx, fz = q >= 2, q in (1, 2)
+    a.label(f"q{q}")
+    prof(a, "near: segment split")
+    mv00(a, 0x00, 0x10 if fx else 0x11); a.ld0(0x01, 0)
+    mv00(a, 0x02, 0x12 if fz else 0x13); a.ld0(0x03, 0)
+    base = SPLE if q % 2 == 0 else SPLO
+    a.movrr(0x4A, 0x00); a.ld(0x4B, (base >> 8) + 1); a.subm(0x4A, 0x02, 2)  # base + 256 + LDx - LDz
+    a.movrr0(0x38, 0x4A); a.movrr0(0x1E, 0x4B); a.movrr(0x78, 0x1E); a.ldm(0x5F, 0x5F, ireg=0, bank1=True)
+    zero, have = L("k0"), L("kh")
+    a.movrr0(0x1D, 0x69); a.subrr(0x5F, 0x1D); a.jmp(zero, cc="C")          # k1 = T - r ...
+    a.movrr0(0x1D, 0x6C); a.movrr0(0x1E, 0x5F); a.movrr(0x57, 0x1E); a.subrr(0x57, 0x1D)
+    a.jmp(have, cc="C")
+    a.movrr(0x5F, 0x1D); a.jmp(have)                                          # ... at most n
+    a.label(zero); a.ld(0x5F, 0)
+    a.label(have)
+    a.movrr0(0x1D, 0x5F); a.movrr0(0x1E, 0x6C); a.movrr(0x6A, 0x1E); a.subrr(0x6A, 0x1D)   # second run
+    a.movrr(0x6C, 0x1D)
+    first, second = ("z", "x") if q % 2 == 0 else ("x", "z")
+    s2, s3 = L("s2"), L("s3")
+    a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp(s2, cc="NZ", neg=True)
+    emit_run(a, q, first, s2)
+    a.label(s2); prof(a, "near: segment split")
+    a.movrr0(0x1D, 0x6A); a.movrr(0x6C, 0x1D); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp(xdone, cc="NZ", neg=True)
+    emit_run(a, q, second, xdone)
 
 
 def emit_portal_col(a, which):
@@ -346,6 +381,7 @@ def emit_cast(a):
     prof(a, "setup and segment dispatch")
     seg, xdone, keep, fin, nw = L("sg"), L("xd"), L("kp"), L("fn"), L("nw")
     a.label(seg)                                                              # $6C = min($6C, $6F); $6F -= $6C
+    a.ld(0x69, 128); a.movrr0(0x1D, 0x6C); a.subrr(0x69, 0x1D)              # r = first angle within the quadrant
     a.movrr0(0x1E, 0x6F); a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1E); a.subrr(0x57, 0x1D); a.jmp(keep, cc="C", neg=True)
     a.movrr(0x6C, 0x1E)
     a.label(keep)
@@ -604,7 +640,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     h = Asm(HIGH); emit_cast(h); emit_comp(h); emit_colinit(h); emit_avcols(h)
     h.label("avatar"); emit_avatar(h); h.rtn(); h.label("hend")
     high_code = h.assemble(); sub = dict(h.labels)
-    assert HIGH + len(high_code) <= WNT, hex(HIGH + len(high_code))
+    assert HIGH + len(high_code) <= EXPLC - 0x100, hex(HIGH + len(high_code))
     global LAST_SUB; LAST_SUB = dict(sub)
     a = Asm(KERNEL)
     a.pst("IE", 0); a.pst("IF", 0x01)
@@ -658,7 +694,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     for f in os.listdir(os.path.join(Kn.ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(Kn.ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    blobs = ((KERNEL, code), (HIGH, high_code), (EXPLC - 0x100, tb["explc"]), (EXPLW - 0x100, tb["explw"]), (LDXL, tb["ldxl"]), (LDXH, tb["ldxh"]), (ANG2, tb["ang2"]), (COLV, tb["colv"]), (HWV, tb["hwv"]), (CPL, tb["ptrs2"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
+    blobs = ((KERNEL, code), (HIGH, high_code), (EXPLC - 0x100, tb["explc"]), (EXPLW - 0x100, tb["explw"]), (LDXL, tb["ldxl"]), (LDXH, tb["ldxh"]), (ANG2, tb["ang2"]), (COLV, tb["colv"]), (HWV, tb["hwv"]), (CPL, tb["ptrs2"]), (SPLE, tb["sple"]), (SPLO, tb["splo"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
              (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (ATAN, tb["atan"]), (SZT, tb["szt"])) + tuple(tb["sprblobs"])
     X.wipe(rom1); X.place(rom1, blobs)
