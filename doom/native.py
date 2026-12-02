@@ -179,6 +179,7 @@ HIT0, HIT1 = 0x72, 0x73
 SPAGE = {M.SEAM: 0x9C, M.EDGE: 0x88, M.PLAIN: 0x9D, M.REV: 0x89}
 SCHUNKS = [(0x0F40, 0x1100), (0x1760, 0x17F0), (0x8640, 0x8800), (0x9E00, 0x9FD0), (0x810C, 0x8200), (0x8D00, 0x8E00)]
 STRIPS = 0x3980                                  # the strip-change routine (after the floor block)
+RV = 0x5520                                      # the face's k3 and its strips r2, r3, r4
 BL = 0x5510                                      # the face's strip list: (page, next change column) pairs
 CK, DIRF = 0x6C, 0x6E                            # bank 1: current strip page (+ next column at CK + 1); Xa > Xb
 NC = 0x2E                                        # bank 0: next change column
@@ -902,19 +903,29 @@ def emit_strips(labels):
     a.label(sd); a.ld(0x6F, 0)
     a.label(pd + "x")
     shr1(a, S1, T1); shr1(a, S0, S1)                                    # c >> 1, c >> 2
-    a.ld(0x4F, 1)
+    a.ld(0x4F, 0)                                                       # n
     def count():
         nx = L("w"); cmp16(a, T2, MZ0); a.jmp(nx, cc="C"); a.sb(0x4F, 0xFF)
         a.label(nx)
     mov16(a, MZ0, S1); add16(a, MZ0, S0); count()
     mov16(a, MZ0, T1); add16(a, MZ0, S0); count()
     mov16(a, MZ0, T1); add16(a, MZ0, T1); sub16(a, MZ0, S0); count()
-    rs, rd = L("rs"), L("rd")
+    # k2 ($4E); RV = [k3, r2, r3, r4]
+    def rv(k3reg, pages):
+        a.ldw(2, RV - 1)
+        if k3reg: a.st_inc(0x4E, 2)
+        else: a.ld(0x56, 13); a.st_inc(0x56, 2)
+        for p in pages: a.ld(0x56, SPAGE[p]); a.st_inc(0x56, 2)
+    rs, rd, ob = L("rs"), L("rd"), L("ob")
+    a.an(0x4F, 0xFF); a.jmp(ob, cc="NZ")
+    a.ld(0x4E, 4); rv(False, (M.REV, M.PLAIN, M.REV)); a.jmp(rd)              # straight on: both ends
+    a.label(ob)
     a.an(0x6F, 0xFF); a.jmp(rs, cc="NZ", neg=True)
-    a.movrr0(0x1D, 0x4F); a.ld(0x4E, 3); a.addrr(0x4E, 0x1D)           # side -1: kb = 3 + w
-    a.jmp(rd)
+    a.movrr0(0x1D, 0x4F); a.ld(0x4E, 4); a.addrr(0x4E, 0x1D)               # far end left: k2 = 3 + w
+    rv(True, (M.REV, M.PLAIN, M.PLAIN)); a.jmp(rd)
     a.label(rs)
-    a.movrr0(0x1D, 0x4F); a.ld(0x4E, 14); a.subrr(0x4E, 0x1D)          # side +1: kb = 14 - w
+    a.movrr0(0x1D, 0x4F); a.ld(0x4E, 13); a.subrr(0x4E, 0x1D)              # far end right: k2 = 14 - w
+    rv(True, (M.PLAIN, M.PLAIN, M.REV))
     a.label(rd)
     # behind the near plane: column 0 if (za < NEAR) != DIRF, else 95 -> $6D
     bn, bd = L("bn"), L("bd")
@@ -937,18 +948,22 @@ def emit_strips(labels):
     a.movrr0(0x1D, 0x4E); a.movrr(0x4F, 0x1D); a.sb(0x4F, 3)               # kb - 3 steps
     lp = L("ad"); a.label(lp); addd(); a.sb(0x4F, 1); a.jmp(lp, cc="NZ")
     a.cal("BND"); a.movrr(0x6A, NC)
-    a.ld(0x4F, 14); a.movrr0(0x1D, 0x4E); a.subrr(0x4F, 0x1D)               # 14 - kb steps
+    a.ldw(0, RV); a.ldm(0x56, 0x56, ireg=0, bank1=True)                     # k3
+    a.movrr0(0x1D, 0x4E); a.movrr0(0x1C, 0x56); a.movrr(0x4F, 0x1C); a.subrr(0x4F, 0x1D)   # k3 - k2 steps
+    a.movrr(0x6B, NC); same = L("sm"); a.jmp(same, cc="NZ", neg=True)
     lp = L("ad"); a.label(lp); addd(); a.sb(0x4F, 1); a.jmp(lp, cc="NZ")
     a.cal("BND"); a.movrr(0x6B, NC)
-    # the list in screen order; r2, r3 ($4E, $4F) by the side
-    r1_ = L("r1"); a.ld(0x4E, bpage(M.PLAIN)); a.ld(0x4F, bpage(M.REV)); a.an(0x6F, 0xFF); a.jmp(r1_, cc="NZ", neg=True)
-    a.ld(0x4E, bpage(M.REV)); a.ld(0x4F, bpage(M.PLAIN))
-    a.label(r1_)
-    pages = [("i", bpage(M.SEAM)), ("i", bpage(M.EDGE)), 0x4E, 0x4F, ("i", bpage(M.EDGE))]
+    a.label(same)
+    a.ld(0x4F, 14); a.subrr(0x4F, 0x1C)                                     # 14 - k3 steps
+    lp = L("ad"); a.label(lp); addd(); a.sb(0x4F, 1); a.jmp(lp, cc="NZ")
+    a.cal("BND"); a.movrr(0x6F, NC)
+    # the list in screen order; r2, r3, r4 -> $50, $51, $52
+    a.ldw(0, RV + 1); a.ldm(0x50, 0x52, ireg=0, bank1=True)
+    S_, E_ = ("i", bpage(M.SEAM)), ("i", bpage(M.EDGE))
     lf = L("lf"); a.an(DIRF, 0xFF); a.jmp(lf, cc="NZ")
-    put([pages[0], 0x4C, pages[1], 0x4D, pages[2], 0x6A, pages[3], 0x6B, pages[4], ("i", 255)]); a.rtn()
+    put([S_, 0x4C, E_, 0x4D, 0x50, 0x6A, 0x51, 0x6B, 0x52, 0x6F, E_, ("i", 255)]); a.rtn()
     a.label(lf)
-    put([pages[4], 0x6B, pages[3], 0x6A, pages[2], 0x4D, pages[1], 0x4C, pages[0], ("i", 255)]); a.rtn()
+    put([E_, 0x6F, 0x52, 0x6B, 0x51, 0x6A, 0x50, 0x4D, E_, 0x4C, S_, ("i", 255)]); a.rtn()
     # BND: column of the boundary at acc -> NC (bank 0)
     a.label("BND")
     a.movrr0(T1, 0x48); a.movrr0(T1 + 1, 0x49); shr4s(a, T1); add16(a, T1, C0)   # c_k

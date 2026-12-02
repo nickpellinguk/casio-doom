@@ -244,29 +244,33 @@ if __name__ == "__main__":
 
 # ---------------------------------------------------------------- the native mode
 # Each face's 16-texel panel: a seam (u 0-1), a lit edge (u 2, 14-15), the interior, and the
-# recess's far reveal (shadow) whose width w (1..4 texels) and side follow the viewing angle.
-# The texel boundaries k = 2, 3, kb, 14 are projected exactly (unclipped corners, NEAR-safe), turned
+# recess's side walls (shadow): both ends straight on, else only the far end's, wider when oblique.
+# The texel boundaries k = 2, 3, k2, k3, 14 are projected exactly (unclipped corners, NEAR-safe), turned
 # into columns, and walked in screen order. This is exactly what native.py computes.
 SEAM, EDGE, PLAIN, REV = 0, 1, 2, 3
-assert [R.STRIPS[i] for i in range(4)] == [[0, 2, 4, 32], [0, 2, 30, 32], [0, 2, 4, 7, 30, 32], [0, 2, 4, 28, 30, 32]]
+assert [R.STRIPS[i] for i in range(4)] == [[0, 32], [0, 2, 30, 32], [0, 2, 4, 7, 30, 32], [0, 2, 4, 28, 30, 32]]
 NEVER_A, ALWAYS_A = 95, 0                    # (column of a boundary off the a-to-b order, a to the left)
 
 
 def reveal_int(f, px, py):
-    """w (1..4) and side as reveal(), with integer compares: |along| against 0.75, 1.25, 1.75 x across."""
+    """n (0..3): how oblique the view is (|along| against 0.75, 1.25, 1.75 x across), and the far side."""
     mx, my, k = f
     (x0, y0), _ = Z.face_ends(f)
     if k in "WE": c = abs(x0 * 256 - px); along = (my * 256 + 128 - py) * (1 if k == "W" else -1)
     else: c = abs(y0 * 256 - py); along = (mx * 256 + 128 - px) * (1 if k == "S" else -1)
     A, q = abs(along), c >> 2
-    w = 1 + (A >= (c >> 1) + q) + (A >= c + q) + (A >= 2 * c - q)
-    return w, (1 if along > 0 else -1)
+    n = (A >= (c >> 1) + q) + (A >= c + q) + (A >= 2 * c - q)
+    return n, (1 if along > 0 else -1)
 
 
-def strip_runs(w, side):
-    """Texel boundaries [2, 3, kb, 14] and the strips r0..r4 between them (u order)."""
-    if side < 0: return [2, 3, 3 + w, 14], [SEAM, EDGE, REV, PLAIN, EDGE]
-    return [2, 3, 14 - w, 14], [SEAM, EDGE, PLAIN, REV, EDGE]
+def strip_runs(n, side):
+    """Texel boundaries [2, 3, k2, k3, 14] and the strips r0..r5 between them (u order). Straight on
+    (n = 0): a 1-texel recess side at both ends. Oblique: only the far end's, n + 1 texels wide; the
+    near end is interior (k2 = k3: the run between is empty)."""
+    if n == 0: return [2, 3, 4, 13, 14], [SEAM, EDGE, REV, PLAIN, REV, EDGE]
+    w = n + 1
+    if side < 0: return [2, 3, 3 + w, 3 + w, 14], [SEAM, EDGE, REV, PLAIN, PLAIN, EDGE]
+    return [2, 3, 14 - w, 14 - w, 14], [SEAM, EDGE, PLAIN, PLAIN, REV, EDGE]
 
 
 def bproject(c, z):                          # project(), clamped to 4000
@@ -283,8 +287,8 @@ def strip_list(f, px, py, ca, za, cb, zb, rightward):
         if zk < NEAR: col = 0 if (za < NEAR) == rightward else 95
         else: col = max(0, min(95, (bproject(ck, zk) + 15) >> 4))
         cols.append(col)
-    if rightward: return r[0], [(cols[j], r[j + 1]) for j in range(4)]
-    return r[4], [(cols[j], r[j]) for j in (3, 2, 1, 0)]
+    if rightward: return r[0], [(cols[j], r[j + 1]) for j in range(5)]
+    return r[5], [(cols[j], r[j]) for j in (4, 3, 2, 1, 0)]
 
 
 STEP_FRAC = 1024                             # step per column = dh * 16 / dX
