@@ -249,6 +249,76 @@ def cv_ix(a, xreg):
     a.movrr(0x57, xreg); a.addrr(0x57, xreg); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, CV >> 8)
 
 
+AKT, DIRT = 0x8600, 0x8610                         # view -> angle; view -> (dx, dy) step (16-bit each)
+KPREV = 0x7D                                       # arrows held last frame
+KLATCH = 0x7C                                      # arrows seen during the frame (bank 1)
+STEPLEN, RADIUS = 96, 64                           # 3/8 cell a frame; keep the centre 1/4 cell from walls
+
+
+def poll_keys(a):
+    a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.orrr(KLATCH, 0x1D)
+
+
+def emit_input(a):
+    """Arrow keys (strobe KO3): LEFT/RIGHT turn 30 degrees, UP/DOWN step forward/back, sliding along walls."""
+    a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x1D, 0x45); a.orrr(KLATCH, 0x1D)  # now, or any time last frame
+    a.movrr0(0x1D, KLATCH); a.movrr(0x6E, 0x1D); a.ld(KLATCH, 0)           # held
+    a.movrr(0x6F, 0x1D); a.movrr0(0x1D, KPREV); a.movrr(0x57, 0x1D); a.inv(0x57)
+    a.movrr0(0x1D, 0x57); a.andrr(0x6F, 0x1D)                            # newly pressed (turns: one step a tap)
+    a.movrr0(0x1D, 0x6E); a.movrr(KPREV, 0x1D)
+    def key(bit, no, reg=0x6E):
+        a.movrr0(0x1D, reg); a.movrr(0x57, 0x1D); a.an(0x57, bit); a.jmp(no, cc="NZ", neg=True)
+    nl, nr = L("kl"), L("kr")
+    key(0x08, nl, 0x6F); a.sb(KVIEW, 1); a.jmp(nl, cc="C", neg=True); a.ld(KVIEW, 11)
+    a.label(nl)
+    key(0x10, nr, 0x6F); a.sb(KVIEW, 0xFF); a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.xr(0x57, 12)
+    a.jmp(nr, cc="NZ"); a.ld(KVIEW, 0)
+    a.label(nr)
+    a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - (AKT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
+    a.ld(0x78, AKT >> 8); a.ldm(ANG, ANG, ireg=0, bank1=False)
+    # step: direction d = view (UP) or view + 6 (DOWN)
+    nu, nd, mv, dn = L("ku"), L("kd"), L("km"), L("kn")
+    a.movrr0(0x1D, KVIEW); a.movrr(0x56, 0x1D)
+    key(0x20, nu); a.jmp(mv)
+    a.label(nu); key(0x40, dn); a.sb(0x56, 256 - 6); a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D); a.sb(0x57, 12)
+    a.jmp(mv, cc="C"); a.movrr0(0x1D, 0x57); a.movrr(0x56, 0x1D)
+    a.label(mv)
+    a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D)
+    for _ in range(2): a.clc(); a.rou(0x57)                             # 4d
+    a.sb(0x57, (256 - (DIRT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, DIRT >> 8)
+    a.ldm(0x0C, 0x0F, ireg=0, bank1=False)                              # dx, dy
+    ok = L("ko"); mov16(a, 0x00, PX); add16(a, 0x00, 0x0C); mov16(a, 0x02, PY); a.cal("CHK")
+    a.an(0x56, 0xFF); a.jmp(ok, cc="NZ"); mov16(a, PX, 0x00)
+    a.label(ok)
+    mov16(a, 0x00, PX); mov16(a, 0x02, PY); add16(a, 0x02, 0x0E); a.cal("CHK")
+    a.an(0x56, 0xFF); a.jmp(dn, cc="NZ"); mov16(a, PY, 0x02)
+    a.label(dn)
+
+
+def emit_chk(a):
+    """CHK: bank-1 $56 = 0 if the square of half-side RADIUS round (x = $00,$01, y = $02,$03) is all open."""
+    a.label("CHK")
+    for dst, src, v in ((0x04, 0x00, -RADIUS), (0x06, 0x00, RADIUS), (0x08, 0x02, -RADIUS), (0x0A, 0x02, RADIUS)):
+        mov16(a, dst, src); add16i(a, dst, v & 0xFFFF, k=0x0C)
+    for yh in (0x09, 0x0B):
+        for xh in (0x05, 0x07):
+            a.movrr(0x57, yh)
+            for _ in range(4): a.clc(); a.rou(0x57)
+            a.addrr(0x57, xh); a.movrr0(0x38, 0x57); a.ld(0x78, ZMAP >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+            a.xr(0x56, 0xFF); a.jmp("ck_b", cc="NZ", neg=True)            # $FF: not in a zone (a wall)
+    a.ld(0x56, 0); a.rtn()
+    a.label("ck_b"); a.ld(0x56, 1); a.rtn()
+
+
+def game_tables():
+    import math, zfloor as FZ
+    d = bytearray()
+    for k in range(12):
+        t = 2 * math.pi * FZ.AK[k] / 256
+        for v in (round(STEPLEN * math.cos(t)), round(STEPLEN * math.sin(t))): d += bytes([v & 0xFF, (v >> 8) & 0xFF])
+    return [(AKT, bytes(FZ.AK)), (DIRT, bytes(d))]
+
+
 def cc_addr(a, idr, store):
     """Record CCACHE + 16 * id + 1 (id in bank-1 idr): IX = record (store=0), IZ = record - 1 (store=1)."""
     a.movrr0(0x1D, idr); a.movrr(0x58, 0x1D); a.ld(0x59, 0)
@@ -316,7 +386,7 @@ def clip_code(a, ci, zi, cj, zj, lzi, near_mode, si=None, sj=None):
     add16i(a, 0x02, M.LM, k=KP); a.cal("EXP"); mov16(a, MZ0, 0x00); a.ld(MOD0, 1)
 
 
-def emit_frame(a, nframes, cull=False):
+def emit_frame(a, nframes, cull=False, game=None):
     W = M.W
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01)
@@ -324,13 +394,20 @@ def emit_frame(a, nframes, cull=False):
     a.ldw(2, CCACHE - 1); a.ld(0x56, 0); a.ld(0x5D, 5)               # clear the corner cache stamps
     a.label("cc_c0"); a.ld(0x5E, 0)
     a.label("cc_c1"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cc_c1", cc="NZ"); a.sb(0x5D, 1); a.jmp("cc_c0", cc="NZ")
-    a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8); a.ld(FRAMES, nframes)
+    if game:
+        gx, gy, gk = game
+        ld16(a, PX, gx); ld16(a, PY, gy); a.ld(KVIEW, gk); a.ld(FRAMES, 255); a.ld(KLATCH, 0); a.ld(KPREV, 0)
+    else:
+        a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8); a.ld(FRAMES, nframes)
     a.label("A")
     a.label("FRAME")
-    # ---- pose, trig
-    a.movrr0(0x39, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x79, 0x1D)
-    a.ldm(0x30, 0x35, ireg=1, bank1=False); a.movrr(0x75, 0x35)           # (view 0..11 -> bank-1 $75)
-    a.movrr(PPLO, 0x39); a.movrr0(0x1D, 0x79); a.movrr(PPHI, 0x1D)
+    if game:
+        emit_input(a)
+    else:
+        # ---- pose, trig
+        a.movrr0(0x39, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x79, 0x1D)
+        a.ldm(0x30, 0x35, ireg=1, bank1=False); a.movrr(0x75, 0x35)           # (view 0..11 -> bank-1 $75)
+        a.movrr(PPLO, 0x39); a.movrr0(0x1D, 0x79); a.movrr(PPHI, 0x1D)
     a.movrr(0x57, ANG); a.movrr0(0x38, 0x57); a.ld(0x78, SINT >> 8); a.ldm(F1, F1, ireg=0, bank1=False)   # S
     a.movrr(0x57, ANG); a.sb(0x57, 0xC0); a.movrr0(0x38, 0x57); a.ldm(R1, R1, ireg=0, bank1=False)        # C
     mov8(a, F0, R1); neg8(a, R0, F1)
@@ -700,7 +777,8 @@ def build_data(entries, faces, poses, cull=False, floor=False):
     return blobs
 
 
-def build(poses, name="rom-zdoom", floor=False):
+def build(poses, name="rom-zdoom", floor=False, game=None):
+    """game = (px, py, view): play from the keys instead of the pose list (endless)."""
     lists = [Z.build_zone(z) for z in Z.ZONES]
     straddle = [{f for f in l if Z.straddles(z, f)} for z, l in zip(Z.ZONES, lists)]
     entries = M.face_list_entries(lists, straddle)
@@ -710,10 +788,19 @@ def build(poses, name="rom-zdoom", floor=False):
     if floor:                                                          # (culling assumes the exact 30-degree views)
         import zfloor as FZ
         assert all(len(p) > 3 and p[2] == FZ.AK[p[3]] for p in poses)
-    emit_frame(a, len(poses), cull=floor); emit_render(a, floor)
+    emit_frame(a, len(poses), cull=floor, game=game)
+    if game: poll_keys(a)
+    emit_render(a, floor)
     if floor: a.cal(FLOOR)
+    if game: poll_keys(a)
     emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")
+    if game:                                                           # (corner cache stamps wrap: clear and go on)
+        a.ldw(2, CCACHE - 1); a.ld(0x56, 0); a.ld(0x5D, 5)
+        a.label("gw0"); a.ld(0x5E, 0)
+        a.label("gw1"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("gw1", cc="NZ"); a.sb(0x5D, 1); a.jmp("gw0", cc="NZ")
+        a.ld(FRAMES, 255); a.jmp("FRAME")
+        emit_chk(a)
     a.label("B"); a.jmp("B")
     emit_log(a); emit_exp(a); emit_corner(a); emit_mul(a); emit_subs(a)
     code = a.assemble()
@@ -723,7 +810,7 @@ def build(poses, name="rom-zdoom", floor=False):
         import nfloor2
         fcode, fblobs = nfloor2.floor_block()
         extra = fblobs + [(FLOOR, fcode)]
-    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code)] + extra, name)
+    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + (game_tables() if game else []) + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
