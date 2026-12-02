@@ -303,3 +303,55 @@ def nclip(c0, z0, c1, z1):
 def sclip_int(c0, z0, c1, z1, s0, s1):
     Lt = ilog(s0) - ilog(s0 - s1); dc, dz = c1 - c0, z1 - z0
     return c0 + sgnexp(dc < 0, ilog(abs(dc)) + Lt), z0 + sgnexp(dz < 0, ilog(abs(dz)) + Lt)
+
+
+# ---------------------------------------------------------------- pre-built column bytes
+# 8 planes (one per band) of 256 bytes: [SEAM 116 heights][PLAIN 116 heights][grey solid 12]
+def hidx(h):
+    if h < GREY_BELOW: return 232 + h
+    if h < 64: return h - 12
+    if h < 128: return 52 + (h - 64) // 2
+    return 84 + (h - 128) // 4
+
+
+def hrep(i):                                  # the height a table entry is drawn at
+    if i < 52: return i + 12
+    if i < 84: return 64 + 2 * (i - 52)
+    return 128 + 4 * (i - 84)
+
+
+SIDBASE = {SEAM: 0, PLAIN: 116}
+
+
+def raw_column(sid, h, grey):
+    if grey: flips = [ROWS[T0][h], ROWS[T32][h]]; start = 0
+    else: flips = [ROWS[TV.index(t)][h] for t in STRIPS[sid]]; start = 1
+    out, colour, fi = [], start, 0
+    for b in range(8):
+        v = 0xFF if colour else 0
+        while fi < len(flips) and flips[fi] != 255 and flips[fi] >> 3 == b:
+            v ^= MASKFROM[flips[fi] & 7]; colour ^= 1; fi += 1
+        out.append(v)
+    return out
+
+
+def planes():
+    P = [bytearray(256) for _ in range(8)]
+    for sid, base in SIDBASE.items():
+        for i in range(116):
+            for b, v in enumerate(raw_column(sid, hrep(i), False)): P[b][base + i] = v
+    for h in range(GREY_BELOW):
+        for b, v in enumerate(raw_column(0, h, True)): P[b][232 + h] = v
+    return [bytes(p) for p in P]
+
+
+_PL = None
+def column_bytes(c, x):
+    global _PL
+    if _PL is None: _PL = planes()
+    if c is None: return [0xFF] * 8
+    _, h88, sid = c; h = h88 >> 8
+    k = hidx(h) + (0 if h < GREY_BELOW else SIDBASE[sid])
+    out = [_PL[b][k] for b in range(8)]
+    if h < GREY_BELOW: out = [~(v & GREYB[x & 3]) & 0xFF for v in out]
+    return out
