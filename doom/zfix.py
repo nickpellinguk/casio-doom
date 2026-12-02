@@ -14,7 +14,13 @@ import math, os, sys
 import runstrips as R, zones as Z
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frak"))
-from fengine import lcd_bits
+
+
+def lcd_bits(v):                                # bit k = row k  ->  LCD byte (as frak/fengine.py)
+    out = 0
+    for w in range(8):
+        if v >> w & 1: out |= (0x8 >> (w % 4)) << (4 * (w // 4))
+    return out
 
 W, H, HOR, K = 95, 63, 31, 46
 PLANE = math.tan(math.radians(66) / 2)

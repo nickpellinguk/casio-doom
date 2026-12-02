@@ -135,13 +135,15 @@ def test_logexp():
 import zones as Z
 BM = 0x48                                          # bitmap pages $48..$4F (as Frak)
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
-COV, COLH, COLS = 0x5100, 0x5200, 0x5300
+CV = 0x5100                                        # per column x: [2x+1] kind+1 (0 = uncovered), [2x+2] height
 GREYT = 0x0CA0
 WBA, WBK = 0x5400, 0x8000                      # wall bottom per column (RAM); per table entry (ROM)
 MFROMT = 0x17F0                                # rows r..7 of a byte (LCD order)
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF  # ceiling lines: rows 3, 7 of each band white
 ZMAP, ZPTR, FACES, LISTS = 0x0C00, 0x0CC0, 0x0D00, 0x0F80
 POSES = 0x8800                                     # demo script: 6 bytes a frame (px, py, ang, view)
+CCACHE = 0x5600                                    # corner cache: 16 bytes per corner id [stamp, c z lz mz, X h]
+HIT0, HIT1 = 0x72, 0x73
 FLOOR = 0x3400                                     # floor block (main code: $1800 up to here)
 
 # bank-0 registers. Each corner endpoint's values are laid out so a cache hit is two LDMs:
@@ -208,6 +210,21 @@ def emit_corner(a):
     a.rtn()
 
 
+def cv_ix(a, xreg):
+    """IX = CV + 2x + 1 (x in bank-0 xreg)."""
+    a.movrr(0x57, xreg); a.addrr(0x57, xreg); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, CV >> 8)
+
+
+def cc_addr(a, idr, store):
+    """Record CCACHE + 16 * id + 1 (id in bank-1 idr): IX = record (store=0), IZ = record - 1 (store=1)."""
+    a.movrr0(0x1D, idr); a.movrr(0x58, 0x1D); a.ld(0x59, 0)
+    for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59)
+    if not store: a.sb(0x58, 0xFF)                                    # records start at +1 (no carry: low nibble 0)
+    a.sb(0x59, (256 - (CCACHE >> 8)) & 0xFF)
+    lo, hi = (0x3A, 0x7A) if store else (0x38, 0x78)
+    a.movrr0(lo, 0x58); a.movrr0(0x1D, 0x59); a.movrr(hi, 0x1D)
+
+
 def store_at(a, page, xreg, val):
     """RAM[page:x] <- bank-1 val (x in bank-0 xreg), via IZ (pre-increment)."""
     a.movrr(0x57, xreg); a.sb(0x57, 1); a.movrr0(0x3A, 0x57); a.ld(0x7A, page)
@@ -270,6 +287,9 @@ def emit_frame(a, nframes):
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    a.ldw(2, CCACHE - 1); a.ld(0x56, 0); a.ld(0x5D, 5)               # clear the corner cache stamps
+    a.label("cc_c0"); a.ld(0x5E, 0)
+    a.label("cc_c1"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cc_c1", cc="NZ"); a.sb(0x5D, 1); a.jmp("cc_c0", cc="NZ")
     a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8); a.ld(FRAMES, nframes)
     a.label("A")
     a.label("FRAME")
@@ -300,8 +320,8 @@ def emit_frame(a, nframes):
     a.sb(0x57, (256 - (ZPTR & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ZPTR >> 8)
     a.ldm(LPLO, LPHI, ireg=0, bank1=True); a.ldm(LCNT, LCNT, ireg=0, bank1=True)
     # ---- coverage
-    a.ldw(2, COV - 1); a.ld(0x56, 0); a.ld(0x5E, W)
-    a.label("cv_clr"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cv_clr", cc="NZ")
+    a.ldw(2, CV); a.ld(0x56, 0); a.ld(0x5E, W)
+    a.label("cv_clr"); a.st_inc(0x56, 2); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cv_clr", cc="NZ")
     a.ld(REM, W)
     # ================================================================ faces
     a.label("FL")
@@ -332,9 +352,16 @@ def emit_frame(a, nframes):
     a.label(fr)
     # corners
     a.ld(MOD0, 0); a.ld(MOD1, 0)
-    for rx, ry, ep in ((0x68, 0x69, EP0), (0x6A, 0x6B, EP1)):
+    for rx, ry, ep, idr, hit in ((0x68, 0x69, EP0, 0x6E, HIT0), (0x6A, 0x6B, EP1, 0x6F, HIT1)):
+        cc_addr(a, idr, 0); a.ldm(0x5A, 0x5A, ireg=0, bank1=True)
+        a.movrr0(0x1D, FRAMES); a.subrr(0x5A, 0x1D); a.an(0x5A, 0xFF)
+        miss, done = L("cm"), L("cd"); a.jmp(miss, cc="NZ")
+        a.ldm(ep[0], ep[0] + 7, ireg=0, bank1=False); a.ldm(ep[4], ep[4] + 3, ireg=0, bank1=False)
+        a.ld(hit, 1); a.jmp(done)
+        a.label(miss); a.ld(hit, 0)
         for src, dst in ((rx, 0x5C), (ry, 0x5D)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
         a.cal("CORNER"); mov16(a, ep[0], T1); mov16(a, ep[1], T3)
+        a.label(done)
     # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen)
     def outside(c, z, sg, no):                    # falls through if sg*c - z/2 - z/4 > 2, else jumps to no
         isneg(a, z); a.jmp(no, cc="NZ")
@@ -358,8 +385,16 @@ def emit_frame(a, nframes):
     a.label(n1); a.cal("SWAP"); a.cal("NCLIP0"); a.cal("SWAP")
     a.label(nd)
     a.label("nc_done")
-    for mod, name in ((MOD0, "FILL0"), (MOD1, "FILL1")):              # log z, mz, X, h of unclipped ends
-        sk_ = L("fl"); a.an(mod, 0xFF); a.jmp(sk_, cc="NZ"); a.cal(name); a.label(sk_)
+    for mod, hit, name, idr, ep in ((MOD0, HIT0, "FILL0", 0x6E, EP0), (MOD1, HIT1, "FILL1", 0x6F, EP1)):
+        sk_ = L("fl"); a.an(mod, 0xFF); a.jmp(sk_, cc="NZ"); a.an(hit, 0xFF); a.jmp(sk_, cc="NZ")
+        a.cal(name)                                                   # log z, mz, X, h of unclipped ends
+        cc_addr(a, idr, 1)                                            # ... and cache them (IZ = record - 1)
+        a.movrr0(0x1D, FRAMES); a.movrr(0x56, 0x1D); a.st_inc(0x56, 2)
+        for r in range(8): a.movrr(0x48 + r, ep[0] + r)
+        for r in range(8): a.st_inc(0x48 + r, 2)
+        for r in range(4): a.movrr(0x48 + r, ep[4] + r)
+        for r in range(4): a.st_inc(0x48 + r, 2)
+        a.label(sk_)
     # side planes
     for sg in (1, -1):
         def sval(dst, c, mz):
@@ -416,8 +451,8 @@ def emit_frame(a, nframes):
     a.movrr(0x57, XLO); a.subrr(0x57, XHI); a.jmp("FL", cc="C", neg=True)   # xa >= xb
     # any uncovered column?
     a.movrr(0x57, XHI); a.subrr(0x57, XLO); a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D)
-    a.movrr(0x57, XLO); a.movrr0(0x38, 0x57); a.ld(0x78, COV >> 8)
-    a.label("uc_lp"); a.ldm(0x56, 0x56, ireg=0, bank1=True); a.an(0x56, 0xFF); a.jmp("uc_yes", cc="NZ", neg=True)
+    cv_ix(a, XLO)
+    a.label("uc_lp"); a.ldm(0x55, 0x56, ireg=0, bank1=True); a.an(0x55, 0xFF); a.jmp("uc_yes", cc="NZ", neg=True)
     a.sb(0x5E, 1); a.jmp("uc_lp", cc="NZ"); a.jmp("FL")
     a.label("uc_yes")
     # slope
@@ -444,14 +479,13 @@ def emit_frame(a, nframes):
     a.label("sl_done")
     # columns
     a.movrr(0x57, XHI); a.subrr(0x57, XLO); a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D)
-    mov8(a, XR, XLO)
+    mov8(a, XR, XLO); cv_ix(a, XLO)
     a.label("cl_lp")
-    load_at(a, COV >> 8, XR, 0x56); a.an(0x56, 0xFF); cn = L("cn"); a.jmp(cn, cc="NZ")
-    a.ld(0x56, 1); store_at(a, COV >> 8, XR, 0x56)
-    a.movrr(0x56, HC + 1); store_at(a, COLH >> 8, XR, 0x56)
-    a.ld(0x56, M.SIDBASE[M.PLAIN]); sp = L("sp")
-    a.movrr(0x57, XR); a.subrr(0x57, SC); a.jmp(sp, cc="NZ"); a.ld(0x56, M.SIDBASE[M.SEAM])
-    a.label(sp); store_at(a, COLS >> 8, XR, 0x56)
+    a.ldm(0x55, 0x56, ireg=0, bank1=True); a.an(0x55, 0xFF); cn = L("cn"); a.jmp(cn, cc="NZ")
+    a.movrr(0x57, XR); a.addrr(0x57, XR); a.movrr0(0x3A, 0x57); a.ld(0x7A, CV >> 8)   # IZ = CV + 2x
+    a.ld(0x56, M.SIDBASE[M.PLAIN] + 1); sp = L("sp")
+    a.movrr(0x57, XR); a.subrr(0x57, SC); a.jmp(sp, cc="NZ"); a.ld(0x56, M.SIDBASE[M.SEAM] + 1)
+    a.label(sp); a.st_inc(0x56, 2); a.movrr(0x56, HC + 1); a.st_inc(0x56, 2)
     a.sb(REM, 1)
     a.label(cn)
     add16(a, HC, STEP)
@@ -467,15 +501,14 @@ def emit_render(a):
     a.ld0(XR, 0); a.ld(0x5E, W)
     a.label("rc_lp")
     a.ld(0x58, 255); a.ld(0x6B, 0)                                      # (no wall: the all-black entry)
-    load_at(a, COV >> 8, XR, 0x56); a.an(0x56, 0xFF); a.jmp("rc_k", cc="NZ", neg=True)
-    load_at(a, COLH >> 8, XR, 0x69)
+    cv_ix(a, XR); a.ldm(0x68, 0x69, ireg=0, bank1=True); a.an(0x68, 0xFF); a.jmp("rc_k", cc="NZ", neg=True)
     a.movrr0(0x38, 0x69); a.ld(0x78, HIDX >> 8); a.ldm(0x58, 0x58, ireg=0, bank1=True)
     a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, M.GREY_BELOW); gy = L("gy"); a.jmp(gy, cc="C")
-    load_at(a, COLS >> 8, XR, 0x56); a.movrr0(0x1D, 0x56); a.addrr(0x58, 0x1D); a.jmp("rc_k")
+    a.movrr0(0x1D, 0x68); a.addrr(0x58, 0x1D); a.sb(0x58, 1); a.jmp("rc_k")
     a.label(gy); a.ld(0x6B, 1)
     a.label("rc_k")                                                     # entry address COLTAB + 8k
     a.movrr0(0x38, 0x58); a.ld(0x78, WBK >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)   # wall bottom row
-    store_at(a, WBA >> 8, XR, 0x56)                                     # (shared with the floor)
+    a.movrr(0x57, XR); a.movrr0(0x3A, 0x57); a.ld(0x7A, WBA >> 8); a.st_inc(0x56, 2)   # WBA + x + 1 (shared with the floor)
     a.ld(0x59, 0)
     for _ in range(3): a.clc(); a.rou(0x58); a.rou(0x59)
     a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (COLTAB >> 8)) & 0xFF)
@@ -491,8 +524,10 @@ def emit_render(a):
     a.movrr0(0x1D, 0x56); a.ld(0x56, PATM); a.orrr(0x56, 0x1D); a.movrr0(0x1D, 0x56); a.andrr(0x4B, 0x1D); a.jmp(gr)
     a.label(c3); a.an(0x4B, PATM)
     a.label(gr)
+    a.movrr(0x57, XR); a.movrr0(0x3A, 0x57)
     for b in range(8):
-        a.movrr(0x57, XR); a.movrr0(0x3A, 0x57); a.ld(0x7A, BM + b); a.st_inc(0x48 + b, 2)
+        a.ld(0x7A, BM + b); a.st_inc(0x48 + b, 2)
+        if b < 7: a.ad(0x3A, 0xFF)
     a.movrr(0x57, XR); a.sb(0x57, 0xFF); a.movrr0(XR, 0x57)
     a.sb(0x5E, 1); a.jmp("rc_lp", cc="NZ")
 
