@@ -26,7 +26,7 @@ def hexcell(wx, wy, size):
     return rx, rz
 
 
-def frame(px, py, ang, size=0.25, far=5.5, grey_level=2, fov=math.radians(66)):
+def frame(px, py, ang, size=0.375, far=5.5, grey_level=2, fov=math.radians(66)):
     img = F.room(px, py, ang, fov=fov)                     # walls (inverted) + ceiling lights
     plane = math.tan(fov / 2)
     grey = [[1 if R.BAYER[y % 4][x % 4] < grey_level else 0 for x in range(4)] for y in range(4)]
@@ -55,7 +55,7 @@ if __name__ == "__main__":
     views = [(1.5, 4.5, -math.pi / 2), (6.5, 1.6, math.pi), (1.6, 1.6, math.radians(30)),
              (3.0, 7.2, -math.radians(70)), (8.5, 3.5, math.radians(200)), (4.5, 1.3, math.radians(90))]
     s, g = 3, 8
-    for size in (0.25, 0.5):
+    for size in (0.375,):
         sheet = Image.new("L", (3 * W * s + 2 * g, 2 * H * s + g), 255); counts = []
         for i, v in enumerate(views):
             img, lit = frame(*v, size=size); counts.append(lit)
