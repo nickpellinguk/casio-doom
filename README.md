@@ -106,6 +106,26 @@ python3 tools/animate.py                     # the walking loop
 This only runs on the emulator: on a real fx-7000G there's no way to load
 native code without physically replacing the external ROM chip.
 
+## A walkable Doom-style map
+
+![Walking through the map with the arrow keys, at the calculator's real speed](media/doom-walk.gif)
+
+`doom/` is a native (external-ROM) renderer for a small grid map: textured walls from
+precomputed per-zone face lists, a hexagon-tiled floor and ceiling lines, drawn at about
+1.5–1.8 frames a second on the emulated fx-7000G. Each wall panel is a recess. Straight on, you see its shadowed
+inner side at both ends; at an angle, only the far end's shows, 2 to 4 texels wide, and the
+near end becomes an ordinary interior column. The panel's texel edges are projected per face
+and the columns walk through them in screen order. The GIF above is recorded at the
+calculator's real speed (one frame every 100 ms of emulated time).
+
+Controls: **LEFT** and **RIGHT** turn 30 degrees a tap, **UP** and **DOWN** walk forward
+and back while held. You slide along walls rather than stopping dead.
+
+```bash
+python3 doom/walk.py          # build the game ROM, walk a route by key presses, write media/doom-walk.gif
+python3 doom/native.py floor  # pixel-exact check of the renderer against its Python model
+```
+
 ## Pong
 
 ![A demo game of Pong: three points, then a miss](media/pong.gif)

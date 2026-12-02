@@ -14,7 +14,13 @@ import math, os, sys
 import runstrips as R, zones as Z
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frak"))
-from fengine import lcd_bits
+
+
+def lcd_bits(v):                                # bit k = row k  ->  LCD byte (as frak/fengine.py)
+    out = 0
+    for w in range(8):
+        if v >> w & 1: out |= (0x8 >> (w % 4)) << (4 * (w // 4))
+    return out
 
 W, H, HOR, K = 95, 63, 31, 46
 PLANE = math.tan(math.radians(66) / 2)
@@ -236,10 +242,55 @@ if __name__ == "__main__":
     print("tables: ROWS", len(TV), "x 256 =", len(TV) * 256, "bytes; strips", len(STRIPS), "; variants", len(RUNS))
 
 
-# ---------------------------------------------------------------- milestone 1: the simple mode
-# (no recess reveals yet: every column is the banded interior strip, plus a seam column at each
-# panel's u = 0 edge). This is exactly what native.py computes.
-SEAM, PLAIN = 0, 2
+# ---------------------------------------------------------------- the native mode
+# Each face's 16-texel panel: a seam (u 0-1), a lit edge (u 2, 14-15), the interior, and the
+# recess's side walls (shadow): both ends straight on, else only the far end's, wider when oblique.
+# The texel boundaries k = 2, 4, k2, k3, 14 are projected exactly (unclipped corners, NEAR-safe), turned
+# into columns, and walked in screen order. This is exactly what native.py computes.
+SEAM, EDGE, PLAIN, REV = 0, 1, 2, 3
+assert [R.STRIPS[i] for i in range(4)] == [[0, 32], [0, 2, 30, 32], [0, 2, 4, 7, 30, 32], [0, 2, 4, 28, 30, 32]]
+NEVER_A, ALWAYS_A = 95, 0                    # (column of a boundary off the a-to-b order, a to the left)
+
+
+def reveal_int(f, px, py):
+    """n (0..3): how oblique the view is (|along| against 0.75, 1.25, 1.75 x across), and the far side."""
+    mx, my, k = f
+    (x0, y0), _ = Z.face_ends(f)
+    if k in "WE": c = abs(x0 * 256 - px); along = (my * 256 + 128 - py) * (1 if k == "W" else -1)
+    else: c = abs(y0 * 256 - py); along = (mx * 256 + 128 - px) * (1 if k == "S" else -1)
+    A, q = abs(along), c >> 2
+    n = (A >= (c >> 1) + q) + (A >= c + q) + (A >= 2 * c - q)
+    return n, (1 if along > 0 else -1)
+
+
+def strip_runs(n, side):
+    """Texel boundaries [2, 4, k2, k3, 14] and the strips r0..r5 between them (u order). Straight on
+    (n = 0): a 1-texel recess side at both ends. Oblique: only the far end's, n + 1 texels wide; the
+    near end is interior (k2 = k3: the run between is empty)."""
+    if n == 0: return [2, 4, 5, 13, 14], [SEAM, EDGE, REV, PLAIN, REV, EDGE]
+    w = n + 1
+    if side < 0: return [2, 4, 4 + w, 4 + w, 14], [SEAM, EDGE, REV, PLAIN, PLAIN, EDGE]
+    return [2, 4, 14 - w, 14 - w, 14], [SEAM, EDGE, PLAIN, PLAIN, REV, EDGE]
+
+
+def bproject(c, z):                          # project(), clamped to 4000
+    v = min(iexp(ilog(abs(c)) - ilog(z) + LS), 4000)
+    return 752 - v if c < 0 else 752 + v
+
+
+def strip_list(f, px, py, ca, za, cb, zb, rightward):
+    """The first strip and [(column, strip)] changes in screen (x increasing) order."""
+    ks, r = strip_runs(*reveal_int(f, px, py))
+    dc, dz = cb - ca, zb - za; cols = []
+    for k in ks:
+        ck, zk = ca + ((dc * k) >> 4), za + ((dz * k) >> 4)
+        if zk < NEAR: col = 0 if (za < NEAR) == rightward else 95
+        else: col = max(0, min(95, (bproject(ck, zk) + 15) >> 4))
+        cols.append(col)
+    if rightward: return r[0], [(cols[j], r[j + 1]) for j in range(5)]
+    return r[5], [(cols[j], r[j]) for j in (4, 3, 2, 1, 0)]
+
+
 STEP_FRAC = 1024                             # step per column = dh * 16 / dX
 
 
@@ -257,6 +308,7 @@ def frame_simple(px, py, ang, entries):
         a, b = face_info(f)
         c0, z0 = corner(tabs, *a); c1, z1 = corner(tabs, *b)
         if z0 < NEAR and z1 < NEAR: continue
+        orig = (c0, z0, c1, z1)
         clipa = z0 < NEAR
         if z0 < NEAR: c0, z0 = nclip(c0, z0, c1, z1)
         elif z1 < NEAR: c1, z1 = nclip(c1, z1, c0, z0)
@@ -281,11 +333,12 @@ def frame_simple(px, py, ang, entries):
             step = sgnexp(dh < 0, Ld + STEP_FRAC)
             h = h0 + (sgnexp(dh < 0, Ld + ilog(xa * 16 - X0)) if xa * 16 > X0 else 0)
         else: step, h = 0, h0
-        sc = -1
-        if not clipa: sc = ((Xa + 15) >> 4) - (0 if Xa <= Xb else 1)
+        if h0 >> 8 < GREY_BELOW and h1 >> 8 < GREY_BELOW: cur, chg = PLAIN, []      # all grey
+        else: cur, chg = strip_list(f, px, py, *orig, Xa < Xb)
         for x in range(xa, xb):
+            while chg and chg[0][0] <= x: cur = chg.pop(0)[1]
             if not cov[x]:
-                cols[x] = (f, h & 0xFFFF, SEAM if x == sc else PLAIN); cov[x] = 1; remaining -= 1
+                cols[x] = (f, h & 0xFFFF, cur); cov[x] = 1; remaining -= 1
             h += step
     return cols
 
@@ -390,13 +443,17 @@ def planes():
     return [bytes(p) for p in P]
 
 
+def strip_column(sid, i):                     # the finished column of strip sid at height index i
+    return with_ceiling(raw_column(sid, hrep(i), False), top_of(hrep(i)))
+
+
 _PL = None
 def column_bytes(c, x):
     global _PL
     if _PL is None: _PL = planes()
     if c is None: return list(EMPTY_COL)
     _, h88, sid = c; h = h88 >> 8
-    k = hidx(h) + (0 if h < GREY_BELOW else SIDBASE[sid])
-    out = [_PL[b][k] for b in range(8)]
+    if h >= GREY_BELOW: return strip_column(sid, hidx(h))
+    out = [_PL[b][hidx(h)] for b in range(8)]
     if h < GREY_BELOW: out = with_ceiling([~(v & GREYB[x & 3]) & 0xFF for v in out], top_of(h))
     return out
