@@ -500,9 +500,14 @@ def emit_frame(a, nframes):
     a.label("FL_done")
 
 
-def emit_render(a):
-    """Columns -> bitmap bytes from the pre-built table. Bitmap column x is stored at offset x + 1."""
+def emit_render(a, floor=False):
+    """Columns -> bitmap bytes from the pre-built table. Bitmap column x is stored at offset x + 1.
+    With the floor: also the far floor grey (rows 32..38 under a distant wall) and WMAX, the lowest wall bottom."""
     W = M.W
+    if floor:
+        import nfloor2
+        GREYW = nfloor2.layout(0)[0]["GREYW"]; WMAX = nfloor2.WMAX
+        a.ld(WMAX, 0)
     a.ld0(XR, 0); a.ld(0x5E, W)
     a.label("rc_lp")
     a.ld(0x58, 255); a.ld(0x6B, 0)                                      # (no wall: the all-black entry)
@@ -514,6 +519,11 @@ def emit_render(a):
     a.label("rc_k")                                                     # entry address COLTAB + 8k
     a.movrr0(0x38, 0x58); a.ld(0x78, WBK >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)   # wall bottom row
     a.movrr(0x57, XR); a.movrr0(0x3A, 0x57); a.ld(0x7A, WBA >> 8); a.st_inc(0x56, 2)   # WBA + x + 1 (shared with the floor)
+    if floor:
+        a.movrr0(0x1D, 0x56); a.movrr(0x6D, 0x1D)                         # (wb kept in $6D)
+        a.movrr0(0x1C, WMAX); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
+        mx = L("mx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX, 0x1D)
+        a.label(mx)
     a.ld(0x59, 0)
     for _ in range(3): a.clc(); a.rou(0x58); a.rou(0x59)
     a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (COLTAB >> 8)) & 0xFF)
@@ -529,6 +539,15 @@ def emit_render(a):
     a.movrr0(0x1D, 0x56); a.ld(0x56, PATM); a.orrr(0x56, 0x1D); a.movrr0(0x1D, 0x56); a.andrr(0x4B, 0x1D); a.jmp(gr)
     a.label(c3); a.an(0x4B, PATM)
     a.label(gr)
+    if floor:                                                           # far floor grey: band 4 &= ~(MFROM[wb-32] & GREYW[x&3])
+        ng = L("ng")
+        a.movrr0(0x1D, 0x6D); a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp(ng, cc="C", neg=True)
+        a.sb(0x57, (256 - 7 - (MFROMT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, MFROMT >> 8)
+        a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+        a.movrr(0x57, XR); a.an(0x57, 3); a.sb(0x57, (256 - (GREYW & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
+        a.ld(0x78, GREYW >> 8); a.ldm(0x5C, 0x5C, ireg=0, bank1=True)
+        a.movrr0(0x1D, 0x5C); a.andrr(0x5B, 0x1D); a.inv(0x5B); a.movrr0(0x1D, 0x5B); a.andrr(0x4C, 0x1D)
+        a.label(ng)
     a.movrr(0x57, XR); a.movrr0(0x3A, 0x57)
     for b in range(8):
         a.ld(0x7A, BM + b); a.st_inc(0x48 + b, 2)
@@ -594,7 +613,7 @@ def build(poses, name="rom-zdoom", floor=False):
     faces = sorted({f for l in lists for f in l})
     assert len(faces) <= 128 and len(poses) <= 255
     a = Asm(CODE)
-    emit_frame(a, len(poses)); emit_render(a)
+    emit_frame(a, len(poses)); emit_render(a, floor)
     if floor: a.cal(FLOOR)
     emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")

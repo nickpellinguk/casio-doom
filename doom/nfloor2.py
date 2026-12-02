@@ -9,7 +9,7 @@ import floorsh as S, zfloor as FZ, zfix as M
 WBA = 0x5400
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF        # ceiling lines: rows 3, 7 of each band white
 KV = 0x75
-WMAX = 0x6A                                        # lowest wall bottom of the frame (bank 1)
+WMAX = 0x7B                                        # lowest wall bottom of the frame (bank 1)
 PFL, PRL, YR, CD, IX, PER, F0, PH = 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
 ST, X2, NN, XA, XB = 0x10, 0x12, 0x14, 0x16, 0x18
 SLP, SLN, RI, RP, SHB = 0x20, 0x22, 0x23, 0x24, 0x26
@@ -65,26 +65,7 @@ def emit_floor(a, ad):
         for _ in range(4): a.clc(); a.rod(0x59); a.rod(0x58)
         a.movrr0(dst, 0x58)
     a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.movrr0(CD, 0x57)
-    # ---- per column: distant grey walls get their ceiling lines; the far floor grey (rows 32..38)
-    a.ld0(XX, 0); a.ld(0x5E, W); a.ld(WMAX, 0)
-    a.label("wb_lp")
-    a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)   # wall bottom (WBA + x + 1)
-    a.ldm(0x69, 0x69, ireg=0, bank1=True)
-    a.movrr0(0x1D, 0x69); a.movrr0(0x1C, WMAX); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
-    mx = L("mx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX, 0x1D)
-    a.label(mx)
-    a.label("cg_n")
-    a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp("wb_n", cc="C", neg=True)
-    a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 32)
-    a.sb(0x57, (256 - (ad["MFROM"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ad["MFROM"] >> 8)
-    a.ldm(0x6B, 0x6B, ireg=0, bank1=True)
-    a.movrr(0x57, XX); a.an(0x57, 3); a.sb(0x57, (256 - (ad["GREYW"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
-    a.ld(0x78, ad["GREYW"] >> 8); a.ldm(0x6C, 0x6C, ireg=0, bank1=True)
-    a.movrr0(0x1D, 0x6C); a.andrr(0x6B, 0x1D); a.inv(0x6B)
-    band_and(a, 4)
-    a.label("wb_n")
-    a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(XX, 0x57)
-    a.sb(0x5E, 1); a.jmp("wb_lp", cc="NZ")
+    # (the far floor grey and WMAX come from the column renderer)
     # ---- rows 39..62
     a.ld0(YR, S.Y0); a.ld(0x6E, S.H - S.Y0)
     a.movrr(0x57, CD); a.ld(0x56, 0); a.an(0x57, 0xFF); a.jmp("ix0", cc="NZ", neg=True); a.ld(0x56, 24)
