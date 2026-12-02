@@ -29,12 +29,17 @@ def level(name):
     lv = BC.build_level(_DATA, name)
     room = _DATA.rooms[name]
     objs = []                                  # collidable objects, in the BBC's order
-    for depth, order, spr, x, y, obj in lv["draw"]:
+    # (meanies that would move stay where they start: this port has no moving meanies yet)
+    insts = [i for i in room["inst"] if -256 <= int(i[1]) < 2048 and -256 <= int(i[2]) < 2048]   # (as build_level)
+    held = [(BC.DEPTH["oMeanie"], s["order"], s["spr"], s["x"], s["y"], insts[s["order"]][0])
+            for s in lv["slow"] if s["kind"] != BC.SL_PLATFORM]
+    for depth, order, spr, x, y, obj in sorted(lv["draw"] + held, key=lambda d: (-d[0], d[1])):
+        if obj == "spring": continue
         k = {"oKey": KEY, "oGem": GEM, "oBulb": BULB}.get(obj, MEANIE if _DATA.kind(obj) == "oMeanie" else None)
         if k is None: continue
         im = image(spr, 0)
         objs.append(dict(kind=k, spr=spr, img=im, l=x - im["xo"], t=y - im["yo"], x=x, y=y))
-    return dict(plats=[(x, y, w) for (x, y, w, h) in lv["plats"]], ladders=lv["ladders"],
+    return dict(plats=[(x, y, w) for (x, y, w, h) in lv["plats"]], bouncy=lv["plat_bouncy"], ladders=lv["ladders"],
                 trogg=lv["trogg"], w=room["w"], h=room["h"], objs=objs)
 
 
@@ -341,6 +346,10 @@ class Trogg:
         Y2 = self.Y - self.tv
         if self.tv < 0:
             hit = platform_find_f(L, self.x, self.Y, Y2)
+            if hit is not None and L["bouncy"][hit[1]]:
+                # a bouncy platform throws him back up from its top: speed before gravity, reversed, + 2
+                self.Y = 20 * hit[0]; self.tv = 2 - tv_prev
+                return self.bottom()
             if hit is not None:
                 land_v = self.tv
                 self.xvel = self.tv = 0; self.ud_db = 1; self.state = STAND

@@ -20,8 +20,8 @@ STAND, WALK, FALL, CLIMB = T.STAND, T.WALK, T.FALL, T.CLIMB
 
 def tables(Lv):
     pt = bytearray()
-    for (x, y, w) in Lv["plats"]:
-        pt += bytes([x & 0xFF, x >> 8, (x + w) & 0xFF, (x + w) >> 8, (20 * y) & 0xFF, (20 * y) >> 8])   # 6 bytes
+    for (x, y, w), b in zip(Lv["plats"], Lv["bouncy"]):
+        pt += bytes([x & 0xFF, x >> 8, (x + w) & 0xFF, (x + w) >> 8, (20 * y) & 0xFF, (20 * y) >> 8, b])   # 7 bytes
     lt = bytearray()
     for (lx, top, ln, ext) in Lv["ladders"]:
         v = [lx, 20 * top, 20 * (top + ext), 20 * (top + ln), 20 * (top + ln - 1)]
@@ -30,8 +30,21 @@ def tables(Lv):
 
 
 ANIM, TCLIMB, KEYS, GEMS, WON, IMGI = 0x70, 0x71, 0x72, 0x73, 0x74, 0x6F     # bank 1
-OBJ_RAM, SAVE_TAB, OBJ_SAVE = 0x4400, 0x4500, 0x4000   # object table copy, per-object save info, save area
-HDR = 0x4580                        # the current level's header (copied from ROM), see header()
+# object table copy (the level's objects, then the 12 movers' entries: 8 bytes each, up to 64),
+# per-object save info (4 bytes each), and the save area for their backgrounds
+OBJ_RAM, SAVE_TAB, OBJ_SAVE, OBJ_SAVE_END = 0x5400, 0x5700, 0x4000, 0x4600
+HDR = 0x5800                        # the current level's header (copied from ROM), see header()
+
+
+def obj_ptr(a, idx, ireg, pre=False):
+    """Index register ireg (0 IX, 1 IY, 2 IZ) = OBJ_RAM + 8 * entry index (bank-0 idx), less 1 if pre
+    (IZ pre-increments). Uses $58, $59, $1D."""
+    a.movrr(0x58, idx); a.ld(0x59, 0)
+    for _ in range(3): a.clc(); a.rou(0x58); a.rou(0x59)
+    if pre:
+        nb = L("op"); a.sb(0x58, 1); a.jmp(nb, cc="C", neg=True); a.sb(0x59, 1); a.label(nb)
+    a.sb(0x59, (256 - (OBJ_RAM >> 8)) & 0xFF)
+    a.movrr0(0x38 + ireg, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78 + ireg, 0x1D)
 H_PT, H_LT, H_H20, H_HM1, H_XMAX, H_NOBJ, H_NKEYS, H_START, H_SY, H_CAM, H_LEV, H_OD, H_OT, H_OTLEN, H_H = \
     0, 3, 6, 8, 10, 12, 13, 14, 18, 20, 21, 23, 25, 27, 28
 
@@ -44,7 +57,7 @@ def header(Lv, PT, LT, LEV, OD, OT, otlen, qw):
     w16(H_H20, 20 * Lv["h"]); w16(H_HM1, 20 * (Lv["h"] - 1)); w16(H_XMAX, Lv["w"] - 10)
     h[H_NOBJ] = len(Lv["objs"]); h[H_NKEYS] = sum(1 for o in Lv["objs"] if o["kind"] == T.KEY)
     w16(H_START, x); w16(H_START + 2, 20 * y); w16(H_SY, y); h[H_CAM] = max(0, qw - 96)
-    w16(H_LEV, LEV); w16(H_OD, OD); w16(H_OT, OT); h[H_OTLEN] = otlen; w16(H_H, Lv["h"])
+    w16(H_LEV, LEV); w16(H_OD, OD); w16(H_OT, OT); h[H_OTLEN] = otlen // 8; w16(H_H, Lv["h"])
     return bytes(h)
 
 
@@ -86,7 +99,7 @@ def emit_logic(a, IMGC=None, hazards=None, yo=None):
         test8(a, 0x02); a.jmp("pf_ret", cc="NZ", neg=True)
         a.movrr(0x57, 0x00); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x01); a.movrr(0x5E, 0x02); a.ld0(0x22, 0)
         a.label("pf_lp")
-        a.ldm(0x00, 0x05, ireg=1, bank1=False)
+        a.ldm(0x00, 0x06, ireg=1, bank1=False)
         nx = "pf_nx"
         cmp16(a, 0x04, 0x12); a.jmp(nx, cc="C")                       # py20 < Y1
         cmp16(a, 0x04, 0x16); a.jmp(nx, cc="C", neg=True)             # py20 >= Y2
@@ -96,7 +109,7 @@ def emit_logic(a, IMGC=None, hazards=None, yo=None):
         test8(a, 0x23); a.jmp(tk, cc="NZ", neg=True)
         cmp16(a, 0x04, 0x20); a.jmp(nx, cc="C", neg=True)             # not higher: keep the first
         a.label(tk)
-        a.ld0(0x23, 1); mov16(a, 0x20, 0x04)
+        a.ld0(0x23, 1); mov16(a, 0x20, 0x04); mov8(a, 0x22, 0x06)     # (and whether it's bouncy)
         a.label(nx)
         a.sb(0x5E, 1); a.jmp("pf_lp", cc="NZ")
         a.label("pf_ret"); a.rtn()
@@ -276,6 +289,11 @@ def emit_logic(a, IMGC=None, hazards=None, yo=None):
     test8(a, 0x2D, 0x80); a.jmp(to2, cc="NZ", neg=True)
     mov16(a, 0x12, 0x28); a.cal("pfind")
     test8(a, 0x23); a.jmp(to2, cc="NZ", neg=True)
+    # a bouncy platform throws him back up from its top: tv = 2 - (tv before gravity)
+    nbo = L("nbo"); test8(a, 0x22); a.jmp(nbo, cc="NZ", neg=True)
+    setY_from(0x20); a.movrr0(0x1D, 0x67); a.ld(0x57, 2); a.subrr(0x57, 0x1D); a.movrr0(0x2D, 0x57)
+    a.jmp("bottom")
+    a.label(nbo)
     # land
     a.movrr(0x57, 0x2D); a.sb(0x57, 0xE0); a.movrr0(0x24, 0x57)       # tv + 32
     a.ld0(0x2E, 0); a.ld0(0x2D, 0); a.ld0(0x32, 1); a.ld0(0x2F, STAND)

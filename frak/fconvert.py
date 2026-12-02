@@ -116,6 +116,7 @@ def override(name):
     if name == "sBalloon_Beeb": return hand(enclosed(BALLOON), 1, 2)
     if name == "sDaggerLR_Beeb": return hand(DAGGER, 0, 0)
     if name == "sYoyo": return hand(["xx", "xx"], 1, 1)
+    if name == "sSpring_Beeb": return hand(["x.x", ".x.", "x.x"], 1, 0)      # a bouncy platform's spring
     m = re.fullmatch(r"sChain(\d)_Beeb", name)
     if m:
         h = round(SPR[name]["h"] / Q)
@@ -149,6 +150,14 @@ def sprite(name, frame=0):
     return ink, mask, round(d.get("xo", 0) / Q), round(d.get("yo", 0) / Q)
 
 
+OBJS["oSpring"] = {"parent": "oStaticObject", "sprite": "sSpring_Beeb", "visible": True, "props": {}}
+
+
+def springs(name):
+    import trogg as T, convert as BC
+    return [d for d in BC.build_level(T.level_data(), name)["draw"] if d[5] == "spring"]
+
+
 def levels():
     out = {}
     for name, R in ROOMS.items():
@@ -159,6 +168,8 @@ def levels():
             k = kind_of(o)
             if k is None: continue
             objs.append((o, round(x / Q), round(y / Q), ins[3] if len(ins) > 3 else {}))
+        # the spring under each bouncy platform that stays put (the BBC converter places them)
+        for d in springs(name): objs.append(("oSpring", round(d[3] / Q), round(d[4] / Q), {}))
         out[name] = dict(w=round(R["w"] / Q), h=round(R["h"] / Q), objs=objs)
     return out
 

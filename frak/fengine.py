@@ -155,7 +155,17 @@ def emit_draw(a, save=False, vt=0x0300):
     a.movrr(0x78, 0x1D); a.movrr(0x57, 0x12); a.movrr0(0x38, 0x57)
     a.ldm(0x21, 0x22, ireg=0, bank1=False); a.ldm(0x1A, 0x1A, ireg=0, bank1=False)  # variant: ptr, nb
     a.movrr(0x5B, 0x1A)                                                             # bands
-    if save: a.movrr(0x5F, 0x1A)
+    # clip to the bitmap and its guard pages ($47..$50): bands below $50 would land on the RAM
+    # after it (a page past $50, or wrapped above the top: one band into the guard page instead)
+    cl, ok = L("cl"), L("cok")
+    a.movrr(0x57, 0x19); a.sb(0x57, BM + 9); a.jmp(cl, cc="C")
+    a.ld0(0x19, BM + 8); a.ld(0x5B, 1); a.jmp(ok)
+    a.label(cl)
+    a.ld(0x57, BM + 9); a.subrr(0x57, 0x19); a.movrr0(0x1D, 0x57)                 # room = $51 - page
+    a.movrr0(0x1E, 0x5B); a.movrr(0x56, 0x1E); a.subrr(0x56, 0x1D); a.jmp(ok, cc="C")
+    a.movrr(0x5B, 0x1D)                                                             # nb = room
+    a.label(ok)
+    if save: a.movrr0(0x1D, 0x5B); a.movrr(0x5F, 0x1D)
     a.movrr(0x57, 0x21); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x22)                # IX = its data
     emit_split(a)
     if save: a.movrr(0x60, 0x16); a.movrr(0x61, 0x19); a.movrr(0x62, 0x20)       # header

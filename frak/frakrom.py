@@ -20,7 +20,7 @@ ROOT = os.path.join(HERE, "..")
 CODE, CODE2 = 0x1800, 0x3900
 TICKS = 2
 SEL, PREV = 0x75, 0x6A              # bank 1: menu selection, keys last frame ($6A: test frames, no menu then)
-LEVELS = ["room_A_4", "room_D_1"]      # Scrubbly levels (and the yoyo)
+LEVELS = ["room_A_1", "room_A_2", "room_A_3", "room_A_4", "room_A_5", "room_A_6", "room_A_7", "room_A_8", "room_A_9", "room_D_1", "room_F_2"]
 RAMC = 0x8000                                   # hazards, yoyo (once run from RAM; now ROM)
 FREE = [(0x0300, 0x1800)]                       # + what the code areas leave
 
@@ -49,6 +49,13 @@ def menu_screen(levels, title="FRAK!  Casio"):
     return img
 
 
+def menu_bands(levels):
+    """The title's band, then one band (96 bytes) per level's line."""
+    out = pack_screen(menu_screen([]))[:96]
+    for lv in levels: out += pack_screen(menu_screen([lv], title=""))[96:192]
+    return out
+
+
 def pack_screen(img):
     out = bytearray(768)
     for b in range(8):
@@ -73,12 +80,18 @@ class Alloc:
 def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     # ---------------- shared sprites
     spt = bytearray(512); spd = bytearray(); cache = {}; cnt = [0]; pcs = []
-    def add(name, frame=0):
+    need = {}                       # piece -> the row offsets (Y' & 7) it is drawn at
+    def add(name, frame=0, y=None):
+        """A sprite's pieces (first entry, count); y: drawn only at this y, else anywhere."""
         if (name, frame) not in cache:
             ps = E.pieces(C.sprite(name, frame)); first = 4 * cnt[0]
-            for ink, mask, xo, yo in ps: cnt[0] = E.add_piece(spt, spd, cnt[0], ink, mask, xo, yo); pcs.append((ink, mask))
+            for ink, mask, xo, yo in ps: cnt[0] = E.add_piece(spt, spd, cnt[0], ink, mask, xo, yo); pcs.append((ink, mask, yo))
             cache[(name, frame)] = (first, len(ps))
-        return cache[(name, frame)]
+        first, np_ = cache[(name, frame)]
+        for k in range(np_):
+            n = first // 4 + k
+            need.setdefault(n, set()).update(range(8) if y is None else {(y - pcs[n][2] + 8) & 7})
+        return first, np_
     tid = bytes(add(n, f)[0] for n, f in G.TROGG_IMGS)
     sid_bal, sid_dag = add("sBalloon_Beeb")[0], add("sDaggerLR_Beeb")[0]
     sid_yoyo = add("sYoyo")[0]
@@ -98,13 +111,21 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
                     key=lambda t: E.ORDER[C.kind_of(t[0])])
         lev = bytearray()
         for o, x, y, _ in st:
-            first, np_ = add(C.OBJS[o]["sprite"])
+            first, np_ = add(C.OBJS[o]["sprite"], y=y)
             for k in range(np_): lev += bytes([first + 4 * k, x & 0xFF, y & 0xFF])
         lev += b"\xff"
         od = bytearray()
         for o in Lv["objs"]:
-            first, np_ = add(o["spr"]); od.append(np_)
+            first, np_ = add(o["spr"], y=None if o["kind"] == T.MEANIE else round(o["y"] / 4)); od.append(np_)
             for k in range(np_): od += bytes([first + 4 * k, round(o["x"] / 4) & 0xFF, round(o["y"] / 4) & 0xFF])
+        sv = 0                                   # their backgrounds' save area: bands + a header per piece
+        for o in Lv["objs"]:
+            first, np_ = add(o["spr"]); y = round(o["y"] / 4)
+            for k in range(np_):
+                ink, _, yo = pcs[first // 4 + k]; s_ = (y - yo + 8) & 7
+                sv += (len(ink) + s_ + 7) // 8 * len(ink[0]) + 4
+        assert sv <= G.OBJ_SAVE_END - G.OBJ_SAVE and len(Lv["objs"]) <= 63 and 8 * (len(Lv["objs"]) + 12) <= G.SAVE_TAB - G.OBJ_RAM, (lvl, sv, len(Lv["objs"]))
+        print(lvl, "objects", len(Lv["objs"]), "save area", sv)
         objt = bytearray()
         for o in Lv["objs"]:
             i = imgs.index((o["img"]["name"], o["img"]["frame"]))
@@ -135,23 +156,23 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
                "hz_spawn": b.labels["hz_spawn"], "hz_rx": d.labels["hz_rx"], **{k: d.labels[k] for k in RL}}
     print(f"main code {len(main)} bytes (to ${CODE + len(main):04X}), block 2 {len(code2)} (to ${CODE2 + len(code2):04X}), "
           f"hazards/yoyo code {len(ramc)} (to ${RAMC + len(ramc):04X}), sprite data {len(spd)}")
-    scr = (bytes(script) + b"\0") if script is not None else b""
+    scr = (bytes(script) + bytes(64)) if script is not None else b""   # (a restart re-runs a frame: zeros after)
     assert CODE + len(main) <= CODE2, f"main code {len(main)} bytes"
     assert CODE2 + len(code2) <= 0x4000, f"collision code {len(code2)} bytes"
     # ---------------- data placement
     hi = X.high_free(); assert hi[0][0] == RAMC and RAMC + len(ramc) <= hi[0][1]
     al = Alloc(FREE + [(CODE + len(main), CODE2), (CODE2 + len(code2), 0x4000),
-                       (E.SPT + 4 * cnt[0], E.SPT + 0x100), (E.SPT + 0x100 + 4 * cnt[0], E.SPT + 0x200)]
+                       (E.SPT + 4 * cnt[0], E.SPT + 0x200)]   # (the per-column data and its pointer page: unused now)
                + [(RAMC + len(ramc), hi[0][1])] + hi[1:])
     SPD0 = E.SPD
-    assert SPD0 + len(spd) <= 0x1800
-    al.r[0][0] = SPD0 + len(spd)
+    al.r[0][0] = SPD0
     # pre-shifted sprite variants: VT page + s holds [ptr lo, ptr hi, nb] at each piece's entry offset
     VT[0] = al.put(0x800, align=256); vt = [bytearray(4 * cnt[0]) for _ in range(8)]
     for s_ in range(8): al.r.append([VT[0] + 256 * s_ + 4 * cnt[0], VT[0] + 256 * s_ + 256])
     vblobs = []
-    for n, (ink, mask) in enumerate(pcs):
+    for n, (ink, mask, _) in enumerate(pcs):
         for s_, (nb, data) in enumerate(E.variants(ink, mask)):
+            if s_ not in need.get(n, ()): continue              # (never drawn at this offset)
             p = al.put(len(data)); vblobs.append((p, data)); vt[s_][4 * n: 4 * n + 3] = bytes([p & 0xFF, p >> 8, nb])
     vblobs += [(VT[0] + 256 * s_, bytes(vt[s_])) for s_ in range(8)]
     print("sprite variants", sum(len(d) for _, d in vblobs), "bytes")
@@ -170,7 +191,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         im["_off"] = at
     print("spans", len(spans), "bytes (unshared", sum(2 * len(T.image(n, k)["spans"]) for n, k in imgs), ")")
     # everything else: biggest first (the free space comes in pieces)
-    items = [("spans", bytes(spans)), ("tids", tid), ("script", scr or b"\0"), ("menu", pack_screen(menu_screen(levels))[:384])]
+    items = [("spans", bytes(spans)), ("tids", tid), ("script", scr or b"\0"), ("menu", menu_bands(levels))]
     for i, d in enumerate(lvdata):
         for k in ("lev", "od", "objt", "pt", "lt"): items.append(((i, k), d[k] or b"\0"))
     items.append(("hdrt", bytes(32 * len(lvdata))))
@@ -181,7 +202,6 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         p = SPANS + T.image(name, f)["_off"]; page[0xC0 + 2 * i: 0xC2 + 2 * i] = bytes([p & 0xFF, p >> 8])
     n4, ni = 4 * cnt[0], len(imgs)
     blobs = [(E.TT, bytes(E.lcd_bits(v) for v in range(256))), (E.SPT, bytes(spt[:n4])),
-             (E.SPT + 0x100, bytes(spt[0x100:0x100 + n4])), (SPD0, bytes(spd)),
              (IMGC, bytes(page[:8 * ni])), (IMGC + 0xC0, bytes(page[0xC0:0xC0 + 2 * ni])), (SPANS, bytes(spans)), (TIDS, tid), (MENU, dict(items)["menu"])]
     hdrs = bytearray()
     for i, d in enumerate(lvdata):
@@ -223,6 +243,16 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     a.label("menu")
     a.ld(PREV, 0xFF)                                          # (keys held on entry don't count)
     a.label("mn_frame")
+    # the list scrolls: top line TOP = max(0, SEL - 6) ($10); D = SEL - TOP ($11); LIM = n - TOP ($12);
+    # band 1 starts at MENU + 96 (1 + TOP) ($13/$14)
+    a.movrr0(0x1D, SEL); a.movrr(0x57, 0x1D); a.sb(0x57, 6); tp = L("tp"); a.jmp(tp, cc="C", neg=True); a.ld(0x57, 0)
+    a.label(tp); a.movrr0(0x10, 0x57)
+    a.movrr0(0x1D, SEL); a.movrr(0x57, 0x1D); a.subrr(0x57, 0x10); a.movrr0(0x11, 0x57)
+    a.ld(0x57, len(levels)); a.subrr(0x57, 0x10); a.movrr0(0x12, 0x57)
+    ld16(a, 0x13, menu_addr + 96); a.movrr(0x56, 0x10)
+    tl, td = L("tl"), L("td")
+    a.label(tl); a.an(0x56, 0xFF); a.jmp(td, cc="NZ", neg=True); add16i(a, 0x13, 96, k=0x18); a.sb(0x56, 1); a.jmp(tl)
+    a.label(td)
     a.ld0(0x1F, 0)                                            # band
     a.ldw(1, menu_addr)
     D.gfx_cmd(a, 0)
@@ -230,13 +260,20 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     b4 = L("b4")
     a.movrr(0x57, 0x1F); a.xr(0x57, 4); a.jmp(b4, cc="NZ"); D.gfx_cmd(a, 1)
     a.label(b4)
+    b1 = L("b1")
+    a.movrr(0x57, 0x1F); a.xr(0x57, 1); a.jmp(b1, cc="NZ")
+    a.movrr(0x57, 0x13); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x14)
+    a.label(b1)
     a.ld(0x47, 12)
-    hl = L("hl")
     a.movrr(0x57, 0x1F); a.sb(0x57, 1); a.movrr0(0x1E, 0x57)
-    a.movrr0(0x1D, SEL); a.movrr(0x56, 0x1E); a.subrr(0x56, 0x1D); a.movrr0(0x1E, 0x56)   # band - 1 - sel
+    a.movrr(0x56, 0x1E); a.subrr(0x56, 0x11); a.movrr0(0x1E, 0x56)   # band - 1 - D: 0 on the selected line
+    a.ld0(0x1C, 0); bk = L("bk")                                # blank: band > 0 and band - 1 >= LIM
+    test8(a, 0x1F); a.jmp(bk, cc="NZ", neg=True)
+    a.movrr(0x57, 0x1F); a.sb(0x57, 1); a.subrr(0x57, 0x12); a.jmp(bk, cc="C"); a.ld0(0x1C, 1)
+    a.label(bk)
     a.label("mn_grp")
     a.ldm(0x48, 0x4F, ireg=1, bank1=True)
-    lo = L("lo"); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp(lo, cc="NZ", neg=True)   # bands 4..7: blank
+    lo = L("lo"); test8(a, 0x1C); a.jmp(lo, cc="NZ", neg=True)
     for k in range(8): a.ld(0x48 + k, 0)
     a.label(lo)
     nh = L("nh"); test8(a, 0x1E); a.jmp(nh, cc="NZ")
@@ -258,18 +295,19 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     a.movrr0(0x1D, SEL); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp(nu, cc="NZ", neg=True); a.sb(SEL, 1)
     a.label(nu)
     test8(a, 0x1B, 0x40); a.jmp(nd, cc="NZ", neg=True)
-    a.movrr0(0x1D, SEL); a.movrr(0x57, 0x1D); a.xr(0x57, min(7, len(levels)) - 1); a.jmp(nd, cc="NZ", neg=True)
+    a.movrr0(0x1D, SEL); a.movrr(0x57, 0x1D); a.xr(0x57, len(levels) - 1); a.jmp(nd, cc="NZ", neg=True)
     a.sb(SEL, 0xFF)
     a.label(nd)
     test8(a, 0x1B, 0x08); a.jmp("mn_frame", cc="NZ", neg=True)
     # ---------------- a level: its header into RAM, then load and play
     a.label("go")
     a.movrr0(0x1D, SEL); a.movrr(0x57, 0x1D)
-    for _ in range(5): a.clc(); a.rou(0x57)                   # * 32 (up to 7 levels: one page)
-    a.movrr0(0x1D, 0x57); a.ld0(0x1C, 0)
+    a.ld(0x58, 0)
+    for _ in range(5): a.clc(); a.rou(0x57); a.rou(0x58)      # * 32 (16-bit)
+    a.movrr0(0x1D, 0x57); a.movrr0(0x1C, 0x58)
     a.ldw(1, hdrt); a.movrr(0x56, 0x39); a.addrr(0x56, 0x1D); a.movrr0(0x39, 0x56)
     nc = L("nc"); a.jmp(nc, cc="C", neg=True); a.sb(0x79, 0xFF)
-    a.label(nc)
+    a.label(nc); a.addrr(0x79, 0x1C)
     a.ldw(2, G.HDR - 1); a.ld(0x5E, 32)
     a.label("hc"); a.ldm(0x56, 0x56, ireg=1, bank1=True); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("hc", cc="NZ")
     a.label("start")
@@ -292,7 +330,9 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     G.hdr(a, G.H_OT, 0x00, 0x01); G.hdr(a, G.H_OTLEN, 0x02)
     a.movrr(0x57, 0x00); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x01); a.movrr(0x5E, 0x02)
     a.ldw(2, G.OBJ_RAM - 1)
-    a.label("otc"); a.ldm(0x56, 0x56, ireg=1, bank1=True); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("otc", cc="NZ")
+    a.label("otc"); a.ld(0x5F, 8)                            # (entries of 8 bytes)
+    a.label("otb"); a.ldm(0x56, 0x56, ireg=1, bank1=True); a.st_inc(0x56, 2); a.sb(0x5F, 1); a.jmp("otb", cc="NZ")
+    a.sb(0x5E, 1); a.jmp("otc", cc="NZ")
     a.ld(E.SP_LO, (G.OBJ_SAVE - 1) & 0xFF); a.ld(E.SP_HI, (G.OBJ_SAVE - 1) >> 8)
     G.hdr(a, G.H_OD, 0x00, 0x01)
     a.movrr(0x57, 0x00); a.movrr0(0x39, 0x57); a.movrr(0x79, 0x01); a.ld(0x6E, 0)
