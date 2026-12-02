@@ -7,6 +7,7 @@ from native import isneg, neg16
 import floorsh as S, zfloor as FZ, zfix as M
 
 WBA = 0x5400
+RUNS = 0x5480                                      # RAM: this row's runs, pre-shrunk (gap, len)
 KV = 0x75
 PFL, PRL, YR, CD, IX, PER, F0, PH = 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
 ST, X2, NN, XA, XB = 0x10, 0x12, 0x14, 0x16, 0x18
@@ -122,19 +123,28 @@ def emit_floor(a, ad):
     a.movrr0(0x38, 0x57); a.ld(0x78, ad["SLPTR"] >> 8); a.ldm(0x48, 0x4A, ireg=0, bank1=True)
     a.movrr0(SLP, 0x48); a.movrr0(SLP + 1, 0x49); a.movrr0(SLN, 0x4A)
     test8(a, SLN); a.jmp("rw_nx", cc="NZ", neg=True)
+    mov16(a, RP, SLP); a.movrr(0x6F, SLN); a.ldw(2, RUNS - 1)            # shrink this row's runs once
+    a.label("ps_lp")
+    a.movrr(0x57, RP); a.movrr0(0x38, 0x57); a.movrr(0x57, RP + 1); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
+    a.ldm(0x00, 0x00, ireg=0, bank1=False); a.ldm(NN, NN, ireg=0, bank1=False)
+    a.movrr(0x6C, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(0x6D, 0x1D)      # (keep IZ round SHR)
+    a.cal("SHR"); a.movrr(0x5D, 0x01); mov8(a, 0x00, NN); a.cal("SHR"); a.movrr(0x5C, 0x01)
+    a.movrr0(0x3A, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x7A, 0x1D)
+    a.st_inc(0x5D, 2); a.st_inc(0x5C, 2)
+    add16i(a, RP, 2, k=TB); a.sb(0x6F, 1); a.jmp("ps_lp", cc="NZ")
     # start = -shrink[f0]
     mov8(a, 0x00, F0); a.cal("SHR")
     ld16(a, ST, 0)
     mov8(a, TA, 0x01); a.ld0(TA + 1, 0); sub16(a, ST, TA)
     a.label("pd_lp")                                                    # periods while start < 2W
     mov16(a, TA, ST); add16i(a, TA, 0x10000 - 2 * W, k=TB); isneg(a, TA); a.jmp("rw_nx", cc="NZ", neg=True)
-    mov16(a, X2, ST); a.ld0(RI, 0); mov16(a, RP, SLP)
+    mov16(a, X2, ST); a.ld0(RI, 0); ld16(a, RP, RUNS)
     a.label("rn_lp")
     a.movrr(0x57, RI); a.subrr(0x57, SLN); a.jmp("pd_nx", cc="C", neg=True)
     a.movrr(0x57, RP); a.movrr0(0x38, 0x57); a.movrr(0x57, RP + 1); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
-    a.ldm(0x00, 0x00, ireg=0, bank1=False); a.ldm(NN, NN, ireg=0, bank1=False)      # gap, len
-    a.cal("SHR"); mov8(a, TA, 0x01); a.ld0(TA + 1, 0); add16(a, X2, TA)             # x2 += sh[gap]
-    mov8(a, 0x00, NN); a.cal("SHR"); mov8(a, NN, 0x01)                               # n = sh[len]
+    a.ldm(TA, TA, ireg=0, bank1=False); a.ldm(NN, NN, ireg=0, bank1=False)          # shrunk gap, len
+    a.ld0(TA + 1, 0); add16(a, X2, TA)                                               # x2 += gap
+    mov16(a, TA, X2); add16i(a, TA, 0x10000 - 2 * W, k=TB); isneg(a, TA); a.jmp("rw_nx", cc="NZ", neg=True)   # past the right edge: row done
     # xa = max(0, x2 >> 1) ; xb = min(W - 1, (x2 + n) >> 1)
     mov16(a, XA, X2); shr1s(a, XA)
     mov16(a, XB, X2); mov8(a, TA, NN); a.ld0(TA + 1, 0); add16(a, XB, TA); shr1s(a, XB)
@@ -198,9 +208,10 @@ def shr1s(a, r):                                    # arithmetic >> 1 of a bank-
 
 def layout(floor_len, main_end=0x2E00):
     T = tables(); ptr = T.pop("_ptr")
-    ad = dict(SHT=0x1100, VIEWC=0x1700, NMT=0x1760, GREYW=0x1768, MFROM=0x1770, SLPTR=0x2E00, SLICES=0x2EC0,
-              ROWREC=0x3900 + floor_len)
-    assert main_end <= 0x2E00 and ad["ROWREC"] + len(T["ROWREC"]) <= 0x4000
+    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, SLPTR=0x2E00, SLICES=0x2EC0,
+              NMT=0x2F90, GREYW=0x2F98, MFROM=0x2F9C)
+    assert main_end <= 0x2E00 and 0x3900 + floor_len <= 0x4000 and ad["ROWREC"] + len(T["ROWREC"]) <= 0x1800
+    assert ad["SLICES"] + len(T["SLICES"]) <= ad["NMT"]
     sp = bytearray()
     for off, cnt in ptr:
         adr = ad["SLICES"] + off; sp += bytes([adr & 0xFF, adr >> 8, cnt])
