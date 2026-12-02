@@ -119,7 +119,7 @@ BM = 0x48                                          # bitmap pages $48..$4F (as F
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
 COV, COLH, COLS = 0x5100, 0x5200, 0x5300
 GREYT = 0x0CA0
-ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x1000, 0x0D00, 0x10D8, 0x1600   # ZPTR: (zone, sector) x 3
+ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x1100
 
 # bank-0 registers. Each corner endpoint's values are laid out so a cache hit is two LDMs:
 # [c z Lz mz] in one 8-register block, [X h] in another. Avoid $1C-$1E (scratch), $38-$3A (index),
@@ -274,11 +274,7 @@ def emit_frame(a, nframes):
     a.ld(0x78, ZMAP >> 8); a.ldm(0x1D, 0x1D, ireg=0, bank1=False)
     a.movrr(0x57, 0x1D); a.movrr0(0x1C, 0x57); a.movrr(0x56, 0x1D); a.movrr0(0x1E, 0x56)
     a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)        # 3z
-    for _ in range(3): a.clc(); a.rou(0x57)                             # 24z
-    a.movrr(0x56, ANG)
-    for _ in range(5): a.clc(); a.rod(0x56)                             # sector = ang >> 5
-    a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)
-    a.movrr0(0x38, 0x57); a.ld(0x78, ZPTR >> 8)
+    a.sb(0x57, (256 - (ZPTR & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ZPTR >> 8)
     a.ldm(LPLO, LPHI, ireg=0, bank1=True); a.ldm(LCNT, LCNT, ireg=0, bank1=True)
     # ---- coverage
     a.ldw(2, COV - 1); a.ld(0x56, 0); a.ld(0x5E, W)
@@ -507,11 +503,9 @@ def build_data(entries, faces, poses):
         fr += bytes([3 * a_[0], 3 * a_[1], 3 * b_[0], 3 * b_[1], kind, coord, corners.index(a_), corners.index(b_)])
     blobs.append((FACES, bytes(fr)))
     zp, ls = bytearray(), bytearray()
-    for per in entries:                                  # per zone: 8 heading sectors
-        for e in per:
-            adr = LISTS + len(ls); zp += bytes([adr & 0xFF, adr >> 8, len(e)])
-            ls += bytes([faces.index(f) | (0x80 if sd else 0) for f, sd in e])
-    assert len(zp) <= 256 and LISTS + len(ls) <= POSES
+    for e in entries:
+        adr = LISTS + len(ls); zp += bytes([adr & 0xFF, adr >> 8, len(e)])
+        ls += bytes([faces.index(f) | (0x80 if sd else 0) for f, sd in e])
     blobs += [(ZPTR, bytes(zp)), (LISTS, bytes(ls))]
     ps = bytearray()
     for (px, py, ang) in poses: ps += bytes([px & 0xFF, px >> 8, py & 0xFF, py >> 8, ang & 0xFF])
@@ -522,8 +516,7 @@ def build_data(entries, faces, poses):
 def build(poses, name="rom-zdoom"):
     lists = [Z.build_zone(z) for z in Z.ZONES]
     straddle = [{f for f in l if Z.straddles(z, f)} for z, l in zip(Z.ZONES, lists)]
-    SL = Z.sector_lists(lists)
-    entries = [[[(f, f in straddle[zi]) for f in sec] for sec in per] for zi, per in enumerate(SL)]
+    entries = M.face_list_entries(lists, straddle)
     faces = sorted({f for l in lists for f in l})
     assert len(faces) <= 128 and len(poses) <= 255
     a = Asm(CODE)
@@ -546,7 +539,7 @@ def compare(views):
         shot = "/tmp/claude-0/zd.pgm"
         cyc, _ = run(dst, labels, shot=shot)
         got = D.read_pgm(shot)
-        want = M.to_image(M.frame_simple(px, py, ang, [per[ang >> 5] for per in entries]))
+        want = M.to_image(M.frame_simple(px, py, ang, entries))
         diff = sum(got[y][x] != want[y][x] for y in range(M.H) for x in range(M.W))
         allok &= diff == 0
         print(f"view {v}: {cyc} cycles, pixel diffs {diff}")

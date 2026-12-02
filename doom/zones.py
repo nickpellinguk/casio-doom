@@ -252,20 +252,3 @@ if __name__ == "__main__":
         dr.rectangle([x0 * 16, y0 * 16, x1 * 16 + 15, y1 * 16 + 15], fill=cols_[i % len(cols_)])
         dr.text((x0 * 16 + 3, y0 * 16 + 2), str(i), fill=(0, 0, 0))
     mp.save(os.path.join(out, "zones_map.png"))
-
-
-def sector_lists(lists, nsec=8, n=6, step_deg=0.5, margin_deg=6):
-    """Split each zone's ordered list by heading sector (angle units: 256 per turn)."""
-    out = []
-    half = math.degrees(FOV) / 2 + margin_deg
-    for z, order in zip(ZONES, lists):
-        pts = zone_points(z, n); per = []
-        for s in range(nsec):
-            a0 = 360 * s / nsec - half; a1 = 360 * (s + 1) / nsec + half
-            seen = set(); k = 0
-            while a0 + k * step_deg <= a1:
-                a = math.radians(a0 + k * step_deg); k += 1
-                for (px, py) in pts: seen.add(cast(px, py, a)[0])
-            per.append([f for f in order if f in seen])
-        out.append(per)
-    return out
