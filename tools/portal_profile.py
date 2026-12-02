@@ -8,8 +8,8 @@ MAIN = [("A", "keys + move"), ("moved", "wall distances (LD)"), ("win", "portal 
         ("C", "cast loop"), ("castx", "cast: portal column / far wall"), ("cav", "cast end"), ("Dr", "draw columns"),
         ("B", "end of frame")]
 SUB = [("portA", "portal A handler"), ("tail", "portal handlers' shared tail"), ("portB", "portal B handler"),
-       ("pd", "draw portal columns"), ("avatar", "avatar"), ("offL", "panel offset"), ("farpar", "far-wall parity"),
-       ("end", "?")]
+       ("avatar", "avatar"), ("offL", "panel offset"), ("farpar", "far-wall parity"),
+       ("end", "?"), ("pd", "draw portal columns"), ("avcols", "avatar columns"), ("hend", "?")]
 
 
 def profile(pose):
@@ -24,7 +24,7 @@ def profile(pose):
     per = {}
     for line in open(prof):
         adr, c = line.split(); adr, c = int(adr, 16), int(c)
-        if adr < 0x1800 or 0x4000 <= adr < 0x8000 or adr >= 0xC000: n = "(OS)"
+        if adr < 0x1800 or 0x4000 <= adr < 0x8000 or adr >= 0xC000 or 0x8800 <= adr < 0xC000: n = "(OS)"
         else: n = next((n for m, n in reversed(marks) if m <= adr), "(startup)")
         per[n] = per.get(n, 0) + c
     return per, frame

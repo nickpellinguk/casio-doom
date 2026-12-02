@@ -25,6 +25,9 @@ ATAN = 0x0800
 SPRB = 0x0A00          # avatar sprites: 16 bytes per column [ink, ~mask] x 8 bands
 SZT = 0x3400           # per height h: sprite ptr lo (+0), hi (+$40), width (+$80)          # angle steps from log tan: address $0900 + L
 OUT2, OUT3, OUTM = 0x4280, 0x4380, 0x4480
+AVL, AVH, PFLAG = 0x4580, 0x4680, 0x4780   # PFLAG: nonzero when any column shows a portal  # per column ($80 + x): avatar sprite column pointer, hi 0 = none
+HIGH = 0x8000             # pd + avcols (external ROM)
+WNT = 0x8800              # per band: WIN at +$80 + hw, NOUT at +$C0 + hw
 SUB = 0x3900
 OUT = 0x4100
 SW, MID, NA = 95, 47, 512
@@ -44,7 +47,9 @@ def tables():
     for i in range(SW):
         v = T["LC"][i] - smin + EXPB
         lct += bytes([v & 0xFF, v >> 8])
-    colt = bytearray(D.coltable())
+    colt = bytearray(D.coltable()); wnt = bytearray(8*256)
+    for b in range(8):
+        colt[b*256 + 0x80: b*256 + 0x100] = colt[b*256: b*256 + 0x80]   # (hs | portal bit) reads near
     for b in range(8):
         for hw in range(64):
             wt, wb = 32 - (hw + 1)//2, 32 + hw//2
@@ -53,7 +58,7 @@ def tables():
                 y = b*8 + w; bit = (0x8 >> (w % 4)) << (4*(w // 4))
                 if wt + 1 <= y < wb - 1: win |= bit
                 if not (wt <= y < wb): nout |= bit
-            colt[b*256 + 0x80 + hw] = win; colt[b*256 + 0xC0 + hw] = nout
+            wnt[b*256 + 0x80 + hw] = win; wnt[b*256 + 0xC0 + hw] = nout
     G = bytes(T["G"])
     le = bytearray(256)
     for u, v in enumerate(T["LE"]):
@@ -62,7 +67,7 @@ def tables():
     import math
     atan = bytes(min(128, round(math.atan(2**(l/PM.K))/LC.STEP)) for l in range(-256, 256))
     PM._init()
-    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x1F00, 0x2000], [0x2900, 0x2A00], [0x3F40, 0x4000]]
+    regions = [[0x0A00, 0x1300], [0x1708, 0x1800], [0x2900, 0x2A00], [0x3000, 0x3400], [0x3F40, 0x4000]]
     sprblobs = []; ptrs = [0]*len(PM.SPR)
     for si in sorted(range(len(PM.SPR)), key=lambda i: -len(PM.SPR[i])):
         spr = bytearray()
@@ -85,7 +90,7 @@ def tables():
         wt, wb = 32 - (hw + 1)//2, 32 + hw//2
         for b in range(8):
             if any(wt <= y < wb for y in range(8*b, 8*b + 8)): bands[hw] |= 1 << b
-    return T, dict(ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
+    return T, dict(wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
 
 
 # ---------------- portal handler (CAL'd from the cast loop) ----------------
@@ -208,7 +213,9 @@ def emit_portal(a, which, LD256, tail=None):
     a.movrr0(0x38, 0x57); a.ld(0x78, OUT3 >> 8); a.st_inc(0x4C, 0)
     a.xr(0x5B, BANDS & 0xFF); a.movrr0(0x38, 0x5B); a.ld(0x78, BANDS >> 8); a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
     a.movrr0(0x38, 0x57); a.ld(0x78, OUTM >> 8); a.st_inc(0x5B, 0)
-    a.ld(0x5E, 1)                                            # group has a portal
+    a.movrr0(0x1D, 0x5B); a.orrr(0x5E, 0x1D)                 # group flag: bands any portal window covers
+    a.ld(0x4E, 0); a.movrr0(0x38, 0x57); a.ld(0x78, AVH >> 8); a.st_inc(0x4E, 0)   # no avatar (avcols)
+    a.ldw(0, PFLAG - 1); a.st_inc(0x5B, 0)                   # (the band mask: nonzero)
     a.xr(0x59, 0x80)                                         # flag the column
     a.label(miss)
     a.rtn()
@@ -358,11 +365,12 @@ def emit_draw(a, sub):
     a.ldw(1, OUT); a.movrr(0x78, 0x1F); a.movrr0(0x2D, 0x5C)
     a.movrr(0x57, 0x1F); a.sb(0x57, COLT >> 8); a.movrr0(0x32, 0x57); a.addrr(0x57, 0x32)
     a.movrr0(0x32, 0x57); a.ld0(0x33, 0)                     # 2*band (sprite byte offset)
+    a.movrr(0x57, 0x1F); a.sb(0x57, -((WNT - COLT) >> 8) & 0xFF); a.movrr0(0x2E, 0x57)
     a.ld0(0x16, 0x80); a.ld(0x47, 12)
     lp, slow, send = L("dr"), L("ds"), L("dx")
     a.label(lp)
     a.ldm(0x50, 0x57, ireg=1, bank1=True); a.ldm(0x58, 0x58, ireg=1, bank1=True)
-    a.an(0x58, 0xFF); a.jmp(slow, cc="NZ")
+    a.andrr(0x58, 0x2D); a.jmp(slow, cc="NZ")
     for k in range(8):
         a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
     a.jmp(send)
@@ -370,8 +378,13 @@ def emit_draw(a, sub):
     for k in range(8):
         a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
         sk = L("sk")
+        nw = L("nw")
         a.an(0x50 + k, 0x80); a.jmp(sk, cc="NZ", neg=True)
-        a.ld0(0x2C, k); a.cal(sub["pd"]); a.movrr(0x48 + k, 0x1A)
+        a.movrr(0x40, 0x38)                                   # hs + 1 (the AN cleared the hs register)
+        a.movrr(0x41, 0x16); a.movrr0(0x38, 0x41); a.ad(0x38, k); a.ld(0x78, OUTM >> 8)
+        a.ldm(0x41, 0x41, ireg=0, bank1=True); a.andrr(0x41, 0x2D); a.jmp(nw, cc="NZ", neg=True)
+        a.ld0(0x2C, k); a.cal(sub["pd"]); a.movrr(0x48 + k, 0x1A); a.jmp(sk)
+        a.label(nw); a.movrr(0x78, 0x1F)
         a.label(sk)
     a.label(send)
     a.stlem(0x48, 0x4F, DAT)
@@ -381,40 +394,29 @@ def emit_draw(a, sub):
 
 
 def emit_pdraw(a):
-    """Shared compositor: result -> bank0 $1A. hs+1 in $38, slot k in bank0 $2C.
-    (near & NOUT) | (far & WIN) | rim; bands the window misses keep near."""
+    """Shared compositor for a band the column's portal window covers: result -> bank0 $1A.
+    hs + 1 in bank1 $40, slot k in bank0 $2C, band page in $1F, 2*band in $32.
+    (near & NOUT) | (far & WIN) | rim; the avatar's column pointer comes from AVL/AVH (avcols)."""
     r = 0x59
     a.label("pd")
-    a.movrr(0x40, 0x38); a.sb(0x40, 1); a.an(0x40, 0x7F)          # near hs
+    a.sb(0x40, 1); a.an(0x40, 0x7F)                                 # near hs (caller: hs + 1)
     a.movrr(0x41, 0x16); a.addrr(0x41, 0x2C)                        # $80 + x
-    a.movrr0(0x38, 0x41); a.ld(0x78, OUTM >> 8); a.ldm(0x42, 0x42, ireg=0, bank1=True)
-    a.andrr(0x42, 0x2D); a.jmp("po", cc="NZ", neg=True)
     a.movrr0(0x38, 0x41); a.ld(0x78, OUT2 >> 8); a.ldm(0x43, 0x43, ireg=0, bank1=True)   # hw
     a.movrr0(0x38, 0x41); a.ld(0x78, OUT3 >> 8); a.ldm(0x44, 0x44, ireg=0, bank1=True)   # far hs
-    a.movrr0(0x1D, 0x44); a.an(0x44, 0x7F)                  # bit7 = via portal B
+    a.an(0x44, 0x7F)
     a.movrr(0x78, 0x1F)
     a.movrr0(0x38, 0x40); a.ldm(r, r, ireg=0, bank1=True)              # near
     a.movrr0(0x38, 0x44); a.ldm(0x46, 0x46, ireg=0, bank1=True)        # far
-    # avatar: far = (far & ~mask) | ink where the sprite covers this column
-    isb, nsp, gp = "avb", "avn", "avg"
-    def shift4():
-        for _ in range(4): a.clc(); a.rou(0x5A); a.rou(0x5B)
-    for tag, sx, sw, ptr in (("A", 0x20, 0x21, 0x22), ("B", 0x24, 0x25, 0x2A)):
-        if tag == "A":
-            a.movrr(0x58, 0x1D); a.an(0x58, 0x80); a.jmp(isb, cc="NZ")
-        else:
-            a.label(isb)
-        a.movrr(0x58, 0x16); a.addrr(0x58, 0x2C); a.sb(0x58, 0x80); a.subrr(0x58, sx)   # t = x - sx
-        a.movrr0(0x1E, 0x58); a.movrr(0x5F, 0x1E); a.subrr(0x5F, sw); a.jmp(nsp, cc="C", neg=True)
-        a.movrr(0x5A, 0x1E); a.ld(0x5B, 0); shift4(); a.addm(0x5A, ptr, 2)
-        if tag == "A": a.jmp(gp)
-    a.label(gp)
+    a.movrr0(0x38, 0x41); a.ld(0x78, AVH >> 8); a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+    a.an(0x5B, 0xFF); a.jmp("avn", cc="NZ", neg=True)
+    # avatar: far = (far & ~mask) | ink
+    a.movrr0(0x38, 0x41); a.ld(0x78, AVL >> 8); a.ldm(0x5A, 0x5A, ireg=0, bank1=True)
     a.addm(0x5A, 0x32, 2)
     a.movrr0(0x38, 0x5A); a.movrr0(0x1E, 0x5B); a.movrr(0x78, 0x1E)
     a.ldm(0x5D, 0x5E, ireg=0, bank1=True)
     a.movrr0(0x1E, 0x5E); a.andrr(0x46, 0x1E); a.movrr0(0x1E, 0x5D); a.orrr(0x46, 0x1E)
-    a.movrr(0x78, 0x1F)
-    a.label(nsp)
+    a.label("avn")
+    a.movrr(0x78, 0x2E)                                      # WNT page for this band
     a.xr(0x43, 0x80); a.movrr0(0x38, 0x43); a.ldm(0x45, 0x45, ireg=0, bank1=True)   # WIN
     a.xr(0x43, 0x40); a.movrr0(0x38, 0x43); a.ldm(0x44, 0x44, ireg=0, bank1=True)   # NOUT
     a.movrr0(0x1A, 0x44); a.movrr0(0x1B, 0x45)
@@ -424,9 +426,32 @@ def emit_pdraw(a):
     a.movrr0(0x1A, 0x44); a.orrr(r, 0x1A)
     a.movrr0(0x1A, r); a.movrr(0x78, 0x1F)
     a.rtn()
-    a.label("po")
-    a.movrr(0x78, 0x1F); a.movrr0(0x38, 0x40); a.ldm(r, r, ireg=0, bank1=True)
-    a.movrr0(0x1A, r)
+
+
+def emit_avcols(a):
+    """Once per frame, after avatar: for each column t of each visible avatar sprite, x = sx + t,
+    if x < 95 and column x's far view comes through the matching portal, AV[x] = ptr + 16t.
+    (Portal columns' AVH was zeroed by the cast; other columns' entries are never read.)"""
+    a.label("avcols")
+    a.ldw(0, PFLAG); a.ldm(0x40, 0x40, ireg=0, bank1=True); a.an(0x40, 0xFF); a.jmp("acx", cc="NZ", neg=True)
+    a.ld0(0x32, 16); a.ld0(0x33, 0)
+    for sx, w, plo, phi, via in ((0x20, 0x21, 0x22, 0x23, 0), (0x24, 0x25, 0x2A, 0x2B, 0x80)):
+        lp, skip, done = L("ac"), L("as"), L("ae")
+        a.movrr(0x40, w); a.an(0x40, 0xFF); a.jmp(done, cc="NZ", neg=True)
+        a.movrr(0x41, sx); a.movrr(0x4A, plo); a.movrr(0x4B, phi)
+        a.label(lp)
+        a.movrr0(0x1D, 0x41); a.movrr(0x44, 0x1D); a.sb(0x44, SW); a.jmp(skip, cc="C", neg=True)
+        a.movrr0(0x38, 0x41); a.ad(0x38, 0x80); a.ld(0x78, OUT3 >> 8)
+        a.ldm(0x44, 0x44, ireg=0, bank1=True); a.an(0x44, 0x80)
+        a.jmp(skip, cc="NZ", neg=bool(via))
+        a.movrr0(0x38, 0x41); a.ad(0x38, 0x7F); a.ld(0x78, AVL >> 8); a.st_inc(0x4A, 0)
+        a.movrr0(0x38, 0x41); a.ad(0x38, 0x7F); a.ld(0x78, AVH >> 8); a.st_inc(0x4B, 0)
+        a.label(skip)
+        a.sb(0x41, 0xFF)                                         # x += 1
+        a.addm(0x4A, 0x32, 2)
+        a.sb(0x40, 1); a.jmp(lp, cc="NZ")
+        a.label(done)
+    a.label("acx")
     a.rtn()
 
 
@@ -592,16 +617,17 @@ def emit_teleport(a, sgn):
 
 def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     T, tb = tables()
-    s0 = Asm(SUB); emit_portal(s0, 'B', T["LD"][256], tail=0x2A00); emit_pdraw(s0)
+    s0 = Asm(SUB); emit_portal(s0, 'B', T["LD"][256], tail=0x2A00)
     s0.label("avatar"); emit_avatar(s0); s0.rtn(); emit_offL(s0); emit_farpar(s0); s0.assemble()
     tailsub.update(s0.labels)                               # (B/pd/avatar sizes are fixed)
     sa = Asm(SUBA); emit_portal(sa, 'A', T["LD"][256]); suba_code = sa.assemble()
     s = Asm(SUB); emit_portal(s, 'B', T["LD"][256], tail=sa.labels["tail"])
-    emit_pdraw(s)
     s.label("avatar"); emit_avatar(s); s.rtn(); emit_offL(s); emit_farpar(s)
-    sub_code = s.assemble(); sub = dict(s.labels, **sa.labels)
+    sub_code = s.assemble()
+    h = Asm(HIGH); emit_pdraw(h); emit_avcols(h); high_code = h.assemble()
+    sub = dict(s.labels, **sa.labels, **h.labels)
     assert s.labels["farpar"] == tailsub["farpar"] and SUB + len(sub_code) <= 0x3F40, hex(SUB + len(sub_code))
-    global LAST_SUB; LAST_SUB = dict(sub, end=SUB + len(sub_code) - 1)
+    global LAST_SUB; LAST_SUB = dict(sub, end=SUB + len(sub_code) - 1, hend=HIGH + len(high_code))
     assert SUBA + len(suba_code) <= 0x2C00
     a = Asm(KERNEL)
     a.pst("IE", 0); a.pst("IF", 0x01)
@@ -650,12 +676,13 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     a.ld(0x57, 0); a.subrr(0x57, 0x15); emit_ld(0x12)
     a.ld0(0x01, 0); a.ld0(0x03, 0)
     a.label("win"); emit_windows(a)
+    a.ld(0x57, 0); a.ldw(0, PFLAG - 1); a.st_inc(0x57, 0)
     a.label("cinit"); a.ldw(0, LCT)
     a.movrr0(0x39, 0x64); a.movrr0(0x1D, 0x65); a.movrr(0x79, 0x1D)
     a.ldw(2, OUT - 1); a.ld(0x6F, SW); a.ld(0x6E, 8); a.ld(0x5E, 0); a.ld0(0x2F, 0)
     a.label("C")
     emit_cast(a, sub)
-    a.label("cav"); a.cal(sub["avatar"])
+    a.label("cav"); a.cal(sub["avatar"]); a.cal(sub["avcols"])
     a.label("Dr")
     emit_draw(a, sub)
     a.label("B")
@@ -667,7 +694,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     for f in os.listdir(os.path.join(Kn.ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(Kn.ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    blobs = ((KERNEL, code), (SUB, sub_code), (SUBA, suba_code), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
+    blobs = ((KERNEL, code), (SUB, sub_code), (SUBA, suba_code), (HIGH, high_code), (WNT, tb["wnt"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
              (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]), (ATAN, tb["atan"]), (SZT, tb["szt"])) + tuple(tb["sprblobs"])
     X.wipe(rom1); X.place(rom1, blobs)
