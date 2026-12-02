@@ -8,7 +8,6 @@ import floorsh as S, zfloor as FZ, zfix as M
 
 WBA = 0x5400
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF        # ceiling lines: rows 3, 7 of each band white
-RUNS = 0x5480                                      # RAM: this row's runs, pre-shrunk (gap, len)
 KV = 0x75
 WMAX = 0x6A                                        # lowest wall bottom of the frame (bank 1)
 PFL, PRL, YR, CD, IX, PER, F0, PH = 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
@@ -32,12 +31,17 @@ def tables():
     out["ROWREC"], out["SHT"] = bytes(rr), bytes(sh)
     out["NMT"] = bytes(~M.lcd_bits(1 << r) & 0xFF for r in range(8))
     out["GREYW"] = bytes(M.lcd_bits(sum(1 << r for r in range(7) if FZ.GREYROW[(32 + r) % 4][x] == 0)) for x in range(4))
-    sl, ptr = bytearray(), []
+    # pre-shrunk runs per (cd, row, phase): [n, gap, len, ...] lists, deduplicated; index 32 ix + phase
+    lists, ptr = {}, []
     for cd in (0, 1):
-        for runs in T[cd]["sl"]:
-            ptr.append((len(sl), len(runs)))
-            for g, l in runs: sl += bytes([g, l])
-    out["SLICES"] = bytes(sl); out["_ptr"] = ptr
+        for y in range(S.Y0, S.H):
+            sh = T[cd]["rows"][y]["SH"]
+            for ph in range(32):
+                runs = T[cd]["sl"][ph]
+                l = bytes([len(runs)] + [v for g, n in runs for v in (sh[g], sh[n])])
+                if l not in lists: lists[l] = sum(len(k) for k in lists)
+                ptr.append(lists[l])
+    out["PRUNS"] = b"".join(lists); out["_ptr"] = ptr
     out["WBK"] = bytes(FZ.wall_bottom(None) if k == 255 else
                        min(63, max(32, (2 * 32 + (k - 232 if k >= 232 else M.hrep(k % 116))) // 2)) for k in range(256))
     return out
@@ -108,22 +112,16 @@ def emit_floor(a, ad):
     a.sb(0x57, (256 - N.BM) & 0xFF); a.movrr0(PG, 0x57)
     a.movrr(0x57, YR); a.an(0x57, 7); a.sb(0x57, (256 - (ad["NMT"] & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
     a.ld(0x78, ad["NMT"] >> 8); a.ldm(0x48, 0x48, ireg=0, bank1=True); a.movrr0(NM, 0x48)
-    # slice: SLPTR + 3 (32 cd + phase) (page-aligned)
-    a.movrr(0x57, CD)
-    for _ in range(5): a.clc(); a.rou(0x57)
-    a.addrr(0x57, PH); a.movrr0(0x1D, 0x57); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)
-    a.movrr0(0x38, 0x57); a.ld(0x78, ad["SLPTR"] >> 8); a.ldm(0x48, 0x4A, ireg=0, bank1=True)
-    a.movrr0(SLP, 0x48); a.movrr0(SLP + 1, 0x49); a.movrr0(SLN, 0x4A)
+    # this row's pre-shrunk runs: pointer at PTAB + 64 ix + 2 phase (page-aligned) -> [n, gap, len, ...]
+    a.movrr(0x58, IX); a.ld(0x59, 0)
+    for _ in range(6): a.clc(); a.rou(0x58); a.rou(0x59)
+    a.movrr(0x57, PH); a.addrr(0x57, PH); a.movrr0(0x1D, 0x57); a.addrr(0x58, 0x1D)
+    a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (ad["PTAB"] >> 8)) & 0xFF)
+    a.ldm(0x48, 0x49, ireg=0, bank1=True)
+    a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
+    a.ldm(0x4A, 0x4A, ireg=0, bank1=True); a.movrr0(SLN, 0x4A)
+    a.movrr(0x57, 0x38); a.movrr0(SLP, 0x57); a.movrr0(0x1D, 0x78); a.movrr(0x57, 0x1D); a.movrr0(SLP + 1, 0x57)
     test8(a, SLN); a.jmp("rw_nx", cc="NZ", neg=True)
-    mov16(a, RP, SLP); a.movrr(0x6F, SLN); a.ldw(2, RUNS - 1)            # shrink this row's runs once
-    a.label("ps_lp")
-    a.movrr(0x57, RP); a.movrr0(0x38, 0x57); a.movrr(0x57, RP + 1); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
-    a.ldm(0x00, 0x00, ireg=0, bank1=False); a.ldm(NN, NN, ireg=0, bank1=False)
-    a.movrr(0x6C, 0x3A); a.movrr0(0x1D, 0x7A); a.movrr(0x6D, 0x1D)      # (keep IZ round SHR)
-    a.cal("SHR"); a.movrr(0x5D, 0x01); mov8(a, 0x00, NN); a.cal("SHR"); a.movrr(0x5C, 0x01)
-    a.movrr0(0x3A, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x7A, 0x1D)
-    a.st_inc(0x5D, 2); a.st_inc(0x5C, 2)
-    add16i(a, RP, 2, k=TB); a.sb(0x6F, 1); a.jmp("ps_lp", cc="NZ")
     # start = -2 shrink[f0] (half pixels, 16-bit: per period only)
     mov8(a, 0x00, F0); a.cal("SHR")
     a.movrr(0x58, 0x01); a.ld(0x59, 0); a.clc(); a.rou(0x58); a.rou(0x59)
@@ -133,10 +131,10 @@ def emit_floor(a, ad):
     # x = (start >> 1) + 64: one byte for the whole period
     mov16(a, TA, ST); shr1s(a, TA); a.movrr(0x57, TA); a.sb(0x57, 0xC0); a.movrr0(X2, 0x57)
     a.movrr(0x5B, SLN)                                                  # run count
-    a.ldw(1, RUNS)
+    a.movrr(0x57, SLP); a.movrr0(0x39, 0x57); a.movrr(0x79, SLP + 1)
     a.label("rn_lp")
     a.ldm(0x5C, 0x5D, ireg=1, bank1=True)                               # shrunk gap, len (pixels)
-    a.movrr(0x6C, 0x39)                                                 # (IY kept round the plot)
+    a.movrr(0x6C, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x6D, 0x1D)       # (IY kept round the plot)
     a.movrr0(0x1D, 0x5C); a.movrr(0x57, X2); a.addrr(0x57, 0x1D)        # x += gap
     a.movrr0(X2, 0x57); a.sb(0x57, 64 + W); a.jmp("rw_nx", cc="C", neg=True)        # x >= 64 + W: row done
     # xa = max(x, 64), xe = min(x + n, 64 + W - 1)
@@ -164,7 +162,7 @@ def emit_floor(a, ad):
     a.sb(0x5E, 1); a.jmp("pf_lp", cc="NZ")
     a.label("rn_nx")
     a.movrr0(0x1D, 0x5D); a.movrr(0x57, X2); a.addrr(0x57, 0x1D); a.movrr0(X2, 0x57)   # x += n
-    a.movrr0(0x39, 0x6C); a.ld(0x79, RUNS >> 8)
+    a.movrr0(0x39, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x79, 0x1D)
     a.sb(0x5B, 1); a.jmp("rn_lp", cc="NZ")
     mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
     a.label("rw_nx")
@@ -216,14 +214,14 @@ def shr1s(a, r):                                    # arithmetic >> 1 of a bank-
 
 def layout(floor_len):
     T = tables(); ptr = T.pop("_ptr")
-    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, WBK=N.WBK, SLPTR=0x8100, SLICES=0x81C0,
-              NMT=0x82A0, GREYW=0x82A8)
+    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, WBK=N.WBK, NMT=0x8100, GREYW=0x8108,
+              PTAB=0x9000, PRUNS=0xA100)
     assert N.FLOOR + floor_len <= 0x4000 and ad["ROWREC"] + len(T["ROWREC"]) <= 0x17F0
-    assert ad["SLICES"] + len(T["SLICES"]) <= ad["NMT"]
+    assert len(ptr) == 1536 and ad["PRUNS"] + len(T["PRUNS"]) <= 0xB100
     sp = bytearray()
-    for off, cnt in ptr:
-        adr = ad["SLICES"] + off; sp += bytes([adr & 0xFF, adr >> 8, cnt])
-    blobs = [(ad[k], v) for k, v in T.items()] + [(ad["SLPTR"], bytes(sp))]
+    for off in ptr:
+        adr = ad["PRUNS"] + off; sp += bytes([adr & 0xFF, adr >> 8])
+    blobs = [(ad[k], v) for k, v in T.items()] + [(ad["PTAB"], bytes(sp))]
     return ad, blobs
 
 
