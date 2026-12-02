@@ -161,7 +161,10 @@ PX, PY, ANG, R0, R1, F0, F1 = 0x30, 0x32, 0x34, 0x35, 0x36, 0x37, 0x3B
 EP0 = (C0, Z0, LZ0, MZ0, XA, H0); EP1 = (C1, Z1, LZ1, MZ1, XB, H1)
 # bank-1
 FA, FB, KIND = 0x53, 0x54, 0x55
-MOD0, MOD1, CID = 0x70, 0x71, 0x74
+MOD0, MOD1 = 0x70, 0x71
+KVIEW = 0x75
+CNT, MPL, CM = 0x74, 0x76, 0x77                    # face cull mask: bits left in CM, next RAM byte, current byte
+CBLO, CBHI, MSK = 0x8E00, 0x8F00, 0x54F0           # per-cell mask block address (lo, hi pages); RAM copy of the mask
 LCNT, LPLO, LPHI, REM, FIDX, FRAMES, PPLO, PPHI = 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67
 
 
@@ -282,7 +285,7 @@ def clip_code(a, ci, zi, cj, zj, lzi, near_mode, si=None, sj=None):
     add16i(a, 0x02, M.LM, k=KP); a.cal("EXP"); mov16(a, MZ0, 0x00); a.ld(MOD0, 1)
 
 
-def emit_frame(a, nframes):
+def emit_frame(a, nframes, cull=False):
     W = M.W
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01)
@@ -314,11 +317,23 @@ def emit_frame(a, nframes):
     a.movrr(0x57, PY + 1)
     for _ in range(4): a.clc(); a.rou(0x57)
     a.movrr0(0x1D, 0x57); a.movrr(0x57, PX + 1); a.addrr(0x57, 0x1D); a.movrr0(0x38, 0x57)
+    a.movrr0(0x02, 0x57)                                               # (cell, kept for the cull mask)
     a.ld(0x78, ZMAP >> 8); a.ldm(0x1D, 0x1D, ireg=0, bank1=False)
     a.movrr(0x57, 0x1D); a.movrr0(0x1C, 0x57); a.movrr(0x56, 0x1D); a.movrr0(0x1E, 0x56)
     a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)        # 3z
     a.sb(0x57, (256 - (ZPTR & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ZPTR >> 8)
     a.ldm(LPLO, LPHI, ireg=0, bank1=True); a.ldm(LCNT, LCNT, ireg=0, bank1=True)
+    if cull:                                                           # this cell and view's mask -> RAM
+        a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D)
+        for _ in range(4): a.addrr(0x57, 0x1D)                         # 5k
+        a.movrr(0x56, 0x02); a.movrr0(0x38, 0x56); a.ld(0x78, CBLO >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+        a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D)                       # (blocks are 64-aligned: no carry)
+        a.movrr(0x56, 0x02); a.movrr0(0x38, 0x56); a.ld(0x78, CBHI >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+        a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x56); a.movrr(0x78, 0x1D)
+        a.ldm(0x48, 0x4C, ireg=0, bank1=True)
+        a.ldw(2, MSK - 1)
+        for r in range(5): a.st_inc(0x48 + r, 2)
+        a.ld(MPL, MSK & 0xFF); a.ld(CNT, 0)
     # ---- coverage
     a.ldw(2, CV); a.ld(0x56, 0); a.ld(0x5E, W)
     a.label("cv_clr"); a.st_inc(0x56, 2); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cv_clr", cc="NZ")
@@ -331,6 +346,10 @@ def emit_frame(a, nframes):
     a.ldm(0x48, 0x49, ireg=0, bank1=True)                              # record lo, hi | straddle
     a.movrr(LPLO, 0x38); a.movrr0(0x1D, 0x78); a.movrr(LPHI, 0x1D)
     a.sb(LCNT, 1)
+    if cull:                                                           # next mask bit: 0 = never visible here
+        hv = L("hv"); a.an(CNT, 0xFF); a.jmp(hv, cc="NZ")
+        a.movrr0(0x38, MPL); a.ld(0x78, MSK >> 8); a.ldm(CM, CM, ireg=0, bank1=True); a.sb(MPL, 0xFF); a.ld(CNT, 8)
+        a.label(hv); a.sb(CNT, 1); a.rod(CM); a.jmp("FL", cc="C", neg=True)
     a.movrr0(0x1D, 0x49); a.movrr(FIDX, 0x1D); a.an(0x49, 0x7F)          # (FIDX bit 7: straddles)
     a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
     a.ldm(0x68, 0x6F, ireg=0, bank1=True)                              # ax3 ay3 bx3 by3 kind coord aid bid
@@ -573,7 +592,7 @@ def emit_copy(a):
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
 
 
-def build_data(entries, faces, poses):
+def build_data(entries, faces, poses, cull=False):
     blobs = tables()
     blobs.append((GREYT, bytes(M.GREYB))); blobs.append((MFROMT, bytes(M.MASKFROM)))
     P = M.planes(); ct = bytearray()
@@ -598,6 +617,16 @@ def build_data(entries, faces, poses):
         for f, sd in e:
             r = FACES + 8 * faces.index(f); ls += bytes([r & 0xFF, (r >> 8) | (0x80 if sd else 0)])
     blobs += [(ZPTR, bytes(zp)), (LISTS, bytes(ls))]
+    if cull:
+        import cull as CU
+        ms = CU.masks(entries)
+        slots = [a_ for lo_, hi_ in ((0xAA40, 0xB100), (0xB140, 0xC000)) for a_ in range(lo_, hi_ - 63, 64)]
+        assert len(slots) >= len(ms)
+        lo, hi = bytearray(144), bytearray(144)
+        for (cx, cy), vs in ms.items():
+            adr = slots.pop(0); lo[cy * 16 + cx] = adr & 0xFF; hi[cy * 16 + cx] = adr >> 8
+            blobs.append((adr, b"".join(vs)))
+        blobs += [(CBLO, bytes(lo)), (CBHI, bytes(hi))]
     ps = bytearray()
     for pz in poses:
         px, py, ang = pz[:3]; k = pz[3] if len(pz) > 3 else 0
@@ -613,7 +642,10 @@ def build(poses, name="rom-zdoom", floor=False):
     faces = sorted({f for l in lists for f in l})
     assert len(faces) <= 128 and len(poses) <= 255
     a = Asm(CODE)
-    emit_frame(a, len(poses)); emit_render(a, floor)
+    if floor:                                                          # (culling assumes the exact 30-degree views)
+        import zfloor as FZ
+        assert all(len(p) > 3 and p[2] == FZ.AK[p[3]] for p in poses)
+    emit_frame(a, len(poses), cull=floor); emit_render(a, floor)
     if floor: a.cal(FLOOR)
     emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")
@@ -626,7 +658,7 @@ def build(poses, name="rom-zdoom", floor=False):
         import nfloor2
         fcode, fblobs = nfloor2.floor_block()
         extra = fblobs + [(FLOOR, fcode)]
-    dst = make_rom(build_data(entries, faces, poses) + [(CODE, code)] + extra, name)
+    dst = make_rom(build_data(entries, faces, poses, cull=floor) + [(CODE, code)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
