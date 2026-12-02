@@ -79,8 +79,8 @@ def emit_exp(a):
     for j in range(8):                                                 # ex_r{j}: 8 - j right shifts
         a.label(f"ex_r{j}"); a.clc(); a.rod(0x59); a.rod(0x58)
     a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
-    a.label("ex_z"); a.ld0(0x00, 0); a.ld0(0x01, 0); a.rtn()
-    a.label("ex_big"); a.ld0(0x00, 0xFF); a.ld0(0x01, 0xFF); a.rtn()
+    a.label("ex_z"); a.ld(0x58, 0); a.ld(0x59, 0); a.jmp("ex_o")      # (all paths: result in $58,$59 too)
+    a.label("ex_big"); a.ld(0x58, 0xFF); a.ld(0x59, 0xFF); a.jmp("ex_o")
 
 
 def exp_tables(labels):
@@ -561,8 +561,11 @@ def emit_frame(a, nframes, cull=False, game=None, demo=False):
     # projection
     for mod, c, lz, X, Hh in ((MOD0, C0, LZ0, XA, H0), (MOD1, C1, LZ1, XB, H1)):   # (clipped ends only)
         sk_ = L("pj"); a.an(mod, 0xFF); a.jmp(sk_, cc="NZ", neg=True)
-        mov16(a, T1, c); mov16(a, T3, lz); a.cal("PROJ"); mov16(a, X, T1)
-        ld16(a, 0x02, M.LK); sub16(a, 0x02, lz); a.cal("EXP"); mov16(a, Hh, 0x00)
+        mov16(a, 0x02, lz); a.movrr(0x42, 0x02); a.movrr(0x43, 0x03)
+        a.ld(0x4A, M.LS & 0xFF); a.ld(0x4B, M.LS >> 8); a.subm(0x4A, 0x02, 2)                # $4A = LS - lz
+        mov16(a, 0x00, c); a.cal("PROJ"); a.movrr0(X, 0x40); a.movrr0(X + 1, 0x41)
+        a.ld0(0x02, M.LK & 0xFF); a.ld0(0x03, M.LK >> 8); a.subm0(0x02, 0x42, 2)
+        a.cal("EXP"); a.movrr0(Hh, 0x58); a.movrr0(Hh + 1, 0x59)
         a.label(sk_)
     mov16(a, T1, XA); sub16(a, T1, XB)
     test8(a, T1); ne = L("ne"); a.jmp(ne, cc="NZ"); test8(a, T1 + 1); a.jmp("FL", cc="NZ", neg=True)
@@ -592,27 +595,35 @@ def emit_frame(a, nframes, cull=False, game=None, demo=False):
     a.sb(0x5E, 1); a.jmp("uc_lp", cc="NZ"); a.jmp("FL")
     a.label("uc_yes")
     a.cal(STRIPS)                                                      # the face's strip changes -> BL
-    # slope
-    a.ld(FB, 0); cmp16(a, H1, H0)
-    pz, ng = L("pz"), L("ng"); a.jmp(ng, cc="C")
-    mov16(a, T1, H1); sub16(a, T1, H0); a.jmp(pz)
-    a.label(ng); a.ld(FB, 1); mov16(a, T1, H0); sub16(a, T1, H1)
-    a.label(pz)
-    nz = L("nz"); test8(a, T1); a.jmp(nz, cc="NZ"); test8(a, T1 + 1); a.jmp(nz, cc="NZ")
+    # slope: STEP = +-EXP(log|dh| - log dX + STEP_FRAC); HC = h0 + +-EXP(log|dh| - log dX + log(16 xa - X0))
+    a.ld(FB, 0); a.movrr(0x42, H1); a.movrr(0x43, H1 + 1); a.subm(0x42, H0, 2)
+    pz = L("pz"); a.jmp(pz, cc="C", neg=True)
+    a.ld(FB, 1); a.movrr(0x42, H0); a.movrr(0x43, H0 + 1); a.subm(0x42, H1, 2)
+    a.label(pz); a.movrr0(0x00, 0x42); a.movrr0(0x01, 0x43)                 # |dh|
+    nz = L("nz"); test8(a, 0x00); a.jmp(nz, cc="NZ"); test8(a, 0x01); a.jmp(nz, cc="NZ")
     ld16(a, STEP, 0); mov16(a, HC, H0); a.jmp("sl_done")
     a.label(nz)
-    logpos(a, T1); mov16(a, T3, 0x02)                                  # log|dh|
-    mov16(a, 0x00, XB); sub16(a, 0x00, XA); a.cal("LOG"); sub16(a, T3, 0x02)   # Ld
-    mov16(a, 0x02, T3); add16i(a, 0x02, M.STEP_FRAC, k=KP); expsgn(a, FB, STEP)
+    a.cal("LOG"); a.movrr(0x42, 0x02); a.movrr(0x43, 0x03)                   # log|dh|
+    a.movrr(0x40, XB); a.movrr(0x41, XB + 1); a.subm(0x40, XA, 2); a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41)
+    a.cal("LOG"); a.subm(0x42, 0x02, 2)                                     # $42 = Ld
+    a.ld0(0x02, M.STEP_FRAC & 0xFF); a.ld0(0x03, M.STEP_FRAC >> 8); a.addm0(0x02, 0x42, 2); a.cal("EXP")
+    sp, sd0 = L("sp"), L("sq")
+    a.an(FB, 0xFF); a.jmp(sp, cc="NZ")
+    a.movrr0(STEP, 0x58); a.movrr0(STEP + 1, 0x59); a.jmp(sd0)
+    a.label(sp); a.ld(0x40, 0); a.ld(0x41, 0); a.subm(0x40, 0x00, 2); a.movrr0(STEP, 0x40); a.movrr0(STEP + 1, 0x41)
+    a.label(sd0)
     mov16(a, HC, H0)
     a.movrr(0x58, XLO); a.ld(0x59, 0)
     for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59)               # xa * 16
-    a.movrr0(T2, 0x58); a.movrr0(T2 + 1, 0x59)
-    mov16(a, 0x00, T2); sub16(a, 0x00, XA)
-    sd_ = L("hs"); isneg(a, 0x00); a.jmp("sl_done", cc="NZ")
-    test8(a, 0x00); a.jmp(sd_, cc="NZ"); test8(a, 0x01); a.jmp("sl_done", cc="NZ", neg=True)
+    a.subm(0x58, XA, 2); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59)
+    isneg(a, 0x00); a.jmp("sl_done", cc="NZ")                           # 16 xa - X0 < 0 (signed)
+    sd_ = L("hs"); test8(a, 0x00); a.jmp(sd_, cc="NZ"); test8(a, 0x01); a.jmp("sl_done", cc="NZ", neg=True)
     a.label(sd_)
-    a.cal("LOG"); add16(a, 0x02, T3); expsgn(a, FB, T1); add16(a, HC, T1)
+    a.cal("LOG"); a.addm0(0x02, 0x42, 2); a.cal("EXP")
+    a.movrr(0x40, H0); a.movrr(0x41, H0 + 1); hn, hd = L("hn"), L("hd")
+    a.an(FB, 0xFF); a.jmp(hn, cc="NZ"); a.addm(0x40, 0x00, 2); a.jmp(hd)
+    a.label(hn); a.subm(0x40, 0x00, 2)
+    a.label(hd); a.movrr0(HC, 0x40); a.movrr0(HC + 1, 0x41)
     a.label("sl_done")
     # columns
     a.movrr(0x57, XHI); a.subrr(0x57, XLO); a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D)
@@ -989,10 +1000,11 @@ def emit_strips(labels):
     a.an(0x57, 0x80); a.jmp(bh, cc="NZ"); a.jmp(ok_)
     a.label(hz2); a.movrr(0x57, 0x00); a.sb(0x57, M.NEAR); a.jmp(bh, cc="C")
     a.label(ok_)
-    a.cal(LOG); ld16(a, KP, M.LS); sub16(a, KP, 0x02)                   # KP = LS - log z
+    a.cal(LOG); a.ld(0x42, M.LS & 0xFF); a.ld(0x43, M.LS >> 8); a.subm(0x42, 0x02, 2)   # $42 = LS - log z
     a.movrr0(0x00, 0x49); a.movrr0(0x01, 0x4A); a.ld(FA, 0)              # c_k
     ps = L("ps"); isneg(a, 0x00); a.jmp(ps, cc="NZ", neg=True); a.ld(FA, 1); neg16(a, 0x00)
-    a.label(ps); a.cal(LOG); add16(a, 0x02, KP)                         # L = log|c| - log z + LS
+    a.label(ps); a.cal(LOG); a.addm(0x42, 0x02, 2)                      # L = log|c| - log z + LS
+    a.movrr0(0x02, 0x42); a.movrr0(0x03, 0x43)
     # |X - 752| > 768 (L > 2454): the column is 0 or 95 by the sign, no EXP
     sm, cg = L("sm"), L("cg")
     test8(a, 0x03, 0x80); a.jmp(sm, cc="NZ")
@@ -1020,19 +1032,26 @@ def emit_subs(a):
     a.movrr0(0x1C, MOD0); a.movrr0(0x1D, MOD1); a.movrr(MOD0, 0x1D); a.movrr(MOD1, 0x1C)
     a.rtn()
     emit_getc(a)
-    a.label("PROJ")                                   # T1 = 752 +- EXP(log|T1| - T3 + LS)
-    logabs(a, T1, FA); sub16(a, 0x02, T3); add16i(a, 0x02, M.LS, k=KP)
-    expsgn(a, FA, T1); add16i(a, T1, 752, k=KP); a.rtn()
+    a.label("PROJ")                                   # bank-1 $40 = 752 +- EXP(log|$00| + $4A), $4A = LS - lz
+    a.ld(FA, 0); p = L("pp"); isneg(a, 0x00); a.jmp(p, cc="NZ", neg=True); a.ld(FA, 1); neg16(a, 0x00)
+    a.label(p); a.cal("LOG"); a.addm0(0x02, 0x4A, 2); a.cal("EXP")
+    a.ld(0x40, 752 & 0xFF); a.ld(0x41, 752 >> 8); n = L("pn"); a.an(FA, 0xFF); a.jmp(n, cc="NZ")
+    a.addm(0x40, 0x00, 2); a.rtn()
+    a.label(n); a.subm(0x40, 0x00, 2); a.rtn()
 
 
 def emit_getc(a):
     for name, ep in (("FILL0", EP0), ("FILL1", EP1)):
         c, z, lz, mz, x, h = ep
         a.label(name)
-        logpos(a, z); mov16(a, lz, 0x02)
-        add16i(a, 0x02, M.LM, k=KP); a.cal("EXP"); mov16(a, mz, 0x00)
-        mov16(a, T1, c); mov16(a, T3, lz); a.cal("PROJ"); mov16(a, x, T1)
-        ld16(a, 0x02, M.LK); sub16(a, 0x02, lz); a.cal("EXP"); mov16(a, h, 0x00)
+        logpos(a, z)
+        a.movrr(0x42, 0x02); a.movrr(0x43, 0x03); a.movrr0(lz, 0x42); a.movrr0(lz + 1, 0x43)   # lz (+ bank-1 copy)
+        a.ld(0x4A, M.LS & 0xFF); a.ld(0x4B, M.LS >> 8); a.subm(0x4A, 0x02, 2)                # $4A = LS - lz
+        a.ld0(0x02, M.LK & 0xFF); a.ld0(0x03, M.LK >> 8); a.subm0(0x02, 0x42, 2)
+        a.cal("EXP"); a.movrr0(h, 0x58); a.movrr0(h + 1, 0x59)                               # h = EXP(LK - lz)
+        a.movrr0(0x02, 0x42); a.movrr0(0x03, 0x43); a.ld(0x42, M.LM & 0xFF); a.ld(0x43, M.LM >> 8)
+        a.addm0(0x02, 0x42, 2); a.cal("EXP"); a.movrr0(mz, 0x58); a.movrr0(mz + 1, 0x59)    # mz = EXP(lz + LM)
+        mov16(a, 0x00, c); a.cal("PROJ"); a.movrr0(x, 0x40); a.movrr0(x + 1, 0x41)
         a.rtn()
 
 

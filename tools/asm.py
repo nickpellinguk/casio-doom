@@ -285,6 +285,22 @@ class Asm:
         x1, x2 = _xy_for_aluarr(srcf, dstf, n)
         self.buf += bytes([0x1E, x1, x2])
 
+    def addm0(self, dstf, srcf, n=2):    # ADM: n-byte add, dst in bank 0, src in bank 1 (Yary $1A)
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)
+        self.buf += bytes([0x1A, x1, x2])
+
+    def subm0(self, dstf, srcf, n=2):    # SBM: n-byte subtract, dst in bank 0, src in bank 1 (Yary $1B)
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)
+        self.buf += bytes([0x1B, x1, x2])
+
+    def tsbm(self, dstf, srcf, n=2):     # TSBM: flags of bank-1 run dst - bank-0 run src, not stored
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)  # (TXary $33: carry = dst < src, unsigned)
+        self.buf += bytes([0x33, x1, x2])
+
+    def tsbm0(self, dstf, srcf, n=2):    # TSBM: flags of bank-0 run dst - bank-1 run src, not stored
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)  # (TYary $3B: carry = dst < src, unsigned)
+        self.buf += bytes([0x3B, x1, x2])
+
     # --- indexed loads: address = I<ireg> + an offset register (bank 0); I is not changed ---
     def ld_ro(self, dst, off, ireg=0):   # dst(bank1) <- (I + off(bank0))  (LdRegRegOffs $1A0), 18 cycles
         self.buf += bytes([0xA0 | (ireg & 3), _byte1_reg1(off, True), _byte2_reg2(dst)])
