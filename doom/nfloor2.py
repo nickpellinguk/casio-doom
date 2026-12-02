@@ -104,12 +104,12 @@ def emit_floor(a, ad):
     mov16(a, TA, ST); shr1s(a, TA); a.movrr(0x57, TA); a.sb(0x57, 0xC0); a.movrr0(X2, 0x57)
     a.movrr(0x5B, SLN)                                                  # run count
     # fast path: row below every wall and the whole period on screen (x >= 64, x + total <= 63 + W)
-    a.movrr(0x57, YR); a.movrr0(0x1D, WMAX); a.subrr(0x57, 0x1D); a.jmp("pd_slow", cc="C")
     a.movrr(0x57, X2); a.sb(0x57, 64); a.jmp("pd_slow", cc="C")
     a.movrr(0x57, X2); a.addrr(0x57, RI); a.jmp("pd_slow", cc="C"); a.sb(0x57, 64 + W); a.jmp("pd_slow", cc="C", neg=True)
     a.movrr(0x57, SLP); a.movrr0(0x38, 0x57); a.movrr(0x78, SLP + 1)
     a.movrr(0x57, X2); a.sb(0x57, 62); a.movrr0(0x39, 0x57)              # IY = x - 64 + 2 (one past)
     a.movrr(0x79, PG); a.movrr(0x7A, PG)
+    a.movrr(0x57, YR); a.movrr0(0x1D, WMAX); a.subrr(0x57, 0x1D); a.jmp("fw_lp", cc="C")   # row crosses a wall
     a.label("fr_lp")
     a.ldm(0x00, 0x01, ireg=0, bank1=False)                              # gap, len
     a.movrr(0x57, 0x39); a.addrr(0x57, 0x00); a.sb(0x57, 1); a.movrr0(0x39, 0x57)   # IY = x + gap - 64 + 1
@@ -119,6 +119,22 @@ def emit_floor(a, ad):
     a.ldm(0x5A, 0x5A, ireg=1, bank1=True); a.andrr(0x5A, NM); a.st_inc(0x5A, 2)
     a.sb(0x5E, 1); a.jmp("fp_lp", cc="NZ")
     a.sb(0x5B, 1); a.jmp("fr_lp", cc="NZ")
+    mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
+    a.label("fw_lp")                                                    # (on screen, with the wall test)
+    a.ldm(0x00, 0x01, ireg=0, bank1=False)                              # gap, len
+    a.movrr(0x6C, 0x38); a.movrr0(0x1D, 0x78); a.movrr(0x6D, 0x1D)       # (list pointer kept round the plot)
+    a.movrr(0x57, 0x39); a.addrr(0x57, 0x00); a.sb(0x57, 1); a.movrr0(0x39, 0x57)
+    a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)                          # IX = WBA + column + 1
+    a.sb(0x57, 1); a.movrr0(0x3A, 0x57)
+    a.movrr(0x5E, 0x01); a.sb(0x5E, 0xFF)
+    a.label("fwp")
+    a.ldm(0x56, 0x56, ireg=0, bank1=True); a.ldm(0x5A, 0x5A, ireg=1, bank1=True)    # wb, byte
+    a.movrr0(0x1D, 0x56); a.movrr(0x57, YR); a.subrr(0x57, 0x1D); a.jmp("fws", cc="C")
+    a.andrr(0x5A, NM)
+    a.label("fws"); a.st_inc(0x5A, 2)
+    a.sb(0x5E, 1); a.jmp("fwp", cc="NZ")
+    a.movrr0(0x38, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x78, 0x1D)
+    a.sb(0x5B, 1); a.jmp("fw_lp", cc="NZ")
     mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
     a.label("pd_slow")
     a.movrr(0x57, SLP); a.movrr0(0x39, 0x57); a.movrr(0x79, SLP + 1)
