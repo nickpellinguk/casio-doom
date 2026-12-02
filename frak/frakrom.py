@@ -20,7 +20,7 @@ ROOT = os.path.join(HERE, "..")
 CODE, CODE2 = 0x1800, 0x3900
 TICKS = 2
 SEL, PREV = 0x75, 0x6A              # bank 1: menu selection, keys last frame ($6A: test frames, no menu then)
-LEVELS = ["room_A_1", "room_A_2", "room_A_3", "room_A_4", "room_A_5", "room_A_6", "room_A_7", "room_A_8", "room_A_9", "room_D_1", "room_F_2"]
+LEVELS = ["room_A_1", "room_A_2", "room_A_3", "room_A_4", "room_A_5", "room_A_6", "room_A_7", "room_A_8", "room_A_9"]
 RAMC = 0x8000                                   # hazards, yoyo (once run from RAM; now ROM)
 FREE = [(0x0300, 0x1800)]                       # + what the code areas leave
 
