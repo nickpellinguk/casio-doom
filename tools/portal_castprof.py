@@ -36,11 +36,11 @@ if __name__ == "__main__":
         for k, v in per.items(): tot[k] = tot.get(k, 0) + v
     s = sum(tot.values())
     print(f"\n== all {len(POSES)} poses: cast {s:,} cycles ({s // len(POSES):,} per frame)")
-    for grp in ("near", "far", "setup"):
+    for grp in ("near", "far", "comp", "setup"):
         rows = sorted(((v, k) for k, v in tot.items() if k.startswith(grp)), reverse=True)
         g = sum(v for v, _ in rows)
-        per_col = f", {g / (nnear if grp == 'near' else nfar):,.0f} per column" if grp != "setup" else ""
+        per_col = f", {g / (nnear if grp == "near" else nfar):,.0f} per column" if grp != "setup" else ""
         print(f"  {grp}: {g:,} ({100 * g / s:.1f}%{per_col})")
         for v, k in rows:
             print(f"    {k:40s} {v:>10,} {100 * v / s:5.1f}%"
-                  + (f"  {v / (nnear if grp == 'near' else nfar):6.0f}/col" if grp != "setup" else ""))
+                  + (f"  {v / (nnear if grp == "near" else nfar):6.0f}/col" if grp != "setup" else ""))
