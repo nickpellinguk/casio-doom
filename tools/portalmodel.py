@@ -31,7 +31,41 @@ def tables():
         uc = (u + 0.5 - RA)/RA
         LE.append(max(-255, round(K*math.log2(RB_FRAC*math.sqrt(1 - uc*uc)))))
     EXPL = {L: min(255, round(2**(L/K))) for L in range(-256, 256)}
-    return dict(LS=LS, LD=LD, LC=LCv, EXP=EXP, smin=smin, G=G, LE=LE, EXPL=EXPL)
+    LDX = [0] + [round(K*math.log2(d)) for d in range(1, 513)]    # distances up to 512 (second camera)
+    return dict(LS=LS, LD=LD, LC=LCv, EXP=EXP, smin=smin, G=G, LE=LE, EXPL=EXPL, LDX=LDX)
+
+
+VIRTUAL = True       # far view: True = second camera (the eye carried through the portal), False = two legs
+
+
+def eye_through(which, cx, cz):
+    """The eye carried through a portal: A (z=256 wall) leads out of B (x=0 wall) and vice versa.
+    A point at lateral x on A appears at z = 256 - x on B, and depth in front of A becomes depth behind B."""
+    return (cz - 256, 256 - cx) if which == 'A' else (256 - cz, cx + 256)
+
+
+def cast_from(T, i, a, ex, ez, ox=None, oz=None):
+    """The near cast from an arbitrary eye (ex, ez may lie outside the room, up to 512 from a wall):
+    (h, panel side) for screen column i looking along angle a. Seam offsets are measured from the
+    point (ox, oz) on the ray (default the eye): the log tables' rounding grows with the offset,
+    so the second camera measures them from where the ray leaves the portal."""
+    if ox is None: ox, oz = ex, ez
+    LDX = T["LDX"]; ld = lambda d: LDX[max(1, d)]
+    lsS, lsC, fx, fz = rec(T, a)
+    lca = T["LC"][i]
+    Sx = lca - lsS - (ld(ex) if fx else ld(256 - ex))
+    Sz = lca - lsC - (ld(ez) if fz else ld(256 - ez))
+    if Sx >= Sz:
+        off = ex_(T, (ld(ox) if fx else ld(256 - ox)) + lsS - lsC); u = oz - off if fz else oz + off
+    else:
+        off = ex_(T, (ld(oz) if fz else ld(256 - oz)) + lsC - lsS); u = ox - off if fx else ox + off
+    return exp_at(T, max(Sx, Sz)), par(u)
+
+
+def ex_(T, L):
+    """Offset along the wall, modulo 256 (only its low 6 bits matter for seams): unlike ex(),
+    no clamp at 255, since from the second camera offsets reach about 500."""
+    return round(2**(max(L, -256)/K)) & 0xFF
 
 
 def rec(T, j):
@@ -50,7 +84,9 @@ def frame(cx, cz, yaw, T):
     LD = T["LD"]; out = []
     ld = lambda d: LD[max(1, d)]
     LDx0, LDx1, LDz0, LDz1 = ld(cx), ld(256 - cx), ld(cz), ld(256 - cz)
+    global EYE, I_COL; EYE = (cx, cz)
     for i in range(SW):
+        I_COL = i
         a = (yaw + i - MID) % NA
         lsS, lsC, fx, fz = rec(T, a)
         lca = T["LC"][i]
@@ -87,6 +123,11 @@ def leg(T, lca, S1, L, c, f, L1, a2, which):
     if hpos < 0 or hpos > 255 or not (0 <= u < 2*RA):
         return None
     hw = exp_at(T, S1 + T["LE"][u])
+    if VIRTUAL:
+        vx, vz = eye_through(which, *EYE)
+        o = 256 - hpos                                    # where the ray leaves the other portal
+        h2, side2 = cast_from(T, I_COL, a2, vx, vz, *((0, o) if which == 'A' else (o, 256)))
+        return (hw, h2, side2, which)
     lsS2, lsC2, fx2, fz2 = rec(T, a2)
     LD = T["LD"]
     if which == 'A':                          # exit B: fixed leg x (to x=256), variable z

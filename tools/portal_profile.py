@@ -4,12 +4,10 @@ import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal as P, logkernel as Kn
 
-MAIN = [("A", "keys + move"), ("moved", "wall distances (LD)"), ("win", "portal windows"), ("cinit", "cast setup"),
-        ("C", "cast loop"), ("castx", "cast: portal column / far wall"), ("cav", "cast end"), ("Dr", "draw columns"),
+MAIN = [("A", "keys + move"), ("moved", "cast call"), ("cav", "avatar call"), ("Dr", "draw columns"),
         ("B", "end of frame")]
-SUB = [("portA", "portal A handler"), ("tail", "portal handlers' shared tail"), ("portB", "portal B handler"),
-       ("avatar", "avatar"), ("offL", "panel offset"), ("farpar", "far-wall parity"),
-       ("end", "?"), ("pd", "draw portal columns"), ("avcols", "avatar columns"), ("hend", "?")]
+SUB = [("cast", "cast: near + far views"), ("comp", "composite portal columns"), ("colinit", "?"), ("avcols", "avatar columns"),
+       ("avatar", "avatar"), ("hend", "?")]
 
 
 def profile(pose):
@@ -24,7 +22,7 @@ def profile(pose):
     per = {}
     for line in open(prof):
         adr, c = line.split(); adr, c = int(adr, 16), int(c)
-        if adr < 0x1800 or 0x4000 <= adr < 0x8000 or adr >= 0xC000 or 0x8800 <= adr < 0xC000: n = "(OS)"
+        if adr < 0x1800 or 0x4000 <= adr < 0x8000 or adr >= 0xC000 or 0x9000 <= adr < 0xC000: n = "(OS)"
         else: n = next((n for m, n in reversed(marks) if m <= adr), "(startup)")
         per[n] = per.get(n, 0) + c
     return per, frame

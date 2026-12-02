@@ -90,6 +90,9 @@ The instructions below are the subset this project uses; names are the assembler
 | Flags | `pstfl(r)` | flag register = bank-1 `r` | 2 | |
 | Flags | `clc()`, `stc()` | clear / set carry (2 instructions, use scratch `$5F`) | 5 | |
 | Memory | `ldm(a, b, ireg, bank1)` | load registers `a..b` (up to 8) from pointer `ireg`, post-increment | 3 | 18 (1 reg), 46 (8) |
+| Memory | `ld_ro(d, off, ireg)` | bank-1 `d` = byte at pointer `ireg` + bank-0 `off`; the pointer is unchanged | 3 | 18 |
+| Memory | `ldm_ro(d, off, n, ireg)` | bank-1 run `d..` = `n` bytes at pointer + bank-0 `off` (the run `off..off+n-1` only sets the count) | 3 | 46 (n = 8) |
+| Logic | `andm`, `orm` `(d, s, n)` | n-byte AND / OR, bank-1 run `d` op= bank-0 run `s` (same alignment rules as `addm`) | 3 | 38 (n = 8) |
 | Memory | `st_inc(r, 2)` | pre-increment IZ, store bank-1 `r` | 2 | 16 |
 | Control | `jmp(target, cc, neg)` | absolute jump, optionally if a flag is set (or clear, `neg=True`) | 3 | 10 (taken) |
 | Control | `cal(target, cc)` | absolute call | 3 | |
@@ -150,7 +153,7 @@ These patterns recur in all the code in this project; each shows the assembler c
 - **Clear or set carry:** `a.ld(0x5F, 0); a.pstfl(0x5F)` clears it (`clc()`); loading `0x80` sets it (`stc()`).
 - **Arithmetic shift right of a signed value:** keep the sign in a bank-1 register as `$80` or `0`, and before each rotate copy it into the flags so carry equals the sign: `a.pstfl(sign); a.rod(hi); a.rod(lo)`.
 - **Multi-byte add:** put the operands in runs whose addresses share their low 3 bits, for example bank-1 `$50–$52` and bank-0 `$00–$02`, then one `a.addm(0x50, 0x00, 3)` adds 24 bits with carry.
-- **Table lookup:** set I0's low byte to the index and its high byte to the table's page, then load one register: `a.movrr0(0x38, idx); a.ld(0x78, TABLE >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)`. Page-aligned tables avoid any carry handling.
+- **Table lookup:** set I0's low byte to the index and its high byte to the table's page, then load one register: `a.movrr0(0x38, idx); a.ld(0x78, TABLE >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)`. Page-aligned tables avoid any carry handling. When the index is already in bank 0 and the pointer can stay on the table, `a.ld_ro(0x56, idx)` does the lookup in one 18-cycle instruction instead of 28.
 - **Store at an address:** IZ pre-increments, so point it one byte below the target: `a.ldw(2, addr - 1); a.st_inc(r, 2)`. When the low byte is `$00`, "one below" is on the previous page.
 - **Streaming copy:** `ldm` 8 registers then `st_inc` or `stlem` them; both pointers auto-increment and carry into the high byte.
 - **Read a key:** strobe a keyboard row, read the input port, test a bit: `a.pst("KO", 0x44); a.gst_ki(0x45)` then copy and test. Left, right, up and down are bits `$08`, `$10`, `$20` and `$40` on strobe `$44`; AC is `$01` on `$41`; EXE is `$08` on `$42`; SHIFT is `$01` on `$42`.
