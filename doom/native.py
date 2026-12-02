@@ -454,34 +454,42 @@ def emit_render(a):
     a.ld(0x6A, 0xFF); a.ld(0x6B, 0)
     a.label("rc_fl")
     a.ld(0x56, 0xFF); a.st_inc(0x56, 2)                                 # terminator
-    # bytes: v = colour, then each flip in this band: v ^= mask, colour ^= $FF
-    a.ldw(1, 0x5400); a.ldm(0x6C, 0x6C, ireg=1, bank1=True)             # next flip row
+    # bytes: for each flip: store bands before it, then fold it into its band's byte
+    a.movrr(0x57, 0x2B); a.sb(0x57, 1); a.movrr0(0x2C, 0x57)            # IZ low = x - 1 ($2C)
+    a.ld(0x6E, BM); test8(a, 0x2B); nz0 = L("z0"); a.jmp(nz0, cc="NZ"); a.ld(0x6E, BM - 1)   # x = 0: page below
+    a.label(nz0)
+    a.movrr0(0x1D, 0x6A); a.movrr(0x6D, 0x1D)                           # v = colour
     a.ld0(0x2A, 0)                                                      # band
-    a.label("rc_b")
-    a.movrr0(0x1D, 0x6A); a.movrr(0x6D, 0x1D)                           # v
+    a.ldw(1, 0x5400)
     a.label("rc_f")
-    a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp("rc_bd", cc="NZ", neg=True)
-    a.movrr0(0x38, 0x6C); a.ld(0x78, YB >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)    # band of the flip
-    a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x2A); a.subrr(0x57, 0x1D); a.jmp("rc_bd", cc="NZ")
+    a.ldm(0x6C, 0x6C, ireg=1, bank1=True)
+    a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp("rc_end", cc="NZ", neg=True)
+    a.movrr0(0x38, 0x6C); a.ld(0x78, YB >> 8); a.ldm(0x5D, 0x5D, ireg=0, bank1=True)   # flip band
+    a.label("rc_w")                                                     # store bands below the flip's
+    a.movrr0(0x1D, 0x5D); a.movrr(0x57, 0x2A); a.subrr(0x57, 0x1D); a.jmp("rc_m", cc="C", neg=True)
+    a.cal("rc_put"); a.jmp("rc_w")
+    a.label("rc_m")
     a.movrr0(0x38, 0x6C); a.ad(0x38, YM & 0xFF); a.ld(0x78, YM >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
     a.movrr0(0x1D, 0x56); a.xorrr(0x6D, 0x1D); a.xr(0x6A, 0xFF)
-    a.ldm(0x6C, 0x6C, ireg=1, bank1=True); a.jmp("rc_f")
-    a.label("rc_bd")
+    a.jmp("rc_f")
+    a.label("rc_end")
+    a.movrr(0x57, 0x2A); a.xr(0x57, 8); a.jmp("rc_next", cc="NZ", neg=True)
+    a.cal("rc_put"); a.jmp("rc_end")
+    a.label("rc_next")
+    a.movrr(0x57, 0x2B); a.sb(0x57, 0xFF); a.movrr0(0x2B, 0x57)
+    a.sb(0x5E, 1); a.jmp("rc_lp", cc="NZ")
+
+
+def emit_put(a):
+    a.label("rc_put")
     gr = L("gr"); a.an(0x6B, 0xFF); a.jmp(gr, cc="NZ", neg=True)
     a.movrr(0x57, 0x2B); a.an(0x57, 3); a.ld(0x56, GREYT & 0xFF); a.movrr0(0x1D, 0x57); a.addrr(0x56, 0x1D)
     a.movrr0(0x38, 0x56); a.ld(0x78, GREYT >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
     a.movrr0(0x1D, 0x56); a.andrr(0x6D, 0x1D); a.inv(0x6D)
     a.label(gr)
-    # store v at (BM + band, x)
-    a.movrr(0x57, 0x2B); a.sb(0x57, 1); a.movrr0(0x3A, 0x57)
-    a.ld(0x7A, BM)
-    a.addrr(0x7A, 0x2A)
-    nb = L("rb"); a.movrr0(0x1D, 0x57); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ"); a.sb(0x7A, 1)
-    a.label(nb); a.st_inc(0x6D, 2)
-    a.ad(0x2A, 1); a.movrr(0x57, 0x2A); a.xr(0x57, 8); a.jmp("rc_b", cc="NZ")
-    a.label("rc_next")
-    a.movrr(0x57, 0x2B); a.sb(0x57, 0xFF); a.movrr0(0x2B, 0x57)
-    a.sb(0x5E, 1); a.jmp("rc_lp", cc="NZ")
+    a.movrr(0x57, 0x2C); a.movrr0(0x3A, 0x57)
+    a.movrr0(0x1D, 0x6E); a.movrr(0x7A, 0x1D); a.addrr(0x7A, 0x2A); a.st_inc(0x6D, 2)
+    a.ad(0x2A, 1); a.movrr0(0x1D, 0x6A); a.movrr(0x6D, 0x1D); a.rtn()
 
 
 def emit_copy(a):
@@ -540,7 +548,7 @@ def build(poses, name="rom-zdoom"):
     emit_frame(a, len(poses)); emit_render(a); emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")
     a.label("B"); a.jmp("B")
-    emit_log(a); emit_exp(a); emit_corner(a); emit_mul(a); emit_subs(a)
+    emit_log(a); emit_exp(a); emit_corner(a); emit_mul(a); emit_subs(a); emit_put(a)
     code = a.assemble()
     assert CODE + len(code) <= 0x3000, len(code)
     dst = make_rom(build_data(entries, faces, poses) + [(CODE, code)], name)
