@@ -11,7 +11,7 @@ import native as N
 from PIL import Image
 
 START = (4 * 256 + 128, 1 * 256 + 128, 3)          # (4.5, 1.5), facing south
-STEP_S = 0.62                                      # a frame, with margin (s)
+STEP_S = 0.75                                      # a frame, with margin (s)
 TAP_HOLD, TAP_EVERY = 400, 1400                    # a turn: one tap (longer than any gap between key polls), two frames apart
 
 ROUTE = [  # (key, count): taps for LEFT/RIGHT, steps of 3/8 cell for UP/DOWN

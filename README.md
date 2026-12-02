@@ -112,7 +112,10 @@ native code without physically replacing the external ROM chip.
 
 `doom/` is a native (external-ROM) renderer for a small grid map: textured walls from
 precomputed per-zone face lists, a hexagon-tiled floor and ceiling lines, drawn at about
-1.6–2 frames a second on the emulated fx-7000G. The GIF above is recorded at the
+1.5–1.8 frames a second on the emulated fx-7000G. Each wall panel is a recess: its shadowed
+inner side (the reveal) appears on the side away from you and widens from 1 to 4 texels as
+you view the panel more obliquely. The panel's texel edges are projected per face and the
+columns walk through them in screen order. The GIF above is recorded at the
 calculator's real speed (one frame every 100 ms of emulated time).
 
 Controls: **LEFT** and **RIGHT** turn 30 degrees a tap, **UP** and **DOWN** walk forward
