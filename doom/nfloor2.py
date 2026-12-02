@@ -10,6 +10,7 @@ WBA = 0x5400
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF        # ceiling lines: rows 3, 7 of each band white
 RUNS = 0x5480                                      # RAM: this row's runs, pre-shrunk (gap, len)
 KV = 0x75
+WMAX = 0x6A                                        # lowest wall bottom of the frame (bank 1)
 PFL, PRL, YR, CD, IX, PER, F0, PH = 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
 ST, X2, NN, XA, XB = 0x10, 0x12, 0x14, 0x16, 0x18
 SLP, SLN, RI, RP, SHB = 0x20, 0x22, 0x23, 0x24, 0x26
@@ -61,10 +62,13 @@ def emit_floor(a, ad):
         a.movrr0(dst, 0x58)
     a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.movrr0(CD, 0x57)
     # ---- per column: distant grey walls get their ceiling lines; the far floor grey (rows 32..38)
-    a.ld0(XX, 0); a.ld(0x5E, W)
+    a.ld0(XX, 0); a.ld(0x5E, W); a.ld(WMAX, 0)
     a.label("wb_lp")
     a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)   # wall bottom (WBA + x + 1)
     a.ldm(0x69, 0x69, ireg=0, bank1=True)
+    a.movrr0(0x1D, 0x69); a.movrr0(0x1C, WMAX); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
+    mx = L("mx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX, 0x1D)
+    a.label(mx)
     a.label("cg_n")
     a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp("wb_n", cc="C", neg=True)
     a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 32)
@@ -148,12 +152,16 @@ def emit_floor(a, ad):
     a.movrr(0x57, XA); a.movrr0(0x3A, 0x57); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)
     a.movrr0(0x39, 0x57)
     a.movrr(0x79, PG); a.movrr(0x7A, PG)
+    a.movrr(0x57, YR); a.movrr0(0x1D, WMAX); a.subrr(0x57, 0x1D); a.jmp("pf_lp", cc="C", neg=True)   # row below every wall
     a.label("pl_lp")
     a.ldm(0x56, 0x56, ireg=0, bank1=True); a.ldm(0x5A, 0x5A, ireg=1, bank1=True)    # wb, byte
     a.movrr0(0x1D, 0x56); a.movrr(0x57, YR); a.subrr(0x57, 0x1D); sk = L("sk"); a.jmp(sk, cc="C")
     a.andrr(0x5A, NM)
     a.label(sk); a.st_inc(0x5A, 2)
-    a.sb(0x5E, 1); a.jmp("pl_lp", cc="NZ")
+    a.sb(0x5E, 1); a.jmp("pl_lp", cc="NZ"); a.jmp("rn_nx")
+    a.label("pf_lp")                                                    # (no wall test)
+    a.ldm(0x5A, 0x5A, ireg=1, bank1=True); a.andrr(0x5A, NM); a.st_inc(0x5A, 2)
+    a.sb(0x5E, 1); a.jmp("pf_lp", cc="NZ")
     a.label("rn_nx")
     a.movrr0(0x1D, 0x5D); a.movrr(0x57, X2); a.addrr(0x57, 0x1D); a.movrr0(X2, 0x57)   # x += n
     a.movrr0(0x39, 0x6C); a.ld(0x79, RUNS >> 8)
