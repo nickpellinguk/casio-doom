@@ -241,10 +241,8 @@ def test(views):
     for (px, py, k) in views:
         a = Asm(0x1800)
         a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
-        a.ldw(2, N.COV - 1); a.ld(0x56, 1); a.ld(0x5E, 95)
-        a.label("c1"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("c1", cc="NZ")
-        a.ldw(2, N.COLH - 1); a.ld(0x56, 2); a.ld(0x5E, 95)
-        a.label("c2"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("c2", cc="NZ")
+        a.ldw(2, N.CV); a.ld(0x56, 1); a.ld(0x55, 2); a.ld(0x5E, 95)        # every column: kind 1, height 2
+        a.label("c1"); a.st_inc(0x56, 2); a.st_inc(0x55, 2); a.sb(0x5E, 1); a.jmp("c1", cc="NZ")
         a.ldw(2, (N.BM << 8) - 1); a.ld(0x56, 0xFF); a.ld(0x5D, 8)
         a.label("c3"); a.ld(0x5E, 0)
         a.label("c4"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("c4", cc="NZ"); a.sb(0x5D, 1); a.jmp("c3", cc="NZ")

@@ -140,7 +140,8 @@ GREYT = 0x0CA0
 WBA, WBK = 0x5400, 0x8000                      # wall bottom per column (RAM); per table entry (ROM)
 MFROMT = 0x17F0                                # rows r..7 of a byte (LCD order)
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF  # ceiling lines: rows 3, 7 of each band white
-ZMAP, ZPTR, FACES, LISTS = 0x0C00, 0x0CC0, 0x0D00, 0x0F80
+ZMAP, FACES = 0x0C00, 0x0D00
+ZPL, SLISTS = 0x8A00, 0xB140                      # per (zone, sector): list lo, hi, count pages; the lists
 POSES = 0x8800                                     # demo script: 6 bytes a frame (px, py, ang, view)
 CCACHE = 0x5600                                    # corner cache: 16 bytes per corner id [stamp, c z lz mz, X h]
 HIT0, HIT1 = 0x72, 0x73
@@ -197,8 +198,8 @@ def shr4s(a, r):                                   # dst bank-0 16-bit <- arithm
 
 def emit_corner(a):
     """CORNER: bank-1 $5C = 3*ex, $5D = 3*ey -> c in T1 ($06), z in T3 ($26) (1/1024 cell)."""
-    a.label("CORNER")
-    for base_x, base_y, dst in ((TABS, TABS + 0x40, T1), (TABS + 0x80, TABS + 0xC0, T3)):
+    for name, base_x, base_y, dst in (("CORNC", TABS, TABS + 0x40, T1), ("CORNZ", TABS + 0x80, TABS + 0xC0, T3)):
+        a.label(name)
         a.movrr0(0x1D, 0x5C); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - (base_x & 0xFF)) & 0xFF)
         a.movrr0(0x38, 0x57); a.ld(0x78, base_x >> 8); a.ldm(0x50, 0x52, ireg=0, bank1=True)
         a.movrr0(0x1D, 0x5D); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - (base_y & 0xFF)) & 0xFF)
@@ -207,7 +208,7 @@ def emit_corner(a):
         a.movrr0(0x1D, 0x52); a.movrr(0x5B, 0x1D); a.an(0x5B, 0x80)
         for _ in range(4): a.pstfl(0x5B); a.rod(0x52); a.rod(0x51); a.rod(0x50)
         a.movrr0(dst, 0x50); a.movrr0(dst + 1, 0x51)
-    a.rtn()
+        a.rtn()
 
 
 def cv_ix(a, xreg):
@@ -316,9 +317,13 @@ def emit_frame(a, nframes):
     a.movrr0(0x1D, 0x57); a.movrr(0x57, PX + 1); a.addrr(0x57, 0x1D); a.movrr0(0x38, 0x57)
     a.ld(0x78, ZMAP >> 8); a.ldm(0x1D, 0x1D, ireg=0, bank1=False)
     a.movrr(0x57, 0x1D); a.movrr0(0x1C, 0x57); a.movrr(0x56, 0x1D); a.movrr0(0x1E, 0x56)
-    a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)        # 3z
-    a.sb(0x57, (256 - (ZPTR & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, ZPTR >> 8)
-    a.ldm(LPLO, LPHI, ireg=0, bank1=True); a.ldm(LCNT, LCNT, ireg=0, bank1=True)
+    a.movrr(0x57, 0x1D)                                                # list for (zone, angle sector): 16z + ang/16
+    for _ in range(4): a.clc(); a.rou(0x57)
+    a.movrr(0x56, ANG)
+    for _ in range(4): a.clc(); a.rod(0x56)
+    a.movrr0(0x02, 0x56); a.addrr(0x57, 0x02)
+    for page, reg in ((ZPL, LPLO), (ZPL + 0x100, LPHI), (ZPL + 0x200, LCNT)):
+        a.movrr0(0x38, 0x57); a.ld(0x78, page >> 8); a.ldm(reg, reg, ireg=0, bank1=True)
     # ---- coverage
     a.ldw(2, CV); a.ld(0x56, 0); a.ld(0x5E, W)
     a.label("cv_clr"); a.st_inc(0x56, 2); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cv_clr", cc="NZ")
@@ -360,8 +365,18 @@ def emit_frame(a, nframes):
         a.ld(hit, 1); a.jmp(done)
         a.label(miss); a.ld(hit, 0)
         for src, dst in ((rx, 0x5C), (ry, 0x5D)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
-        a.cal("CORNER"); mov16(a, ep[0], T1); mov16(a, ep[1], T3)
+        a.cal("CORNZ"); mov16(a, ep[1], T3)                           # depth first: c only if it survives
         a.label(done)
+    def below_near(z, yes):                       # jump to yes if z < NEAR (signed)
+        mov16(a, T2, z); add16i(a, T2, 0x10000 - M.NEAR, k=KP); isneg(a, T2); a.jmp(yes, cc="NZ")
+    bn = L("bn"); below_near(Z0, bn); a.jmp("bn_ok")
+    a.label(bn); below_near(Z1, "FL")                                 # both behind the near plane
+    a.label("bn_ok")
+    for rx, ry, ep, hit in ((0x68, 0x69, EP0, HIT0), (0x6A, 0x6B, EP1, HIT1)):
+        sk = L("ch"); a.an(hit, 0xFF); a.jmp(sk, cc="NZ")
+        for src, dst in ((rx, 0x5C), (ry, 0x5D)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
+        a.cal("CORNC"); mov16(a, ep[0], T1)
+        a.label(sk)
     # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen)
     def outside(c, z, sg, no):                    # falls through if sg*c - z/2 - z/4 > 2, else jumps to no
         isneg(a, z); a.jmp(no, cc="NZ")
@@ -375,8 +390,6 @@ def emit_frame(a, nframes):
         nx = L("qx"); outside(C0, Z0, sg, nx); outside(C1, Z1, sg, nx); a.jmp("FL")
         a.label(nx)
     # near plane
-    def below_near(z, yes):                       # jump to yes if z < NEAR (signed)
-        mov16(a, T2, z); add16i(a, T2, 0x10000 - M.NEAR, k=KP); isneg(a, T2); a.jmp(yes, cc="NZ")
     a.ld0(CLIPA, 0)
     n0, n1, nd = L("n0"), L("n1"), L("nd")
     below_near(Z0, n0); below_near(Z1, n1); a.jmp(nd)
@@ -568,11 +581,15 @@ def build_data(entries, faces, poses):
         kind = "WENS".index(k); coord = x0 if k in "WE" else y0
         fr += bytes([3 * a_[0], 3 * a_[1], 3 * b_[0], 3 * b_[1], kind, coord, corners.index(a_), corners.index(b_)])
     blobs.append((FACES, bytes(fr)))
-    zp, ls = bytearray(), bytearray()
-    for e in entries:
-        adr = LISTS + len(ls); zp += bytes([adr & 0xFF, adr >> 8, len(e)])
-        ls += bytes([faces.index(f) | (0x80 if sd else 0) for f, sd in e])
-    blobs += [(ZPTR, bytes(zp)), (LISTS, bytes(ls))]
+    import cull
+    lo, hi, cnt, ls, seen = bytearray(), bytearray(), bytearray(), bytearray(), {}
+    for zl in cull.sector_entries(entries):
+        for e in zl:
+            b = bytes([faces.index(f) | (0x80 if sd else 0) for f, sd in e])
+            if b not in seen: seen[b] = SLISTS + len(ls); ls += b
+            adr = seen[b]; lo.append(adr & 0xFF); hi.append(adr >> 8); cnt.append(len(e))
+    assert len(lo) <= 256 and SLISTS + len(ls) <= 0xC000
+    blobs += [(ZPL, bytes(lo)), (ZPL + 0x100, bytes(hi)), (ZPL + 0x200, bytes(cnt)), (SLISTS, bytes(ls))]
     ps = bytearray()
     for pz in poses:
         px, py, ang = pz[:3]; k = pz[3] if len(pz) > 3 else 0
