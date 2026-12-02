@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
 """Frak! (quarter scale) for the fx-7000G: several levels, a menu, play, AC to go back.
 
-ROM (rom1): data at $0000-$17FF (bit-order table, 2-page sprite table, sprite data, levels,
-menu screen...), main code at $1800, collisions at $3900, anything left over in free space.
+ROM (rom1, with the firmware blanked as in tools/extrom.py): tables and sprite data at
+$0000-$17FF, main code $1800-$38FF, collisions at $3900, hazards and yoyo at $8000, data in
+whatever is left (low and $8000-$BFFF).
 RAM: level bitmap $47-$50 pages, object saves $4000, object table $4400, save info $4500,
-level header $4580, side stack $4600.
+level header $4580, side stack $4600, movers $5100, hazards $5200, yoyo $5300.
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools")); sys.path.insert(0, HERE)
 from asm import Asm, CMD, DAT
 import drawkernel as D
-import fconvert as C, fengine as E, logic as G, trogg as T, hazards as H, yoyo as Y, lz
+import fconvert as C, fengine as E, logic as G, trogg as T, hazards as H, yoyo as Y
 from mac import *
+import extrom as X
 
 ROOT = os.path.join(HERE, "..")
-CODE, CODE2, CODE3 = 0x1800, 0x3900, 0x3400
+CODE, CODE2 = 0x1800, 0x3900
 TICKS = 2
 SEL, PREV = 0x75, 0x6A              # bank 1: menu selection, keys last frame ($6A: test frames, no menu then)
 LEVELS = ["room_A_4", "room_D_1"]      # Scrubbly levels (and the yoyo)
-RAMC = 0x5400                                   # code run from RAM (copied at boot)
+RAMC = 0x8000                                   # hazards, yoyo (once run from RAM; now ROM)
 FREE = [(0x0300, 0x1800)]                       # + what the code areas leave
 
 
@@ -118,31 +120,28 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         a, _ = emit_main(levels, script, ticks, ext, sid_yoyo=sid_yoyo, **kw)
         b = Asm(CODE2); G.emit_timg(b); G.emit_collide(b, IMGC, restore_one=a.labels["restore_one"])
         H.emit_spawn(b, rx=ext["hz_rx"], tail_bal=tail_bal, tail_dag=tail_dag)
-        c = Asm(CODE3); lz.emit_unlz(c)
         d = Asm(RAMC); H.emit_rand(d); H.emit_hazards(d, spawn=ext["hz_spawn"]); H.emit_draw_movers(d, draws=a.labels["draws"])
         Y.emit_yoyo(d, IMGC, a.labels["restore_one"])
         Y.emit_glue(d, a.labels["standing"])
-        return a, b, c, d
+        return a, b, d
     RL = ("hazards", "draw_movers", "yo_keys", "yo_disp", "start_yoyo", "yo_init")
-    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": CODE2, "hz_rx": CODE3, "unlz": CODE3,
-           "ramsrc": 0x0300, "ramlen": 8, **{k: RAMC for k in RL}}
+    ext = {"collide_all": CODE2, "timg": CODE2, "restore_one": CODE, "hz_spawn": CODE2, "hz_rx": RAMC,
+           **{k: RAMC for k in RL}}
     for _pass in range(3):
-        a, b, c, d = blocks(ext, 0x0300, tid_addr=0x0300, menu_addr=0x0300, hdrt=0x0300, ks=RAMC + ext["ramlen"])
-        main, code2, code3, ramc = a.assemble(), b.assemble(), c.assemble(), d.assemble()
+        a, b, d = blocks(ext, 0x0300, tid_addr=0x0300, menu_addr=0x0300, hdrt=0x0300, ks=0x0300)
+        main, code2, ramc = a.assemble(), b.assemble(), d.assemble()
         ext = {"collide_all": b.labels["collide_all"], "timg": b.labels["timg"], "restore_one": a.labels["restore_one"],
-               "hz_spawn": b.labels["hz_spawn"], "hz_rx": d.labels["hz_rx"], "unlz": c.labels["unlz"], "ramsrc": 0x0300, "ramlen": len(ramc),
-               **{k: d.labels[k] for k in RL}}
+               "hz_spawn": b.labels["hz_spawn"], "hz_rx": d.labels["hz_rx"], **{k: d.labels[k] for k in RL}}
     print(f"main code {len(main)} bytes (to ${CODE + len(main):04X}), block 2 {len(code2)} (to ${CODE2 + len(code2):04X}), "
-          f"block 3 {len(code3)}, RAM code {len(ramc)} (to ${RAMC + len(ramc):04X}), sprite data {len(spd)}")
+          f"hazards/yoyo code {len(ramc)} (to ${RAMC + len(ramc):04X}), sprite data {len(spd)}")
     scr = (bytes(script) + b"\0") if script is not None else b""
-    assert RAMC + len(ramc) + len(scr) <= 0x6000, "RAM code + script"
-    assert CODE + len(main) <= 0x3000, f"main code {len(main)} bytes"
+    assert CODE + len(main) <= CODE2, f"main code {len(main)} bytes"
     assert CODE2 + len(code2) <= 0x4000, f"collision code {len(code2)} bytes"
-    assert CODE3 + len(code3) <= 0x3500, f"random code {len(code3)} bytes"
     # ---------------- data placement
-    al = Alloc(FREE + [(CODE + len(main), 0x3000), (CODE2 + len(code2), 0x4000), (CODE3 + len(code3), 0x3540),
-                       (0x33C0, 0x3400),                                 # (the firmware's padding)
-                       (E.SPT + 4 * cnt[0], E.SPT + 0x100), (E.SPT + 0x100 + 4 * cnt[0], E.SPT + 0x200)])
+    hi = X.high_free(); assert hi[0][0] == RAMC and RAMC + len(ramc) <= hi[0][1]
+    al = Alloc(FREE + [(CODE + len(main), CODE2), (CODE2 + len(code2), 0x4000),
+                       (E.SPT + 4 * cnt[0], E.SPT + 0x100), (E.SPT + 0x100 + 4 * cnt[0], E.SPT + 0x200)]
+               + [(RAMC + len(ramc), hi[0][1])] + hi[1:])
     SPD0 = E.SPD
     assert SPD0 + len(spd) <= 0x1800
     al.r[0][0] = SPD0 + len(spd)
@@ -161,7 +160,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         im["_off"] = at
     print("spans", len(spans), "bytes (unshared", sum(2 * len(T.image(n, k)["spans"]) for n, k in imgs), ")")
     # everything else: biggest first (the free space comes in pieces)
-    items = [("spans", bytes(spans)), ("tids", tid), ("ramc", lz.compress(ramc + scr)), ("menu", pack_screen(menu_screen(levels))[:384])]
+    items = [("spans", bytes(spans)), ("tids", tid), ("script", scr or b"\0"), ("menu", pack_screen(menu_screen(levels))[:384])]
     for i, d in enumerate(lvdata):
         for k in ("lev", "od", "objt", "pt", "lt"): items.append(((i, k), d[k] or b"\0"))
     items.append(("hdrt", bytes(32 * len(lvdata))))
@@ -180,36 +179,30 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         for k in P: blobs.append((P[k], d[k] or b"\0"))
         hdrs += G.header(d["Lv"], P["pt"], P["lt"], P["lev"], P["od"], P["objt"], len(d["objt"]), d["lv"]["w"])
     blobs.append((HDRT, bytes(hdrs)))
-    KS = RAMC + len(ramc)
     # ---------------- final assembly with the real addresses
-    ext["ramsrc"] = at["ramc"]
-    a, b, c, d = blocks(ext, IMGC, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=KS or 0)
-    main2, code2, code3, ramc2 = a.assemble(), b.assemble(), c.assemble(), d.assemble()
-    assert len(main2) == len(main) and ramc2 == ramc[:0] + ramc2 and len(ramc2) == len(ramc)
+    a, b, d = blocks(ext, IMGC, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=at["script"])
+    main2, code2, ramc2 = a.assemble(), b.assemble(), d.assemble()
+    assert len(main2) == len(main) and len(ramc2) == len(ramc)
     assert all(d.labels[k] == ext[k] for k in RL)
-    blobs.append((at["ramc"], lz.compress(ramc2 + scr)))
+    if script is not None: blobs.append((at["script"], scr))
     assert b.labels["collide_all"] == ext["collide_all"] and b.labels["hz_spawn"] == ext["hz_spawn"]
-    blobs += [(CODE, main2), (CODE2, code2), (CODE3, code3)]
+    blobs += [(CODE, main2), (CODE2, code2), (RAMC, ramc2)]
     dst = os.path.join(ROOT, "out", "rom-frak"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    used = []
-    for adr, blob in blobs:
-        for u0, u1 in used: assert adr + len(blob) <= u0 or adr >= u1, hex(adr)
-        assert all(x == 0xFF for x in rom1[adr:adr + len(blob)]), hex(adr)
-        used.append((adr, adr + len(blob))); rom1[adr:adr + len(blob)] = blob
+    X.wipe(rom1); X.place(rom1, blobs)
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     free = sum(r[1] - r[0] for r in al.r)
-    return a.labels, dst, dict(main=len(main2), code2=len(code2), code3=len(code3), sprites=cnt[0], imgs=len(imgs),
-                               data=sum(len(b) for _, b in blobs) - len(main2) - len(code2), free=free)
+    labels = {**{k: v for k, v in d.labels.items() if not k.startswith("_")}, **b.labels, **a.labels}
+    return labels, dst, dict(main=len(main2), code2=len(code2), hzcode=len(ramc2), sprites=cnt[0], imgs=len(imgs),
+                               data=sum(len(b) for _, b in blobs) - len(main2) - len(code2) - len(ramc2), free=free)
 
 
 def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoyo=0):
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
-    a.ldw(0, ext["ramsrc"]); a.ldw(2, RAMC - 1); a.cal(ext["unlz"])     # RAM code (compressed)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     if script is not None:
         a.ldw(1, ks); a.movrr(0x68, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x68 + 1, 0x1D)
