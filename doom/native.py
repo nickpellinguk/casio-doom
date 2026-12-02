@@ -375,8 +375,13 @@ def emit_frame(a, nframes):
     isneg(a, Z1); a.jmp(qe, cc="NZ"); wz(Z1); side(C1, 1, qe); a.jmp("FL")
     a.label(qe)
     # near plane
-    def below_near(z, yes):                       # jump to yes if z < NEAR (signed)
-        mov16(a, T2, z); add16i(a, T2, 0x10000 - M.NEAR, k=KP); isneg(a, T2); a.jmp(yes, cc="NZ")
+    assert 0 < M.NEAR < 256
+    def below_near(z, yes):                       # jump to yes if z < NEAR (signed): hi < 0, or hi = 0 and lo < NEAR
+        no, hz = L("bn"), L("bz")
+        a.movrr(0x57, z + 1); a.an(0x57, 0xFF); a.jmp(hz, cc="NZ", neg=True)
+        a.an(0x57, 0x80); a.jmp(yes, cc="NZ"); a.jmp(no)
+        a.label(hz); a.movrr(0x57, z); a.sb(0x57, M.NEAR); a.jmp(yes, cc="C")
+        a.label(no)
     a.ld0(CLIPA, 0)
     n0, n1, nd = L("n0"), L("n1"), L("nd")
     below_near(Z0, n0); below_near(Z1, n1); a.jmp(nd)
