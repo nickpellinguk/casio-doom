@@ -122,6 +122,12 @@ def tables():
     return T, dict(colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, xo=xo, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
 
 
+_PN = [0]
+def prof(a, name):
+    """A profiling marker (no code): portal_castprof.py attributes cycles to the last marker."""
+    _PN[0] += 1; a.label(f"P_{name}_{_PN[0]}")
+
+
 def mv00(a, dst, src): a.movrr(0x57, src); a.movrr0(dst, 0x57)
 
 
@@ -165,15 +171,19 @@ def emit_near_variant(a, q, xdone):
     mv00(a, 0x00, 0x10 if fx else 0x11); a.ld0(0x01, 0)
     mv00(a, 0x02, 0x12 if fz else 0x13); a.ld0(0x03, 0)
     a.label(lp)
+    prof(a, "near: record, LCT, X and Z")
     a.ldm(0x04, 0x07, ireg=1, bank1=False)                                   # lsS, 0, lsC, 0
     a.movrr0(0x38, 0x6D); a.ld(0x78, LCT >> 8); a.ldm(0x4E, 0x4F, ireg=0, bank1=True); a.sb(0x6D, 0xFE)
     a.movrr(0x44, 0x00); a.ld(0x45, 0); a.addm(0x44, 0x04, 2)                # X
     a.movrr(0x46, 0x02); a.ld(0x47, 0); a.addm(0x46, 0x06, 2)                # Z
+    prof(a, "near: min and side branch")
     zs = emit_choose(a)
     for side in ("x", "z"):
         if side == "z":
-            a.label(zs); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+            a.label(zs); prof(a, "near: min and side branch"); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+        prof(a, "near: h = EXP[LCT - M]")
         a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x56, 0x4E)                  # h
+        prof(a, "near: L, off, u")
         if side == "x":                                                       # L = M - lsC
             a.movrr(0x46, 0x0E); a.movrr(0x47, 0x0F); a.subm(0x46, 0x06, 2); lp_ = 0x46
             c, minus, elig, which = 0x15, fz, eligB, "B"
@@ -182,17 +192,20 @@ def emit_near_variant(a, q, xdone):
             c, minus, elig, which = 0x14, fx, eligA, "A"
         emit_lookup16(a, 0x5A, lp_, base=EXPLC)                                # off (clamped at 255)
         a.movrr0(0x1E, 0x5A); a.movrr(0x5B, c); (a.subrr if minus else a.addrr)(0x5B, 0x1E)   # u
+        prof(a, "near: portal range test")
         if elig:
             np_ = L("np")
             a.jmp(np_, cc="C")                                                # hpos off the wall
             a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, PM.PLO); a.jmp(np_, cc="C")
             a.sb(0x57, 2*PM.RA); a.jmp(np_, cc="C", neg=True)
             a.sb(0x57, (-2*PM.RA) & 0xFF)                                     # u - PLO
+            prof(a, "near: portal column bookkeeping")
             emit_portal_col(a, which)
             a.label(np_)
+        prof(a, "near: seam, store, loop")
         emit_seam(a, 0x56)
         if side == "x": a.jmp(st)
-    a.label(st)
+    a.label(st); prof(a, "near: seam, store, loop")
     a.st_inc(0x56, 2)
     nf = L("nf")
     a.sb(0x6E, 1); a.jmp(nf, cc="NZ"); a.st_inc(0x5E, 2); a.ld(0x5E, 0); a.ld(0x6E, 8)
@@ -225,6 +238,7 @@ def emit_far(a):
     bank0: $04-$07 (lsS, 0, lsC, 0)  $20/$21 LDX(512 - cz)  $22/$23 LDX(cx + 256)  $08/$09, $18/$19 P -+ 512
            $28 fx2  $29 fz2  $2A x | B  $2C o  $2F x"""
     done, lp = L("fd"), L("fl")
+    prof(a, "far: per-frame setup")
     a.movrr0(0x1D, 0x6B); a.movrr(0x6C, 0x1D); a.an(0x6C, 0xFF); a.jmp(done, cc="NZ", neg=True)
     a.clc(); a.rod(0x6C)                                                      # entries
     for k, (neg, pair) in enumerate(((True, 0x20), (False, 0x22))):         # k = 256 - cz ; k = cx
@@ -236,6 +250,7 @@ def emit_far(a):
     a.movrr0(0x08, 0x64); a.movrr0(0x09, 0x65); a.ad(0x09, 0xFE)             # P - 512 (via B)
     a.ldw(2, LIST + 1)
     a.label(lp)
+    prof(a, "far: entry, LCT, angle record")
     a.ldm(0x5C, 0x5D, ireg=2, bank1=True)                                    # x | B, o
     a.movrr0(0x2A, 0x5C); a.movrr0(0x2C, 0x5D)
     a.movrr(0x57, 0x2A); a.an(0x57, 0x7F); a.movrr0(0x2F, 0x57)              # x
@@ -253,9 +268,10 @@ def emit_far(a):
     mv00(a, 0x28, 0x06); mv00(a, 0x29, 0x07)
     a.movrr(0x57, 0x05); a.movrr0(0x06, 0x57); a.ld0(0x05, 0); a.ld0(0x07, 0)    # (lsS, 0), (lsC, 0)
     gB = L("gb")
+    prof(a, "far: walls X and Z")
     a.movrr(0x57, 0x2A); a.an(0x57, 0x80); a.jmp(gB, cc="NZ")
     for which in ("A", "B"):
-        if which == "B": a.label(gB)
+        if which == "B": a.label(gB); prof(a, "far: walls X and Z")
         f = 0x29 if which == "A" else 0x28                                    # the direction flag that varies
         f1 = L("f1")
         if which == "A":                                                      # x wall x = 256 at 512 - cz
@@ -268,11 +284,14 @@ def emit_far(a):
             a.movrr(0x57, f); a.an(0x57, 1); a.jmp(f1, cc="NZ", neg=True); a.movrr(0x44, 0x13)
         a.label(f1)
         a.addm(0x44, 0x04, 2); a.addm(0x46, 0x06, 2)
+        prof(a, "far: min and side branch")
         zs = emit_choose(a); st = L("fst")
         for side in ("x", "z"):
             if side == "z":
-                a.label(zs); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+                a.label(zs); prof(a, "far: min and side branch"); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+            prof(a, "far: h2 = EXP[LCT - M]")
             a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x56, 0x4E)              # h2
+            prof(a, "far: L, off, u (seam offset)")
             if (which, side) == ("A", "x"):                                   # L = 256 + lsS - lsC ; u = o -+ off
                 a.movrr(0x46, 0x04); a.ld(0x47, 1); a.subm(0x46, 0x06, 2); lpair, var = 0x46, True
             elif (which, side) == ("A", "z"):                                 # L = LD(fz2 ? o : 256 - o) + lsC - lsS ; u = off
@@ -295,7 +314,7 @@ def emit_far(a):
                 a.label(mi); a.movrr(0x5B, 0x2C); a.subrr(0x5B, 0x1E)
                 a.label(md)
             if side == "x": a.jmp(st)
-        a.label(st)
+        a.label(st); prof(a, "far: seam, store, loop")
         emit_seam(a, 0x56)
         if which == "B": a.xr(0x56, 0x80)
         a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, OUT3 >> 8); a.st_inc(0x56, 0)
@@ -328,6 +347,7 @@ def emit_cast(a):
     a.movrr0(0x1E, 0x64); a.movrr(0x48, 0x1E); a.movrr0(0x1E, 0x65); a.movrr(0x49, 0x1E)
     for _ in range(2): a.clc(); a.rod(0x49); a.rod(0x48)
     a.an(0x48, 0x7F); a.movrr0(0x1E, 0x48); a.ld(0x6C, 128); a.subrr(0x6C, 0x1E)   # columns left in this quadrant
+    prof(a, "setup and segment dispatch")
     seg, xdone, keep, fin, nw = L("sg"), L("xd"), L("kp"), L("fn"), L("nw")
     a.label(seg)                                                              # $6C = min($6C, $6F); $6F -= $6C
     a.movrr0(0x1E, 0x6F); a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1E); a.subrr(0x57, 0x1D); a.jmp(keep, cc="C", neg=True)
@@ -336,13 +356,13 @@ def emit_cast(a):
     a.movrr0(0x1D, 0x6C); a.subrr(0x6F, 0x1D)
     for q in range(4):
         a.movrr0(0x1E, 0x70); a.movrr(0x57, 0x1E); a.xr(0x57, q); a.jmp(f"q{q}", cc="NZ", neg=True)
-    a.label(xdone)                                                            # a segment is finished
+    a.label(xdone); prof(a, "setup and segment dispatch")                                                           # a segment is finished
     a.movrr0(0x1E, 0x6F); a.movrr(0x57, 0x1E); a.an(0x57, 0xFF); a.jmp(fin, cc="NZ", neg=True)
     a.sb(0x70, 0xFF); a.an(0x70, 3); a.jmp(nw, cc="NZ")
     a.ld0(0x39, ANG2 & 0xFF); a.ld(0x79, ANG2 >> 8)                          # angle 512 -> 0
     a.label(nw); a.ld(0x6C, 128); a.jmp(seg)
     for q in range(4): emit_near_variant(a, q, xdone)
-    a.label(fin)
+    a.label(fin); prof(a, "setup and segment dispatch")
     a.ld(0x59, 0); a.st_inc(0x59, 2); a.st_inc(0x5E, 2)                     # pad column 95 + last group flag
     a.ldw(0, LIST - 1); a.st_inc(0x6B, 0)                                    # 2 * far entries, for comp
     emit_far(a)
