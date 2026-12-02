@@ -1,0 +1,255 @@
+# NM-320 (Casio fx-7000G CPU): a practical programmer's reference
+
+As of 2 December 2026. A copy of the living reference doc kept in Claude Docs.
+
+## Overview
+
+The fx-7000G's CPU is a NEC µPD1007-family core, called the NM-320 in Piotr Piatek's emulator: a register-rich, block-oriented calculator chip with no multiply or divide. You program it by replacing the calculator's external ROM, which the CPU executes directly; its internal masked ROM cannot be changed.
+
+- **Clock:** about 910 kHz in the emulator's default setting. Most instructions take 10 cycles, so expect roughly 90,000 instructions a second.
+- **Getting control:** the internal ROM boots, runs a few bytes of Casio code in the external ROM, then calls an idle loop. A 3-byte jump patched into that loop (rom1 offset `$7138`) sends the CPU to your code at `$1800`, and it never returns.
+- **What this reference is based on:** the emulator's own decode tables and register decoders, and the instruction costs and behaviour measured while building two games (Frak! and a Doom-style renderer) on it. It is not from a NEC datasheet, so the instruction names are this project's own.
+- **The toolchain:** a Python assembler (`tools/asm.py`) that self-checks every encoding against the emulator's decoders, 16-bit helper macros (`frak/mac.py`), and `fxbench`, a scriptable build of the emulator for testing, timing and profiling.
+
+Everything here has been exercised in the emulator; nothing has been run on a real calculator.
+
+## Memory map
+
+The CPU sees a 64K address space in which the program counter below `$1800` fetches from the internal masked ROM, and everything else comes from the external ROM (`rom1`) or RAM. Your code therefore starts at `$1800`.
+
+| CPU address | What is there | Notes |
+| --- | --- | --- |
+| `$0000–$17FF` (as code) | Internal masked ROM | 3-byte instruction words, separate instruction space; can't be changed |
+| `$0000–$17FF` (as data) | External ROM, offsets `$0000–$17FF` | readable as data with index registers; good for tables |
+| `$1800–$3FFF` | External ROM, offsets `$1800–$3FFF` | code (byte-packed, 1–3 byte instructions) or data |
+| `$4000–$5FFF` | RAM, 8K | mirrored at `$6000–$7FFF` and `$C000–$FFFF` |
+| `$8000–$BFFF` | External ROM, offsets `$4000–$7FFF` | code or data; note the offset of `$4000` between CPU address and file offset |
+
+**Casio firmware you must keep** (emulator boot path, verified by blanking everything else): rom1 offsets `$5FD0–$5FFF`, `$6070–$609F` and `$7120–$713F`, which are CPU `$9FD0`, `$A070` and `$B120`. The last holds the idle-loop hook at offset `$7138`: `$70 $18 $00` (jump to `$1800`). Everything else in the external ROM is free for your own use, at the cost of the calculator no longer working as a calculator.
+
+**RAM:** the CPU's call stack lives in RAM, wherever the firmware left the stack pointer (probably near the top of RAM). Keep large buffers below about `$5E00` to stay clear of it. Nothing else in RAM needs preserving once your code has taken over.
+
+## Register model
+
+The CPU has 128 one-byte registers, `$00–$7F`, split into bank 0 (`$00–$3F`) and bank 1 (`$40–$7F`). Most instructions fix which bank each operand comes from, and that rule shapes nearly all code on this chip.
+
+**Pointer pairs.** Eight 16-bit pairs are formed from one bank-0 register (low byte) and one bank-1 register (high byte):
+
+| Pair | Low byte | High byte | Use |
+| --- | --- | --- | --- |
+| I0 (IX) | `$38` | `$78` | index for block loads (`ldm`), table lookups |
+| IY | `$39` | `$79` | index for block loads |
+| IZ | `$3A` | `$7A` | index for stores (`st_inc`, pre-increment) |
+| V3 | `$3B` | `$7B` | general use worked in practice; treat as reserved if unsure |
+| V2 | `$3C` | `$7C` | as above |
+| V1 | `$3D` | `$7D` | as above |
+| V0 | `$3E` | `$7E` | as above |
+| SP | `$3F` | `$7F` | **stack pointer: never write these** |
+
+Because the halves sit in different banks, setting or adjusting a pointer costs several instructions.
+
+**Flags.** One flag register holds carry (`$80`), H, V, NZ (non-zero, `$10`), UZ (upper nibble zero, `$08`) and LZ (lower nibble zero, `$04`). Conditional jumps and calls test one flag, in either sense. `pstfl` loads the whole flag register from a register, which is how carry is cleared or set.
+
+**Which bank each instruction uses:**
+
+| Instruction | Destination | Source |
+| --- | --- | --- |
+| `ld` imm / `ld0` imm | bank 1 / bank 0 | immediate |
+| `movrr` / `movrr0` | bank 1 / bank 0 | bank 0 / bank 1 |
+| `addrr`, `subrr`, `andrr`, `orrr`, `xorrr` | bank 1 | bank 0 |
+| `ad` imm | bank 0 | immediate |
+| `sb`, `an`, `xr` imm | bank 1 | immediate |
+| `an0` imm | bank 0 | immediate |
+| `addm` / `subm` (multi-byte) | bank 1 run | bank 0 run, same low 3 bits |
+| `rou`, `rod`, `inv` | the register named | (not every bank-0 register is encodable) |
+| `st_inc` | memory | bank 1 |
+| `ldm` | either bank (chosen) | memory |
+
+**Ports** are reached with `pst` (write) and `gst` (read), not as registers: KO (keyboard strobe out), KI (keyboard in), IE and IF (interrupt enable and flags). Writes to the LCD controller go through `stlem` and `stlom`.
+
+## Instruction set
+
+The instructions below are the subset this project uses; names are the assembler's method names. In external ROM every instruction is 1–3 bytes, and most cost 10 cycles. Cycles were measured in the emulator (10 copies in a loop, `tools/ibench.py`); blank means not measured, but expect about 10.
+
+| Group | Assembler call | Effect | Bytes | Cycles |
+| --- | --- | --- | --- | --- |
+| Load | `ld(r, n)` | bank-1 `r` = `n` | 3 | 10 |
+| Load | `ld0(r, n)` | bank-0 `r` = `n` | 3 | |
+| Load | `ldw(i, nnnn)` | pointer pair `i` (0 = I0, 1 = IY, 2 = IZ) = 16-bit value | 3 | |
+| Move | `movrr(d, s)` | bank-1 `d` = bank-0 `s` | 3 | 10 |
+| Move | `movrr0(d, s)` | bank-0 `d` = bank-1 `s` | 3 | |
+| Arithmetic | `addrr(d, s)`, `subrr(d, s)` | bank-1 `d` += / −= bank-0 `s`; sets carry | 3 | |
+| Arithmetic | `ad(r, n)` | bank-0 `r` += `n` | 3 | |
+| Arithmetic | `sb(r, n)` | bank-1 `r` −= `n`; sets flags (carry = borrow) | 3 | 10 |
+| Arithmetic | `addm(d, s, n)`, `subm(d, s, n)` | n-byte add / subtract with carry, bank-1 run `d` ±= bank-0 run `s` | 3 | 14 (n = 2) |
+| Logic | `andrr`, `orrr`, `xorrr` `(d, s)` | bank-1 `d` op= bank-0 `s` | 3 | 10 |
+| Logic | `an(r, n)`, `xr(r, n)` | bank-1 `r` AND / XOR `n`; sets NZ | 3 | 10 |
+| Logic | `an0(r, n)` | bank-0 `r` AND `n` | 3 | |
+| Logic | `inv(r)` | one's complement | 2 | |
+| Shift | `rou(r)`, `rod(r)` | rotate left / right through carry, one bit | 2 | 4 |
+| Flags | `pstfl(r)` | flag register = bank-1 `r` | 2 | |
+| Flags | `clc()`, `stc()` | clear / set carry (2 instructions, use scratch `$5F`) | 5 | |
+| Memory | `ldm(a, b, ireg, bank1)` | load registers `a..b` (up to 8) from pointer `ireg`, post-increment | 3 | 18 (1 reg), 46 (8) |
+| Memory | `st_inc(r, 2)` | pre-increment IZ, store bank-1 `r` | 2 | 16 |
+| Control | `jmp(target, cc, neg)` | absolute jump, optionally if a flag is set (or clear, `neg=True`) | 3 | 10 (taken) |
+| Control | `cal(target, cc)` | absolute call | 3 | |
+| Control | `rtn()` | return | 1 | |
+| Control | `ijmp(lo, hi)` | jump to the address in bank-0 `lo` : bank-1 `hi` | 3 | |
+| I/O | `pst(port, n)` | write port KO / IF / AS / IE | 2 | |
+| I/O | `gst_ki(r)` | bank-1 `r` = keyboard input | 2 | |
+| LCD | `stlem(a, b, CMD or DAT)` | send registers `a..b` to the LCD, 2 nibbles each | 3 | 70 (8 regs) |
+| LCD | `stlom(a, b, ctrl)` | send the low nibble of each register | 3 | |
+
+There are no relative branches, no multiply or divide, no same-bank register move, and no OR-immediate. Condition codes for `jmp` and `cal` are `"C"`, `"NZ"`, `"UZ"`, `"LZ"`, `"V"` and `"H"`.
+
+## The Python assembler
+
+Code is written as Python calls on an `Asm` object, one call per instruction, then assembled into bytes. Every operand encoding is checked against the emulator's own decoders as it is emitted, so an operand the instruction can't encode raises an error in Python instead of producing a wrong byte.
+
+```python
+import sys; sys.path.insert(0, "tools"); sys.path.insert(0, "frak")
+from asm import Asm, CMD, DAT
+from mac import *
+
+a = Asm(0x1800)                  # origin: where the code will sit
+a.pst("IE", 0)                   # interrupts off
+a.ldw(2, 0x5000 - 1)             # IZ = buffer - 1 (stores pre-increment)
+a.ld(0x56, 0); a.ld(0x5E, 95)    # value 0, counter 95
+a.label("clr")
+a.st_inc(0x56, 2)                # *(++IZ) = 0
+a.sb(0x5E, 1); a.jmp("clr", cc="NZ")
+a.label("halt"); a.jmp("halt")
+code = a.assemble()              # bytes; a.labels maps names to addresses
+```
+
+**Labels** are strings, defined with `a.label(name)` and resolved at `assemble()`, so forward references work. A jump or call target may also be a plain integer address. That is how separately assembled blocks call each other; when two blocks reference each other, assemble twice and feed the first pass's `labels` into the second.
+
+**Building a ROM:** copy the stock ROM files, write your blobs into `rom1.bin` at their offsets, and patch the hook at offset `$7138` with `70 18 00`. `doom/native.py` has a `make_rom()` that does this, blanks the unused firmware and checks blobs don't overlap.
+
+**Helper macros** (`frak/mac.py`) cover the 16-bit work the CPU lacks. They operate on bank-0 register pairs (low byte first) and use bank-1 `$40–$47` and `$57` as scratch:
+
+| Macro | Effect | Approx. size |
+| --- | --- | --- |
+| `ld16(a, r, v)` | pair `r` = 16-bit constant | 6 bytes |
+| `mov8(a, d, s)` / `mov16(a, d, s)` | bank-0 to bank-0 copy (via bank 1) | 6 / 12 bytes |
+| `add16(a, d, s)` / `sub16(a, d, s)` | pair `d` ±= pair `s` | 15 bytes |
+| `add16i(a, d, v, k)` | pair `d` += constant, using pair `k` as a temporary | 21 bytes |
+| `cmp16(a, x, y)` | carry = `x` < `y` (unsigned) | 9 bytes |
+| `test8(a, r, mask)` | zero flag from `r` AND `mask` | 6 bytes |
+| `neg8(a, d, s)`, `sext(a, d, s)` | negate a byte; sign-extend a byte to a pair | |
+| `L(prefix)` | a fresh unique label name | |
+
+The macros are convenient but bulky: on the Doom renderer they accounted for most of the code size, and hand-written byte operations were often a third of the size.
+
+## Common idioms
+
+These patterns recur in all the code in this project; each shows the assembler calls.
+
+- **Copy within bank 0:** there is no same-bank move, so hop through a bank-1 scratch register: `a.movrr(0x57, src); a.movrr0(dst, 0x57)` (this is `mov8`).
+- **Add a constant to a bank-1 register:** only subtract-immediate exists on bank 1, so add `n` as `a.sb(r, 256 - n)`. Bank 0 has `ad` instead.
+- **Clear or set carry:** `a.ld(0x5F, 0); a.pstfl(0x5F)` clears it (`clc()`); loading `0x80` sets it (`stc()`).
+- **Arithmetic shift right of a signed value:** keep the sign in a bank-1 register as `$80` or `0`, and before each rotate copy it into the flags so carry equals the sign: `a.pstfl(sign); a.rod(hi); a.rod(lo)`.
+- **Multi-byte add:** put the operands in runs whose addresses share their low 3 bits, for example bank-1 `$50–$52` and bank-0 `$00–$02`, then one `a.addm(0x50, 0x00, 3)` adds 24 bits with carry.
+- **Table lookup:** set I0's low byte to the index and its high byte to the table's page, then load one register: `a.movrr0(0x38, idx); a.ld(0x78, TABLE >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)`. Page-aligned tables avoid any carry handling.
+- **Store at an address:** IZ pre-increments, so point it one byte below the target: `a.ldw(2, addr - 1); a.st_inc(r, 2)`. When the low byte is `$00`, "one below" is on the previous page.
+- **Streaming copy:** `ldm` 8 registers then `st_inc` or `stlem` them; both pointers auto-increment and carry into the high byte.
+- **Read a key:** strobe a keyboard row, read the input port, test a bit: `a.pst("KO", 0x44); a.gst_ki(0x45)` then copy and test. Left, right, up and down are bits `$08`, `$10`, `$20` and `$40` on strobe `$44`; AC is `$01` on `$41`; EXE is `$08` on `$42`; SHIFT is `$01` on `$42`.
+- **Draw to the LCD:** select the controller half with a 3-register command (`stlem(.., CMD)`), then stream 8 bytes per `stlem(0x48, 0x4F, DAT)`. Each LCD byte is one column of 8 rows, rows 0–3 in the low nibble and 4–7 in the high nibble, most significant bit first. Bands 0–3 and 4–7 are separate controllers.
+- **Indirect call:** call a 3-byte stub that does `ijmp(lo, hi)` to an address held in a register pair; the target's `rtn` then returns to the caller.
+- **Signed 16-bit compare:** subtract and test the sign of the result's high byte, which is valid while both values are within ±16,384.
+
+## Pitfalls
+
+Each of these caused a real bug in this project, usually a silent one.
+
+| Rule | What goes wrong otherwise |
+| --- | --- |
+| Never write `$3F` or `$7F` | They are the stack pointer; the next `rtn` jumps somewhere random, often restarting your program |
+| Check the bank of every operand | `movrr(d, s)` reads bank 0 even if you meant a bank-1 `s`: reading `$51` actually reads `$11` |
+| `ldm` ranges must stay inside one 8-register block (`$48–$4F`, not `$4C–$53`) | The encoding doesn't exist (the assembler refuses) |
+| `addm`/`subm` operands must share their low 3 bits, and stay inside an 8-register block | The assembler refuses; plan register layouts so pairs line up |
+| Not every bank-0 register can be rotated | `rou`/`rod` on some bank-0 registers has no encoding; shift in bank 1 and copy back |
+| Moves and logic can clear carry | Test carry immediately after the instruction that sets it, before any move |
+| `clc()` and `stc()` use `$5F` | Don't keep a counter in `$5F` |
+| `ldm` post-increments and carries into the high byte | Reading entry `$FF` of a table moves the pointer to the next page; reset the page before reusing it |
+| `st_inc` pre-increments | Point IZ one byte before the target, and handle the low byte wrapping from `$00` |
+| Subroutines share scratch registers | A routine that uses `$1C–$1E` or `$40–$47` (all the 16-bit macros do) destroys values you kept there across the call |
+| Document which registers each routine clobbers | Most bugs here were one routine's temporary overwriting another's long-lived value |
+| Count call depth | The stack lives in RAM; keep big buffers well below where the firmware left it |
+
+If you generate assembler code from Python, don't leave placeholder statements on a line: the earlier calls on that line still emit instructions.
+
+## Strengths, weaknesses and performance
+
+The NM-320 is fast at moving blocks of bytes and slow at general-purpose arithmetic, so the winning strategy is to turn computation into table lookups and streamed copies.
+
+**Strengths**
+
+- **128 registers:** most working state stays out of RAM.
+- **Block moves:** `ldm` loads 8 bytes for 46 cycles and `stlem` sends 8 to the LCD for 70, four to five times cheaper per byte than single loads.
+- **Multi-byte arithmetic:** one `addm` adds 16, 24 or 32 bits with carry once operands are aligned.
+- **Direct LCD and keyboard access:** no waiting on the display; a key row is one strobe and one read.
+- **Conditional calls and jumps** on any flag, in either sense.
+
+**Weaknesses**
+
+- **Poor code density:** about 2–3 times the size of equivalent 6502 code. A 16-bit copy is 4 instructions (12 bytes); every jump is 3 bytes; there are no relative branches.
+- **Bank restrictions:** add-immediate only on bank 0, subtract-immediate only on bank 1, no same-bank moves. Values shuttle between banks constantly.
+- **No multiply or divide:** use tables (quarter squares, logs) or shift-and-add. A 16×16 shift-and-add multiply costs about 2,000 cycles.
+- **Pointer halves in different banks:** pointer arithmetic is slow and verbose.
+- **One-bit shifts only:** a shift by 6 is 12 instructions.
+- **No data stack:** save and restore by hand.
+
+**What things cost** (emulator, 910 kHz):
+
+| Operation | Cycles |
+| --- | --- |
+| Typical instruction | 10 |
+| 16-bit add or move via macros | 40–70 |
+| 8×8 multiply by quarter-square tables (1K of tables) | about 520 |
+| 8.8 log or antilog with table normalisation | about 410 |
+| Clear a 760-byte screen buffer with `st_inc` | about 27,000 (a simple loop) |
+| Copy a full screen to the LCD (96 × 8 bytes) | about 12,000 |
+
+**Guidance from building a game engine on it**
+
+- Estimate in instructions, then multiply by about 10 cycles. Early cost models for this project were optimistic by up to 10× because they priced 16-bit glue as one operation.
+- Pre-compute anything that depends on a small number of inputs, and look it up. A per-column wall table took column drawing from about 330,000 to about 100,000 cycles a frame.
+- Keep inner loops in 8-bit arithmetic with biased values. Moving one loop from 16-bit to 8-bit cut its cost by two-thirds.
+- Lay registers out so related values sit in one 8-register block: one `ldm` then fills them all.
+- Profile before optimising: costs are spread thinly, and the obvious hot spot is often not where the time goes.
+
+## Tooling and testing
+
+All testing runs on `fxbench`, a scriptable, headless build of Piotr Piatek's emulator (`./build.sh` builds it, `build/fxbench -d <romdir> <script>` runs it). The ROM directory holds `rom0.bin`, `rom1.bin`, `charset.bin`, `ram.bin` and `register.bin`.
+
+**Script commands** (one per line):
+
+| Command | Effect |
+| --- | --- |
+| `wait MS` | run for that many emulated milliseconds |
+| `press KEY ...` | press and release keys (for example `AC`, `EXE`, `LEFT`, `SHIFT`) |
+| `hold MS`, `gap MS` | how long `press` holds a key, and the pause after |
+| `scale N` then `shot FILE` | save the LCD as a PGM image at scale N |
+| `record DIR MS` / `record off` | save a frame every MS milliseconds |
+| `type TEXT`, `program FILE`, `init` | type keystrokes, enter a program listing, press the reset button |
+
+**Measurement**, set by environment variables:
+
+| Variable | Prints |
+| --- | --- |
+| `BENCH_A`, `BENCH_B` | `BENCH n`: cycles from the first time the CPU reaches address A to the first time it then reaches B |
+| `BENCH_REGS=26,27,2F` | `REGS ...`: those registers' values at the end |
+| `BENCH_RAM=5000,40` | `RAM ...`: that many RAM bytes from that address |
+| `PROF=file` | cycles spent at every address, for profiling by label |
+
+A typical script is `wait 2500`, `press AC` (powers on and reaches the hook), `wait 3000`, then `scale 1` and `shot out.pgm`.
+
+**How this project tests native code**
+
+1. Write the algorithm first as a Python integer model that does exactly the arithmetic the CPU will do (fixed point, same tables, same rounding).
+2. Generate the native code with the assembler, build a ROM, run it, and compare the LCD screenshot with the model's image pixel by pixel.
+3. For a mismatch, dump registers or RAM (`BENCH_REGS`, `BENCH_RAM`) at the end and compare intermediate values with the model; unit-test small routines (multiply, log) the same way.
+4. Time with `BENCH_A`/`BENCH_B` around the code under test, and profile with `PROF` mapped onto the assembler's labels.
+
+`tools/ibench.py` measures the cycle cost of single instructions, and `doom/native.py` is a complete worked example of the build, run and compare loop.
