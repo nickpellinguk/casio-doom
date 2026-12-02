@@ -3,10 +3,11 @@
 
 Mirrors portalmodel.py exactly (VIRTUAL: the far view is cast from the eye carried through the portal).
 Each frame: keys and movement (kernel), then `cast` (external ROM): the near walls in at most two
-quadrant segments (a 95-column view crosses at most one), each a loop specialised for its two walls,
-recording portal columns in a list; then the far pass casts just those columns from the second camera.
-Then the avatar and its columns, then `comp`: each portal column's 8 band bytes are composited with
-8-byte AND/OR ops and stored in slot $80 + x of RAM column-table pages, its hs becoming $80 | x.
+quadrant segments (a 95-column view crosses at most one), each split at its corner into single-wall runs.
+At a portal column the near pass also casts the far column (from the eye carried through the portal)
+and composites the column's 8 band bytes with 8-byte AND/OR ops into slot $80 + x of RAM column-table
+pages, its hs becoming $80 | x. Then the avatar and its columns, and `comp` recomposites just the
+portal columns the avatar covers.
 The drawer is then uniform: one indexed load per byte from the band's page, for every column.
 
 ROM (rom1, firmware blanked as in extrom.py):
@@ -18,7 +19,7 @@ ROM (rom1, firmware blanked as in extrom.py):
   $AC00 COLV (8 band bytes per hs)   $B140 HWV ([NOUT, WIN, RIM] x 8 per window height)
   $B740 pointers into COLV / HWV   $B900/$BB00 SPLE/SPLO corner tables
 RAM: $4101 hs per column (95, then a pad)   $4280 window height   $4380 far hs
-     $4580/$4680 avatar column pointer   $4780 PFLAG   $4800 far list (count, then [x | B, 256 - hpos])
+     $4580/$4680 avatar column pointer   $4780 PFLAG   $4480 near hs   $4800 AVLIST
      $4901 + 257b: column-table page for band b (copied near bytes $00-$7F, portal slots $80 + x)
 """
 import os, subprocess, sys
@@ -32,14 +33,15 @@ EXPB, ANG = Kn.EXPB, Kn.ANG
 ATAN = 0x0800
 SPRB = 0x0A00          # avatar sprites: 16 bytes per column: ink x 8 bands, then ~mask x 8
 SZT = 0x3400           # per height h: sprite ptr lo (+0), hi (+$40), width (+$80)          # angle steps from log tan: address $0900 + L
-OUT2, OUT3 = 0x4280, 0x4380
-AVL, AVH, PFLAG = 0x4580, 0x4680, 0x4780   # PFLAG: nonzero when any column shows a portal  # per column ($80 + x): avatar sprite column pointer, hi 0 = none
+OUT2, OUT3, NEARHS = 0x4280, 0x4380, 0x4480   # per column ($80 + x)
+AVL, AVH, PFLAG = 0x4580, 0x4680, 0x4780
+AVLIST = 0x4800             # portal columns the avatar covers: [x] (+1, pre-increment)
+# PFLAG: nonzero when any column shows a portal  # per column ($80 + x): avatar sprite column pointer, hi 0 = none
 HIGH = 0x8000             # cast, pd, avcols, avatar (external ROM)
 WNT = 0x9000              # end of the code region
 EXPLC, EXPLW = 0x9900, 0x9C00   # + L (L = -256..511): EXPL clamped at 255 / modulo 256
 LDXL, LDXH = 0xA100, 0xA200     # LDX[256 + k]
 ANG2 = 0xA300             # [lsS, 0, lsC, 0] per angle
-LIST = 0x4800             # far list (RAM); LIST+0 = 2 * entries
 PG = 0x4901               # RAM column-table pages: band b at PG + 257b (near hs 0..$7F, portal slot $80 + x)
 COLV, HWV = 0xAC00, 0xB140          # column-major: 8 band bytes per hs; [NOUT, WIN, RIM] x 8 per hw
 CPL, CPH, HPL, HPH = 0xB740, 0xB7C0, 0xB840, 0xB880   # pointers into COLV / HWV
@@ -209,9 +211,16 @@ def emit_near_side(a, q, side, portal):
         a.sb(0x57, (-2*PM.RA) & 0xFF)                                         # u - PLO
         prof(a, "near: portal column bookkeeping")
         emit_portal_col(a, which)
+        a.movrr0(0x2C, 0x5C)                                                  # o
+        emit_seam(a, 0x56); a.movrr0(0x2D, 0x56)                              # near hs, kept
+        emit_far_col(a, q, which)
+        emit_comp_col(a)
+        stl = L("ps")
+        a.jmp(stl)
         a.label(np_)
     prof(a, "near: seam, store, loop")
     emit_seam(a, 0x56)
+    if elig and portal: a.label(stl)
     a.st_inc(0x56, 2)
     a.ad(0x2F, 1)
     a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
@@ -253,113 +262,68 @@ def emit_portal_col(a, which):
     a.xr(0x57, 0x80); a.movrr0(0x38, 0x57); a.ldm(0x0F, 0x0F, ireg=0, bank1=False)
     a.addm(0x4E, 0x0E, 2); emit_lookup16(a, 0x58, 0x4E)                      # hw = EXP[S1 + LE[u]]
     a.movrr(0x59, 0x2F); a.sb(0x59, 0x81)                                     # x + $7F (stores pre-increment)
-    a.movrr0(0x38, 0x59); a.ld(0x78, OUT2 >> 8); a.st_inc(0x58, 0)
-    a.ld(0x5A, 0); a.movrr0(0x38, 0x59); a.ld(0x78, AVH >> 8); a.st_inc(0x5A, 0)
+    a.movrr0(0x38, 0x59); a.ld(0x78, OUT2 >> 8); a.st_inc(0x58, 0); a.movrr0(0x2E, 0x58)
     a.ld(0x5A, 1); a.ldw(0, PFLAG - 1); a.st_inc(0x5A, 0)
     a.movrr0(0x1D, 0x5B); a.ld(0x5C, 0); a.subrr(0x5C, 0x1D)                  # o = 256 - hpos
-    a.movrr(0x5D, 0x2F)
-    if which == "B": a.xr(0x5D, 0x80)
-    a.movrr0(0x38, 0x6B); a.ld(0x78, LIST >> 8); a.st_inc(0x5D, 0); a.st_inc(0x5C, 0); a.sb(0x6B, 0xFE)
     a.xr(0x56, 0x80)                                                          # flag the column
 
 
-def emit_far(a):
-    """For each far-list entry: cast column x from the eye carried through the portal, at angle a +- 128,
-    with seam offsets measured from the exit point. OUT3[x] = h2 | $40 seam | $80 via B.
-    bank0: $04-$07 (lsS, 0, lsC, 0)  $20/$21 LDX(512 - cz)  $22/$23 LDX(cx + 256)  $08/$09, $18/$19 P -+ 512
-           $28 fx2  $29 fz2  $2A x | B  $2C o  $2F x"""
-    done, lp = L("fd"), L("fl")
-    prof(a, "far: per-frame setup")
-    a.movrr0(0x1D, 0x6B); a.movrr(0x6C, 0x1D); a.an(0x6C, 0xFF); a.jmp(done, cc="NZ", neg=True)
-    a.clc(); a.rod(0x6C)                                                      # entries
-    for k, (neg, pair) in enumerate(((True, 0x20), (False, 0x22))):         # k = 256 - cz ; k = cx
-        if neg: a.ld(0x57, 0); a.subrr(0x57, 0x15)
-        else: a.movrr(0x57, 0x14)
-        a.movrr0(0x38, 0x57); a.ld(0x78, LDXL >> 8); a.ldm(pair, pair, ireg=0, bank1=False)
-        a.movrr0(0x38, 0x57); a.ld(0x78, LDXH >> 8); a.ldm(pair + 1, pair + 1, ireg=0, bank1=False)
-    a.movrr0(0x18, 0x64); a.movrr0(0x19, 0x65); a.ad(0x19, 2)                # P + 512 (via A)
-    a.movrr0(0x08, 0x64); a.movrr0(0x09, 0x65); a.ad(0x09, 0xFE)             # P - 512 (via B)
-    a.ldw(2, LIST + 1)
-    a.label(lp)
-    prof(a, "far: entry, LCT, angle record")
-    a.ldm(0x5C, 0x5D, ireg=2, bank1=True)                                    # x | B, o
-    a.movrr0(0x2A, 0x5C); a.movrr0(0x2C, 0x5D)
-    a.movrr(0x57, 0x2A); a.an(0x57, 0x7F); a.movrr0(0x2F, 0x57)              # x
-    a.movrr0(0x1D, 0x57); a.addrr(0x57, 0x1D)                                 # 2x
+def emit_far_col(a, q, which):
+    """Inline in the near pass, for a column of quadrant q that hits portal `which`: cast it again from the
+    eye carried through the portal. The far angle is a +- 128, whose record is this one's (lsC, lsS) and
+    whose quadrant (so the one varying direction flag) is fixed by q. o (256 - hpos) in bank0 $2C.
+    OUT3[x] = h2 | $40 seam | $80 via B.
+    bank0 constants: $10-$13 LD(cx), LD(256-cx), LD(cz), LD(256-cz)  $20/$21 LDX(512 - cz)  $22/$23 LDX(cx + 256)"""
+    q2 = (q + (1 if which == "A" else -1)) % 4
+    f = q2 in (1, 2) if which == "A" else q2 >= 2                          # A varies fz2, B varies fx2
+    prof(a, "far: record, LCT")
+    a.movrr(0x57, 0x04); a.movrr(0x58, 0x06); a.movrr0(0x04, 0x58); a.movrr0(0x06, 0x57)   # (lsS2, 0, lsC2, 0)
+    a.movrr0(0x1E, 0x6D); a.movrr(0x57, 0x1E); a.sb(0x57, 2)                  # LCT[x] ($6D is 2x + 2)
     a.movrr0(0x38, 0x57); a.ld(0x78, LCT >> 8); a.ldm(0x4E, 0x4F, ireg=0, bank1=True)
-    a.movrr(0x48, 0x2F); a.ld(0x49, 0)
-    for _ in range(2): a.clc(); a.rou(0x48); a.rou(0x49)                     # 4x
-    isB, rec = L("fb"), L("fr")
-    a.movrr(0x57, 0x2A); a.an(0x57, 0x80); a.jmp(isB, cc="NZ")
-    a.addm(0x48, 0x18, 2); a.jmp(rec)
-    a.label(isB); a.addm(0x48, 0x08, 2)
-    a.label(rec)
-    a.an(0x49, 0x07)                                                          # ANG record: lsS, lsC, fx, fz
-    a.movrr0(0x38, 0x48); a.movrr0(0x1E, 0x49); a.movrr(0x78, 0x1E); a.ldm(0x04, 0x07, ireg=0, bank1=False)
-    mv00(a, 0x28, 0x06); mv00(a, 0x29, 0x07)
-    a.movrr(0x57, 0x05); a.movrr0(0x06, 0x57); a.ld0(0x05, 0); a.ld0(0x07, 0)    # (lsS, 0), (lsC, 0)
-    gB = L("gb")
     prof(a, "far: walls X and Z")
-    a.movrr(0x57, 0x2A); a.an(0x57, 0x80); a.jmp(gB, cc="NZ")
-    for which in ("A", "B"):
-        if which == "B": a.label(gB); prof(a, "far: walls X and Z")
-        f = 0x29 if which == "A" else 0x28                                    # the direction flag that varies
-        f1 = L("f1")
-        if which == "A":                                                      # x wall x = 256 at 512 - cz
-            a.movrr(0x44, 0x20); a.movrr(0x45, 0x21)
-            a.movrr(0x46, 0x10); a.ld(0x47, 0)                                # z = 256 at cx ; fz2: z = 0 at 256 - cx
-            a.movrr(0x57, f); a.an(0x57, 1); a.jmp(f1, cc="NZ", neg=True); a.movrr(0x46, 0x11)
-        else:                                                                 # z wall z = 0 at cx + 256
-            a.movrr(0x46, 0x22); a.movrr(0x47, 0x23)
-            a.movrr(0x44, 0x12); a.ld(0x45, 0)                                # x = 256 at cz ; fx2: x = 0 at 256 - cz
-            a.movrr(0x57, f); a.an(0x57, 1); a.jmp(f1, cc="NZ", neg=True); a.movrr(0x44, 0x13)
-        a.label(f1)
-        a.addm(0x44, 0x04, 2); a.addm(0x46, 0x06, 2)
-        prof(a, "far: min and side branch")
-        zs = emit_choose(a); st = L("fst")
-        for side in ("x", "z"):
-            if side == "z":
-                a.label(zs); prof(a, "far: min and side branch"); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
-            prof(a, "far: h2 = EXP[LCT - M]")
-            a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x56, 0x4E)              # h2
-            prof(a, "far: L, off, u (seam offset)")
-            if (which, side) == ("A", "x"):                                   # L = 256 + lsS - lsC ; u = o -+ off
-                a.movrr(0x46, 0x04); a.ld(0x47, 1); a.subm(0x46, 0x06, 2); lpair, var = 0x46, True
-            elif (which, side) == ("A", "z"):                                 # L = LD(fz2 ? o : 256 - o) + lsC - lsS ; u = off
-                emit_ldo(a, f, 0x24)
-                a.movrr(0x44, 0x06); a.ld(0x45, 0); a.addm(0x44, 0x24, 2); a.subm(0x44, 0x04, 2); lpair, var = 0x44, False
-            elif (which, side) == ("B", "x"):                                 # L = LD(fx2 ? o : 256 - o) + lsS - lsC ; u = -off
-                emit_ldo(a, f, 0x0E)
-                a.movrr(0x46, 0x04); a.ld(0x47, 0); a.addm(0x46, 0x0E, 2); a.subm(0x46, 0x06, 2); lpair, var = 0x46, False
-            else:                                                             # L = 256 + lsC - lsS ; u = o -+ off
-                a.movrr(0x44, 0x06); a.ld(0x45, 1); a.subm(0x44, 0x04, 2); lpair, var = 0x44, True
-            emit_lookup16(a, 0x5D, lpair, base=EXPLW)                          # off (mod 256)
-            a.movrr0(0x1E, 0x5D)
-            if not var:
-                if which == "A": a.movrr(0x5B, 0x1E)
-                else: a.ld(0x5B, 0); a.subrr(0x5B, 0x1E)
-            else:
-                mi, md = L("um"), L("ud")
-                a.movrr(0x57, f); a.an(0x57, 1); a.jmp(mi, cc="NZ")
-                a.movrr(0x5B, 0x2C); a.addrr(0x5B, 0x1E); a.jmp(md)
-                a.label(mi); a.movrr(0x5B, 0x2C); a.subrr(0x5B, 0x1E)
-                a.label(md)
-            if side == "x": a.jmp(st)
-        a.label(st); prof(a, "far: seam, store, loop")
-        emit_seam(a, 0x56)
-        if which == "B": a.xr(0x56, 0x80)
-        a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, OUT3 >> 8); a.st_inc(0x56, 0)
-        a.sb(0x6C, 1); a.jmp(lp, cc="NZ"); a.jmp(done)
-    a.label(done)
+    if which == "A":                                                          # x wall x = 256 at 512 - cz
+        a.movrr(0x44, 0x20); a.movrr(0x45, 0x21)
+        a.movrr(0x46, 0x11 if f else 0x10); a.ld(0x47, 0)                    # z = 256 at cx ; fz2: z = 0 at 256 - cx
+    else:                                                                     # z wall z = 0 at cx + 256
+        a.movrr(0x46, 0x22); a.movrr(0x47, 0x23)
+        a.movrr(0x44, 0x13 if f else 0x12); a.ld(0x45, 0)                    # x = 256 at cz ; fx2: x = 0 at 256 - cz
+    a.addm(0x44, 0x04, 2); a.addm(0x46, 0x06, 2)
+    prof(a, "far: min and side branch")
+    zs = emit_choose(a); st = L("fst")
+    for side in ("x", "z"):
+        if side == "z":
+            a.label(zs); prof(a, "far: min and side branch"); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+        prof(a, "far: h2 = EXP[LCT - M]")
+        a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x56, 0x4E)                  # h2
+        prof(a, "far: L, off, u (seam offset)")
+        if (which, side) == ("A", "x"):                                       # L = 256 + lsS - lsC ; u = o -+ off
+            a.movrr(0x46, 0x04); a.ld(0x47, 1); a.subm(0x46, 0x06, 2); lpair, var = 0x46, True
+        elif (which, side) == ("A", "z"):                                     # L = LD(fz2 ? o : 256 - o) + lsC - lsS ; u = off
+            emit_ldo(a, f, 0x24)
+            a.movrr(0x44, 0x06); a.ld(0x45, 0); a.addm(0x44, 0x24, 2); a.subm(0x44, 0x04, 2); lpair, var = 0x44, False
+        elif (which, side) == ("B", "x"):                                     # L = LD(fx2 ? o : 256 - o) + lsS - lsC ; u = -off
+            emit_ldo(a, f, 0x0E)
+            a.movrr(0x46, 0x04); a.ld(0x47, 0); a.addm(0x46, 0x0E, 2); a.subm(0x46, 0x06, 2); lpair, var = 0x46, False
+        else:                                                                 # L = 256 + lsC - lsS ; u = o -+ off
+            a.movrr(0x44, 0x06); a.ld(0x45, 1); a.subm(0x44, 0x04, 2); lpair, var = 0x44, True
+        emit_lookup16(a, 0x5D, lpair, base=EXPLW)                              # off (mod 256)
+        a.movrr0(0x1E, 0x5D)
+        if not var:
+            if which == "A": a.movrr(0x5B, 0x1E)
+            else: a.ld(0x5B, 0); a.subrr(0x5B, 0x1E)
+        else:
+            a.movrr(0x5B, 0x2C); (a.subrr if f else a.addrr)(0x5B, 0x1E)
+        if side == "x": a.jmp(st)
+    a.label(st); prof(a, "far: seam, store")
+    emit_seam(a, 0x56)
+    if which == "B": a.xr(0x56, 0x80)
+    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, OUT3 >> 8); a.st_inc(0x56, 0)
 
 
 def emit_ldo(a, f, dst):
-    """bank0 pair dst = (LD(flag f & 1 ? o : 256 - o), 0); o in bank0 $2C."""
-    n, d = L("lo"), L("ld")
-    a.movrr(0x57, f); a.an(0x57, 1); a.jmp(n, cc="NZ")
-    a.ld(0x57, 0); a.subrr(0x57, 0x2C); a.jmp(d)
-    a.label(n); a.movrr(0x57, 0x2C)
-    a.label(d)
+    """bank0 pair dst = (LD(f ? o : 256 - o), 0); o in bank0 $2C."""
+    if f: a.movrr(0x57, 0x2C)
+    else: a.ld(0x57, 0); a.subrr(0x57, 0x2C)
     a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(dst, dst, ireg=0, bank1=False); a.ld0(dst + 1, 0)
 
 
@@ -370,7 +334,12 @@ def emit_cast(a):
         if neg: a.ld(0x57, 0); a.subrr(0x57, src)
         else: a.movrr(0x57, src)
         a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(0x10 + k, 0x10 + k, ireg=0, bank1=False)
-    a.ldw(2, OUT - 1); a.ld(0x6F, SW); a.ld0(0x2F, 0); a.ld(0x6D, 0); a.ld(0x6B, 0)
+    for neg, pair in ((True, 0x20), (False, 0x22)):                          # far walls: LDX(512 - cz), LDX(cx + 256)
+        if neg: a.ld(0x57, 0); a.subrr(0x57, 0x15)
+        else: a.movrr(0x57, 0x14)
+        a.movrr0(0x38, 0x57); a.ld(0x78, LDXL >> 8); a.ldm(pair, pair, ireg=0, bank1=False)
+        a.movrr0(0x38, 0x57); a.ld(0x78, LDXH >> 8); a.ldm(pair + 1, pair + 1, ireg=0, bank1=False)
+    a.ldw(2, OUT - 1); a.ld(0x6F, SW); a.ld0(0x2F, 0); a.ld(0x6D, 0)
     a.ld(0x57, 0); a.ldw(0, PFLAG - 1); a.st_inc(0x57, 0)
     # I1 = ANG2 + P ; quadrant = P >> 9 ; a0 & 127 = (P >> 2) & 127
     a.movrr0(0x39, 0x64); a.movrr0(0x1E, 0x65); a.ld(0x79, ANG2 >> 8); a.addrr(0x79, 0x1E)
@@ -396,8 +365,6 @@ def emit_cast(a):
     for q in range(4): emit_near_variant(a, q, xdone)
     a.label(fin); prof(a, "setup and segment dispatch")
     a.ld(0x59, 0); a.st_inc(0x59, 2)                                         # pad column 95
-    a.ldw(0, LIST - 1); a.st_inc(0x6B, 0)                                    # 2 * far entries, for comp
-    emit_far(a)
     a.rtn()
 
 
@@ -444,38 +411,59 @@ def emit_colinit(a):
 
 
 HALT = False
+def emit_colptr(a, idx, tl, th):
+    """I0 = pointer table entry (lo at tl, hi at th) for bank0 index idx."""
+    a.ldw(0, tl); a.ld_ro(0x57, idx); a.ldw(0, th); a.ld_ro(0x78, idx); a.movrr0(0x38, 0x57)
+
+
+def emit_scatter(a, x0, r):
+    """Store bank1 r..r+7 in slot $80 + x of the 8 column-table pages (stride 257); x in bank0 x0."""
+    a.movrr(0x57, x0); a.sb(0x57, 0x80); a.movrr0(0x38, 0x57); a.ld(0x78, PG >> 8)   # pre-inc to PG + $80 + x
+    a.st_inc(r, 0)
+    for k in range(1, 8): a.sb(0x78, 0xFF); a.st_inc(r + k, 0)
+
+
+def emit_comp_col(a):
+    """Inline after the far column: composite portal column x (no avatar yet) with array ops,
+    (near & NOUT) | (far & WIN) | RIM, into slot $80 + x; hs to store becomes $80 | x.
+    Near hs in bank0 $2D, hw in $2E, far hs in $56. Keeps near hs in NEARHS for the avatar pass."""
+    prof(a, "comp: inline composite")
+    a.movrr(0x59, 0x2D); a.an(0x59, 0x7F); a.movrr0(0x2D, 0x59)               # near hs
+    a.movrr(0x57, 0x2F); a.sb(0x57, 0x81); a.movrr0(0x38, 0x57); a.ld(0x78, NEARHS >> 8); a.st_inc(0x59, 0)
+    a.an(0x56, 0x7F); a.movrr0(0x2B, 0x56)                                    # far hs
+    emit_colptr(a, 0x2D, CPL, CPH); a.ldm(0x48, 0x4F, ireg=0, bank1=True)    # R = near
+    emit_colptr(a, 0x2B, CPL, CPH); a.ldm(0x08, 0x0F, ireg=0, bank1=False)   # F = far (bank 0)
+    emit_colptr(a, 0x2E, HPL, HPH)
+    a.ldm(0x18, 0x1F, ireg=0, bank1=False); a.ldm(0x40, 0x47, ireg=0, bank1=True)   # NOUT, WIN
+    a.andm(0x48, 0x18); a.andm0(0x08, 0x40)
+    a.ldm(0x18, 0x1F, ireg=0, bank1=False); a.orm(0x48, 0x18); a.orm(0x48, 0x08)    # RIM
+    emit_scatter(a, 0x2F, 0x48)
+    a.movrr(0x56, 0x2F); a.xr(0x56, 0x80)
+
+
 def emit_comp(a):
-    """Per far-list entry (portal column x): composite its 8 band bytes with array ops,
-    (near & NOUT) | ((far & ~mask | ink) & WIN) | RIM, store them in slot $80 + x of the RAM pages,
-    and make OUT[x] = $80 | x."""
+    """After avcols: recomposite the portal columns the avatar covers (AVLIST), with
+    (near & NOUT) | ((far & ~mask | ink) & WIN) | RIM."""
     a.label("comp")
-    done, lp, noav = L("cd"), L("cl"), L("cn")
-    a.ldw(2, LIST); a.ldm(0x6C, 0x6C, ireg=2, bank1=True); a.an(0x6C, 0xFF); a.jmp(done, cc="NZ", neg=True)
-    a.clc(); a.rod(0x6C)
+    done, lp = L("cd"), L("cl")
+    a.movrr(0x6C, 0x3A); a.sb(0x6C, AVLIST & 0xFF); a.jmp(done, cc="NZ", neg=True)   # entries
+    a.ldw(2, AVLIST + 1)
     a.label(lp)
-    a.ldm(0x5C, 0x5D, ireg=2, bank1=True)
-    a.an(0x5C, 0x7F); a.movrr0(0x30, 0x5C)                                   # x
-    a.ldw(0, OUT); a.ld_ro(0x59, 0x30); a.an(0x59, 0x7F); a.movrr0(0x32, 0x59)   # near hs
-    a.ldw(0, OUT2); a.ld_ro(0x5A, 0x30); a.movrr0(0x33, 0x5A)         # hw
+    a.ldm(0x5C, 0x5C, ireg=2, bank1=True); a.movrr0(0x30, 0x5C)                # x
+    a.ldw(0, NEARHS); a.ld_ro(0x59, 0x30); a.movrr0(0x32, 0x59)
+    a.ldw(0, OUT2); a.ld_ro(0x5A, 0x30); a.movrr0(0x33, 0x5A)                  # hw
     a.ldw(0, OUT3); a.ld_ro(0x5B, 0x30); a.an(0x5B, 0x7F); a.movrr0(0x34, 0x5B)   # far hs
-    for idx, dst in ((0x32, 0x48), (0x34, 0x40)):                             # near -> $48.., far -> $40..
-        a.ldw(1, CPL); a.ld_ro(0x57, idx, 1); a.movrr0(0x38, 0x57); a.ldw(1, CPH); a.ld_ro(0x78, idx, 1)
-        a.ldm(dst, dst + 7, ireg=0, bank1=True)
-    a.ldw(0, AVH); a.ld_ro(0x5B, 0x30); a.an(0x5B, 0xFF); a.jmp(noav, cc="NZ", neg=True)
+    emit_colptr(a, 0x32, CPL, CPH); a.ldm(0x48, 0x4F, ireg=0, bank1=True)
+    emit_colptr(a, 0x34, CPL, CPH); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
+    a.ldw(0, AVH); a.ld_ro(0x5B, 0x30)
     a.ldw(0, AVL); a.ld_ro(0x57, 0x30); a.movrr0(0x38, 0x57); a.movrr0(0x1E, 0x5B); a.movrr(0x78, 0x1E)
-    a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x08, 0x0F, ireg=0, bank1=False)   # ink, ~mask
-    a.andm(0x40, 0x08); a.orm(0x40, 0x00)
-    a.label(noav)
-    a.ldw(1, HPL); a.ld_ro(0x57, 0x33, 1); a.movrr0(0x38, 0x57); a.ldw(1, HPH); a.ld_ro(0x78, 0x33, 1)
-    a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x08, 0x0F, ireg=0, bank1=False); a.ldm(0x18, 0x1F, ireg=0, bank1=False)
-    a.andm(0x48, 0x00); a.andm(0x40, 0x08); a.orm(0x48, 0x18)
-    for k in range(8): a.movrr0(k, 0x40 + k)
-    a.orm(0x48, 0x00)
-    a.movrr(0x57, 0x30); a.sb(0x57, 0x80); a.movrr0(0x38, 0x57); a.ld(0x78, PG >> 8)   # pre-inc to PG + $80 + x
-    a.st_inc(0x48, 0)
-    for k in range(1, 8): a.sb(0x78, 0xFF); a.st_inc(0x48 + k, 0)           # stride 257
-    a.movrr(0x57, 0x30); a.movrr0(0x38, 0x57); a.ld(0x78, OUT >> 8)         # pre-inc to OUT + x
-    a.xr(0x5C, 0x80); a.st_inc(0x5C, 0)
+    a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x50, 0x57, ireg=0, bank1=True)   # ink, ~mask
+    a.andm0(0x08, 0x50); a.orm0(0x08, 0x40)
+    emit_colptr(a, 0x33, HPL, HPH)
+    a.ldm(0x18, 0x1F, ireg=0, bank1=False); a.ldm(0x40, 0x47, ireg=0, bank1=True)
+    a.andm(0x48, 0x18); a.andm0(0x08, 0x40)
+    a.ldm(0x18, 0x1F, ireg=0, bank1=False); a.orm(0x48, 0x18); a.orm(0x48, 0x08)
+    emit_scatter(a, 0x30, 0x48)
     a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
     a.label(done)
     a.rtn()
@@ -486,6 +474,7 @@ def emit_avcols(a):
     if x < 95 and column x's far view comes through the matching portal, AV[x] = ptr + 16t.
     (Portal columns' AVH was zeroed by the cast; other columns' entries are never read.)"""
     a.label("avcols")
+    a.ldw(2, AVLIST)
     a.ldw(0, PFLAG); a.ldm(0x40, 0x40, ireg=0, bank1=True); a.an(0x40, 0xFF); a.jmp("acx", cc="NZ", neg=True)
     a.ld0(0x32, 16); a.ld0(0x33, 0)
     for sx, w, plo, phi, via in ((0x20, 0x21, 0x22, 0x23, 0), (0x24, 0x25, 0x2A, 0x2B, 0x80)):
@@ -499,6 +488,7 @@ def emit_avcols(a):
         a.jmp(skip, cc="NZ", neg=bool(via))
         a.movrr0(0x38, 0x41); a.ad(0x38, 0x7F); a.ld(0x78, AVL >> 8); a.st_inc(0x4A, 0)
         a.movrr0(0x38, 0x41); a.ad(0x38, 0x7F); a.ld(0x78, AVH >> 8); a.st_inc(0x4B, 0)
+        a.st_inc(0x41, 2)                                                    # to AVLIST
         a.label(skip)
         a.sb(0x41, 0xFF)                                         # x += 1
         a.addm(0x4A, 0x32, 2)

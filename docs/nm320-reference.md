@@ -93,6 +93,7 @@ The instructions below are the subset this project uses; names are the assembler
 | Memory | `ld_ro(d, off, ireg)` | bank-1 `d` = byte at pointer `ireg` + bank-0 `off`; the pointer is unchanged | 3 | 18 |
 | Memory | `ldm_ro(d, off, n, ireg)` | bank-1 run `d..` = `n` bytes at pointer + bank-0 `off` (the run `off..off+n-1` only sets the count) | 3 | 46 (n = 8) |
 | Logic | `andm`, `orm` `(d, s, n)` | n-byte AND / OR, bank-1 run `d` op= bank-0 run `s` (same alignment rules as `addm`) | 3 | 38 (n = 8) |
+| Logic | `andm0`, `orm0` `(d, s, n)` | the same with the banks swapped: bank-0 run `d` op= bank-1 run `s` (opcodes `$1C`/`$1E`) | 3 | 38 (n = 8) |
 | Memory | `st_inc(r, 2)` | pre-increment IZ, store bank-1 `r` | 2 | 16 |
 | Control | `jmp(target, cc, neg)` | absolute jump, optionally if a flag is set (or clear, `neg=True`) | 3 | 10 (taken) |
 | Control | `cal(target, cc)` | absolute call | 3 | |

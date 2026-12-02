@@ -272,6 +272,14 @@ class Asm:
         x1, x2 = _xy_for_aluarr(dstf, srcf, n)
         self.buf += bytes([0x16, x1, x2])
 
+    def andm0(self, dstf, srcf, n=8):    # ANM: n-byte AND, dst in bank 0, src in bank 1 (Yary $1C)
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)
+        self.buf += bytes([0x1C, x1, x2])
+
+    def orm0(self, dstf, srcf, n=8):     # ORM: n-byte OR, dst in bank 0, src in bank 1 (Yary $1E)
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)
+        self.buf += bytes([0x1E, x1, x2])
+
     # --- indexed loads: address = I<ireg> + an offset register (bank 0); I is not changed ---
     def ld_ro(self, dst, off, ireg=0):   # dst(bank1) <- (I + off(bank0))  (LdRegRegOffs $1A0), 18 cycles
         self.buf += bytes([0xA0 | (ireg & 3), _byte1_reg1(off, True), _byte2_reg2(dst)])
