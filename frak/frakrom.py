@@ -72,11 +72,11 @@ class Alloc:
 
 def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     # ---------------- shared sprites
-    spt = bytearray(512); spd = bytearray(); cache = {}; cnt = [0]
+    spt = bytearray(512); spd = bytearray(); cache = {}; cnt = [0]; pcs = []
     def add(name, frame=0):
         if (name, frame) not in cache:
             ps = E.pieces(C.sprite(name, frame)); first = 4 * cnt[0]
-            for ink, mask, xo, yo in ps: cnt[0] = E.add_piece(spt, spd, cnt[0], ink, mask, xo, yo)
+            for ink, mask, xo, yo in ps: cnt[0] = E.add_piece(spt, spd, cnt[0], ink, mask, xo, yo); pcs.append((ink, mask))
             cache[(name, frame)] = (first, len(ps))
         return cache[(name, frame)]
     tid = bytes(add(n, f)[0] for n, f in G.TROGG_IMGS)
@@ -116,8 +116,9 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     bi, di = imgs.index(("sBalloon_Beeb", 0)), imgs.index(("sDaggerLR_Beeb", 0))
     bim, dim = T.image("sBalloon_Beeb", 0), T.image("sDaggerLR_Beeb", 0)
     tail_bal = (8 * bi, bim["xo"], bim["yo"], sid_bal); tail_dag = (8 * di, dim["xo"], dim["yo"], sid_dag)
+    VT = [0x0300]
     def blocks(ext, IMGC, **kw):
-        a, _ = emit_main(levels, script, ticks, ext, sid_yoyo=sid_yoyo, **kw)
+        a, _ = emit_main(levels, script, ticks, ext, sid_yoyo=sid_yoyo, vt=VT[0], **kw)
         b = Asm(CODE2); G.emit_timg(b); G.emit_collide(b, IMGC, restore_one=a.labels["restore_one"])
         H.emit_spawn(b, rx=ext["hz_rx"], tail_bal=tail_bal, tail_dag=tail_dag)
         d = Asm(RAMC); H.emit_rand(d); H.emit_hazards(d, spawn=ext["hz_spawn"]); H.emit_draw_movers(d, draws=a.labels["draws"])
@@ -145,6 +146,15 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
     SPD0 = E.SPD
     assert SPD0 + len(spd) <= 0x1800
     al.r[0][0] = SPD0 + len(spd)
+    # pre-shifted sprite variants: VT page + s holds [ptr lo, ptr hi, nb] at each piece's entry offset
+    VT[0] = al.put(0x800, align=256); vt = [bytearray(4 * cnt[0]) for _ in range(8)]
+    for s_ in range(8): al.r.append([VT[0] + 256 * s_ + 4 * cnt[0], VT[0] + 256 * s_ + 256])
+    vblobs = []
+    for n, (ink, mask) in enumerate(pcs):
+        for s_, (nb, data) in enumerate(E.variants(ink, mask)):
+            p = al.put(len(data)); vblobs.append((p, data)); vt[s_][4 * n: 4 * n + 3] = bytes([p & 0xFF, p >> 8, nb])
+    vblobs += [(VT[0] + 256 * s_, bytes(vt[s_])) for s_ in range(8)]
+    print("sprite variants", sum(len(d) for _, d in vblobs), "bytes")
     page = bytearray(256); spans = bytearray()
     IMGC = al.put(256, align=256)
     al.r.append([IMGC + 8 * len(imgs), IMGC + 0xC0]); al.r.append([IMGC + 0xC0 + 2 * len(imgs), IMGC + 0x100])
@@ -178,7 +188,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
         P = {k: at[(i, k)] for k in ("lev", "od", "objt", "pt", "lt")}
         for k in P: blobs.append((P[k], d[k] or b"\0"))
         hdrs += G.header(d["Lv"], P["pt"], P["lt"], P["lev"], P["od"], P["objt"], len(d["objt"]), d["lv"]["w"])
-    blobs.append((HDRT, bytes(hdrs)))
+    blobs.append((HDRT, bytes(hdrs))); blobs += vblobs
     # ---------------- final assembly with the real addresses
     a, b, d = blocks(ext, IMGC, tid_addr=TIDS, menu_addr=MENU, hdrt=HDRT, ks=at["script"])
     main2, code2, ramc2 = a.assemble(), b.assemble(), d.assemble()
@@ -200,7 +210,7 @@ def build(levels=LEVELS, script=None, ticks=TICKS, code_end=None):
                                data=sum(len(b) for _, b in blobs) - len(main2) - len(code2) - len(ramc2), free=free)
 
 
-def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoyo=0):
+def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoyo=0, vt=0x0300):
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -271,9 +281,9 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     a.ldm(0x12, 0x12, ireg=1, bank1=False)
     a.movrr(0x57, 0x12); a.xr(0x57, 0xFF); a.jmp("objd", cc="NZ", neg=True)
     a.ldm(0x10, 0x11, ireg=1, bank1=False)
-    a.movrr(0x5C, 0x39); a.movrr0(0x1C, 0x79)
+    a.movrr(0x6F, 0x39); a.movrr0(0x2E, 0x79)
     a.cal("draw")
-    a.movrr0(0x39, 0x5C); a.movrr(0x79, 0x1C)
+    a.movrr0(0x39, 0x6F); a.movrr(0x79, 0x2E)
     a.jmp("obj")
     a.label("objd")
     # objects: table into RAM, each drawn with its background saved
@@ -291,9 +301,9 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     a.ldm(0x56, 0x56, ireg=1, bank1=True); a.movrr0(0x1F, 0x56); a.movrr(0x6D, 0x1F)
     a.label("od_pc")
     a.ldm(0x12, 0x12, ireg=1, bank1=False); a.ldm(0x10, 0x11, ireg=1, bank1=False)
-    a.movrr(0x5C, 0x39); a.movrr0(0x1C, 0x79)
+    a.movrr(0x6F, 0x39); a.movrr0(0x2E, 0x79)
     a.cal("draws")
-    a.movrr0(0x39, 0x5C); a.movrr(0x79, 0x1C)
+    a.movrr0(0x39, 0x6F); a.movrr(0x79, 0x2E)
     a.sb(0x6D, 1); a.jmp("od_pc", cc="NZ")
     a.movrr0(0x1D, 0x6E); a.movrr(0x57, 0x1D); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57); a.sb(0x57, 1)
     a.movrr0(0x3A, 0x57); a.ld(0x7A, G.SAVE_TAB >> 8)
@@ -379,7 +389,7 @@ def emit_main(levels, script, ticks, ext, tid_addr, menu_addr, hdrt, ks, sid_yoy
     if script is not None:
         a.sb(0x6A, 1); a.jmp("frame", cc="NZ"); a.label("halt"); a.jmp("halt")
     a.jmp("frame")
-    E.emit_draw(a); E.emit_draw(a, save=True); E.emit_restore(a); Y.emit_yoyo_draw(a, "draws", sid_yoyo)
+    E.emit_draw(a, vt=vt); E.emit_draw(a, save=True, vt=vt); E.emit_restore(a); Y.emit_yoyo_draw(a, "draws", sid_yoyo)
     G.emit_logic(a, IMGC=ext["collide_all"], hazards=ext["hazards"],
                  yo=dict(YO=Y.YO, start_yoyo=ext["start_yoyo"], yo_keys=ext["yo_keys"], yo_disp=ext["yo_disp"]))
     return a, None
