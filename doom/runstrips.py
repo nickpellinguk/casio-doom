@@ -61,12 +61,35 @@ def flips_of(col):                 # texel colours (top to bottom) -> rows where
     return out
 
 
+def make_panel(w, side):
+    """The recess with its inner side wall (w texels) showing on the left (side -1) or right (+1):
+    the reveal you see is always on the side of the panel away from you."""
+    g = [["." for _ in range(PW)] for _ in range(TH)]
+    for t in range(TH):
+        for u in range(PW):
+            if t < 2 or t >= 30 or u < 2: g[t][u] = "x"                  # seams
+            elif 4 <= t <= 27 and 3 <= u <= 13:
+                if t <= 6: g[t][u] = "x"                                 # the top reveal
+                elif side > 0 and u > 13 - w: g[t][u] = "x"              # far reveal, right
+                elif side < 0 and u < 3 + w: g[t][u] = "x"               # far reveal, left
+                elif u == 3 or u == 13 or t == 27: g[t][u] = "x"         # thin edges
+    return ["".join(r) for r in g]
+
+
+REVEAL_DEPTH = 2.0                 # how deep the recess is, in texels (reveal = depth * tan(angle))
+MAXW = 4
+STRIPS, VARIANTS = [], {}          # unique strips; (w, side) -> the panel as strip ids
+for w in range(MAXW + 1):
+    for side in (-1, 1):
+        rows = make_panel(w, side); seq = []
+        for u in range(PW):
+            f = flips_of([1 if rows[t][u] == "x" else 0 for t in range(TH)])
+            if f not in STRIPS: STRIPS.append(f)
+            seq.append(STRIPS.index(f))
+        VARIANTS[(w, side)] = seq
+PANEL = make_panel(2, 1)
 COLS = [[1 if PANEL[t][u] == "x" else 0 for t in range(TH)] for u in range(PW)]
-STRIPS, SEQ = [], []               # unique strips, and the panel as a sequence of strip ids
-for c in COLS:
-    f = flips_of(c)
-    if f not in STRIPS: STRIPS.append(f)
-    SEQ.append(STRIPS.index(f))
+SEQ = VARIANTS[(2, 1)]
 DENSITY = sum(map(sum, COLS)) / (PW * TH)
 
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
@@ -100,7 +123,22 @@ def cast(px, py, ang):
         if MAP[my][mx] == "#": break
     u = (py + d * dy) % 1 if side == 0 else (px + d * dx) % 1
     if (side == 0 and dx < 0) or (side == 1 and dy > 0): u = 1 - u
+    # the ray's direction along the wall, in texture u terms, and across it
+    if side == 0: along, across = (dy if dx >= 0 else -dy), abs(dx)
+    else: along, across = (dx if dy <= 0 else -dx), abs(dy)
+    LAST[0] = (along, across)
     return d, u
+
+
+LAST = [None]
+DYNAMIC = [True]                   # pick the reveal from the view angle (False: fixed right reveal)
+
+
+def strip_for(u):
+    if not DYNAMIC[0]: return STRIPS[SEQ[min(PW - 1, int(u * PW))]]
+    along, across = LAST[0]
+    w = min(MAXW, round(REVEAL_DEPTH * abs(along) / max(across, 1e-6)))
+    return STRIPS[VARIANTS[(w, 1 if along > 0 else -1)][min(PW - 1, int(u * PW))]]
 
 
 def render(px, py, ang, fov=math.radians(66)):
@@ -116,7 +154,7 @@ def render(px, py, ang, fov=math.radians(66)):
         top = HOR + 0.5 - h / 2
         if h < GREY_BELOW:                                   # grey: one span, no flips
             grey[x] = (max(0, round(top)), min(H, round(top + h))); stats["grey"] += 1; continue
-        for t in STRIPS[SEQ[min(PW - 1, int(u * PW))]]:
+        for t in strip_for(u):
             y = round(top + t * h / TH)                      # (native: a per-height row table)
             if y < 0: start[x] ^= 1                          # above the screen: the starting colour
             elif y < H: flip[y][x] ^= 1; stats["flips"] += 1
@@ -140,7 +178,7 @@ def direct(px, py, ang, fov=math.radians(66)):
         if h < GREY_BELOW:
             for y in range(max(0, round(top)), min(H, round(top + h))): img[y][x] = GREY[y % 4][x % 4]
             continue
-        f = STRIPS[SEQ[min(PW - 1, int(u * PW))]]
+        f = strip_for(u)
         rows = [round(top + t * h / TH) for t in f]
         for y in range(H):
             img[y][x] = sum(1 for r in rows if r <= y) & 1
