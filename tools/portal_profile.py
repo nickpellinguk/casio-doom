@@ -4,9 +4,9 @@ import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal as P, logkernel as Kn
 
-MAIN = [("A", "keys + move"), ("moved", "cast call"), ("cav", "avatar"), ("Dr", "draw columns"),
+MAIN = [("A", "keys + move"), ("moved", "cast call"), ("cav", "avatar call"), ("Dr", "draw columns"),
         ("B", "end of frame")]
-SUB = [("cast", "cast: near + far views"), ("pd", "draw portal columns"), ("avcols", "avatar columns"),
+SUB = [("cast", "cast: near + far views"), ("comp", "composite portal columns"), ("colinit", "?"), ("avcols", "avatar columns"),
        ("avatar", "avatar"), ("hend", "?")]
 
 
