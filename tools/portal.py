@@ -14,7 +14,7 @@ RAM: $4100 hs per column (bit7 = portal), $4200 window height, $4300 far hs.
 import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from asm import Asm, CMD, DAT
-import logkernel as Kn, logcast as LC, drawkernel as D, game as Gm, portalmodel as PM
+import extrom as X, logkernel as Kn, logcast as LC, drawkernel as D, game as Gm, portalmodel as PM
 
 KERNEL, COLT, LDLO, LDHI = 0x1800, 0x2000, 0x2800, 0x2900
 LCT, GT, LET, EXPL0 = 0x1300, 0x2C00, 0x2D00, 0x2F00
@@ -649,13 +649,13 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     a.movrr(0x57, 0x15); emit_ld(0x0A)
     a.ld(0x57, 0); a.subrr(0x57, 0x15); emit_ld(0x12)
     a.ld0(0x01, 0); a.ld0(0x03, 0)
-    emit_windows(a)
-    a.ldw(0, LCT)
+    a.label("win"); emit_windows(a)
+    a.label("cinit"); a.ldw(0, LCT)
     a.movrr0(0x39, 0x64); a.movrr0(0x1D, 0x65); a.movrr(0x79, 0x1D)
     a.ldw(2, OUT - 1); a.ld(0x6F, SW); a.ld(0x6E, 8); a.ld(0x5E, 0); a.ld0(0x2F, 0)
     a.label("C")
     emit_cast(a, sub)
-    a.cal(sub["avatar"])
+    a.label("cav"); a.cal(sub["avatar"])
     a.label("Dr")
     emit_draw(a, sub)
     a.label("B")
@@ -670,11 +670,8 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     blobs = ((KERNEL, code), (SUB, sub_code), (SUBA, suba_code), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
              (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (BANDS, tb["bands"]), (ATAN, tb["atan"]), (SZT, tb["szt"])) + tuple(tb["sprblobs"])
-    used = []
-    for addr, blob in blobs:
-        for u0, u1 in used: assert addr + len(blob) <= u0 or addr >= u1, hex(addr)
-        used.append((addr, addr + len(blob)))
-        rom1[addr:addr+len(blob)] = blob
+    X.wipe(rom1); X.place(rom1, blobs)
+    global LAYOUT; LAYOUT = sorted((adr, adr + len(b)) for adr, b in blobs)
     rom1[Kn.HOOK:Kn.HOOK+3] = bytes([0x70, KERNEL >> 8, KERNEL & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return a.labels, dst, len(code), len(sub_code) + len(suba_code), T
