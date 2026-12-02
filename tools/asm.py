@@ -264,6 +264,28 @@ class Asm:
         x1, x2 = _xy_for_aluarr(dstf, srcf, n)
         self.buf += bytes([0x13, x1, x2])
 
+    def andm(self, dstf, srcf, n=8):     # ANM: n-byte AND (Xary OpAn, $14), 6 + 4n cycles
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([0x14, x1, x2])
+
+    def orm(self, dstf, srcf, n=8):      # ORM: n-byte OR (Xary OpOr, $16), 6 + 4n cycles
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([0x16, x1, x2])
+
+    # --- indexed loads: address = I<ireg> + an offset register (bank 0); I is not changed ---
+    def ld_ro(self, dst, off, ireg=0):   # dst(bank1) <- (I + off(bank0))  (LdRegRegOffs $1A0), 18 cycles
+        self.buf += bytes([0xA0 | (ireg & 3), _byte1_reg1(off, True), _byte2_reg2(dst)])
+
+    def ldm_ro(self, dstf, off, n, ireg=0):
+        """dst[n](bank1) <- n bytes at (I + off(bank0)) (LdmAryRegOffs $1B0), 14 + 4n cycles.
+        The bank-0 run off..off+n-1 only sets the count; only off is read."""
+        for x1 in range(128):
+            if reg1(x1) != off: continue
+            for x2 in range(256):
+                if not x2 & 0x10 and rl1(x1, x2) == off + n - 1 and reg3(x1, x2) == dstf:
+                    self.buf += bytes([0xB0 | (ireg & 3), x1 | 0x80, x2]); return
+        raise ValueError(f"no x,y for ldm_ro dst${dstf:02X} off${off:02X} n{n}")
+
     def raw(self, *bytes_):
         self.buf += bytes(bytes_)
 

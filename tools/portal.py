@@ -366,25 +366,25 @@ def emit_draw(a, sub):
     a.movrr(0x57, 0x1F); a.sb(0x57, COLT >> 8); a.movrr0(0x32, 0x57); a.addrr(0x57, 0x32)
     a.movrr0(0x32, 0x57); a.ld0(0x33, 0)                     # 2*band (sprite byte offset)
     a.movrr(0x57, 0x1F); a.sb(0x57, -((WNT - COLT) >> 8) & 0xFF); a.movrr0(0x2E, 0x57)
-    a.ld0(0x16, 0x80); a.ld(0x47, 12)
+    a.ld0(0x16, 0x80); a.ld(0x47, 12); a.ld0(0x38, 0)         # I0 = this band's column table page
     lp, slow, send = L("dr"), L("ds"), L("dx")
     a.label(lp)
-    a.ldm(0x50, 0x57, ireg=1, bank1=True); a.ldm(0x58, 0x58, ireg=1, bank1=True)
+    a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.ldm(0x58, 0x58, ireg=1, bank1=True)   # hs x 8 (bank 0), flag
     a.andrr(0x58, 0x2D); a.jmp(slow, cc="NZ")
     for k in range(8):
-        a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+        a.ld_ro(0x48 + k, 0x08 + k)                           # one indexed load per byte
     a.jmp(send)
     a.label(slow)
     for k in range(8):
-        a.movrr0(0x38, 0x50 + k); a.ldm(0x48 + k, 0x48 + k, ireg=0, bank1=True)
+        a.ld_ro(0x48 + k, 0x08 + k)
         sk = L("sk")
         nw = L("nw")
-        a.an(0x50 + k, 0x80); a.jmp(sk, cc="NZ", neg=True)
-        a.movrr(0x40, 0x38)                                   # hs + 1 (the AN cleared the hs register)
+        a.movrr(0x40, 0x08 + k); a.an(0x40, 0x80); a.jmp(sk, cc="NZ", neg=True)
+        a.movrr(0x40, 0x08 + k)                               # hs (portal bit set)
         a.movrr(0x41, 0x16); a.movrr0(0x38, 0x41); a.ad(0x38, k); a.ld(0x78, OUTM >> 8)
         a.ldm(0x41, 0x41, ireg=0, bank1=True); a.andrr(0x41, 0x2D); a.jmp(nw, cc="NZ", neg=True)
         a.ld0(0x2C, k); a.cal(sub["pd"]); a.movrr(0x48 + k, 0x1A); a.jmp(sk)
-        a.label(nw); a.movrr(0x78, 0x1F)
+        a.label(nw); a.movrr(0x78, 0x1F); a.ld0(0x38, 0)
         a.label(sk)
     a.label(send)
     a.stlem(0x48, 0x4F, DAT)
@@ -395,11 +395,11 @@ def emit_draw(a, sub):
 
 def emit_pdraw(a):
     """Shared compositor for a band the column's portal window covers: result -> bank0 $1A.
-    hs + 1 in bank1 $40, slot k in bank0 $2C, band page in $1F, 2*band in $32.
+    hs in bank1 $40, slot k in bank0 $2C, band page in $1F, 2*band in $32.
     (near & NOUT) | (far & WIN) | rim; the avatar's column pointer comes from AVL/AVH (avcols)."""
     r = 0x59
     a.label("pd")
-    a.sb(0x40, 1); a.an(0x40, 0x7F)                                 # near hs (caller: hs + 1)
+    a.an(0x40, 0x7F)                                                # near hs
     a.movrr(0x41, 0x16); a.addrr(0x41, 0x2C)                        # $80 + x
     a.movrr0(0x38, 0x41); a.ld(0x78, OUT2 >> 8); a.ldm(0x43, 0x43, ireg=0, bank1=True)   # hw
     a.movrr0(0x38, 0x41); a.ld(0x78, OUT3 >> 8); a.ldm(0x44, 0x44, ireg=0, bank1=True)   # far hs
@@ -424,7 +424,7 @@ def emit_pdraw(a):
     a.orrr(0x44, 0x1B); a.inv(0x44)
     a.movrr0(0x1A, 0x46); a.orrr(r, 0x1A)
     a.movrr0(0x1A, 0x44); a.orrr(r, 0x1A)
-    a.movrr0(0x1A, r); a.movrr(0x78, 0x1F)
+    a.movrr0(0x1A, r); a.movrr(0x78, 0x1F); a.ld0(0x38, 0)
     a.rtn()
 
 
