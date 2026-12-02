@@ -356,18 +356,24 @@ def emit_frame(a, nframes):
         for src, dst in ((rx, 0x5C), (ry, 0x5D)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
         a.cal("CORNER"); mov16(a, ep[0], T1); mov16(a, ep[1], T3)
         a.label(done)
-    # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen)
-    def outside(c, z, sg, no):                    # falls through if sg*c - z/2 - z/4 > 2, else jumps to no
-        isneg(a, z); a.jmp(no, cc="NZ")
+    # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen):
+    # z >= 0 and sg*c - W > -1 with W = (z>>1) + (z>>2) + 3, the same 16-bit arithmetic as before
+    def wz(z):                                    # bank-0 $00,$01 = W
+        a.movrr(0x58, z); a.movrr(0x59, z + 1); a.clc(); a.rod(0x59); a.rod(0x58)
+        a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.clc(); a.rod(0x59); a.rod(0x58)
+        a.addm(0x58, 0x00, 2); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); add16i(a, 0x00, 3, k=KP)
+    def side(c, sg, no):                          # jump to no unless sg*c - W >= 0
         mov16(a, T2, c)
         if sg < 0: neg16(a, T2)
-        mov16(a, 0x00, z); a.movrr(0x58, 0x00); a.movrr(0x59, 0x01)
-        a.clc(); a.rod(0x59); a.rod(0x58); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); sub16(a, T2, 0x00)
-        a.clc(); a.rod(0x59); a.rod(0x58); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); sub16(a, T2, 0x00)
-        add16i(a, T2, 0x10000 - 3, k=KP); isneg(a, T2); a.jmp(no, cc="NZ")
-    for sg in (1, -1):
-        nx = L("qx"); outside(C0, Z0, sg, nx); outside(C1, Z1, sg, nx); a.jmp("FL")
-        a.label(nx)
+        sub16(a, T2, 0x00); isneg(a, T2); a.jmp(no, cc="NZ")
+    qe, ql, qr = L("qe"), L("ql"), L("qr")
+    isneg(a, Z0); a.jmp(qe, cc="NZ"); wz(Z0)
+    side(C0, 1, ql); a.jmp(qr)
+    a.label(ql); side(C0, -1, qe)
+    isneg(a, Z1); a.jmp(qe, cc="NZ"); wz(Z1); side(C1, -1, qe); a.jmp("FL")
+    a.label(qr)
+    isneg(a, Z1); a.jmp(qe, cc="NZ"); wz(Z1); side(C1, 1, qe); a.jmp("FL")
+    a.label(qe)
     # near plane
     def below_near(z, yes):                       # jump to yes if z < NEAR (signed)
         mov16(a, T2, z); add16i(a, T2, 0x10000 - M.NEAR, k=KP); isneg(a, T2); a.jmp(yes, cc="NZ")
