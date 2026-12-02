@@ -19,36 +19,65 @@ HIDX = 0x0B00                                     # height -> entry
 SCR = 0x7000 - 0x4000                            # (unused)
 
 
+LJLO, LJHI, LLZ = 0xBA00, 0xBB00, 0xBC00              # LOG: per high byte b, jump to (lz(b) + 1) shifts; lz(b)
+
+
 def emit_log(a):
-    """LOG: bank0 $00,$01 (unsigned 16-bit, 0 counts as 1) -> $02 frac, $03 int (8.8 log2)."""
+    """LOG: bank0 $00,$01 (unsigned 16-bit, 0 counts as 1) -> $02 frac, $03 int (8.8 log2).
+    Normalising: shift left until the leading 1 falls out (lz + 1 shifts), by a jump into an unrolled run."""
     a.label("LOG")
     a.movrr(0x58, 0x00); a.movrr(0x59, 0x01); a.ld(0x5A, 15)
-    test8(a, 0x01); a.jmp("lg_lp", cc="NZ")
+    test8(a, 0x01); a.jmp("lg_go", cc="NZ")
     a.movrr(0x59, 0x00); a.ld(0x58, 0); a.ld(0x5A, 7)
-    test8(a, 0x00); a.jmp("lg_lp", cc="NZ"); a.ld(0x59, 1)             # 0 -> 1 (log 0)
-    a.label("lg_lp")
-    a.clc(); a.rou(0x58); a.rou(0x59); a.jmp("lg_dn", cc="C")
-    a.sb(0x5A, 1); a.jmp("lg_lp")
+    test8(a, 0x00); a.jmp("lg_go", cc="NZ"); a.ld(0x59, 1)             # 0 -> 1 (log 0)
+    a.label("lg_go")
+    a.movrr0(0x38, 0x59); a.ld(0x78, LLZ >> 8); a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+    a.movrr0(0x1D, 0x5B); a.subrr(0x5A, 0x1D)                         # int = 15 or 7, minus lz
+    a.movrr0(0x38, 0x59); a.ld(0x78, LJLO >> 8); a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+    a.movrr0(0x38, 0x59); a.ld(0x78, LJHI >> 8); a.ldm(0x5C, 0x5C, ireg=0, bank1=True)
+    a.movrr0(0x1E, 0x5B); a.clc(); a.ijmp(0x1E, 0x5C)
+    for j in range(8):                                                 # lg_s{j}: 8 - j shifts
+        a.label(f"lg_s{j}"); a.rou(0x58); a.rou(0x59)
     a.label("lg_dn")
     a.movrr0(0x38, 0x59); a.ld(0x78, LOGM >> 8); a.ldm(0x02, 0x02, ireg=0, bank1=False)
     a.movrr0(0x03, 0x5A); a.rtn()
 
 
+def log_tables(labels):
+    lz = [7 - b.bit_length() + 1 if b else 0 for b in range(256)]
+    adr = [labels[f"lg_s{7 - lz[b]}"] for b in range(256)]
+    return [(LJLO, bytes(x & 0xFF for x in adr)), (LJHI, bytes(x >> 8 for x in adr)), (LLZ, bytes(lz))]
+
+
+EJLO, EJHI = 0xBD00, 0xBD10                         # EXP: per integer part i (0..15), jump into the shifts
+
+
 def emit_exp(a):
-    """EXP: bank0 $02 frac, $03 int (signed) -> $00,$01 = 2^(L/256) (0 if L < 0, $FFFF if >= 16.0)."""
+    """EXP: bank0 $02 frac, $03 int (signed) -> $00,$01 = 2^(L/256) (0 if L < 0, $FFFF if >= 16.0).
+    (256 + EXPM[frac]) shifted left i - 8 or right 8 - i, by a jump into unrolled runs."""
     a.label("EXP")
     test8(a, 0x03, 0x80); a.jmp("ex_z", cc="NZ")
     a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp("ex_big", cc="C", neg=True)
     a.movrr(0x57, 0x02); a.movrr0(0x38, 0x57); a.ld(0x78, EXPM >> 8); a.ldm(0x58, 0x58, ireg=0, bank1=True)
     a.ld(0x59, 1)
-    a.movrr(0x5A, 0x03); a.sb(0x5A, 8); a.jmp("ex_r", cc="C")
-    a.label("ex_l"); a.an(0x5A, 0xFF); a.jmp("ex_o", cc="NZ", neg=True)
-    a.clc(); a.rou(0x58); a.rou(0x59); a.sb(0x5A, 1); a.jmp("ex_l")
-    a.label("ex_r"); a.inv(0x5A); a.sb(0x5A, 0xFF)                       # 8 - i
-    a.label("ex_rl"); a.clc(); a.rod(0x59); a.rod(0x58); a.sb(0x5A, 1); a.jmp("ex_rl", cc="NZ")
+    a.movrr(0x57, 0x03); a.sb(0x57, (256 - (EJLO & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, EJLO >> 8)
+    a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+    a.movrr(0x57, 0x03); a.sb(0x57, (256 - (EJHI & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
+    a.ldm(0x5C, 0x5C, ireg=0, bank1=True)
+    a.movrr0(0x1E, 0x5B); a.clc(); a.ijmp(0x1E, 0x5C)
+    for j in range(7):                                                 # ex_l{j}: 7 - j left shifts
+        a.label(f"ex_l{j}"); a.rou(0x58); a.rou(0x59)
+    a.jmp("ex_o")
+    for j in range(8):                                                 # ex_r{j}: 8 - j right shifts
+        a.label(f"ex_r{j}"); a.clc(); a.rod(0x59); a.rod(0x58)
     a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
     a.label("ex_z"); a.ld0(0x00, 0); a.ld0(0x01, 0); a.rtn()
     a.label("ex_big"); a.ld0(0x00, 0xFF); a.ld0(0x01, 0xFF); a.rtn()
+
+
+def exp_tables(labels):
+    adr = [labels[f"ex_l{7 - (i - 8)}"] if i > 8 else labels["ex_o"] if i == 8 else labels[f"ex_r{i}"] for i in range(16)]
+    return [(EJLO, bytes(x & 0xFF for x in adr)), (EJHI, bytes(x >> 8 for x in adr))]
 
 
 def tables():
@@ -118,7 +147,7 @@ def test_logexp():
     emit_log(a); emit_exp(a)
     code = a.assemble()
     inp = bytes(b for v in xs for b in (v & 0xFF, v >> 8)) + bytes(b for v in Ls for b in (v & 0xFF, (v >> 8) & 0xFF))
-    dst = make_rom(tables() + [(CODE, code), (IN, inp)], "rom-zt")
+    dst = make_rom(tables() + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code), (IN, inp)], "rom-zt")
     cyc, d = run(dst, a.labels, ram=(0x5000, 2 * (len(xs) + len(Ls))))
     bad = 0
     for i, v in enumerate(xs):
@@ -694,7 +723,7 @@ def build(poses, name="rom-zdoom", floor=False):
         import nfloor2
         fcode, fblobs = nfloor2.floor_block()
         extra = fblobs + [(FLOOR, fcode)]
-    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + [(CODE, code)] + extra, name)
+    dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
