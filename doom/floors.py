@@ -13,16 +13,16 @@ LIGHT = [[1 if R.BAYER[y % 4][x % 4] < 3 else 0 for x in range(4)] for y in rang
 SQ3 = math.sqrt(3)
 
 
-def checker(wx, wy, c=0.5):                  # squares half a map cell across
+def checker(wx, wy, c=0.25):                 # squares a quarter of a map cell across
     return (math.floor(wx / c) + math.floor(wy / c)) & 1
 
 
-def patches(wx, wy, r=0.14, c=0.5):          # a dark ellipse (circle on the floor) every half cell
+def patches(wx, wy, r=0.07, c=0.25):         # a dark ellipse (circle on the floor) every quarter cell
     fx, fy = wx % c - c / 2, wy % c - c / 2
     return 1 if fx * fx + fy * fy < r * r else 0
 
 
-def hexgrid(wx, wy, size=0.5, edge=0.05):    # hexagon edges, pointy-top, cell 'size' across flats
+def hexgrid(wx, wy, size=0.25, edge=0.025):    # hexagon edges, pointy-top, cell 'size' across flats
     s = size / SQ3                            # hexagon side
     q = (SQ3 / 3 * wx - wy / 3) / s; r = (2 / 3 * wy) / s
     x, z = q, r; y = -x - z                   # cube round to the nearest hex centre
