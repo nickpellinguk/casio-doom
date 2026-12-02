@@ -2,24 +2,37 @@
 """Record the native portal demo on the emulated fx-7000G at the calculator's real speed (one GIF
 frame per 100 ms of emulated time). The key script is planned in closed loop: each step holds a key
 in 200 ms taps until fxrun's `regs` reports the pose (cx $14, cz $15, yaw from bank-1 $64/$65) meets
-its goal. Route: look left at both portals, walk through A (out of B), walk on, turn round, walk
-back through B (out of A), then turn round to look at A."""
-import os, subprocess, sys
+its goal. Route: start in the corner opposite both portals with both in view, walk to portal A
+and through it (out of B), then turn and walk to A again and through it."""
+import math, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal as P, logkernel as Kn
 from PIL import Image
 
-START = (144, 140, 0)
+START = (240, 16, 448)                      # far corner from both portals, facing between them
 HDR = "wait 2500\npress AC\nwait 300\n"
+
+
+def bearing(x, z, tx, tz):                  # yaw (0 = +z, 128 = +x) from (x, z) to (tx, tz)
+    return round(math.atan2(tx - x, tz - z)*P.NA/(2*math.pi)) % P.NA
+
+
+def facing(tx, tz, tol=4):                  # goal: pointing at (tx, tz)
+    return lambda x, z, y: abs((y - bearing(x, z, tx, tz) + 256) % 512 - 256) <= tol
+
+
+def turn_to(tx, tz):                        # (key, goal) turning the short way, decided at plan time
+    return ("TURN", (tx, tz))
+
+
 ROUTE = [                                   # (key, goal on (cx, cz, yaw 0..511), pause ms after)
-    ("LEFT",  lambda x, z, y: 400 < y <= 448, 500),        # look left: B and A in view
-    ("RIGHT", lambda x, z, y: y < 6 or y > 506, 0),
-    ("UP",    lambda x, z, y: x < 40, 0),                  # through A, out of B
-    ("UP",    lambda x, z, y: x >= 80, 400),
-    ("LEFT",  lambda x, z, y: 378 < y < 390, 400),         # turn round to face B
-    ("UP",    lambda x, z, y: z > 200, 0),                 # through B, out of A
-    ("UP",    lambda x, z, y: z <= 170, 300),
-    ("RIGHT", lambda x, z, y: y < 6 or y > 506, 1000),     # turn round, look back at A
+    ("WAIT", None, 1500),                                  # both portals in view from the corner
+    turn_to(128, 256) + (300,),                            # face portal A
+    ("UP",    lambda x, z, y: z < 200 and x < 40, 0),      # walk through A, out of B
+    ("UP",    lambda x, z, y: x >= 56, 300),
+    turn_to(128, 256) + (300,),                            # face portal A again
+    ("UP",    lambda x, z, y: x < 40 and z < 200, 0),      # through A once more, out of B
+    ("UP",    lambda x, z, y: x >= 40, 800),
 ]
 FXRUN = os.path.join(Kn.ROOT, "build", "fxrun")
 
@@ -35,7 +48,11 @@ def pose(dst, body):
 def plan(dst, route=ROUTE):
     body = "wait 600\n"
     for key, goal, pause in route:
-        while not goal(*pose(dst, body)):
+        if key == "TURN":
+            x, z, y = pose(dst, body)
+            key = "RIGHT" if (bearing(x, z, *goal) - y) % P.NA < P.NA//2 else "LEFT"
+            goal = facing(*goal)
+        while key != "WAIT" and not goal(*pose(dst, body)):
             body += f"hold 200\ngap 0\npress {key}\n"
         body += f"wait {pause}\n" if pause else ""
     return body
