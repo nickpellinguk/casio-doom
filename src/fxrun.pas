@@ -18,6 +18,7 @@
                        (open the program area in WRT mode first)
     shot FILE          save the 96x64 display as a PGM image (4x scaled)
     ascii              print the display as text to stdout
+    regs R ...         print main registers R (hex) to stdout
     record DIR [MS]    from now on, save a frame every MS emulated ms
                        (default 100) as DIR/frameNNNNN.pgm; "record off" stops
     scale N            pixel scale for shot (default 4)
@@ -445,6 +446,21 @@ begin
     else if cmd = 'gap' then GapMs := StrToInt (Trim (rest))
     else if cmd = 'scale' then Scale := StrToInt (Trim (rest))
     else if cmd = 'shot' then Shot (Trim (rest))
+    else if cmd = 'regs' then
+    begin
+      { regs A B ... prints main registers (hex indices) }
+      tok := '';
+      rest := Trim (rest);
+      Write ('REGS');
+      while rest <> '' do
+      begin
+        sp := Pos (' ', rest);
+        if sp = 0 then begin tok := rest; rest := ''; end
+        else begin tok := Copy (rest, 1, sp - 1); rest := Trim (Copy (rest, sp + 1, MaxInt)); end;
+        Write (' ', IntToHex (mr[StrToInt ('$' + tok)], 2));
+      end;
+      Writeln;
+    end
     else if cmd = 'ascii' then Ascii
     else if cmd = 'record' then
     begin
