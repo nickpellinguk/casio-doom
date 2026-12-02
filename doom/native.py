@@ -54,14 +54,32 @@ def tables():
             (SINT, bytes(v & 0xFF for v in M.SIN64))]
 
 
+# Casio firmware in rom1 that the boot path still runs (rom1 offsets, with a margin): the rest of
+# the firmware is blanked and reused. CPU addresses $8000-$BFFF are rom1 offsets $4000-$7FFF.
+KEEP = [(0x5FD0, 0x6000), (0x6070, 0x60A0), (0x7120, 0x7140)]
+WIPE = [(0x3000, 0x3900), (0x4000, 0x8000)]
+
+
+def rom_offset(cpu):
+    assert cpu < 0x4000 or 0x8000 <= cpu < 0xC000, hex(cpu)
+    return cpu if cpu < 0x4000 else cpu - 0x4000
+
+
 def make_rom(blobs, name, hook=CODE):
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    for adr, b in blobs:
-        assert all(x == 0xFF for x in rom1[adr:adr + len(b)]), hex(adr)
-        rom1[adr:adr + len(b)] = b
+    for lo, hi in WIPE:
+        for o in range(lo, hi):
+            if not any(a <= o < b for a, b in KEEP): rom1[o] = 0xFF
+    used = []
+    for cpu, b in blobs:
+        adr = rom_offset(cpu)
+        assert not any(adr < k1 and adr + len(b) > k0 for k0, k1 in KEEP), f"{cpu:04X} overlaps kept firmware"
+        assert not any(adr < u1 and adr + len(b) > u0 for u0, u1 in used), f"{cpu:04X} overlaps"
+        assert all(x == 0xFF for x in rom1[adr:adr + len(b)]), hex(cpu)
+        used.append((adr, adr + len(b))); rom1[adr:adr + len(b)] = b
     rom1[0x7138:0x713B] = bytes([0x70, hook >> 8, hook & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst
@@ -119,10 +137,12 @@ BM = 0x48                                          # bitmap pages $48..$4F (as F
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
 COV, COLH, COLS = 0x5100, 0x5200, 0x5300
 GREYT = 0x0CA0
-WBA, WBK = 0x5400, 0x3F00                      # wall bottom per column (RAM); per table entry (ROM)
+WBA, WBK = 0x5400, 0x8000                      # wall bottom per column (RAM); per table entry (ROM)
 MFROMT = 0x17F0                                # rows r..7 of a byte (LCD order)
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF  # ceiling lines: rows 3, 7 of each band white
-ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x3400   # poses: 6 bytes (px, py, ang, view)
+ZMAP, ZPTR, FACES, LISTS = 0x0C00, 0x0CC0, 0x0D00, 0x0F80
+POSES = 0x8800                                     # demo script: 6 bytes a frame (px, py, ang, view)
+FLOOR = 0x3400                                     # floor block (main code: $1800 up to here)
 
 # bank-0 registers. Each corner endpoint's values are laid out so a cache hit is two LDMs:
 # [c z Lz mz] in one 8-register block, [X h] in another. Avoid $1C-$1E (scratch), $38-$3A (index),
@@ -531,22 +551,21 @@ def build(poses, name="rom-zdoom", floor=False):
     straddle = [{f for f in l if Z.straddles(z, f)} for z, l in zip(Z.ZONES, lists)]
     entries = M.face_list_entries(lists, straddle)
     faces = sorted({f for l in lists for f in l})
-    assert len(faces) <= 128 and len(poses) <= 42
+    assert len(faces) <= 128 and len(poses) <= 255
     a = Asm(CODE)
     emit_frame(a, len(poses)); emit_render(a)
-    if floor: a.cal(0x3900)
+    if floor: a.cal(FLOOR)
     emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")
     a.label("B"); a.jmp("B")
     emit_log(a); emit_exp(a); emit_corner(a); emit_mul(a); emit_subs(a)
     code = a.assemble()
-    assert CODE + len(code) <= 0x3000, len(code)
+    assert CODE + len(code) <= FLOOR, len(code)
     extra = []
     if floor:
         import nfloor2
         fcode, fblobs = nfloor2.floor_block()
-        assert CODE + len(code) <= 0x2E00, "main code runs into the floor tables"
-        extra = fblobs + [(0x3900, fcode)]
+        extra = fblobs + [(FLOOR, fcode)]
     dst = make_rom(build_data(entries, faces, poses) + [(CODE, code)] + extra, name)
     return dst, a.labels, entries, len(code)
 

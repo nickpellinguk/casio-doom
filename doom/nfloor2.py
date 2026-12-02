@@ -205,11 +205,11 @@ def shr1s(a, r):                                    # arithmetic >> 1 of a bank-
     a.movrr0(r, 0x58); a.movrr0(r + 1, 0x59)
 
 
-def layout(floor_len, main_end=0x2E00):
+def layout(floor_len):
     T = tables(); ptr = T.pop("_ptr")
-    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, SLPTR=0x2E00, SLICES=0x2EC0,
-              NMT=0x2F90, GREYW=0x2F98, WBK=N.WBK)
-    assert main_end <= 0x2E00 and 0x3900 + floor_len <= N.WBK and ad["ROWREC"] + len(T["ROWREC"]) <= 0x1800
+    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x1760, WBK=N.WBK, SLPTR=0x8100, SLICES=0x81C0,
+              NMT=0x82A0, GREYW=0x82A8)
+    assert N.FLOOR + floor_len <= 0x4000 and ad["ROWREC"] + len(T["ROWREC"]) <= 0x17F0
     assert ad["SLICES"] + len(T["SLICES"]) <= ad["NMT"]
     sp = bytearray()
     for off, cnt in ptr:
@@ -221,15 +221,15 @@ def layout(floor_len, main_end=0x2E00):
 def floor_block():
     ad, _ = layout(1400)
     for _ in range(2):
-        b = Asm(0x3900); emit_floor(b, ad); code = b.assemble(); ad, blobs = layout(len(code))
-    b = Asm(0x3900); emit_floor(b, ad); code = b.assemble()
+        b = Asm(N.FLOOR); emit_floor(b, ad); code = b.assemble(); ad, blobs = layout(len(code))
+    b = Asm(N.FLOOR); emit_floor(b, ad); code = b.assemble()
     return code, blobs
 
 
 def test(views):
     import drawkernel as D
     code, blobs = floor_block()
-    blobs = blobs + [(0x3900, code), (N.HIDX, bytes(M.hidx(h) for h in range(256)))]
+    blobs = blobs + [(N.FLOOR, code), (N.HIDX, bytes(M.hidx(h) for h in range(256)))]
     allok = True
     for (px, py, k) in views:
         a = Asm(0x1800)
@@ -242,7 +242,7 @@ def test(views):
         a.label("c3"); a.ld(0x5E, 0)
         a.label("c4"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("c4", cc="NZ"); a.sb(0x5D, 1); a.jmp("c3", cc="NZ")
         ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(KV, k)
-        a.label("A"); a.cal(0x3900); a.label("B0")
+        a.label("A"); a.cal(N.FLOOR); a.label("B0")
         N.emit_copy(a)
         a.label("B"); a.jmp("B")
         dst = N.make_rom(blobs + [(0x1800, a.assemble())], "rom-zfloor2")
