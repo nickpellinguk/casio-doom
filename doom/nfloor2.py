@@ -132,46 +132,44 @@ def emit_floor(a, ad):
     a.movrr0(0x3A, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x7A, 0x1D)
     a.st_inc(0x5D, 2); a.st_inc(0x5C, 2)
     add16i(a, RP, 2, k=TB); a.sb(0x6F, 1); a.jmp("ps_lp", cc="NZ")
-    # start = -shrink[f0]
+    # start = -2 shrink[f0] (half pixels, 16-bit: per period only)
     mov8(a, 0x00, F0); a.cal("SHR")
-    ld16(a, ST, 0)
-    mov8(a, TA, 0x01); a.ld0(TA + 1, 0); sub16(a, ST, TA)
+    a.movrr(0x58, 0x01); a.ld(0x59, 0); a.clc(); a.rou(0x58); a.rou(0x59)
+    a.movrr0(TA, 0x58); a.movrr0(TA + 1, 0x59); ld16(a, ST, 0); sub16(a, ST, TA)
     a.label("pd_lp")                                                    # periods while start < 2W
     mov16(a, TA, ST); add16i(a, TA, 0x10000 - 2 * W, k=TB); isneg(a, TA); a.jmp("rw_nx", cc="NZ", neg=True)
-    mov16(a, X2, ST); a.ld0(RI, 0); ld16(a, RP, RUNS)
+    # x = (start >> 1) + 64: one byte for the whole period
+    mov16(a, TA, ST); shr1s(a, TA); a.movrr(0x57, TA); a.sb(0x57, 0xC0); a.movrr0(X2, 0x57)
+    a.movrr(0x5B, SLN)                                                  # run count
+    a.ldw(1, RUNS)
     a.label("rn_lp")
-    a.movrr(0x57, RI); a.subrr(0x57, SLN); a.jmp("pd_nx", cc="C", neg=True)
-    a.movrr(0x57, RP); a.movrr0(0x38, 0x57); a.movrr(0x57, RP + 1); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
-    a.ldm(TA, TA, ireg=0, bank1=False); a.ldm(NN, NN, ireg=0, bank1=False)          # shrunk gap, len
-    a.ld0(TA + 1, 0); add16(a, X2, TA)                                               # x2 += gap
-    mov16(a, TA, X2); add16i(a, TA, 0x10000 - 2 * W, k=TB); isneg(a, TA); a.jmp("rw_nx", cc="NZ", neg=True)   # past the right edge: row done
-    # xa = max(0, x2 >> 1) ; xb = min(W - 1, (x2 + n) >> 1)
-    mov16(a, XA, X2); shr1s(a, XA)
-    mov16(a, XB, X2); mov8(a, TA, NN); a.ld0(TA + 1, 0); add16(a, XB, TA); shr1s(a, XB)
-    p0 = L("p0"); isneg(a, XA); a.jmp(p0, cc="NZ", neg=True); ld16(a, XA, 0)
-    a.label(p0)
-    cl, ok = L("cl"), L("ok")
-    isneg(a, XB); a.jmp("rn_nx", cc="NZ")
-    test8(a, XB + 1); a.jmp(cl, cc="NZ")
-    a.movrr(0x57, XB); a.sb(0x57, W); a.jmp(ok, cc="C")
-    a.label(cl); ld16(a, XB, W - 1)
+    a.ldm(0x5C, 0x5D, ireg=1, bank1=True)                               # shrunk gap, len (pixels)
+    a.movrr(0x6C, 0x39)                                                 # (IY kept round the plot)
+    a.movrr0(0x1D, 0x5C); a.movrr(0x57, X2); a.addrr(0x57, 0x1D)        # x += gap
+    a.movrr0(X2, 0x57); a.sb(0x57, 64 + W); a.jmp("rw_nx", cc="C", neg=True)        # x >= 64 + W: row done
+    # xa = max(x, 64), xe = min(x + n, 64 + W - 1)
+    a.movrr(0x57, X2); a.movrr0(0x1D, 0x5D); a.addrr(0x57, 0x1D); a.movrr0(XB, 0x57)   # x + n
+    a.movrr(0x57, X2); a.sb(0x57, 64); xa = L("xa"); a.jmp(xa, cc="C", neg=True); a.ld(0x57, 0)
+    a.label(xa); a.movrr0(XA, 0x57)                                     # xa - 64
+    a.movrr(0x57, XB); a.sb(0x57, 64); a.jmp("rn_nx", cc="C")           # x + n < 64: off the left
+    a.movrr0(XB, 0x57); a.sb(0x57, W); ok = L("ok"); a.jmp(ok, cc="C"); a.ld0(XB, W - 1)
     a.label(ok)
-    # plot xa..xb: sequential wall-bottom reads (I0), buffer reads (IY) and writes (IZ)
-    a.movrr(0x57, XB); a.subrr(0x57, XA); a.jmp("rn_nx", cc="C")         # xa > xb: nothing
-    a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D); a.sb(0x5E, 0xFF)          # count = xb - xa + 1
+    # plot xa..xe (screen columns)
+    a.movrr(0x57, XB); a.subrr(0x57, XA); a.jmp("rn_nx", cc="C")
+    a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D); a.sb(0x5E, 0xFF)
     a.movrr(0x57, XA); a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)
     a.movrr0(0x3A, 0x57); a.sb(0x57, 0xFF); a.movrr0(0x39, 0x57)
     a.movrr(0x79, PG); a.movrr(0x7A, PG)
     a.label("pl_lp")
-    a.ldm(0x56, 0x56, ireg=0, bank1=True); a.ldm(0x5D, 0x5D, ireg=1, bank1=True)    # wb, byte
+    a.ldm(0x56, 0x56, ireg=0, bank1=True); a.ldm(0x5A, 0x5A, ireg=1, bank1=True)    # wb, byte
     a.movrr0(0x1D, 0x56); a.movrr(0x57, YR); a.subrr(0x57, 0x1D); sk = L("sk"); a.jmp(sk, cc="C")
-    a.andrr(0x5D, NM)
-    a.label(sk); a.st_inc(0x5D, 2)
+    a.andrr(0x5A, NM)
+    a.label(sk); a.st_inc(0x5A, 2)
     a.sb(0x5E, 1); a.jmp("pl_lp", cc="NZ")
     a.label("rn_nx")
-    mov8(a, TA, NN); a.ld0(TA + 1, 0); add16(a, X2, TA)
-    a.ad(RI, 1); add16i(a, RP, 2, k=TB); a.jmp("rn_lp")
-    a.label("pd_nx")
+    a.movrr0(0x1D, 0x5D); a.movrr(0x57, X2); a.addrr(0x57, 0x1D); a.movrr0(X2, 0x57)   # x += n
+    a.movrr0(0x39, 0x6C); a.ld(0x79, RUNS >> 8)
+    a.sb(0x5B, 1); a.jmp("rn_lp", cc="NZ")
     mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
     a.label("rw_nx")
     a.ad(YR, 1); a.ad(IX, 1); a.sb(0x6E, 1); a.jmp("rw_lp", cc="NZ")

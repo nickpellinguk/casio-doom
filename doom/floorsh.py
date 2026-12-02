@@ -148,7 +148,7 @@ def int_tables():
         for y in range(Y0, H):
             d = K / (2 * (y - HOR)); S2 = Ll * W / (2 * d * PLANE) * 2
             rows[y] = dict(DR=round(d / Lf * 256) & 0xFFFF, U0=round(d * s0 / Ll * 256) & 0xFFFF, PER=round(S2),
-                           SH=[min(255, round(L * S2 / IREF)) for L in range(IREF + 1)])
+                           SH=[min(255, round(L * S2 / 2 / IREF)) for L in range(IREF + 1)])   # whole pixels
         T[cd] = dict(sl=sl, rows=rows)
     return T
 
@@ -173,14 +173,17 @@ def floor_int(img, cols, px, py, k, st=None):
         f0 = ((pr + rt["U0"]) & 0xFF) >> 3
         runs = T["sl"][ph]
         if not runs: continue
-        start = -sh[f0]
-        while start < 2 * W:
-            x2 = start
+        start = -2 * sh[f0]                              # period start, half pixels
+        done = False
+        while start < 2 * W and not done:
+            x = (start >> 1) + 64                        # runs: one byte, whole pixels, biased by 64
             for gap, ln in runs:
-                x2 += sh[gap]; n = sh[ln]
-                for xx in range(max(0, x2 >> 1), min(W - 1, (x2 + n) >> 1) + 1):
-                    if y >= wb[xx]: img[y][xx] = 0
-                x2 += n
+                x += sh[gap]
+                if x >= 64 + W: done = True; break
+                n = sh[ln]
+                for xx in range(max(x, 64), min(x + n, 64 + W - 1) + 1):
+                    if y >= wb[xx - 64]: img[y][xx - 64] = 0
+                x += n
             start += rt["PER"]
     return img
 
