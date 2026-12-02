@@ -35,8 +35,7 @@ def tables():
     return dict(LS=LS, LD=LD, LC=LCv, EXP=EXP, smin=smin, G=G, LE=LE, EXPL=EXPL, LDX=LDX)
 
 
-VIRTUAL = False      # far view: True = second camera (the eye carried through the portal), False = two legs
-                     # (the native code still uses the legs; flip once it casts from the second camera)
+VIRTUAL = True       # far view: True = second camera (the eye carried through the portal), False = two legs
 
 
 def eye_through(which, cx, cz):
