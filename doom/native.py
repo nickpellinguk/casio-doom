@@ -140,7 +140,7 @@ GREYT = 0x0CA0
 WBA, WBK = 0x5400, 0x8000                      # wall bottom per column (RAM); per table entry (ROM)
 MFROMT = 0x17F0                                # rows r..7 of a byte (LCD order)
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF  # ceiling lines: rows 3, 7 of each band white
-ZMAP, ZPTR, FACES, LISTS = 0x0C00, 0x0CC0, 0x0D00, 0x0F80
+ZMAP, ZPTR, FACES, LISTS = 0x0C00, 0x0CC0, 0x0D00, 0x8A00   # list entries: face record address, bit 15 = straddles
 POSES = 0x8800                                     # demo script: 6 bytes a frame (px, py, ang, view)
 CCACHE = 0x5600                                    # corner cache: 16 bytes per corner id [stamp, c z lz mz, X h]
 HIT0, HIT1 = 0x72, 0x73
@@ -328,17 +328,11 @@ def emit_frame(a, nframes):
     a.an(LCNT, 0xFF); a.jmp("FL_done", cc="NZ", neg=True)
     a.an(REM, 0xFF); a.jmp("FL_done", cc="NZ", neg=True)
     a.movrr0(0x38, LPLO); a.movrr0(0x1D, LPHI); a.movrr(0x78, 0x1D)
-    a.ldm(FIDX, FIDX, ireg=0, bank1=True)
+    a.ldm(0x48, 0x49, ireg=0, bank1=True)                              # record lo, hi | straddle
     a.movrr(LPLO, 0x38); a.movrr0(0x1D, 0x78); a.movrr(LPHI, 0x1D)
     a.sb(LCNT, 1)
-    # face record: FACES + 8 * (idx & $7F)
-    a.movrr0(0x1D, FIDX); a.movrr(0x57, 0x1D); a.an(0x57, 0x7F)
-    a.movrr0(0x1C, 0x57); a.movrr(0x56, 0x1C)
-    for _ in range(3): a.clc(); a.rou(0x56)
-    a.movrr0(0x38, 0x56)
-    a.ld(0x78, FACES >> 8)
-    for _ in range(5): a.clc(); a.rod(0x57)
-    a.movrr0(0x1C, 0x57); a.addrr(0x78, 0x1C)
+    a.movrr0(0x1D, 0x49); a.movrr(FIDX, 0x1D); a.an(0x49, 0x7F)          # (FIDX bit 7: straddles)
+    a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
     a.ldm(0x68, 0x6F, ireg=0, bank1=True)                              # ax3 ay3 bx3 by3 kind coord aid bid
     # facing test (straddling faces only)
     fr = L("fr")
@@ -571,7 +565,8 @@ def build_data(entries, faces, poses):
     zp, ls = bytearray(), bytearray()
     for e in entries:
         adr = LISTS + len(ls); zp += bytes([adr & 0xFF, adr >> 8, len(e)])
-        ls += bytes([faces.index(f) | (0x80 if sd else 0) for f, sd in e])
+        for f, sd in e:
+            r = FACES + 8 * faces.index(f); ls += bytes([r & 0xFF, (r >> 8) | (0x80 if sd else 0)])
     blobs += [(ZPTR, bytes(zp)), (LISTS, bytes(ls))]
     ps = bytearray()
     for pz in poses:
