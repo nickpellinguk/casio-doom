@@ -4,7 +4,7 @@ import native as N                                   # (sets up the import paths
 from asm import Asm, CMD
 from mac import *
 from native import isneg, neg16
-import floorsh as S, zfloor as FZ, zfix as M
+import floorsh as S, zfloor as FZ, zfix as M, floorpat as FP
 
 WBA = 0x5400
 PATM = ~M.lcd_bits((1 << 3) | (1 << 7)) & 0xFF        # ceiling lines: rows 3, 7 of each band white
@@ -16,6 +16,39 @@ SLP, SLN, RI, RP, SHB = 0x20, 0x22, 0x23, 0x24, 0x26
 PG, NM, TA, TB, XX = 0x2A, 0x2B, 0x2C, 0x2E, 0x1F
 
 
+RMB = 0x5A00                                       # row masks: row y at RMB + 16 (y - 32), 12 bytes (inverted)
+OF1, OF2 = 0x10, 0x18                              # bank 0: fetch offsets (runs $10-$17, $18-$1C)
+SMAPL = 0x6C                                       # bank 1 ($6C, $6D): address of this direction's slice map
+REGIONS = [(0x8F90, 0x9C00), (0xA0A0, 0xAA40), (0x1100, 0x1700),
+           (0xBD20, 0xC000), (0x8D70, 0x8E00), (0xB97C, 0xBA00), (0x8E90, 0x8F00),
+           (0xA000, 0xA070), (0x8380, 0x8400), (0x8100, 0x8108), (0xB0FC, 0xB120)]
+# free ROM (measured): incl. the old run tables and shrink table
+ORDER = sorted(range(8), key=lambda r: -M.lcd_bits(1 << r))           # rows, highest LCD bit first
+
+
+def biu(a, r):                                     # BIU: shift left, carry in 0 (unary, 2nd table half)
+    from asm import reg1
+    a.buf += bytes([0xE4, next(b for b in range(128, 256) if reg1(b) == (r & 0x3F))])
+
+
+def shrink_mc():
+    """Per (dir, row): M, c with (f0 M + c) >> 8 == shrink[f0] for every f0 0..31."""
+    out = {}
+    for cd in (0, 1):
+        for y in range(S.Y0, S.H):
+            sh = S.IT[cd]["rows"][y]["SH"]
+            out[cd, y] = next((m, c) for m in range(1, 2048) for c in range(256) if all(((f * m + c) >> 8) == sh[f] for f in range(32)))
+    return out
+
+
+def rodm(a, first, last):                          # RODM bank-1 run first..last (descending), through carry
+    a.buf += bytes([0xF7, first & 7, ((first >> 3) & 7) | ((last & 7) << 5)])
+
+
+def natab(b):                                       # band b (4..7), wall bottom wb 32..63: rows y < wb, LCD bits
+    return bytes(M.lcd_bits(sum(1 << r for r in range(8) if 8 * b + r < wb)) for wb in range(32, 64))
+
+
 def tables():
     S.IT = S.IT or S.int_tables(); T = S.IT; out = {}
     vc = bytearray()
@@ -23,33 +56,13 @@ def tables():
         cd, cs = FZ.view_consts(k)
         for v in cs: vc += bytes([v & 0xFF, (v >> 8) & 0xFF])
     out["VIEWC"] = bytes(vc)
-    rr, sh = bytearray(), bytearray()
-    for cd in (0, 1):
-        for y in range(S.Y0, S.H):
-            rt = T[cd]["rows"][y]; rr += bytes([rt["DR"] & 0xFF, rt["U0"] & 0xFF, rt["PER"]])
-            sh += bytes(rt["SH"][:32])
-    out["ROWREC"], out["SHT"] = bytes(rr), bytes(sh)
-    out["NMT"] = bytes(~M.lcd_bits(1 << r) & 0xFF for r in range(8))
     out["GREYW"] = bytes(M.lcd_bits(sum(1 << r for r in range(7) if FZ.GREYROW[(32 + r) % 4][x] == 0)) for x in range(4))
-    # pre-shrunk runs per (cd, row, phase): [n, gap, len, ...] lists, deduplicated; index 32 ix + phase
-    lists, ptr = {}, []
-    for cd in (0, 1):
-        for y in range(S.Y0, S.H):
-            sh = T[cd]["rows"][y]["SH"]
-            for ph in range(32):
-                runs = T[cd]["sl"][ph]
-                rs = [v for g, n in runs for v in (sh[g], sh[n])]
-                l = bytes([len(runs), min(255, sum(rs))] + rs)            # [count, total width, gap, len, ...]
-                if l not in lists: lists[l] = sum(len(k) for k in lists)
-                ptr.append(lists[l])
-    out["PRUNS"] = b"".join(lists); out["_ptr"] = ptr
     out["WBK"] = bytes(FZ.wall_bottom(None) if k == 255 else
                        min(63, max(32, (2 * 32 + (k - 232 if k >= 232 else M.hrep(k % 116))) // 2)) for k in range(256))
     return out
 
 
 def emit_floor(a, ad):
-    ad = dict(ad, MFROM=N.MFROMT)
     W, H = 95, 63
     a.label("FLOOR")
     # ---- low bytes of the along / across positions: ((px C1 + py C2) >> 12) & $FF
@@ -61,125 +74,148 @@ def emit_floor(a, ad):
     for dst, cx, cy in ((PFL, 0x10, 0x12), (PRL, 0x14, 0x16)):
         for r in range(4): a.ld(0x50 + r, 0)
         for p, c in ((N.PX, cx), (N.PY, cy)):
-            mov16(a, TA, p); mov16(a, TB, c); a.cal("FM16")
+            mov16(a, TA, p); mov16(a, TB, c); a.cal(FM16)
         a.movrr0(0x1D, 0x51); a.movrr(0x58, 0x1D); a.movrr0(0x1D, 0x52); a.movrr(0x59, 0x1D)
         for _ in range(4): a.clc(); a.rod(0x59); a.rod(0x58)
         a.movrr0(dst, 0x58)
     a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.movrr0(CD, 0x57)
-    # (the far floor grey and WMAX come from the column renderer)
-    # ---- rows 39..62
-    a.ld0(YR, S.Y0); a.ld(0x6E, S.H - S.Y0)
-    b1 = ad["ROWREC"] + 9 * (S.H - S.Y0)                                # row records for cd = 0, then cd = 1
+    # ---- this direction's slice map
+    a.ld(SMAPL, ad["SMAP", 0] & 0xFF); a.ld(SMAPL + 1, ad["SMAP", 0] >> 8)
+    a.movrr(0x57, CD); a.an(0x57, 0xFF); s0 = L("sm"); a.jmp(s0, cc="NZ", neg=True)
+    a.ld(SMAPL, ad["SMAP", 1] & 0xFF); a.ld(SMAPL + 1, ad["SMAP", 1] >> 8)
+    a.label(s0)
+    # ---- rows 32..38 and 63 of the masks: unlit
+    for r in range(8): a.ld(0x48 + r, 0xFF)
+    a.ldw(2, RMB - 1); a.ld(0x6E, 7)
+    a.label("ff_lp"); a.stm(0x48, 0x4F, ireg=2); a.stm(0x48, 0x4F, ireg=2); a.sb(0x6E, 1); a.jmp("ff_lp", cc="NZ")
+    a.ldw(2, RMB + 16 * 31 - 1); a.stm(0x48, 0x4F, ireg=2); a.stm(0x48, 0x4B, ireg=2)
+    # ---- rows 39..62: record DR U0 BASE(2) M(2) c -
+    a.ld(0x6E, S.H - S.Y0); a.ldw(2, RMB + 16 * (S.Y0 - 32) - 1)
+    b1 = ad["ROWREC"] + 8 * (S.H - S.Y0)
     a.ld0(RP, ad["ROWREC"] & 0xFF); a.ld(0x6F, ad["ROWREC"] >> 8)
     a.movrr(0x57, CD); a.an(0x57, 0xFF); a.jmp("ix0", cc="NZ", neg=True)
     a.ld0(RP, b1 & 0xFF); a.ld(0x6F, b1 >> 8)
     a.label("ix0")
     a.label("rw_lp")
-    # row record: DR U0 PER PG NM SHBlo SHBhi PTlo PThi (stepped through in order)
     a.movrr(0x57, RP); a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x6F); a.movrr(0x78, 0x1D)
-    a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.ldm(0x50, 0x50, ireg=0, bank1=True)
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True)
     a.movrr(0x57, 0x38); a.movrr0(RP, 0x57); a.movrr0(0x1D, 0x78); a.movrr(0x6F, 0x1D)
-    a.movrr0(0x1D, 0x48); a.movrr(0x57, PFL); a.addrr(0x57, 0x1D)
-    for _ in range(3): a.clc(); a.rod(0x57)
-    a.movrr0(PH, 0x57)                                                  # phase 0..31
-    a.movrr0(0x1D, 0x49); a.movrr(0x57, PRL); a.addrr(0x57, 0x1D)
-    for _ in range(3): a.clc(); a.rod(0x57)
-    a.movrr0(F0, 0x57)                                                  # f0 0..31
-    a.movrr0(PER, 0x4A); a.movrr0(PG, 0x4B); a.movrr0(NM, 0x4C); a.movrr0(SHB, 0x4D); a.movrr0(SHB + 1, 0x4E)
-    # this row's pre-shrunk runs: pointer at PT + 2 phase (PT a multiple of 64) -> [n, total, gap, len, ...]
-    a.movrr(0x57, PH); a.addrr(0x57, PH); a.movrr0(0x1D, 0x4F); a.addrr(0x57, 0x1D)
-    a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x50); a.movrr(0x78, 0x1D)
-    a.ldm(0x48, 0x49, ireg=0, bank1=True)
-    a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
-    a.ldm(0x4A, 0x4B, ireg=0, bank1=True); a.movrr0(SLN, 0x4A); a.movrr0(RI, 0x4B)   # count, total width
-    a.movrr(0x57, 0x38); a.movrr0(SLP, 0x57); a.movrr0(0x1D, 0x78); a.movrr(0x57, 0x1D); a.movrr0(SLP + 1, 0x57)
-    test8(a, SLN); a.jmp("rw_nx", cc="NZ", neg=True)
-    # start = -2 shrink[f0] (half pixels, 16-bit: per period only)
-    mov8(a, 0x00, F0); a.cal("SHR")
-    a.movrr(0x58, 0x01); a.ld(0x59, 0); a.clc(); a.rou(0x58); a.rou(0x59)
-    a.movrr0(TA, 0x58); a.movrr0(TA + 1, 0x59); ld16(a, ST, 0); sub16(a, ST, TA)
-    a.label("pd_lp")                                                    # periods while start < 2W
-    mov16(a, TA, ST); add16i(a, TA, 0x10000 - 2 * W, k=TB); isneg(a, TA); a.jmp("rw_nx", cc="NZ", neg=True)
-    # x = (start >> 1) + 64: one byte for the whole period
-    mov16(a, TA, ST); shr1s(a, TA); a.movrr(0x57, TA); a.sb(0x57, 0xC0); a.movrr0(X2, 0x57)
-    a.movrr(0x5B, SLN)                                                  # run count
-    # fast path: row below every wall and the whole period on screen (x >= 64, x + total <= 63 + W)
-    a.movrr(0x57, X2); a.sb(0x57, 64); a.jmp("pd_slow", cc="C")
-    a.movrr(0x57, X2); a.addrr(0x57, RI); a.jmp("pd_slow", cc="C"); a.sb(0x57, 64 + W); a.jmp("pd_slow", cc="C", neg=True)
-    a.movrr(0x57, SLP); a.movrr0(0x38, 0x57); a.movrr(0x78, SLP + 1)
-    a.movrr(0x57, X2); a.sb(0x57, 62); a.movrr0(0x39, 0x57)              # IY = x - 64 + 2 (one past)
-    a.movrr(0x79, PG); a.movrr(0x7A, PG)
-    a.movrr(0x57, YR); a.movrr0(0x1D, WMAX); a.subrr(0x57, 0x1D); a.jmp("fw_lp", cc="C")   # row crosses a wall
-    a.label("fr_lp")
-    a.ldm(0x00, 0x01, ireg=0, bank1=False)                              # gap, len
-    a.movrr(0x57, 0x39); a.addrr(0x57, 0x00); a.sb(0x57, 1); a.movrr0(0x39, 0x57)   # IY = x + gap - 64 + 1
-    a.sb(0x57, 1); a.movrr0(0x3A, 0x57)                                 # IZ = IY - 1 (pre-increment)
-    a.movrr(0x5E, 0x01); a.sb(0x5E, 0xFF)                               # len + 1 pixels (as the slow path)
-    a.label("fp_lp")
-    a.ldm(0x5A, 0x5A, ireg=1, bank1=True); a.andrr(0x5A, NM); a.st_inc(0x5A, 2)
-    a.sb(0x5E, 1); a.jmp("fp_lp", cc="NZ")
-    a.sb(0x5B, 1); a.jmp("fr_lp", cc="NZ")
-    mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
-    a.label("fw_lp")                                                    # (on screen, with the wall test)
-    a.ldm(0x00, 0x01, ireg=0, bank1=False)                              # gap, len
-    a.movrr(0x6C, 0x38); a.movrr0(0x1D, 0x78); a.movrr(0x6D, 0x1D)       # (list pointer kept round the plot)
-    a.movrr(0x57, 0x39); a.addrr(0x57, 0x00); a.sb(0x57, 1); a.movrr0(0x39, 0x57)
-    a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)                          # IX = WBA + column + 1
-    a.sb(0x57, 1); a.movrr0(0x3A, 0x57)
-    a.movrr(0x5E, 0x01); a.sb(0x5E, 0xFF)
-    a.label("fwp")
-    a.ldm(0x56, 0x56, ireg=0, bank1=True); a.ldm(0x5A, 0x5A, ireg=1, bank1=True)    # wb, byte
-    a.movrr0(0x1D, 0x56); a.movrr(0x57, YR); a.subrr(0x57, 0x1D); a.jmp("fws", cc="C")
-    a.andrr(0x5A, NM)
-    a.label("fws"); a.st_inc(0x5A, 2)
-    a.sb(0x5E, 1); a.jmp("fwp", cc="NZ")
-    a.movrr0(0x38, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x78, 0x1D)
-    a.sb(0x5B, 1); a.jmp("fw_lp", cc="NZ")
-    mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
-    a.label("pd_slow")
-    a.movrr(0x57, SLP); a.movrr0(0x39, 0x57); a.movrr(0x79, SLP + 1)
-    a.label("rn_lp")
-    a.ldm(0x5C, 0x5D, ireg=1, bank1=True)                               # shrunk gap, len (pixels)
-    a.movrr(0x6C, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x6D, 0x1D)       # (IY kept round the plot)
-    a.movrr0(0x1D, 0x5C); a.movrr(0x57, X2); a.addrr(0x57, 0x1D)        # x += gap
-    a.movrr0(X2, 0x57); a.sb(0x57, 64 + W); a.jmp("rw_nx", cc="C", neg=True)        # x >= 64 + W: row done
-    # xa = max(x, 64), xe = min(x + n, 64 + W - 1)
-    a.movrr(0x57, X2); a.movrr0(0x1D, 0x5D); a.addrr(0x57, 0x1D); a.movrr0(XB, 0x57)   # x + n
-    a.movrr(0x57, X2); a.sb(0x57, 64); xa = L("xa"); a.jmp(xa, cc="C", neg=True); a.ld(0x57, 0)
-    a.label(xa); a.movrr0(XA, 0x57)                                     # xa - 64
-    a.movrr(0x57, XB); a.sb(0x57, 64); a.jmp("rn_nx", cc="C")           # x + n < 64: off the left
-    a.movrr0(XB, 0x57); a.sb(0x57, W); ok = L("ok"); a.jmp(ok, cc="C"); a.ld0(XB, W - 1)
-    a.label(ok)
-    # plot xa..xe (screen columns)
-    a.movrr(0x57, XB); a.subrr(0x57, XA); a.jmp("rn_nx", cc="C")
-    a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D); a.sb(0x5E, 0xFF)
-    a.movrr(0x57, XA); a.movrr0(0x3A, 0x57); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, WBA >> 8)
-    a.movrr0(0x39, 0x57)
-    a.movrr(0x79, PG); a.movrr(0x7A, PG)
-    a.movrr(0x57, YR); a.movrr0(0x1D, WMAX); a.subrr(0x57, 0x1D); a.jmp("pf_lp", cc="C", neg=True)   # row below every wall
-    a.label("pl_lp")
-    a.ldm(0x56, 0x56, ireg=0, bank1=True); a.ldm(0x5A, 0x5A, ireg=1, bank1=True)    # wb, byte
-    a.movrr0(0x1D, 0x56); a.movrr(0x57, YR); a.subrr(0x57, 0x1D); sk = L("sk"); a.jmp(sk, cc="C")
-    a.andrr(0x5A, NM)
-    a.label(sk); a.st_inc(0x5A, 2)
-    a.sb(0x5E, 1); a.jmp("pl_lp", cc="NZ"); a.jmp("rn_nx")
-    a.label("pf_lp")                                                    # (no wall test)
-    a.ldm(0x5A, 0x5A, ireg=1, bank1=True); a.andrr(0x5A, NM); a.st_inc(0x5A, 2)
-    a.sb(0x5E, 1); a.jmp("pf_lp", cc="NZ")
-    a.label("rn_nx")
-    a.movrr0(0x1D, 0x5D); a.movrr(0x57, X2); a.addrr(0x57, 0x1D); a.movrr0(X2, 0x57)   # x += n
-    a.movrr0(0x39, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x79, 0x1D)
-    a.sb(0x5B, 1); a.jmp("rn_lp", cc="NZ")
-    mov8(a, TA, PER); a.ld0(TA + 1, 0); add16(a, ST, TA); a.jmp("pd_lp")
-    a.label("rw_nx")
-    a.ad(YR, 1); a.ad(IX, 1); a.sb(0x6E, 1); a.jmp("rw_lp", cc="NZ")
+    a.movrr0(0x1D, 0x48); a.movrr(0x57, PFL); a.addrr(0x57, 0x1D); a.an(0x57, 0xF8)    # phase
+    a.clc(); a.rod(0x57); a.rod(0x57); a.rod(0x57); a.movrr0(PH, 0x57)
+    # s = shrink[f0] = (f0 M + c) >> 8, f0 = top 5 bits of (pr + U0): 5 steps of shift and add
+    a.movrr0(0x1D, 0x49); a.movrr(0x6A, PRL); a.addrr(0x6A, 0x1D)
+    a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D); a.movrr0(0x10, 0x4E); a.ld0(0x11, 0)
+    a.ld(0x68, 0); a.ld(0x69, 0)
+    for i in range(5):
+        if i: biu(a, 0x68); a.rou(0x69)                                 # acc *= 2 (carry chained)
+        biu(a, 0x6A); nb = L("nb"); a.jmp(nb, cc="C", neg=True); a.addm(0x68, 0x00, 2)
+        a.label(nb)
+    a.addm(0x68, 0x10, 2)                                               # + c; s = $69
+    a.movrr0(0x1D, 0x69); a.movrr(0x5D, 0x1D); a.an(0x5D, 7)            # k = s & 7
+    a.an(0x69, 0xF8); a.clc(); a.rod(0x69); a.rod(0x69); a.rod(0x69)   # s >> 3
+    a.movrr0(0x38, SMAPL); a.movrr0(0x1D, SMAPL + 1); a.movrr(0x78, 0x1D); a.ld_ro(0x5E, PH)   # slice id
+    a.movrr0(0x38, 0x4A); a.movrr0(0x1D, 0x4B); a.movrr(0x78, 0x1D)
+    a.movrr0(0x1E, 0x5E); a.ld_ro(0x6B, 0x1E)                           # pattern offset in the block
+    a.movrr0(0x1D, 0x69); a.addrr(0x6B, 0x1D)
+    a.movrr0(OF1, 0x6B); a.movrr0(OF2, 0x6B); a.ad(OF2, 8)
+    a.ldm_ro(0x50, OF1, 8); a.ldm_ro(0x58, OF2, 5)
+    a.an(0x5D, 0xFF); z = L("k0"); a.jmp(z, cc="NZ", neg=True)
+    lp = L("sh"); a.label(lp)
+    rodm(a, 0x5C, 0x58); rodm(a, 0x57, 0x50)                            # (carry chained: nothing between)
+    a.sb(0x5D, 1); a.jmp(lp, cc="NZ")
+    a.label(z)
+    a.an(0x5B, 0x7F); a.xr(0x5B, 0x80)                                  # column 95: unlit
+    a.stm(0x50, 0x57, ireg=2); a.stm(0x58, 0x5F, ireg=2)                # 16 bytes: IZ steps a row
+    a.sb(0x6E, 1); a.jmp("rw_lp", cc="NZ")
+    # ---- bands 4..7: 12 blocks of 8 x 8
+    for r in range(8): a.ld0(0x10 + r, 16 * r)
+    for b in range(4, 8):
+        base = RMB + 128 * (b - 4); nat = ad["NAT", b] - 32                              # (indexed by wall bottom 32..63)
+        a.ld0(0x38, base & 0xFF); a.ld(0x78, base >> 8); a.ld(0x5D, base >> 8)
+        a.ld0(0x39, 1); a.ld(0x79, N.BM + b); a.ld0(0x3A, 0); a.ld(0x7A, N.BM + b)
+        a.ld(0x5B, nat & 0xFF); a.ld(0x5C, nat >> 8)
+        a.ld(0x5A, 0)
+        a.movrr0(0x1D, WMAX); a.ld(0x57, 8 * b); a.subrr(0x57, 0x1D); nw = L("nw"); a.jmp(nw, cc="C", neg=True)
+        a.ld(0x5A, 1)
+        a.label(nw)
+        a.ld(0x6E, 12)
+        bl = L("bl"); a.label(bl); a.cal("BLOCK"); a.sb(0x6E, 1); a.jmp(bl, cc="NZ")
     a.rtn()
-    emit_band(a)
-    # SHR: $01 = shrink[$00] of this row
-    a.label("SHR")
-    a.movrr(0x57, SHB); a.addrr(0x57, 0x00); a.movrr0(0x38, 0x57)
-    a.movrr(0x57, SHB + 1); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
-    a.ldm(0x01, 0x01, ireg=0, bank1=False); a.rtn()
+    a.label("BLOCK")
+    for r in range(8): a.ld_ro(0x48 + r, 0x10 + r)
+    a.ad(0x38, 1)
+    for r in ORDER:
+        for t in range(8): a.rod(0x48 + r); a.rou(0x50 + t)
+    sk = L("nwl"); a.an(0x5A, 0xFF); a.jmp(sk, cc="NZ", neg=True)
+    a.movrr(0x59, 0x38); a.movrr(0x58, 0x39); a.movrr0(0x38, 0x58); a.ld(0x78, N.WBA >> 8)
+    a.ldm(0x00, 0x07, ireg=0, bank1=False)                              # wall bottoms
+    a.movrr0(0x38, 0x5B); a.movrr0(0x1D, 0x5C); a.movrr(0x78, 0x1D)
+    for x in range(8): a.ld_ro(0x48 + x, x)
+    for x in range(8): a.movrr0(x, 0x48 + x)
+    a.orm(0x50, 0x00, 8)
+    a.movrr0(0x38, 0x59); a.movrr0(0x1D, 0x5D); a.movrr(0x78, 0x1D)
+    a.label(sk)
+    a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.andm0(0x08, 0x50, 8); a.stm(0x08, 0x0F, ireg=2, bank1=False)
+    a.rtn()
+
+
+
+
+
+def shr1s(a, r):                                    # arithmetic >> 1 of a bank-0 pair
+    a.movrr(0x58, r); a.movrr(0x59, r + 1); a.movrr(0x5C, r + 1); a.an(0x5C, 0x80)
+    a.pstfl(0x5C); a.rod(0x59); a.rod(0x58)
+    a.movrr0(r, 0x58); a.movrr0(r + 1, 0x59)
+
+
+MC = None
+
+
+def layout(floor_len):
+    global MC
+    T = tables(); blocks, ids = FP.row_blocks()
+    MC = MC or shrink_mc()
+    ad = dict(VIEWC=0x1700, ROWREC=0x8200, WBK=N.WBK, GREYW=0x8108)
+    assert ad["ROWREC"] + 8 * 48 <= 0x8380
+    assert N.FLOOR + floor_len <= N.STRIPS
+    items = [(key, v) for key, v in blocks.items()] + [(("NAT", b), natab(b)) for b in range(4, 8)] + \
+            [(("SMAP", cd), bytes(ids[cd][0])) for cd in (0, 1)]
+    where = pack(items)
+    blobs = [(where[key], v) for key, v in items]
+    for k in where:
+        if k[0] in ("NAT", "SMAP"): ad[k] = where[k]
+    rr = bytearray(); k = 0
+    for cd in (0, 1):
+        for y in range(S.Y0, S.H):
+            dr, u0 = S.IT[cd]["rows"][y]["DR"] & 0xFF, S.IT[cd]["rows"][y]["U0"] & 0xFF
+            bs = where[cd, y]; mm, cc = MC[cd, y]
+            rr += bytes([dr, u0, bs & 0xFF, bs >> 8, mm & 0xFF, mm >> 8, cc, 0]); k += 1
+    T["ROWREC"] = bytes(rr)
+    blobs += [(ad[k], v) for k, v in T.items()]
+    return ad, blobs
+
+
+def pack(items):
+    """Place every item whole in a free region: best fit, largest first, with randomised retries."""
+    import random
+    rng = random.Random(1)
+    order = sorted(items, key=lambda kv: -len(kv[1]))
+    for attempt in range(2000):
+        fr = [list(r) for r in REGIONS]; where = {}; ok = True
+        for key, v in order:
+            c = [f for f in fr if f[1] - f[0] >= len(v)]
+            if not c: ok = False; break
+            f = min(c, key=lambda f: (f[1] - f[0] - len(v)) + (rng.random() * 40 if attempt else 0))
+            where[key] = f[0]; f[0] += len(v)
+        if ok: return where
+        rng.shuffle(order); order.sort(key=lambda kv: -len(kv[1]) + rng.randrange(60))
+    raise AssertionError("floor tables do not fit")
+
+
+FM16 = 0x3EA0                                      # (after the strip routine)
+
+
+def emit_fm16(a):
     # FM16: bank-1 $50..$53 += TA (unsigned) * TB (signed), shift and add
     a.label("FM16")
     a.ld(0x6D, 0); pz = L("fp"); isneg(a, TB); a.jmp(pz, cc="NZ", neg=True); a.ld(0x6D, 1); neg16(a, TB)
@@ -199,51 +235,11 @@ def emit_floor(a, ad):
     a.label(sb_); a.subm(0x50, 0x28, 4); a.rtn()
 
 
-def band_and(a, b):                                 # bitmap byte (band b, column XX) &= bank-1 $6B
-    a.ld(0x70, N.BM + b); a.cal("BAND")
-
-
-def emit_band(a):
-    a.label("BAND")
-    a.movrr(0x57, XX); a.sb(0x57, 0xFF); a.movrr0(0x39, 0x57); a.movrr0(0x1D, 0x70); a.movrr(0x79, 0x1D)
-    a.ldm(0x6C, 0x6C, ireg=1, bank1=True)
-    a.movrr0(0x1D, 0x6B); a.andrr(0x6C, 0x1D)
-    a.movrr(0x57, XX); a.movrr0(0x3A, 0x57); a.movrr0(0x1D, 0x70); a.movrr(0x7A, 0x1D); a.st_inc(0x6C, 2)
-    a.rtn()
-
-
-def shr1s(a, r):                                    # arithmetic >> 1 of a bank-0 pair
-    a.movrr(0x58, r); a.movrr(0x59, r + 1); a.movrr(0x5C, r + 1); a.an(0x5C, 0x80)
-    a.pstfl(0x5C); a.rod(0x59); a.rod(0x58)
-    a.movrr0(r, 0x58); a.movrr0(r + 1, 0x59)
-
-
-def layout(floor_len):
-    T = tables(); ptr = T.pop("_ptr")
-    ad = dict(SHT=0x1100, VIEWC=0x1700, ROWREC=0x8200, WBK=N.WBK, NMT=0x8100, GREYW=0x8108,
-              PTAB=0x9000, PRUNS=0xA100)
-    assert N.FLOOR + floor_len <= 0x4000 and ad["ROWREC"] + 9 * 48 <= 0x8800
-    assert len(ptr) == 1536 and ad["PRUNS"] + len(T["PRUNS"]) <= 0xB100
-    sp = bytearray()
-    for off in ptr:
-        adr = ad["PRUNS"] + off; sp += bytes([adr & 0xFF, adr >> 8])
-    rr = bytearray(); k = 0                                            # row records (cd, row): DR U0 PER PG NM SHB PT
-    for cd in (0, 1):
-        for y in range(S.Y0, S.H):
-            dr, u0, per = T["ROWREC"][3 * k: 3 * k + 3]
-            shb, pt = ad["SHT"] + 32 * k, ad["PTAB"] + 64 * k
-            rr += bytes([dr, u0, per, N.BM + y // 8, T["NMT"][y % 8], shb & 0xFF, shb >> 8, pt & 0xFF, pt >> 8]); k += 1
-    T["ROWREC"] = bytes(rr)
-    blobs = [(ad[k], v) for k, v in T.items()] + [(ad["PTAB"], bytes(sp))]
-    return ad, blobs
-
-
 def floor_block():
-    ad, _ = layout(1400)
-    for _ in range(2):
-        b = Asm(N.FLOOR); emit_floor(b, ad); code = b.assemble(); ad, blobs = layout(len(code))
-    b = Asm(N.FLOOR); emit_floor(b, ad); code = b.assemble()
-    return code, blobs
+    ad, _ = layout(0)
+    b = Asm(N.FLOOR); emit_floor(b, ad); code = b.assemble(); ad, blobs = layout(len(code))
+    f = Asm(FM16); emit_fm16(f); fcode = f.assemble(); assert FM16 + len(fcode) <= 0x4000
+    return code, blobs + [(FM16, fcode)]
 
 
 def test(views):
