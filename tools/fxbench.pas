@@ -56,6 +56,8 @@ var
 
 var
   benchA, benchB: word;
+  prof: array[0..65535] of Int64;
+  profon: boolean;
   ca: int64 = -1; cb: int64 = -1; tot: int64 = 0;
   rs, rline: string; ri, rp, rix: integer;
 
@@ -151,6 +153,7 @@ begin
     end;
     x := x * CpuRun;
     Inc (tot, x);
+    if profon then Inc (prof[savepc], x);
     if (savepc = benchA) and (ca < 0) then ca := tot;
     if (savepc = benchB) and (ca >= 0) and (cb < 0) then cb := tot;
     Dec (acycles, x);
@@ -533,6 +536,8 @@ begin
   MemLoad;
   benchA := StrToInt('$'+GetEnvironmentVariable('BENCH_A'));
   benchB := StrToInt('$'+GetEnvironmentVariable('BENCH_B'));
+  profon := GetEnvironmentVariable('PROF') <> '';
+  FillChar (prof, SizeOf(prof), 0);
   LcdInit;
   ResetAll;
 
@@ -575,6 +580,14 @@ begin
       end;
       Writeln(StdErr, rline);
     end;
+  end;
+  if profon then
+  begin
+    AssignFile (t, GetEnvironmentVariable('PROF'));
+    Rewrite (t);
+    for rix := 0 to 65535 do
+      if prof[rix] <> 0 then Writeln (t, IntToHex(rix, 4), ' ', prof[rix]);
+    CloseFile (t);
   end;
   if save then MemSave;
 end.
