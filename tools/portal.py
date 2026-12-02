@@ -45,6 +45,7 @@ ANG2 = 0xA300             # [lsS, 0, lsC, 0] per angle
 PG = 0x4901               # RAM column-table pages: band b at PG + 257b (near hs 0..$7F, portal slot $80 + x)
 COLV, HWV = 0xAC00, 0xB140          # column-major: 8 band bytes per hs; [NOUT, WIN, RIM] x 8 per hw
 CPL, CPH, HPL, HPH = 0xB740, 0xB7C0, 0xB840, 0xB880   # pointers into COLV / HWV
+KT1, KT2 = 0xBD00, 0xBD40      # numpad: KI on strobe $81 / $82 -> arrow bits
 SPLE, SPLO = 0xB900, 0xBB00     # + 256 + LDx - LDz: the corner, as an angle within an even / odd quadrant
 OUT = 0x4101             # lo >= 1: comp stores pre-increment from OUT + off - 1
 SW, MID, NA = 95, 47, 512
@@ -124,7 +125,12 @@ def tables():
     g = lambda j: PM.rec(T, j)[1] - PM.rec(T, j)[0]                       # z side iff g < LDx - LDz
     sple = bytes(sum(g(i) < k - 256 for i in range(128)) for k in range(512))          # z-side prefix
     splo = bytes(128 - sum(g(128 + i) < k - 256 for i in range(128)) for k in range(512))   # x-side prefix
-    return T, dict(sple=sple, splo=splo, colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
+    LT, RT, FW, BK = 0x08, 0x10, 0x20, 0x40                                # 8 fwd, 2 back, 4/6 turn, diagonals both
+    keys1 = {0x01: FW | LT, 0x02: FW, 0x04: FW | RT, 0x08: LT, 0x20: RT}   # strobe $81: 7 8 9 4 (5) 6
+    keys2 = {0x01: BK | LT, 0x02: BK, 0x04: BK | RT}                       # strobe $82: 1 2 3
+    kmap = lambda keys, n: bytes(__import__("functools").reduce(lambda v, b: v | keys[b], [b for b in keys if i & b], 0) for i in range(n))
+    kt1, kt2 = kmap(keys1, 64), kmap(keys2, 8)
+    return T, dict(kt1=kt1, kt2=kt2, sple=sple, splo=splo, colv=colv, hwv=bytes(hwv), ptrs2=ptrs2, explc=explc, explw=explw, ldxl=ldxl, ldxh=ldxh, ang2=bytes(ang2), wnt=bytes(wnt), ang=ang, exp=exp, ldlo=ldlo, lct=lct, colt=colt, G=G, le=le, expl=expl, bands=bands, atan=atan, sprblobs=sprblobs, szt=szt)
 
 
 _PN = [0]
@@ -641,7 +647,13 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     a.ld0(0x1F, PG >> 8); a.cal(sub["colinit"])
     a.label("frame"); a.label("A")
     a.ld0(0x0C, 4*Gm.TURN); a.ld0(0x0D, 0)
-    a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x17, 0x45)
+    a.pst("KO", 0x44); a.gst_ki(0x45)                         # arrows: left $08, right $10, up $20, down $40
+    for ko, mask, tab in ((0x81, 0x3F, KT1), (0x82, 0x07, KT2)):          # numpad keys, as arrow bits
+        a.pst("KO", ko); a.gst_ki(0x46); a.an(0x46, mask)
+        if tab & 0xFF: a.xr(0x46, tab & 0xFF)                                # table offset (disjoint bits)
+        a.movrr0(0x38, 0x46); a.ld(0x78, tab >> 8); a.ldm(0x47, 0x47, ireg=0, bank1=True)
+        a.movrr0(0x1E, 0x47); a.orrr(0x45, 0x1E)
+    a.movrr0(0x17, 0x45)
     nl, nr = L("nl"), L("nr")
     a.movrr(0x45, 0x17); a.an(0x45, 0x08); a.jmp(nl, cc="NZ", neg=True)
     a.subm(0x64, 0x0C, 2); a.an(0x65, 0x07)
@@ -684,7 +696,7 @@ def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     for f in os.listdir(os.path.join(Kn.ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(Kn.ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
-    blobs = ((KERNEL, code), (HIGH, high_code), (EXPLC - 0x100, tb["explc"]), (EXPLW - 0x100, tb["explw"]), (LDXL, tb["ldxl"]), (LDXH, tb["ldxh"]), (ANG2, tb["ang2"]), (COLV, tb["colv"]), (HWV, tb["hwv"]), (CPL, tb["ptrs2"]), (SPLE, tb["sple"]), (SPLO, tb["splo"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
+    blobs = ((KERNEL, code), (HIGH, high_code), (EXPLC - 0x100, tb["explc"]), (EXPLW - 0x100, tb["explw"]), (LDXL, tb["ldxl"]), (LDXH, tb["ldxh"]), (ANG2, tb["ang2"]), (COLV, tb["colv"]), (HWV, tb["hwv"]), (CPL, tb["ptrs2"]), (KT1, tb["kt1"]), (KT2, tb["kt2"]), (SPLE, tb["sple"]), (SPLO, tb["splo"]), (ANG, tb["ang"]), (EXPB - 0x100, bytes(0x100)),
              (EXPB, tb["exp"]), (COLT, tb["colt"]), (LDLO, tb["ldlo"]),
              (LCT, tb["lct"]), (GT, tb["G"]), (LET, tb["le"]), (EXPL0 - 0x100, tb["expl"]), (ATAN, tb["atan"]), (SZT, tb["szt"])) + tuple(tb["sprblobs"])
     X.wipe(rom1); X.place(rom1, blobs)
