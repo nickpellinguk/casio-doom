@@ -227,6 +227,11 @@ class Asm:
         x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
+    def stm(self, first, last, ireg=2, bank1=True):  # STM (I<ireg>) <- regs, pre-increment, 8 + 4n cycles
+        op0 = (0x90 if bank1 else 0x98) | (ireg & 3)
+        x, y = _xy_for_regrange(op0, first, last)
+        self.buf += bytes([op0, x, y])
+
     def pst(self, port, imm):            # PST KO/IF/AS/IE, imm8  (PstIm8, 2 bytes)
         op0 = {"KO": 0xC0, "IF": 0xC1, "AS": 0xC2, "IE": 0xC3}[port]
         self.buf += bytes([op0, imm & 0xFF])
