@@ -248,7 +248,7 @@ if __name__ == "__main__":
 # The texel boundaries k = 2, 3, kb, 14 are projected exactly (unclipped corners, NEAR-safe), turned
 # into columns, and walked in screen order. This is exactly what native.py computes.
 SEAM, EDGE, PLAIN, REV = 0, 1, 2, 3
-assert [R.STRIPS[i] for i in range(4)] == [[0, 32], [0, 2, 30, 32], [0, 2, 4, 7, 30, 32], [0, 2, 4, 28, 30, 32]]
+assert [R.STRIPS[i] for i in range(4)] == [[0, 2, 4, 32], [0, 2, 30, 32], [0, 2, 4, 7, 30, 32], [0, 2, 4, 28, 30, 32]]
 NEVER_A, ALWAYS_A = 95, 0                    # (column of a boundary off the a-to-b order, a to the left)
 
 
