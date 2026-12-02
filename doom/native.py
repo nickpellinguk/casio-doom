@@ -119,7 +119,7 @@ BM = 0x48                                          # bitmap pages $48..$4F (as F
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
 COV, COLH, COLS = 0x5100, 0x5200, 0x5300
 GREYT = 0x0CA0
-ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x1100
+ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x3400   # poses: 6 bytes (px, py, ang, view)
 
 # bank-0 registers. Each corner endpoint's values are laid out so a cache hit is two LDMs:
 # [c z Lz mz] in one 8-register block, [X h] in another. Avoid $1C-$1E (scratch), $38-$3A (index),
@@ -252,7 +252,7 @@ def emit_frame(a, nframes):
     a.label("FRAME")
     # ---- pose, trig
     a.movrr0(0x39, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x79, 0x1D)
-    a.ldm(0x30, 0x34, ireg=1, bank1=False)
+    a.ldm(0x30, 0x35, ireg=1, bank1=False); a.movrr(0x75, 0x35)           # (view 0..11 -> bank-1 $75)
     a.movrr(PPLO, 0x39); a.movrr0(0x1D, 0x79); a.movrr(PPHI, 0x1D)
     a.movrr(0x57, ANG); a.movrr0(0x38, 0x57); a.ld(0x78, SINT >> 8); a.ldm(F1, F1, ireg=0, bank1=False)   # S
     a.movrr(0x57, ANG); a.sb(0x57, 0xC0); a.movrr0(0x38, 0x57); a.ldm(R1, R1, ireg=0, bank1=False)        # C
@@ -508,38 +508,54 @@ def build_data(entries, faces, poses):
         ls += bytes([faces.index(f) | (0x80 if sd else 0) for f, sd in e])
     blobs += [(ZPTR, bytes(zp)), (LISTS, bytes(ls))]
     ps = bytearray()
-    for (px, py, ang) in poses: ps += bytes([px & 0xFF, px >> 8, py & 0xFF, py >> 8, ang & 0xFF])
+    for pz in poses:
+        px, py, ang = pz[:3]; k = pz[3] if len(pz) > 3 else 0
+        ps += bytes([px & 0xFF, px >> 8, py & 0xFF, py >> 8, ang & 0xFF, k])
     blobs.append((POSES, bytes(ps)))
     return blobs
 
 
-def build(poses, name="rom-zdoom"):
+def build(poses, name="rom-zdoom", floor=False):
     lists = [Z.build_zone(z) for z in Z.ZONES]
     straddle = [{f for f in l if Z.straddles(z, f)} for z, l in zip(Z.ZONES, lists)]
     entries = M.face_list_entries(lists, straddle)
     faces = sorted({f for l in lists for f in l})
-    assert len(faces) <= 128 and len(poses) <= 255
+    assert len(faces) <= 128 and len(poses) <= 42
     a = Asm(CODE)
-    emit_frame(a, len(poses)); emit_render(a); emit_copy(a)
+    emit_frame(a, len(poses)); emit_render(a)
+    if floor: a.cal(0x3900)
+    emit_copy(a)
     a.sb(FRAMES, 1); a.jmp("FRAME", cc="NZ")
     a.label("B"); a.jmp("B")
     emit_log(a); emit_exp(a); emit_corner(a); emit_mul(a); emit_subs(a)
     code = a.assemble()
     assert CODE + len(code) <= 0x3000, len(code)
-    dst = make_rom(build_data(entries, faces, poses) + [(CODE, code)], name)
+    extra = []
+    if floor:
+        import nfloor2
+        fcode, fblobs = nfloor2.floor_block()
+        assert CODE + len(code) <= 0x2E00, "main code runs into the floor tables"
+        extra = fblobs + [(0x3900, fcode)]
+    dst = make_rom(build_data(entries, faces, poses) + [(CODE, code)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
-def compare(views):
+def compare(views, floor=False):
     import drawkernel as D
     allok = True
     for v in views:
-        px, py, ang = round(v[0] * 256), round(v[1] * 256), v[2]
-        dst, labels, entries, n = build([(px, py, ang)])
+        px, py = round(v[0] * 256), round(v[1] * 256)
+        if floor:
+            import zfloor as FZ, floorsh as FS
+            k = v[2]; ang = FZ.AK[k]
+        else: k, ang = 0, v[2]
+        dst, labels, entries, n = build([(px, py, ang, k)], floor=floor)
         shot = "/tmp/claude-0/zd.pgm"
         cyc, _ = run(dst, labels, shot=shot)
         got = D.read_pgm(shot)
-        want = M.to_image(M.frame_simple(px, py, ang, entries))
+        cols = M.frame_simple(px, py, ang, entries)
+        want = M.to_image(cols)
+        if floor: FS.floor_int(want, cols, px, py, k)
         diff = sum(got[y][x] != want[y][x] for y in range(M.H) for x in range(M.W))
         allok &= diff == 0
         print(f"view {v}: {cyc} cycles, pixel diffs {diff}")
@@ -578,4 +594,5 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     test_logexp()
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "frame":
     compare([(2.0, 3.5, 0), (3.5, 1.6, 14), (8.5, 2.5, 0), (4.5, 6.5, 192), (5.0, 7.5, 0), (13.5, 3.5, 128)])
-
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "floor":
+    compare([(2.0, 3.5, 0), (3.5, 1.6, 1), (8.5, 2.5, 0), (4.5, 6.5, 9), (5.0, 7.5, 0), (13.5, 3.5, 6)], floor=True)
