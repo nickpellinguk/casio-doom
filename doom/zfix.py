@@ -245,7 +245,7 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------- the native mode
 # Each face's 16-texel panel: a seam (u 0-1), a lit edge (u 2, 14-15), the interior, and the
 # recess's side walls (shadow): both ends straight on, else only the far end's, wider when oblique.
-# The texel boundaries k = 2, 3, k2, k3, 14 are projected exactly (unclipped corners, NEAR-safe), turned
+# The texel boundaries k = 2, 4, k2, k3, 14 are projected exactly (unclipped corners, NEAR-safe), turned
 # into columns, and walked in screen order. This is exactly what native.py computes.
 SEAM, EDGE, PLAIN, REV = 0, 1, 2, 3
 assert [R.STRIPS[i] for i in range(4)] == [[0, 32], [0, 2, 30, 32], [0, 2, 4, 7, 30, 32], [0, 2, 4, 28, 30, 32]]
@@ -264,13 +264,13 @@ def reveal_int(f, px, py):
 
 
 def strip_runs(n, side):
-    """Texel boundaries [2, 3, k2, k3, 14] and the strips r0..r5 between them (u order). Straight on
+    """Texel boundaries [2, 4, k2, k3, 14] and the strips r0..r5 between them (u order). Straight on
     (n = 0): a 1-texel recess side at both ends. Oblique: only the far end's, n + 1 texels wide; the
     near end is interior (k2 = k3: the run between is empty)."""
-    if n == 0: return [2, 3, 4, 13, 14], [SEAM, EDGE, REV, PLAIN, REV, EDGE]
+    if n == 0: return [2, 4, 5, 13, 14], [SEAM, EDGE, REV, PLAIN, REV, EDGE]
     w = n + 1
-    if side < 0: return [2, 3, 3 + w, 3 + w, 14], [SEAM, EDGE, REV, PLAIN, PLAIN, EDGE]
-    return [2, 3, 14 - w, 14 - w, 14], [SEAM, EDGE, PLAIN, PLAIN, REV, EDGE]
+    if side < 0: return [2, 4, 4 + w, 4 + w, 14], [SEAM, EDGE, REV, PLAIN, PLAIN, EDGE]
+    return [2, 4, 14 - w, 14 - w, 14], [SEAM, EDGE, PLAIN, PLAIN, REV, EDGE]
 
 
 def bproject(c, z):                          # project(), clamped to 4000

@@ -918,10 +918,10 @@ def emit_strips(labels):
         for p in pages: a.ld(0x56, SPAGE[p]); a.st_inc(0x56, 2)
     rs, rd, ob = L("rs"), L("rd"), L("ob")
     a.an(0x4F, 0xFF); a.jmp(ob, cc="NZ")
-    a.ld(0x4E, 4); rv(False, (M.REV, M.PLAIN, M.REV)); a.jmp(rd)              # straight on: both ends
+    a.ld(0x4E, 5); rv(False, (M.REV, M.PLAIN, M.REV)); a.jmp(rd)              # straight on: both ends
     a.label(ob)
     a.an(0x6F, 0xFF); a.jmp(rs, cc="NZ", neg=True)
-    a.movrr0(0x1D, 0x4F); a.ld(0x4E, 4); a.addrr(0x4E, 0x1D)               # far end left: k2 = 3 + w
+    a.movrr0(0x1D, 0x4F); a.ld(0x4E, 5); a.addrr(0x4E, 0x1D)               # far end left: k2 = 4 + w
     rv(True, (M.REV, M.PLAIN, M.PLAIN)); a.jmp(rd)
     a.label(rs)
     a.movrr0(0x1D, 0x4F); a.ld(0x4E, 13); a.subrr(0x4E, 0x1D)              # far end right: k2 = 14 - w
@@ -944,8 +944,8 @@ def emit_strips(labels):
     for r in range(4): a.movrr(0x48 + r, C1 + (r & 1) if r < 2 else Z1 + (r & 1))
     def addd(): a.addm(0x48, C1, 2); a.addm(0x4A, Z1, 2)
     addd(); a.cal("BND"); a.movrr(0x4C, NC)
-    addd(); a.cal("BND"); a.movrr(0x4D, NC)
-    a.movrr0(0x1D, 0x4E); a.movrr(0x4F, 0x1D); a.sb(0x4F, 3)               # kb - 3 steps
+    addd(); addd(); a.cal("BND"); a.movrr(0x4D, NC)
+    a.movrr0(0x1D, 0x4E); a.movrr(0x4F, 0x1D); a.sb(0x4F, 4)               # k2 - 4 steps
     lp = L("ad"); a.label(lp); addd(); a.sb(0x4F, 1); a.jmp(lp, cc="NZ")
     a.cal("BND"); a.movrr(0x6A, NC)
     a.ldw(0, RV); a.ldm(0x56, 0x56, ireg=0, bank1=True)                     # k3

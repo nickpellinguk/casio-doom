@@ -69,10 +69,10 @@ def make_panel(w, side):
     for t in range(TH):
         for u in range(PW):
             if t < 2 or t >= 30 or u < 2: g[t][u] = "x"                  # seams
-            elif 4 <= t <= 27 and 3 <= u <= 13:
+            elif 4 <= t <= 27 and 4 <= u <= 13:
                 if t <= 6: g[t][u] = "x"                                 # the top reveal
                 elif side > 0 and u > 13 - w: g[t][u] = "x"              # far reveal, right
-                elif side < 0 and u < 3 + w: g[t][u] = "x"               # far reveal, left
+                elif side < 0 and u < 4 + w: g[t][u] = "x"               # far reveal, left
     return ["".join(r) for r in g]
 
 
