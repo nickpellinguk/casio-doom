@@ -118,7 +118,6 @@ import zones as Z
 BM = 0x48                                          # bitmap pages $48..$4F (as Frak)
 TABS = 0x5000                                      # CX $5000, CY $5040, ZX $5080, ZY $50C0 (3 bytes each)
 COV, COLH, COLS = 0x5100, 0x5200, 0x5300
-CACHE = 0x4000                                     # per corner: stamp, c, z, Lz, mz, X, h (16 bytes)
 GREYT = 0x0CA0
 ZMAP, ZPTR, FACES, LISTS, POSES = 0x0C00, 0x0CC0, 0x0D00, 0x0F80, 0x1100
 
@@ -249,10 +248,6 @@ def emit_frame(a, nframes):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld(PPLO, POSES & 0xFF); a.ld(PPHI, POSES >> 8); a.ld(FRAMES, nframes)
-    a.ldw(2, CACHE - 1); a.ld(0x56, 0); a.ld(0x5D, 128)                 # clear the corner cache
-    a.label("cc_o"); a.ld(0x5E, 16)
-    a.label("cc_i"); a.st_inc(0x56, 2); a.sb(0x5E, 1); a.jmp("cc_i", cc="NZ")
-    a.sb(0x5D, 1); a.jmp("cc_o", cc="NZ")
     a.label("A")
     a.label("FRAME")
     # ---- pose, trig
@@ -314,9 +309,9 @@ def emit_frame(a, nframes):
     a.label(fr)
     # corners
     a.ld(MOD0, 0); a.ld(MOD1, 0)
-    for rx, ry, rid, name in ((0x68, 0x69, 0x6E, "GETC0"), (0x6A, 0x6B, 0x6F, "GETC1")):
-        for src, dst in ((rx, 0x5C), (ry, 0x5D), (rid, CID)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
-        a.cal(name)
+    for rx, ry, ep in ((0x68, 0x69, EP0), (0x6A, 0x6B, EP1)):
+        for src, dst in ((rx, 0x5C), (ry, 0x5D)): a.movrr0(0x1D, src); a.movrr(dst, 0x1D)
+        a.cal("CORNER"); mov16(a, ep[0], T1); mov16(a, ep[1], T3)
     # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen)
     def outside(c, z, sg, no):                    # falls through if sg*c - z/2 - z/4 > 2, else jumps to no
         isneg(a, z); a.jmp(no, cc="NZ")
@@ -340,6 +335,8 @@ def emit_frame(a, nframes):
     a.label(n1); a.cal("SWAP"); a.cal("NCLIP0"); a.cal("SWAP")
     a.label(nd)
     a.label("nc_done")
+    for mod, name in ((MOD0, "FILL0"), (MOD1, "FILL1")):              # log z, mz, X, h of unclipped ends
+        sk_ = L("fl"); a.an(mod, 0xFF); a.jmp(sk_, cc="NZ"); a.cal(name); a.label(sk_)
     # side planes
     for sg in (1, -1):
         def sval(dst, c, mz):
@@ -567,40 +564,14 @@ def emit_subs(a):
 
 
 def emit_getc(a):
-    for name, ep in (("GETC0", EP0), ("GETC1", EP1)): emit_getc1(a, name, ep)
-
-
-def emit_getc1(a, name, ep):
-    """GETCn: corner ($5C = 3ex, $5D = 3ey, CID = id) -> endpoint n's c z Lz mz X h: two LDMs from
-    the cache, or computed (and cached) once a frame."""
-    c, z, lz, mz, x, h = ep
-    def addr():                                    # I0 = CACHE + 16 id
-        a.movrr0(0x1D, CID); a.movrr(0x58, 0x1D); a.ld(0x59, 0)
-        for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59)
-        a.movrr0(0x38, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x78, 0x1D); a.sb(0x78, (256 - (CACHE >> 8)) & 0xFF)
-    a.label(name)
-    addr(); a.ldm(0x56, 0x56, ireg=0, bank1=True)
-    new = L("gn")
-    a.movrr0(0x1D, 0x56); a.movrr0(0x1C, FRAMES); a.movrr(0x57, 0x1D); a.subrr(0x57, 0x1C); a.jmp(new, cc="NZ")
-    a.ldm(c, c + 7, ireg=0, bank1=False); a.ldm(x, x + 3, ireg=0, bank1=False); a.rtn()
-    a.label(new)
-    a.cal("CORNER"); mov16(a, c, T1); mov16(a, z, T3)
-    for r in (lz, mz, x, h): a.ld0(r, 0); a.ld0(r + 1, 0)
-    st = L("gs")
-    mov16(a, T2, z); add16i(a, T2, 0x10000 - M.NEAR, k=KP); isneg(a, T2); a.jmp(st, cc="NZ")
-    logpos(a, z); mov16(a, lz, 0x02)
-    add16i(a, 0x02, M.LM, k=KP); a.cal("EXP"); mov16(a, mz, 0x00)
-    mov16(a, T1, c); mov16(a, T3, lz); a.cal("PROJ"); mov16(a, x, T1)
-    ld16(a, 0x02, M.LK); sub16(a, 0x02, lz); a.cal("EXP"); mov16(a, h, 0x00)
-    a.label(st)
-    addr()
-    a.movrr0(0x1D, 0x58); a.movrr(0x57, 0x1D); a.sb(0x57, 1); a.movrr0(0x3A, 0x57)
-    a.movrr0(0x1D, 0x78); a.movrr(0x7A, 0x1D)
-    nb = L("gc"); a.movrr0(0x1D, 0x57); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); a.jmp(nb, cc="NZ"); a.sb(0x7A, 1)
-    a.label(nb)
-    a.st_inc(FRAMES, 2)
-    for r in list(range(c, c + 8)) + list(range(x, x + 4)): a.movrr(0x56, r); a.st_inc(0x56, 2)
-    a.rtn()
+    for name, ep in (("FILL0", EP0), ("FILL1", EP1)):
+        c, z, lz, mz, x, h = ep
+        a.label(name)
+        logpos(a, z); mov16(a, lz, 0x02)
+        add16i(a, 0x02, M.LM, k=KP); a.cal("EXP"); mov16(a, mz, 0x00)
+        mov16(a, T1, c); mov16(a, T3, lz); a.cal("PROJ"); mov16(a, x, T1)
+        ld16(a, 0x02, M.LK); sub16(a, 0x02, lz); a.cal("EXP"); mov16(a, h, 0x00)
+        a.rtn()
 
 
 if __name__ == "__main__" and len(sys.argv) == 1:
