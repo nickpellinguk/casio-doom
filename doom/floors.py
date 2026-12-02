@@ -68,3 +68,43 @@ if __name__ == "__main__":
             if c == 0: im.resize((W * 4, H * 4), Image.NEAREST).save(os.path.join(out, f"floor_{r}.png"))
     sheet.save(os.path.join(out, "floors.png"))
     print("rows: " + ", ".join(n for n, _ in STYLES))
+
+
+def matched_grey(style, n=200):
+    """A Bayer dither at the pattern's average darkness (for the far floor or ceiling)."""
+    dark = sum(style((i + 0.5) / n * 2, (j + 0.37) / n * 2) for i in range(n) for j in range(n)) / (n * n)
+    lv = round(16 * dark)
+    return [[1 if R.BAYER[y % 4][x % 4] < lv else 0 for x in range(4)] for y in range(4)]
+
+
+def room(px, py, ang, floor=hexgrid, ceiling=patches, fov=math.radians(66)):
+    """Floor and ceiling both cast per pixel (the ceiling mirrors the floor about the horizon)."""
+    img, _ = R.render(px, py, ang, fov)
+    plane = math.tan(fov / 2); gf, gc = matched_grey(floor), matched_grey(ceiling)
+    for x in range(W):
+        cam = (2 * x + 1) / W - 1; a = ang + math.atan(cam * plane)
+        d, _ = R.cast(px, py, a); d *= math.cos(a - ang); h = K / max(d, 1e-3)
+        top, bottom = round(HOR + 0.5 - h / 2), round(HOR + 0.5 + h / 2)
+        for y in list(range(0, min(top, HOR + 1))) + list(range(max(bottom, HOR + 1), H)):
+            pd = K / (2 * abs(y + 0.5 - (HOR + 0.5)))
+            fn, grey = (ceiling, gc) if y <= HOR else (floor, gf)
+            if pd > FAR: img[y][x] = grey[y % 4][x % 4]; continue
+            dist = pd / math.cos(a - ang)
+            img[y][x] = fn(px + math.cos(a) * dist, py + math.sin(a) * dist)
+    return img
+
+
+def room_sheet(out):
+    views = [(1.5, 4.5, -math.pi / 2), (6.5, 1.6, math.pi), (1.6, 1.6, math.radians(30)),
+             (3.0, 7.2, -math.radians(70)), (8.5, 3.5, math.radians(200)), (4.5, 1.3, math.radians(90))]
+    s, g = 3, 8
+    sheet = Image.new("L", (3 * W * s + 2 * g, 2 * H * s + g), 255)
+    for i, v in enumerate(views):
+        img = room(*v)
+        im = Image.new("L", (W, H)); im.putdata([0 if p else 200 for row in img for p in row])
+        sheet.paste(im.resize((W * s, H * s), Image.NEAREST), ((i % 3) * (W * s + g), (i // 3) * (H * s + g)))
+    sheet.save(os.path.join(out, "room.png"))
+
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[2] == "room":
+    room_sheet(sys.argv[1])
