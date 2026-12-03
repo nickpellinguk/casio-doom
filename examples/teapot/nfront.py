@@ -5,6 +5,7 @@
 From three angle bytes in ROM, per frame:
   matrix (sine table, 8x8 products) -> six 256-entry 16-bit screen tables (additions only)
   -> facing per normal cell -> part order by depth -> per part: screen box, then per grid:
+  quad codes, each vertex ring's front arc (from the rows' front runs), and only inside the arcs:
   vertices (3 lookups + 2 adds per coordinate) into RAM, quad codes, then every grid edge once,
   cut into a Bresenham segment (24-bit error term, no division) and walked into the image and mask buffers
   -> fill / merge -> LCD.
@@ -29,9 +30,9 @@ from mac import mov8
 F, G, M = NB.F, NB.G, NB.M
 CODE = 0x8000
 TP = 0x4C                                     # table (c, a): lo page TP + 4a + 2c, hi page + 1
-VB, QC, FACE = 0x5800, 0x5C00, 0x5D00
+VB, QC, FACE, ARC, ARQ = 0x5800, 0x5C00, 0x5D00, 0x5B80, 0x5BC0
 ORDER = 0x4070
-ROWT, ROWB = 0xB200, 0xB500                 # row -> walker entry lo / hi / page offset; band base
+ROWT, ROWB, T3LO, T3HI = 0xB200, 0xB500, 0xBA00, 0xBB00                 # row -> walker entry lo / hi / page offset; band base
 SINP, VLO, VHI, CELLS = 0xB700, 0xB800, 0xB900, 0xBC00
 PARTS, ANG = 0xBF00, 0xBF40
 DATA = [(0x3000, 0x3900), (0xA0A0, 0xB120), (0xB140, 0xB200)]      # model grids (and after the code)
@@ -190,24 +191,82 @@ def build_code():
     # ---------------------------------------------------------------- grids
     a.label("grid")
     mov8(a, 0x39, 0x2B); a.movrr(0x79, 0x2C)
-    a.ldm(0x21, 0x23, ireg=1, bank1=False)                  # R*N, (R-1)*N, N
-    a.ldw(2, VB - 1); a.movrr(0x70, 0x21)
-    a.label("vtx")
-    a.ldm(0x10, 0x12, ireg=1, bank1=False); a.cal("xform"); a.stm(0x50, 0x53, ireg=2)
-    a.sb(0x70, 1); a.jmp("vtx", cc="NZ")
+    a.ldm(0x40, 0x45, ireg=1)                                 # R*N, (R-1)*N, N, R, next grid lo, hi
+    a.movrr0(0x21, 0x40); a.movrr0(0x22, 0x41); a.movrr0(0x23, 0x42); a.movrr0(0x25, 0x43)
+    a.movrr0(0x2B, 0x44); a.movrr0(0x2C, 0x45)
+    # quad codes (a zero row before and after)
     a.ldw(2, QC - 1); a.movrr(0x70, 0x23)
     a.label("qz0"); a.st_inc(0x68, 2); a.sb(0x70, 1); a.jmp("qz0", cc="NZ")
-    a.ldw(0, FACE); a.movrr(0x70, 0x22)
+    # quad codes row by row, tracking each row's front run: count $45, runs $46, start $47 (bank 1)
+    a.ld0(0x2F, 0); a.ldw(0, FACE); a.movrr(0x72, 0x25); a.sb(0x72, 1); a.ld0(0x31, 0)
+    a.label("qrow")
+    a.ld(0x45, 0); a.ld(0x46, 0); a.ld0(0x1C, 0); a.ld0(0x1D, 0); a.movrr(0x70, 0x23)
     a.label("quad")
     a.ldm(0x10, 0x11, ireg=1, bank1=False); a.ld_ro(0x40, 0x10); a.andrr(0x40, 0x11); a.st_inc(0x40, 2)
-    a.sb(0x70, 1); a.jmp("quad", cc="NZ")
+    a.an(0x40, 0xFF); a.jmp("qz", cc="NZ", neg=True)
+    a.sb(0x45, 0xFF); a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp("qz", cc="NZ")
+    a.sb(0x46, 0xFF); a.movrr(0x47, 0x1C)
+    a.label("qz")
+    a.movrr0(0x1D, 0x40); a.ad(0x1C, 1); a.sb(0x70, 1); a.jmp("quad", cc="NZ")
+    # row span (vertex form): none -> (0, 0); one cyclic run of c -> (start, c + 1); else (0, N)
+    a.movrr0(0x1F, 0x45); zero_test(a, 0x1F); a.jmp("qs_st", cc="NZ", neg=True)
+    a.movrr(0x57, 0x1D); a.an(0x57, 0xFF); a.jmp("qs_1", cc="NZ", neg=True)        # last quad front:
+    a.movrr(0x57, 0x3A); a.subrr(0x57, 0x23); a.sb(0x57, 0xFF); a.movrr0(0x1E, 0x57)
+    a.ldw(0, QC); a.ld_ro(0x44, 0x1E); a.ldw(0, FACE)        # ... and first quad front: one run less
+    a.an(0x44, 0xFF); a.jmp("qs_1", cc="NZ", neg=True); a.sb(0x46, 1)
+    a.label("qs_1")
+    a.movrr0(0x1E, 0x46); a.movrr(0x57, 0x1E); a.sb(0x57, 1); a.jmp("qs_f", cc="NZ")
+    a.sb(0x45, 0xFF); a.jmp("qs_st")
+    a.label("qs_f"); a.ld(0x47, 0); a.movrr(0x45, 0x23)
+    a.label("qs_st")
+    a.ldw(0, ARQ); a.movrr0(0x1E, 0x47); a.movrr(0x44, 0x1E)
+    mov8(a, 0x1E, 0x31); a.movrr0(0x1F, 0x45)
+    a.cal("qs_put")
+    a.ldw(0, FACE); a.ad(0x31, 2)
+    a.sb(0x72, 1); a.jmp("qrow", cc="NZ")
     a.movrr(0x70, 0x23)
     a.label("qz1"); a.st_inc(0x68, 2); a.sb(0x70, 1); a.jmp("qz1", cc="NZ")
-    mov8(a, 0x2B, 0x39); a.movrr0(0x2C, 0x79)                # next grid
+    mov8(a, 0x08, 0x39); a.movrr0(0x09, 0x79)                # the grid's vertices (ROM)
 
-    # edges: idx $24; counters (bank 1) $70 all, $71 meridians left, $73 N-1-j, $74 j
-    a.ld0(0x24, 0); a.movrr(0x70, 0x21); a.movrr(0x71, 0x22)
-    a.movrr(0x73, 0x23); a.sb(0x73, 1); a.ld(0x74, 0)
+    # ring arcs: ring i = cyclic hull of row spans i - 1 and i (rows -1 and R - 1 empty)
+    a.label("arcs")
+    a.ldw(2, ARC - 1); a.ld0(0x31, 0); a.movrr(0x72, 0x25)
+    a.ld0(0x2D, 0); a.ld0(0x2E, 0)                            # previous row span
+    a.label("ar_ring")
+    a.ld0(0x10, 0); a.ld0(0x11, 0)
+    a.movrr0(0x1F, 0x72); a.movrr(0x57, 0x1F); a.sb(0x57, 1); a.jmp("ar_h", cc="NZ", neg=True)
+    a.ldw(0, ARQ); a.ld_ro(0x40, 0x31); mov8(a, 0x1C, 0x31); a.ad(0x1C, 1); a.ld_ro(0x41, 0x1C)
+    a.movrr0(0x10, 0x40); a.movrr0(0x11, 0x41)
+    a.label("ar_h")
+    a.cal("hull")
+    a.st_inc(0x44, 2); a.st_inc(0x45, 2)
+    mov8(a, 0x2D, 0x10); mov8(a, 0x2E, 0x11); a.ad(0x31, 2)
+    a.sb(0x72, 1); a.jmp("ar_ring", cc="NZ")
+
+    # vertices: each ring's arc, as one or two runs
+    a.label("vtx")
+    a.ld0(0x2F, 0); a.ld0(0x31, 0); a.movrr(0x72, 0x25)
+    a.label("vr")
+    a.ldw(0, ARC); a.ld_ro(0x44, 0x31); mov8(a, 0x1C, 0x31); a.ad(0x1C, 1); a.ld_ro(0x45, 0x1C)
+    a.movrr0(0x1D, 0x45); zero_test(a, 0x1D); a.jmp("vnx", cc="NZ", neg=True)
+    a.movrr(0x46, 0x23); a.movrr0(0x1F, 0x44); a.subrr(0x46, 0x1F); a.movrr0(0x1E, 0x46)   # N - s
+    a.movrr(0x57, 0x2F); a.addrr(0x57, 0x1F); a.movrr0(0x1C, 0x57)                      # base + s
+    a.movrr(0x47, 0x1D); a.subrr(0x47, 0x1E); a.jmp("vle", cc="C"); a.an(0x47, 0xFF); a.jmp("vle", cc="NZ", neg=True)
+    a.movrr0(0x33, 0x47); a.movrr(0x70, 0x1E); a.cal("xspan")
+    mov8(a, 0x1C, 0x2F); a.movrr(0x70, 0x33); a.cal("xspan"); a.jmp("vnx")
+    a.label("vle"); a.movrr(0x70, 0x1D); a.cal("xspan")
+    a.label("vnx")
+    a.movrr(0x57, 0x2F); a.addrr(0x57, 0x23); a.movrr0(0x2F, 0x57); a.ad(0x31, 2)
+    a.sb(0x72, 1); a.jmp("vr", cc="NZ")
+
+    # edges, ring by ring over each arc: idx $24; bank 1: $70 count, $73 N-1-j, $74 j, $72 rings left
+    a.label("edges")
+    a.ld0(0x2F, 0); a.ld0(0x31, 0); a.movrr(0x72, 0x25)
+    a.label("er")
+    a.ldw(0, ARC); a.ld_ro(0x44, 0x31); mov8(a, 0x1C, 0x31); a.ad(0x1C, 1); a.ld_ro(0x70, 0x1C)
+    a.movrr0(0x1D, 0x70); zero_test(a, 0x1D); a.jmp("enr", cc="NZ", neg=True)
+    a.movrr0(0x1F, 0x44); a.movrr(0x57, 0x2F); a.addrr(0x57, 0x1F); a.movrr0(0x24, 0x57)
+    a.movrr(0x74, 0x1F); a.movrr(0x73, 0x23); a.sb(0x73, 1); a.subrr(0x73, 0x1F)
     a.label("eg")
     a.ldw(0, QC)
     a.ld_ro(0x40, 0x24)
@@ -220,8 +279,7 @@ def build_code():
     a.subrr(0x57, 0x23)
     a.label("eg1"); a.movrr0(0x29, 0x57); a.cal("edge")
     a.label("emer")
-    a.movrr0(0x1F, 0x71); a.movrr(0x46, 0x1F); a.an(0x46, 0xFF); a.jmp("enx", cc="NZ", neg=True)
-    a.sb(0x71, 1)
+    a.movrr0(0x1F, 0x72); a.movrr(0x46, 0x1F); a.sb(0x46, 1); a.jmp("enx", cc="NZ", neg=True)   # last ring
     a.ldw(0, QC)
     a.movrr(0x57, 0x24); a.addrr(0x57, 0x23); a.movrr0(0x1C, 0x57); a.ld_ro(0x41, 0x1C)
     a.sb(0x57, 1)
@@ -233,10 +291,13 @@ def build_code():
     a.label("enx")
     a.ad(0x24, 1)
     a.movrr0(0x1F, 0x73); a.movrr(0x46, 0x1F); a.an(0x46, 0xFF); a.jmp("enj", cc="NZ")
-    a.movrr(0x73, 0x23); a.sb(0x73, 1); a.ld(0x74, 0); a.jmp("enk")
+    a.movrr(0x73, 0x23); a.sb(0x73, 1); a.ld(0x74, 0); mov8(a, 0x24, 0x2F); a.jmp("enk")
     a.label("enj"); a.sb(0x73, 1); a.sb(0x74, 0xFF)
     a.label("enk")
     a.sb(0x70, 1); a.jmp("eg", cc="NZ")
+    a.label("enr")
+    a.movrr(0x57, 0x2F); a.addrr(0x57, 0x23); a.movrr0(0x2F, 0x57); a.ad(0x31, 2)
+    a.sb(0x72, 1); a.jmp("er", cc="NZ")
     a.sb(0x76, 1); a.jmp("grid", cc="NZ")
 
     # part done: fill or merge
@@ -284,6 +345,50 @@ def build_code():
     a.ld(0x70, 0)
     a.label("tb_u"); a.st_inc(0x51, 1); a.st_inc(0x52, 2); a.addm(0x50, 0x10, 3)
     a.sb(0x70, 1); a.jmp("tb_u", cc="NZ")
+    a.rtn()
+
+    # qs_put: ARQ[$1E] = bank-1 $44 (start), ARQ[$1E + 1] = $1F (length); IZ kept
+    a.label("qs_put")
+    a.movrr(0x42, 0x3A); a.movrr0(0x1C, 0x7A); a.movrr(0x43, 0x1C)
+    a.movrr(0x57, 0x1E); a.sb(0x57, 256 - ((ARQ & 0xFF) - 1)); a.movrr0(0x3A, 0x57); a.ld(0x7A, ARQ >> 8)
+    a.st_inc(0x44, 2); a.movrr(0x44, 0x1F); a.st_inc(0x44, 2)
+    a.movrr0(0x3A, 0x42); a.movrr0(0x1C, 0x43); a.movrr(0x7A, 0x1C)
+    a.rtn()
+
+    # hull: cyclic hull of spans ($2D start, $2E length) and ($10, $11) over N -> bank-1 $44, $45
+    a.label("hull")
+    zero_test(a, 0x2E); a.jmp("hl_b", cc="NZ")
+    a.movrr(0x44, 0x10); a.movrr(0x45, 0x11); a.rtn()
+    a.label("hl_b")
+    zero_test(a, 0x11); a.jmp("hl_c", cc="NZ")
+    a.movrr(0x44, 0x2D); a.movrr(0x45, 0x2E); a.rtn()
+    a.label("hl_c")
+    for (s1, l1, s2, l2, dst) in ((0x2D, 0x2E, 0x10, 0x11, 0x46), (0x10, 0x11, 0x2D, 0x2E, 0x47)):
+        k = L("hd")
+        a.movrr(dst, s2); a.subrr(dst, s1); a.jmp(k, cc="C", neg=True); a.addrr(dst, 0x23)   # d = (s2 - s1) mod N
+        a.label(k); a.addrr(dst, l2)                                                          # d + L2
+        k = L("hm"); a.movrr0(0x1F, dst); a.movrr(0x57, 0x1F); a.subrr(0x57, l1); a.jmp(k, cc="C", neg=True)
+        a.movrr(dst, l1)                                                                      # max(L1, d + L2)
+        a.label(k)
+    a.movrr0(0x1E, 0x46); a.movrr0(0x1F, 0x47); a.movrr(0x57, 0x1F); a.subrr(0x57, 0x1E)
+    a.jmp("hl_2", cc="C")
+    a.movrr(0x44, 0x2D); a.movrr(0x45, 0x1E); a.jmp("hl_n")
+    a.label("hl_2"); a.movrr(0x44, 0x10); a.movrr(0x45, 0x1F)
+    a.label("hl_n")
+    a.movrr0(0x1F, 0x45); a.movrr(0x57, 0x1F); a.subrr(0x57, 0x23); a.jmp("hl_r", cc="C")
+    a.ld(0x44, 0); a.movrr(0x45, 0x23)
+    a.label("hl_r"); a.rtn()
+
+    # xspan: transform $70 vertices from index $1C (ROM base $08,$09) into the vertex buffer
+    a.label("xspan")
+    a.ldw(0, T3LO); a.ld_ro(0x40, 0x1C); a.ld(0x78, T3HI >> 8); a.ld_ro(0x41, 0x1C); a.addm(0x40, 0x08, 2)
+    a.movrr0(0x39, 0x40); a.movrr0(0x1F, 0x41); a.movrr(0x79, 0x1F)
+    a.ldw(0, VLO); a.ld_ro(0x40, 0x1C); a.ld(0x78, VHI >> 8); a.ld_ro(0x41, 0x1C)
+    a.sb(0x40, 1); a.jmp("xs_1", cc="C", neg=True); a.sb(0x41, 1)
+    a.label("xs_1"); a.movrr0(0x3A, 0x40); a.movrr0(0x1F, 0x41); a.movrr(0x7A, 0x1F)
+    a.label("xs_l")
+    a.ldm(0x10, 0x12, ireg=1, bank1=False); a.cal("xform"); a.stm(0x50, 0x53, ireg=2)
+    a.sb(0x70, 1); a.jmp("xs_l", cc="NZ")
     a.rtn()
 
     # xform: bank-0 $10-$12 (u) -> bank-1 $50,$51 screen x, $52,$53 screen y (8.8)
@@ -424,14 +529,18 @@ def data(parts, labels, view, code_end):
     free = [(code_end, 0x9FD0)] + list(DATA)
     blobs, prec = [], b""
     for name, ref, rad, gs in parts:
-        g = b"".join(bytes([R*N, (R - 1)*N, N]) + bytes(c for v in vs for c in v) + bytes(c for q in qs for c in q)
-                     for R, N, vs, qs in gs)
-        k = next(i for i, (lo, hi) in enumerate(free) if hi - lo >= len(g))
-        lo, hi = free[k]; free[k] = (lo + len(g), hi)
+        size = sum(6 + 3*R*N + 2*(R - 1)*N for R, N, vs, qs in gs)
+        k = next(i for i, (lo, hi) in enumerate(free) if hi - lo >= size)
+        lo, hi = free[k]; free[k] = (lo + size, hi)
+        g = b""
+        for R, N, vs, qs in gs:
+            nxt = lo + len(g) + 6 + 3*R*N + 2*(R - 1)*N
+            g += bytes([R*N, (R - 1)*N, N, R, nxt & 0xFF, nxt >> 8]) + bytes(c for q in qs for c in q) + bytes(c for v in vs for c in v)
         blobs.append((lo, g))
         prec += bytes([*ref, rad, len(gs), lo & 0xFF, lo >> 8, 0])
     blobs += [(SINP, bytes(v & 0xFF for v in S.SIN)), (VLO, bytes((4*i) & 0xFF for i in range(256))),
-              (VHI, bytes((VB >> 8) + (4*i >> 8) for i in range(256))), (ROWT, rowt), (ROWB, rowb),
+              (VHI, bytes((VB >> 8) + (4*i >> 8) for i in range(256))),
+              (T3LO, bytes((3*i) & 0xFF for i in range(256))), (T3HI, bytes(3*i >> 8 for i in range(256))), (ROWT, rowt), (ROWB, rowb),
               (CELLS, cells), (PARTS, prec), (ANG, bytes(S.angles(view)))]
     return blobs
 
@@ -451,8 +560,7 @@ def build(parts, view):
 
 
 SECTIONS = [("A", "clear frame"), ("matrix", "matrix"), ("tables", "tables"), ("tbl", "tables"),
-            ("facing", "facing"), ("depth", "order"), ("part", "part setup"), ("grid", "vertices"),
-            ("vtx", "vertices"), ("xform", "vertices"), ("quad", "quad codes"), ("eg", "edge loop"),
+            ("facing", "facing"), ("depth", "order"), ("part", "part setup"), ("grid", "quad codes"), ("arcs", "arcs"), ("qs_put", "arcs"), ("hull", "arcs"), ("vtx", "vertices"), ("xspan", "vertices"), ("xform", "vertices"), ("quad", "quad codes"), ("edges", "edge loop"),
             ("edge", "segments"), ("norm", "segments"), ("walk", "walk setup"), ("smul", "multiply"), ("done", "LCD copy"),
             ("B", None), ("clear", "clear"), ("fill", "fill"), ("merge", "fill + merge"),
             ("R0", "walk rows"), ("wret", "walk setup")]
