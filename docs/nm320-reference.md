@@ -1,6 +1,6 @@
 # NM-320 (Casio fx-7000G CPU): a practical programmer's reference
 
-As of 2 December 2026. A copy of the living reference doc kept in Claude Docs.
+As of 3 December 2026. A copy of the living reference doc kept in Claude Docs.
 
 ## Overview
 
@@ -40,13 +40,15 @@ The CPU has 128 one-byte registers, `$00–$7F`, split into bank 0 (`$00–$3F`)
 | I0 (IX) | `$38` | `$78` | index for block loads (`ldm`), table lookups |
 | IY | `$39` | `$79` | index for block loads |
 | IZ | `$3A` | `$7A` | index for stores (`st_inc`, pre-increment) |
-| V3 | `$3B` | `$7B` | general use worked in practice; treat as reserved if unsure |
+| V3 | `$3B` | `$7B` | general use as a 16-bit pair; **not** an index register (see below) |
 | V2 | `$3C` | `$7C` | as above |
 | V1 | `$3D` | `$7D` | as above |
 | V0 | `$3E` | `$7E` | as above |
 | SP | `$3F` | `$7F` | **stack pointer: never write these** |
 
 Because the halves sit in different banks, setting or adjusting a pointer costs several instructions.
+
+**Only I0, IY and IZ can index memory.** Every memory instruction (`ldm`, `stm`, `st_inc`, `ld_ro`, `ldm_ro`) takes a 2-bit index field, and the value 3 selects the stack pointer SP (with the memory page forced to 0), not V3 (`Ireg` in the emulator's `exec.pas`). So `ldm(..., ireg=3)` reads from, and moves, the stack pointer: the next `rtn` then jumps somewhere random.
 
 **Flags.** One flag register holds carry (`$80`), H, V, NZ (non-zero, `$10`), UZ (upper nibble zero, `$08`) and LZ (lower nibble zero, `$04`). Conditional jumps and calls test one flag, in either sense. `pstfl` loads the whole flag register from a register, which is how carry is cleared or set.
 
@@ -172,6 +174,7 @@ Each of these caused a real bug in this project, usually a silent one.
 | Rule | What goes wrong otherwise |
 | --- | --- |
 | Never write `$3F` or `$7F` | They are the stack pointer; the next `rtn` jumps somewhere random, often restarting your program |
+| Never pass `ireg=3` to a memory instruction | Index 3 is the stack pointer, not V3: the access uses and moves SP, and the next `rtn` goes astray |
 | Check the bank of every operand | `movrr(d, s)` reads bank 0 even if you meant a bank-1 `s`: reading `$51` actually reads `$11` |
 | `ldm` ranges must stay inside one 8-register block (`$48–$4F`, not `$4C–$53`) | The encoding doesn't exist (the assembler refuses) |
 | `addm`/`subm` operands must share their low 3 bits, and stay inside an 8-register block | The assembler refuses; plan register layouts so pairs line up |
