@@ -468,6 +468,8 @@ if __name__ == "__main__":
             diff = int((img[:64, :96] != frame(solid, ang)).sum())
             print(f"{solid.name} {ang}: {cyc:,} cycles ({910000/cyc:.1f} fps), pixels unlike the model: {diff}")
         print(f"code {ncode} B")
+        dst, _, _ = build(solid)                              # leave the looping ROM to run
+        print(f"looping ROM: {os.path.relpath(dst, ROOT)}")
 
 
 def record_gif(solid, path, seconds, ms):

@@ -565,7 +565,7 @@ python3 examples/solids/solids.py rhombi     # or one: octa, cubocta, rhombi
 ```
 
 ```bash
-./build/fxrun -d out/rom-rhombicuboctahedron -   # run the last one built
+./build/fxrun -d out/rom-rhombicuboctahedron -   # run one (each check leaves out/rom-<solid>)
 ```
 
 ## Binary column renderer
