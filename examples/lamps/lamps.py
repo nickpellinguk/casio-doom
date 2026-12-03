@@ -22,7 +22,7 @@ from asm import Asm, CMD, DAT
 import solids as S
 
 BIT = S.BIT
-FLOOR = 58                     # floor row (base bottom)
+FLOOR = 60                     # floor row (base bottom)
 XB = 127                       # x bias: column = high byte of the 8.8 x
 
 # ---------------------------------------------------------------- the rig
@@ -196,7 +196,7 @@ class BallSprite:
     through the centre, side-on to the viewer), stored as edge flags (each column xor its left
     neighbour) for bands 6 and 7, 16 columns each. The ball sits on the floor, so its rows are fixed:
     drawing it is 4 x (8-byte load, xrm, store). Pose: (column, phase)."""
-    NP, D, TOP = 32, 10, 48
+    NP, D, TOP = 32, 12, 48
     pts, polys, radii = [], [], []
 
     @classmethod
@@ -211,7 +211,7 @@ class BallSprite:
                 u, v = (x + 0.5 - r)/r, (y + 0.5 - r)/r
                 d2 = u*u + v*v
                 if d2 >= 1: continue
-                if d2 > (1 - 0.8/r)**2: img[y][x] = 1; continue  # outline
+                if d2 > (1 - 1.1/r)**2: img[y][x] = 1; continue  # outline
                 w = math.sqrt(1 - d2)
                 cu, sv = math.cos(-th), math.sin(-th)               # undo the roll (about the view axis)
                 pu, pv = u*cu - v*sv, u*sv + v*cu
@@ -285,26 +285,26 @@ def scene(n=120):
     """Big lamp watching, small lamp hopping after a rolling ball. Returns per-rig pose lists."""
     q = lambda d: round(d*256/360) & 255
     P = lambda x, y, *ang: (round(x*256) + XB, round(y*256), *(q(a) for a in ang))
-    small, big, ball = Rig(0.7, arms=(9, 8)), Rig(1.0, arms=(23, 20)), BallSprite   # tall parent, squat child
-        # ball: rolls in from the right and slows to x 76 by frame 40, is bumped at 88, rolls off right
+    small, big, ball = Rig(0.84, arms=(11, 10)), Rig(1.2, arms=(28, 24)), BallSprite   # tall parent, squat child (film scale)
+    # ball: rolls in from the right and slows to x 86 by frame 40, is bumped at 88, rolls off right
     def bx(f):
-        if f < 40: u = f/40; return 104 - 28*(1 - (1 - u)**2)
-        if f < 88: return 76
-        u = (f - 88)/32; return 76 + 26*(1 - (1 - u)**2)
+        if f < 40: u = f/40; return 114 - 28*(1 - (1 - u)**2)
+        if f < 88: return 86
+        u = (f - 88)/32; return 86 + 24*(1 - (1 - u)**2)
     sb, ss, sl = [], [], []
     for f in range(n):
         x = bx(f)
         sl.append((round(x - BallSprite.D/2), round(x/(BallSprite.D/2)*BallSprite.NP/(2*math.pi)) % BallSprite.NP))
-        # big lamp at x 18: rest pose, shade turning to follow the ball
-        look = -60 + max(-20, min(25, (x - 76)*0.6))
-        sb.append(P(16, FLOOR, 0, 100, 15, look))
-        # small lamp: waits at 47, then two hops (24 frames each) to 61
+        # big lamp at x 15: rest pose, shade turning to follow the ball
+        look = -60 + max(-20, min(25, (x - 86)*0.6))
+        sb.append(P(15, FLOOR, 0, 100, 15, look))
+        # small lamp: waits at 48, then two hops (24 frames each) to 62
         if 40 <= f < 88:
-            k, t = divmod(f - 40, 24); a, b = 47 + 7*k, 54 + 7*k
+            k, t = divmod(f - 40, 24); a, b = 48 + 7*k, 55 + 7*k
             hx = a + (b - a)*max(0.0, min(1.0, (t/24 - 0.3)/0.55))
-            _, lift, tilt, a1, a2, sh = hop_pose(t/24, hx, SMALL_HOP); lift *= 0.65
+            _, lift, tilt, a1, a2, sh = hop_pose(t/24, hx, SMALL_HOP); lift *= 0.8
         else:
-            hx = 47 if f < 40 else 61; tilt, a1, a2, sh = SMALL_HOP[0]; lift = 0; sh += 12 if f < 40 else 0
+            hx = 48 if f < 40 else 62; tilt, a1, a2, sh = SMALL_HOP[0]; lift = 0; sh += 12 if f < 40 else 0
         ss.append(P(hx, FLOOR - lift, tilt, a1, a2, sh))
     return [big, small, ball], [sb, ss, sl]
 
