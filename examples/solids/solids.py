@@ -34,20 +34,63 @@ R, RIM = 27.0, 1.8                       # vertex radius in pixels; the silhouet
 STEP = (3, 2, 1)                         # yaw, tilt, roll steps per frame (256 frames to a loop)
 CX, CY = 48*256 + 127, 32*256            # screen centre, 8.8 (x biased so column = high byte)
 BIT = [8 >> r if r < 4 else 0x80 >> (r - 4) for r in range(8)]
-CODE = 0x8000
-TAB = 0xB200                             # quarter-scale sine tables: Q, Q big (lo page, hi page)
-ROWT = 0xB600                            # per row: buffer page, walk entry lo, hi (a page each)
+CODE = 0x8000                            # main code; then the matrix entries and the edge
+ENTS, EDGE = 0xA0A0, 0xB140              # routine, in the free ROM around the kept firmware
+TAB = 0x0000                             # quarter-scale sine tables, per length: normal, big (lo, hi page)
+ROWT = 0x0800                            # per row: buffer page, walk entry lo, hi (a page each)
 BUF = 0x40                               # edge flags: band b in page BUF + b, column c at c + 1
-VREC, VRECB = 0x4800, 0x4840             # vertex records (x lo, x hi, y lo, y hi), normal / big
-ENT, ENTB = 0x4900, 0x4920               # matrix entries (16-bit), normal / big
+VREC, VRECB = 0x4A00, 0x4A80             # vertex records (x lo, x hi, y lo, y hi), normal / big
+ENT = 0x4900                             # matrix entries (16-bit), 0x20 per table
 s16 = lambda v: (v & 0xFFFF) - 65536*((v >> 15) & 1)
 
 
 # ---------------------------------------------------------------- solids
 
 class Solid:
-    def __init__(self, name, verts, faces, edges, unit):
+    """verts: per axis 0 or +-(i + 1), meaning +- mags[i] times that rotated axis."""
+    def __init__(self, name, verts, faces, edges, unit, mags=(1.0,)):
         self.name, self.verts, self.faces, self.edges, self.unit = name, verts, faces, edges, unit
+        self.mags = mags
+
+
+def from_normals(name, verts, normals, mags, radius=R):
+    """Faces from their normals (the vertices furthest along each), edges from faces sharing two
+    vertices, black and white by 2-colouring the faces (the faces containing normals[0] are black)."""
+    pos = [np.array([math.copysign(mags[abs(c) - 1], c) if c else 0.0 for c in v]) for v in verts]
+    fv = []
+    for n in normals:
+        d = [float(np.dot(p, n)) for p in pos]; m = max(d)
+        fv.append({i for i, x in enumerate(d) if x > m - 1e-6})
+    adj = {}
+    for f in range(len(fv)):
+        for g in range(f + 1, len(fv)):
+            sh = fv[f] & fv[g]
+            if len(sh) == 2: adj[f, g] = tuple(sorted(sh))
+    col = {0: True}; todo = [0]
+    while todo:
+        f = todo.pop()
+        for (p, q) in adj:
+            if f in (p, q):
+                g = q if p == f else p
+                if g in col: assert col[g] != col[f], "faces cannot alternate"
+                else: col[g] = not col[f]; todo.append(g)
+    assert len(col) == len(fv)
+    faces = [(tuple(n), col[f]) for f, n in enumerate(normals)]
+    edges = [(va, vb, p if not col[p] else q, q if not col[p] else p) for (p, q), (va, vb) in adj.items()]
+    unit = radius/max(np.linalg.norm(p) for p in pos)
+    return Solid(name, verts, faces, edges, unit, mags)
+
+
+def rhombicuboctahedron():
+    """Vertices: permutations of (+-1, +-1, +-(1 + sqrt 2)); black triangles and axis squares,
+    white squares on the edges of the cube."""
+    from itertools import permutations, product
+    verts = sorted({tuple(p) for s in product((1, -1), repeat=3) for p in permutations((s[0], s[1], 2*s[2]))})
+    normals = [t for t in product((1, -1), repeat=3)] + \
+        [tuple(s if k == ax else 0 for k in range(3)) for ax in range(3) for s in (1, -1)] + \
+        [tuple(n) for i, j in ((0, 1), (0, 2), (1, 2)) for si in (1, -1) for sj in (1, -1)
+         for n in [[si if k == i else sj if k == j else 0 for k in range(3)]]]
+    return from_normals("rhombicuboctahedron", verts, normals, (1.0, 1 + math.sqrt(2)))
 
 
 def octahedron():
@@ -89,7 +132,7 @@ def cuboctahedron():
     return Solid("cuboctahedron", verts, faces, edges, R/math.sqrt(2))
 
 
-SOLIDS = {"octa": octahedron, "cubocta": cuboctahedron}
+SOLIDS = {"octa": octahedron, "cubocta": cuboctahedron, "rhombi": rhombicuboctahedron}
 
 
 # ---------------------------------------------------------------- rotation, as sine sums
@@ -141,8 +184,9 @@ KEYS = list(MATRIX)                                        # entry order in RAM
 
 
 def tables(solid):
+    """Per length: the normal and the oversize quarter-scale sine table (table 2 i + big)."""
     q = lambda unit: [round(unit*64*math.sin(2*math.pi*t/256)) & 0xFFFF for t in range(256)]
-    return q(solid.unit), q(solid.unit*(R + RIM)/R)
+    return [q(solid.unit*m*f) for m in solid.mags for f in (1, (R + RIM)/R)]
 
 
 # ---------------------------------------------------------------- model
@@ -156,12 +200,14 @@ def entries(Q, ang, rows):
             for key in KEYS if key[0] in rows}
 
 
-def vertices(solid, E):
+def vertices(solid, Es):
     out = []
     for v in solid.verts:
         x, y = CX, CY
         for k, c in enumerate(v):
-            x += c*E['x', k]; y -= c*E['y', k]
+            if not c: continue
+            E, sg = Es[abs(c) - 1], (1 if c > 0 else -1)
+            x += sg*E['x', k]; y -= sg*E['y', k]
         out.append((x & 0xFFFF, y & 0xFFFF))
     return out
 
@@ -182,9 +228,10 @@ def edge(buf, A_, B_):
 
 def frame(solid, ang):
     """The LCD image (64 x 96, 1 = black) of the native frame for angles (yaw, tilt, roll)."""
-    Q, QB = tables(solid)
-    E, EB = entries(Q, ang, 'xyz'), entries(QB, ang, 'xy')
-    vn, vb = vertices(solid, E), vertices(solid, EB)
+    T = tables(solid)
+    E = entries(T[0], ang, 'xyz')
+    vn = vertices(solid, [E] + [entries(T[2*i], ang, 'xy') for i in range(1, len(solid.mags))])
+    vb = vertices(solid, [entries(T[2*i + 1], ang, 'xy') for i in range(len(solid.mags))])
     vis = [s16(sum(n[k]*E['z', k] for k in range(3)) - 1) >= 0 for n, _ in solid.faces]
     buf = [[0]*96 for _ in range(8)]
     for va, vb_, w, k in solid.edges:
@@ -207,10 +254,10 @@ def angles_at(k, start=(0, 0, 0)):
 # ---------------------------------------------------------------- native
 
 def build_code(solid, start=(0, 0, 0), loop=True):
-    a = Asm(CODE)
-    assert len(solid.faces) <= 16
+    a = main = Asm(CODE)
+    assert len(solid.faces) <= 26 and len(solid.verts) <= 32
     page = lambda t, hi: (TAB >> 8) + 2*t + hi
-    V = lambda f: 0x60 + f                                    # face visible: $FF (bank 1)
+    V = lambda f: [*range(0x60, 0x70), *range(0x50, 0x56), *range(0x58, 0x5C)][f]   # face visible: $FF
 
     def tob0(d0, s1): a.movrr0(d0, s1); a.movrr0(d0 + 1, s1 + 1)
 
@@ -230,48 +277,54 @@ def build_code(solid, start=(0, 0, 0), loop=True):
 
     a.label("A")
     a.ld0(0x38, 0)
-    # matrix entries: each a sum of quarter-scale sines; screen rows at both scales
-    for i, key in enumerate(KEYS):
-        both = key[0] != 'z'
-        a.ld(0x50, 0); a.ld(0x51, 0)
-        if both: a.ld(0x58, 0); a.ld(0x59, 0)
-        for t, c in TERMS[key].items():
-            a.ld(0x40, t[3])
-            for m in range(3):
-                for _ in range(abs(t[m])): (a.addrr if t[m] > 0 else a.subrr)(0x40, 0x28 + m)
-            a.movrr0(0x12, 0x40)
-            for tab, acc in ((0, 0x50), (1, 0x58))[:2 if both else 1]:
-                lk(0x42, 0x12, tab); tob0(0x10, 0x42)
-                for _ in range(abs(c)): (a.addm if c > 0 else a.subm)(acc, 0x10)
-        a.ld0(0x3A, (ENT + 2*i - 1) & 0xFF); a.ld(0x7A, (ENT + 2*i - 1) >> 8); a.stm(0x50, 0x51, ireg=2)
-        if both:
-            a.ld0(0x3A, (ENTB + 2*i - 1) & 0xFF); a.ld(0x7A, (ENTB + 2*i - 1) >> 8); a.stm(0x58, 0x59, ireg=2)
-    # face visibility: depth of the normal - 1 >= 0
-    for f, (n, _) in enumerate(solid.faces):
-        a.ld(0x50, 0xFF); a.ld(0x51, 0xFF)
-        for k in range(3):
-            if n[k]:
-                ptr(1, ENT + 2*KEYS.index(('z', k))); a.ldm(0x10, 0x11, ireg=1, bank1=False)
-                for _ in range(abs(n[k])): (a.addm if n[k] > 0 else a.subm)(0x50, 0x10)
-        a.ld(V(f), 0xFF); a.an(0x51, 0x80); a.jmp(f"vf{f}", cc="NZ", neg=True); a.ld(V(f), 0)
-        a.label(f"vf{f}")
-    # vertices, both scales
-    for ent, rec in ((ENT, VREC), (ENTB, VRECB)):
+    # matrix entries, each a sum of quarter-scale sines: per length, the screen rows at both
+    # sizes (tables 2 i, 2 i + 1), the depth row once (table 0)
+    ent = lambda t, key: ENT + 0x20*t + 2*KEYS.index(key)
+    a.cal(ENTS); a = Asm(ENTS)
+    for mi in range(len(solid.mags)):
+        for key in KEYS:
+            if key[0] == 'z' and mi: continue
+            both = key[0] != 'z'
+            a.ld(0x50, 0); a.ld(0x51, 0)
+            if both: a.ld(0x58, 0); a.ld(0x59, 0)
+            for t, c in TERMS[key].items():
+                a.ld(0x40, t[3])
+                for m in range(3):
+                    for _ in range(abs(t[m])): (a.addrr if t[m] > 0 else a.subrr)(0x40, 0x28 + m)
+                a.movrr0(0x12, 0x40)
+                for tab, acc in ((2*mi, 0x50), (2*mi + 1, 0x58))[:2 if both else 1]:
+                    lk(0x42, 0x12, tab); tob0(0x10, 0x42)
+                    for _ in range(abs(c)): (a.addm if c > 0 else a.subm)(acc, 0x10)
+            for tab, acc in ((2*mi, 0x50), (2*mi + 1, 0x58))[:2 if both else 1]:
+                adr = ent(tab, key) - 1
+                a.ld0(0x3A, adr & 0xFF); a.ld(0x7A, adr >> 8); a.stm(acc, acc + 1, ireg=2)
+    a.rtn(); ents, a = a, main
+    # vertices, both sizes
+    for big, rec in ((0, VREC), (1, VRECB)):
         a.ld0(0x3A, (rec - 1) & 0xFF); a.ld(0x7A, (rec - 1) >> 8)
         for v in solid.verts:
             a.ld(0x58, CX & 0xFF); a.ld(0x59, CX >> 8); a.ld(0x5A, CY & 0xFF); a.ld(0x5B, CY >> 8)
             for k, c in enumerate(v):
                 if not c: continue
-                ptr(1, ent + 2*KEYS.index(('x', k))); a.ldm(0x20, 0x21, ireg=1, bank1=False)
-                ptr(1, ent + 2*KEYS.index(('y', k))); a.ldm(0x22, 0x23, ireg=1, bank1=False)
-                for _ in range(abs(c)):
-                    (a.addm if c > 0 else a.subm)(0x58, 0x20); (a.subm if c > 0 else a.addm)(0x5A, 0x22)
+                t = 2*(abs(c) - 1) + big
+                ptr(1, ent(t, ('x', k))); a.ldm(0x20, 0x21, ireg=1, bank1=False)
+                ptr(1, ent(t, ('y', k))); a.ldm(0x22, 0x23, ireg=1, bank1=False)
+                (a.addm if c > 0 else a.subm)(0x58, 0x20); (a.subm if c > 0 else a.addm)(0x5A, 0x22)
             a.stm(0x58, 0x5B, ireg=2)
+    # face visibility: depth of the normal - 1 >= 0
+    for f, (n, _) in enumerate(solid.faces):
+        a.ld(0x40, 0xFF); a.ld(0x41, 0xFF)
+        for k in range(3):
+            if n[k]:
+                ptr(1, ent(0, ('z', k))); a.ldm(0x10, 0x11, ireg=1, bank1=False)
+                for _ in range(abs(n[k])): (a.addm if n[k] > 0 else a.subm)(0x40, 0x10)
+        a.ld(V(f), 0xFF); a.an(0x41, 0x80); a.jmp(f"vf{f}", cc="NZ", neg=True); a.ld(V(f), 0)
+        a.label(f"vf{f}")
     # edges: a visible white face's at its size, the silhouette's oversize
     def call(rec, va, vb):
         ptr(1, rec + 4*va); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
         ptr(1, rec + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
-        a.cal("edge")
+        a.cal(EDGE)
     for k, (va, vb, w, bl) in enumerate(solid.edges):
         a.an(V(w), 0xFF); a.jmp(f"wh{k}", cc="NZ", neg=True)
         call(VREC, va, vb)
@@ -297,6 +350,7 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     for k in range(3): a.ad(0x28 + k, STEP[k])
     a.jmp("A")
 
+    a = Asm(EDGE)
     # ---- edge: A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F
     a.label("edge")
     a.movrr(0x44, 0x1F); a.subrr(0x44, 0x1B); a.an(0x44, 0xFF); a.jmp("eret", cc="NZ", neg=True)
@@ -335,12 +389,14 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.jmp("R0")
     a.label("wdone"); a.ld0(0x38, 0)
     a.label("eret"); a.rtn()
-    return a
+    return main, ents, a
 
 
 def build(solid, start=(0, 0, 0), loop=True, name=None):
-    a = build_code(solid, start, loop); code = a.assemble()
-    assert CODE + len(code) <= 0x9FD0, len(code)
+    main, ents, a = build_code(solid, start, loop)
+    code, ecode, gcode = main.assemble(), ents.assemble(), a.assemble()
+    assert CODE + len(code) <= 0x9FD0 and ENTS + len(ecode) <= 0xB120 and EDGE + len(gcode) <= 0xC000, \
+        (len(code), len(ecode), len(gcode))
     tabs = b''.join(bytes(v & 0xFF for v in T) + bytes(v >> 8 for v in T) for T in tables(solid))
     rowt = bytes(BUF + (r >> 3) for r in range(256)) + \
         bytes(a.labels[f"R{r & 7}"] & 0xFF for r in range(256)) + bytes(a.labels[f"R{r & 7}"] >> 8 for r in range(256))
@@ -350,10 +406,10 @@ def build(solid, start=(0, 0, 0), loop=True, name=None):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
-    extrom.place(rom1, [(CODE, code), (TAB, tabs), (ROWT, rowt)])
+    extrom.place(rom1, [(CODE, code), (ENTS, ecode), (EDGE, gcode), (TAB, tabs), (ROWT, rowt)])
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return dst, a.labels, len(code)
+    return dst, main.labels, len(code) + len(ecode) + len(gcode)
 
 
 def check_matrix():
