@@ -35,6 +35,7 @@ def tables():
     return dict(LS=LS, LD=LD, LC=LCv, EXP=EXP, smin=smin, G=G, LE=LE, EXPL=EXPL, LDX=LDX)
 
 
+LEVEL2 = True        # a portal seen through a portal shows its own view (one level deeper: plain wall)
 VIRTUAL = True       # far view: True = second camera (the eye carried through the portal), False = two legs
 
 
@@ -44,7 +45,7 @@ def eye_through(which, cx, cz):
     return (cz - 256, 256 - cx) if which == 'A' else (256 - cz, cx + 256)
 
 
-def cast_from(T, i, a, ex, ez, ox=None, oz=None):
+def cast_from(T, i, a, ex, ez, ox=None, oz=None, full=False):
     """The near cast from an arbitrary eye (ex, ez may lie outside the room, up to 512 from a wall):
     (h, panel side) for screen column i looking along angle a. Seam offsets are measured from the
     point (ox, oz) on the ray (default the eye): the log tables' rounding grows with the offset,
@@ -59,6 +60,9 @@ def cast_from(T, i, a, ex, ez, ox=None, oz=None):
         off = ex_(T, (ld(ox) if fx else ld(256 - ox)) + lsS - lsC); u = oz - off if fz else oz + off
     else:
         off = ex_(T, (ld(oz) if fz else ld(256 - oz)) + lsC - lsS); u = ox - off if fx else ox + off
+    if full:                     # also (S, the portal this wall hit could be, u as a byte)
+        wall = ('B' if fx else None) if Sx >= Sz else ('A' if not fz else None)
+        return exp_at(T, max(Sx, Sz)), par(u), (max(Sx, Sz), wall, u & 0xFF)
     return exp_at(T, max(Sx, Sz)), par(u)
 
 
@@ -126,8 +130,15 @@ def leg(T, lca, S1, L, c, f, L1, a2, which):
     if VIRTUAL:
         vx, vz = eye_through(which, *EYE)
         o = 256 - hpos                                    # where the ray leaves the other portal
-        h2, side2 = cast_from(T, I_COL, a2, vx, vz, *((0, o) if which == 'A' else (o, 256)))
-        return (hw, h2, side2, which)
+        h2, side2, (S2, wall, u2) = cast_from(T, I_COL, a2, vx, vz, *((0, o) if which == 'A' else (o, 256)), full=True)
+        nest = None
+        if LEVEL2 and wall == which and 0 <= u2 - PLO < 2*RA:       # the same portal again, seen through itself
+            hw2 = exp_at(T, S2 + T["LE"][u2 - PLO])
+            o2 = (256 - u2) & 0xFF
+            a3 = a2 + (NA//4 if which == 'A' else -NA//4)
+            h3, side3 = cast_from(T, I_COL, a3, *eye_through(which, vx, vz), *((0, o2) if which == 'A' else (o2, 256)))
+            nest = (hw2, h3, side3)
+        return (hw, h2, side2, which, nest)
     lsS2, lsC2, fx2, fz2 = rec(T, a2)
     LD = T["LD"]
     if which == 'A':                          # exit B: fixed leg x (to x=256), variable z
@@ -224,6 +235,13 @@ def image(cols, av=None):
         hw, h2, s2 = por[:3]
         wt, wb = 32 - (hw + 1)//2, 32 + hw//2
         far = span(h2, s2)
+        nest = por[4] if len(por) > 4 else None
+        if nest:                                   # the portal seen through the portal: window, rim, deeper view
+            hw2, h3, s3 = nest
+            w2t, w2b = 32 - (hw2 + 1)//2, 32 + hw2//2
+            far3 = span(h3, s3)
+            far = {y for y in range(64) if (y in far3 if w2t + 1 <= y < w2b - 1 else
+                                            True if w2t <= y < w2b else y in far)}
         spr = None
         if av is not None:
             rng, size = av; sx, w = rng[por[3]]
@@ -252,3 +270,4 @@ if __name__ == "__main__":
         np = sum(c[2] is not None for c in frame(cx, cz, yaw, T))
         print(f"pose {cx},{cz},{yaw}: {np} portal columns")
     sheet.save("/tmp/claude-0/portal_model.png")
+    print("nested columns:", [sum(1 for c in frame(*p, T) if c[2] and c[2][4]) for p in poses])

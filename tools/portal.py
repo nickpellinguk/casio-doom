@@ -35,6 +35,7 @@ SPRB = 0x0A00          # avatar sprites: 16 bytes per column: ink x 8 bands, the
 SZT = 0x3400           # per height h: sprite ptr lo (+0), hi (+$40), width (+$80)          # angle steps from log tan: address $0900 + L
 OUT2, OUT3, NEARHS = 0x4280, 0x4380, 0x4480   # per column ($80 + x)
 AVL, AVH, PFLAG = 0x4580, 0x4680, 0x4780
+NHW, NH3 = 0x4180, 0x4880   # per portal column ($80 + x): second window height (0 = none), its far hs
 AVLIST = 0x4800             # portal columns the avatar covers: [x] (+1, pre-increment)
 # PFLAG: nonzero when any column shows a portal  # per column ($80 + x): avatar sprite column pointer, hi 0 = none
 HIGH = 0x8000             # cast, pd, avcols, avatar (external ROM)
@@ -283,6 +284,7 @@ def emit_far_col(a, q, which):
     q2 = (q + (1 if which == "A" else -1)) % 4
     f = q2 in (1, 2) if which == "A" else q2 >= 2                          # A varies fz2, B varies fx2
     prof(a, "far: record, LCT")
+    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, NHW >> 8); a.ld(0x57, 0); a.st_inc(0x57, 0)
     a.movrr(0x57, 0x04); a.movrr(0x58, 0x06); a.movrr0(0x04, 0x58); a.movrr0(0x06, 0x57)   # (lsS2, 0, lsC2, 0)
     a.movrr0(0x1E, 0x6D); a.movrr(0x57, 0x1E); a.sb(0x57, 2)                  # LCT[x] ($6D is 2x + 2)
     a.movrr0(0x38, 0x57); a.ld(0x78, LCT >> 8); a.ldm(0x4E, 0x4F, ireg=0, bank1=True)
@@ -319,11 +321,82 @@ def emit_far_col(a, q, which):
             else: a.ld(0x5B, 0); a.subrr(0x5B, 0x1E)
         else:
             a.movrr(0x5B, 0x2C); (a.subrr if f else a.addrr)(0x5B, 0x1E)
+        if (which, side, f) in (("A", "z", False), ("B", "x", True)):         # the wall of the same portal
+            prof(a, "far: second portal"); a.cal("nest" + which)
         if side == "x": a.jmp(st)
     a.label(st); prof(a, "far: seam, store")
     emit_seam(a, 0x56)
     if which == "B": a.xr(0x56, 0x80)
     a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, OUT3 >> 8); a.st_inc(0x56, 0)
+
+
+def emit_nest(a, which):
+    """Subroutine nestA / nestB: the far ray (u in $5B, S2 pointer in $4E/$4F) hit the wall of the portal it
+    came through. If it hits the portal itself, NHW[x] = hw2 = EXP[S2 + LE[u - PLO]], and the third cast,
+    from the eye carried through twice, (-cx, 512 - cz) for either chain, at angle a + 256 (record (lsS, lsC)),
+    walls always x = 256 at LDX(cx + 256) and z = 0 at LDX(512 - cz); NH3[x] = h3 | $40 seam.
+    Keeps $56, $5B, $2C, $2F, I1, I2."""
+    a.label("nest" + which)
+    out = L("no")
+    a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, PM.PLO); a.jmp(out, cc="C")
+    a.sb(0x57, 2*PM.RA); a.jmp(out, cc="C", neg=True)
+    a.sb(0x57, (-2*PM.RA) & 0xFF)                                             # u - PLO
+    a.movrr0(0x38, 0x57); a.ld(0x78, LET >> 8); a.ldm(0x0E, 0x0E, ireg=0, bank1=False)
+    a.xr(0x57, 0x80); a.movrr0(0x38, 0x57); a.ldm(0x0F, 0x0F, ireg=0, bank1=False)
+    a.addm(0x4E, 0x0E, 2); emit_lookup16(a, 0x58, 0x4E)                      # hw2
+    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, NHW >> 8); a.st_inc(0x58, 0)
+    a.movrr0(0x37, 0x5B)                                                      # keep u
+    a.ld(0x57, 0); a.movrr0(0x1D, 0x5B); a.subrr(0x57, 0x1D); a.movrr0(0x36, 0x57)   # o2 = 256 - u
+    a.movrr0(0x1E, 0x6D); a.movrr(0x57, 0x1E); a.sb(0x57, 2)                  # LCT[x]
+    a.movrr0(0x38, 0x57); a.ld(0x78, LCT >> 8); a.ldm(0x4E, 0x4F, ireg=0, bank1=True)
+    a.movrr(0x57, 0x04); a.movrr(0x58, 0x06); a.movrr0(0x04, 0x58); a.movrr0(0x06, 0x57)   # (lsS, 0, lsC, 0)
+    a.movrr(0x44, 0x22); a.movrr(0x45, 0x23); a.addm(0x44, 0x04, 2)          # X: x = 256
+    a.movrr(0x46, 0x20); a.movrr(0x47, 0x21); a.addm(0x46, 0x06, 2)          # Z: z = 0
+    zs = emit_choose(a); st = L("n3")
+    for side in ("x", "z"):
+        if side == "z":
+            a.label(zs); a.addm(0x46, 0x0E, 2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+        a.subm(0x4E, 0x0E, 2); emit_lookup16(a, 0x58, 0x4E)                  # h3
+        if (which, side) == ("A", "x"):                                       # L = 256 + lsS - lsC ; u = o2 - off
+            a.movrr(0x46, 0x04); a.ld(0x47, 1); a.subm(0x46, 0x06, 2); lpair = 0x46
+        elif (which, side) == ("A", "z"):                                     # L = LD(o2) + lsC - lsS ; u = off
+            a.movrr(0x57, 0x36); a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(0x24, 0x24, ireg=0, bank1=False); a.ld0(0x25, 0)
+            a.movrr(0x44, 0x06); a.ld(0x45, 0); a.addm(0x44, 0x24, 2); a.subm(0x44, 0x04, 2); lpair = 0x44
+        elif (which, side) == ("B", "x"):                                     # L = LD(u) + lsS - lsC ; u = -off
+            a.movrr(0x57, 0x37); a.movrr0(0x38, 0x57); a.ld(0x78, LDLO >> 8); a.ldm(0x0E, 0x0E, ireg=0, bank1=False); a.ld0(0x0F, 0)
+            a.movrr(0x46, 0x04); a.ld(0x47, 0); a.addm(0x46, 0x0E, 2); a.subm(0x46, 0x06, 2); lpair = 0x46
+        else:                                                                 # L = 256 + lsC - lsS ; u = o2 + off
+            a.movrr(0x44, 0x06); a.ld(0x45, 1); a.subm(0x44, 0x04, 2); lpair = 0x44
+        emit_lookup16(a, 0x5D, lpair, base=EXPLW); a.movrr0(0x1E, 0x5D)
+        if (which, side) == ("A", "x"): a.movrr(0x5B, 0x36); a.subrr(0x5B, 0x1E)
+        elif (which, side) == ("A", "z"): a.movrr(0x5B, 0x1E)
+        elif (which, side) == ("B", "x"): a.ld(0x5B, 0); a.subrr(0x5B, 0x1E)
+        else: a.movrr(0x5B, 0x36); a.addrr(0x5B, 0x1E)
+        if side == "x": a.jmp(st)
+    a.label(st)
+    emit_seam(a, 0x58)
+    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, NH3 >> 8); a.st_inc(0x58, 0)
+    a.movrr(0x5B, 0x37)
+    a.label(out)
+    a.rtn()
+
+
+def emit_nestcomp(a):
+    """Subroutine nest: far bytes F (bank0 $08-$0F) of column x (bank0 $35) take in the portal seen through
+    the portal, if any: F = F & NOUT2 | RIM2 | COLV[h3] & WIN2."""
+    a.label("nest")
+    out = L("nc")
+    a.ldw(0, NHW); a.ld_ro(0x57, 0x35); a.an(0x57, 0xFF); a.jmp(out, cc="NZ", neg=True)
+    a.movrr0(0x36, 0x57)
+    a.ldw(0, NH3); a.ld_ro(0x57, 0x35); a.movrr0(0x37, 0x57)
+    emit_colptr(a, 0x36, HPL, HPH)
+    a.ldm(0x40, 0x47, ireg=0, bank1=True); a.andm0(0x08, 0x40)               # NOUT2
+    a.ldm(0x18, 0x1F, ireg=0, bank1=False)                                    # WIN2
+    a.ldm(0x40, 0x47, ireg=0, bank1=True); a.orm0(0x08, 0x40)                # RIM2
+    emit_colptr(a, 0x37, CPL, CPH); a.ldm(0x40, 0x47, ireg=0, bank1=True)
+    a.andm(0x40, 0x18); a.orm0(0x08, 0x40)
+    a.label(out)
+    a.rtn()
 
 
 def emit_ldo(a, f, dst):
@@ -439,6 +512,7 @@ def emit_comp_col(a):
     a.an(0x56, 0x7F); a.movrr0(0x2B, 0x56)                                    # far hs
     emit_colptr(a, 0x2D, CPL, CPH); a.ldm(0x48, 0x4F, ireg=0, bank1=True)    # R = near
     emit_colptr(a, 0x2B, CPL, CPH); a.ldm(0x08, 0x0F, ireg=0, bank1=False)   # F = far (bank 0)
+    mv00(a, 0x35, 0x2F); a.cal("nest")
     emit_colptr(a, 0x2E, HPL, HPH)
     a.ldm(0x18, 0x1F, ireg=0, bank1=False); a.ldm(0x40, 0x47, ireg=0, bank1=True)   # NOUT, WIN
     a.andm(0x48, 0x18); a.andm0(0x08, 0x40)
@@ -461,6 +535,7 @@ def emit_comp(a):
     a.ldw(0, OUT3); a.ld_ro(0x5B, 0x30); a.an(0x5B, 0x7F); a.movrr0(0x34, 0x5B)   # far hs
     emit_colptr(a, 0x32, CPL, CPH); a.ldm(0x48, 0x4F, ireg=0, bank1=True)
     emit_colptr(a, 0x34, CPL, CPH); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
+    mv00(a, 0x35, 0x30); a.cal("nest")
     a.ldw(0, AVH); a.ld_ro(0x5B, 0x30)
     a.ldw(0, AVL); a.ld_ro(0x57, 0x30); a.movrr0(0x38, 0x57); a.movrr0(0x1E, 0x5B); a.movrr(0x78, 0x1E)
     a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x50, 0x57, ireg=0, bank1=True)   # ink, ~mask
@@ -633,7 +708,7 @@ def emit_teleport(a, sgn):
 
 def build(cx0=Gm.CX0, cz0=Gm.CZ0, yaw0=Gm.YAW0):
     T, tb = tables()
-    h = Asm(HIGH); emit_cast(h); emit_comp(h); emit_colinit(h); emit_avcols(h)
+    h = Asm(HIGH); emit_cast(h); emit_nest(h, "A"); emit_nest(h, "B"); emit_nestcomp(h); emit_comp(h); emit_colinit(h); emit_avcols(h)
     h.label("avatar"); emit_avatar(h); h.rtn(); h.label("hend")
     high_code = h.assemble(); sub = dict(h.labels)
     assert HIGH + len(high_code) <= EXPLC - 0x100, hex(HIGH + len(high_code))
@@ -711,7 +786,7 @@ def run(script, shot, pose=None):
     pose = pose or (Gm.CX0, Gm.CZ0, Gm.YAW0)
     labels, dst, cs, ss, T = build(*pose)
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}",
-               BENCH_REGS="14,15,64,65", BENCH_RAM=f"{OUT & 0xFF00:04X},400")
+               BENCH_REGS="14,15,64,65", BENCH_RAM=f"{OUT & 0xFF00:04X},800")
     open("/tmp/claude-0/portal.txt", "w").write("wait 2500\npress AC\nwait 300\n" + script +
                                                 f"\nwait 400\nscale 1\nshot {shot}\n")
     out = subprocess.run([os.path.join(Kn.ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/portal.txt"],
@@ -728,7 +803,7 @@ def run(script, shot, pose=None):
 
 if __name__ == "__main__":
     poses = [(128, 64, 0), (200, 60, 470), (100, 150, 30), (60, 200, 420), (128, 128, 448), (200, 200, 400),
-             (40, 128, 384), (128, 200, 10)]
+             (40, 128, 384), (128, 200, 10), (136, 232, 448), (16, 112, 448), (16, 88, 416), (136, 232, 416)]
     allok = True; shots = []
     for n, pose in enumerate(poses):
         shot = f"/tmp/claude-0/portal{n}.pgm"
@@ -742,6 +817,9 @@ if __name__ == "__main__":
             if por:
                 hw, h2, s2 = por[:3]
                 if ram[0x180 + x] != hw or ram[0x280 + x] != (h2 | (0x40 if s2 == 'z' else 0) | (0x80 if por[3] == 'B' else 0)): bad += 1
+                nest = por[4]
+                if ram[0x80 + x] != (nest[0] if nest else 0): bad += 1
+                elif nest and ram[0x780 + x] != nest[1] | (0x40 if nest[2] == 'z' else 0): bad += 1
         got = D.read_pgm(shot); want = PM.image(cols, PM.avatar(cx, cz, yaw, T))
         diff = sum(got[y][x] != want[y][x] for y in range(64) for x in range(95))
         allok &= bad == 0 and diff == 0; shots.append(shot)
@@ -749,7 +827,7 @@ if __name__ == "__main__":
         print(f"pose {pose}: {npor:2d} portal cols, column data mismatches {bad}, pixel diffs {diff}, "
               f"frame {cyc} cyc = {910000/cyc:.1f} fps")
     from PIL import Image
-    sheet = Image.new("L", (96*3*4 + 24, 64*3*2 + 8), 255)
+    sheet = Image.new("L", (96*3*4 + 24, 64*3*3 + 16), 255)
     for n, sh in enumerate(shots):
         sheet.paste(Image.open(sh).convert("L").resize((288, 192)), ((n % 4)*296, (n // 4)*200))
     sheet.save(os.path.join(Kn.ROOT, "docs", "portal_frames.png"))
