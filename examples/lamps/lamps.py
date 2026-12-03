@@ -309,6 +309,54 @@ def scene(n=120):
     return [big, small, ball], [sb, ss, sl]
 
 
+def tween(keys, f):
+    """keys: [(frame, (values...))], eased (smoothstep) between neighbours, held past the ends."""
+    if f <= keys[0][0]: return keys[0][1]
+    for (f0, v0), (f1, v1) in zip(keys, keys[1:]):
+        if f <= f1:
+            u = (f - f0)/(f1 - f0); u = u*u*(3 - 2*u)
+            return tuple(a + (b - a)*u for a, b in zip(v0, v1))
+    return keys[-1][1]
+
+
+def shot1():
+    """Shot 1: Sr sits just left of centre, facing right. A ball rolls in and stops by its base; Sr
+    looks down at it, puzzled, arches forward to peer off into the distance to the right, pulls its
+    head back, confused, then leans down and flicks the ball gently away to the right."""
+    q = lambda d: round(d*256/360) & 255
+    P = lambda x, y, *ang: (round(x*256) + XB, round(y*256), *(q(a) for a in ang))
+    sr = Rig(1.2, arms=(28, 24))
+    REST, LOOK, PEER, BACK, DOWN = (0, 100, 15, -60), (0, 100, 0, -95), (-4, 78, 28, -5), (3, 112, 30, -40), (0, 95, -17, -80)
+    keys = [(0, REST), (30, REST),
+            (40, LOOK), (52, LOOK), (56, (0, 100, 0, -86)), (61, LOOK), (66, LOOK),          # puzzled
+            (80, PEER), (86, (-4, 78, 30, 2)), (93, PEER), (97, PEER),                       # peer away
+            (104, BACK), (108, (3, 112, 30, -30)), (112, (3, 112, 30, -50)), (116, BACK), (122, BACK),
+            (136, DOWN), (141, (0, 96, -15, -96)),                                          # lean down, wind up
+            (144, (0, 98, -8, -38)), (160, REST), (176, REST)]                             # flick, settle
+    def bx(f):
+        if f < 26: u = f/26; return 114 - 52*(1 - (1 - u)**2)
+        if f < 143: return 62
+        u = min(1.0, (f - 143)/30); return 62 + 54*(1 - (1 - u)**2)
+    S_, B_ = [], []
+    for f in range(176):
+        S_.append(P(40, FLOOR, *tween(keys, f)))
+        x = bx(f)
+        B_.append((round(x - BallSprite.D/2), round(x/(BallSprite.D/2)*BallSprite.NP/(2*math.pi)) % BallSprite.NP))
+    return [sr, BallSprite], [S_, B_]
+
+
+def previs(rigs, seqs, path, ms=125):
+    """Render the model straight to a GIF (no emulator): quick timing checks."""
+    from PIL import Image
+    out = []
+    for k in range(len(seqs[0])):
+        img = frame(rigs, [sq[k] for sq in seqs])
+        im = Image.new("L", (96, 64), 200)
+        im.putdata([40 if v else 200 for row in img for v in row])
+        out.append(im.resize((288, 192), Image.NEAREST).convert("P"))
+    out[0].save(path, save_all=True, append_images=out[1:], duration=ms, loop=0)
+
+
 # ---------------------------------------------------------------- native
 CODE, EDGE = 0x8000, 0xB140
 TAB = 0x1000                   # per radius: r sin, lo page then hi page
@@ -438,14 +486,16 @@ def record_gif(rigs, seqs, path, seconds=12, ms=90):
 
 
 if __name__ == "__main__":
+    if "previs" in sys.argv[1:]:
+        previs(*shot1(), os.path.join(ROOT, "out", "shot1-previs.gif")); sys.exit()
     if "gif" in sys.argv[1:]:
-        rigs, seqs = scene()
-        print(record_gif(rigs, seqs, os.path.join(ROOT, "media", "lamps.gif")), "frames"); sys.exit()
+        rigs, seqs = shot1()
+        print(record_gif(rigs, seqs, os.path.join(ROOT, "media", "lamps-shot1.gif"), seconds=15, ms=125), "frames"); sys.exit()
     sys.path.insert(0, os.path.join(ROOT, "examples", "teapot"))
     import teaplay as TP
-    rigs, seqs = scene()
+    rigs, seqs = shot1()
     ok = True
-    for k in (0, 20, 45, 52, 60, 75, 90, 110):
+    for k in (0, 20, 45, 85, 108, 136, 144, 165):
         dst, labels, ncode = build(rigs, seqs, k, loop=False)
         cyc, img = TP.shoot(dst, labels)
         want = frame(rigs, [sq[k] for sq in seqs])
