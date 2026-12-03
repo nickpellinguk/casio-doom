@@ -33,6 +33,11 @@ tests = {
  "ldm 8 regs": lambda a: [a.ldm(0x48, 0x4F, ireg=0, bank1=True) for _ in range(10)],
  "st_inc": lambda a: [a.st_inc(0x50, 2) for _ in range(10)],
  "stlem 8 regs": lambda a: [a.stlem(0x48, 0x4F, DAT) for _ in range(10)],
+ "xrm 8 regs": lambda a: [a.xrm(0x48, 0x08) for _ in range(10)],
+ "nam 8 regs": lambda a: [a.nam(0x48, 0x08) for _ in range(10)],
+ "byum 8 regs": lambda a: [a.byum(0x48, 0x4F) for _ in range(10)],
+ "dium 8 regs": lambda a: [a.dium(0x48, 0x4F) for _ in range(10)],
+ "roum 8 regs": lambda a: [a.roum(0x48, 0x4F) for _ in range(10)],
  "jmp (taken)": lambda a: [(a.jmp(f"j{id(a)}_{k}"), a.label(f"j{id(a)}_{k}")) for k in range(10)],
 }
 print("loop overhead per iteration:", base / 200)

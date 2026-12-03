@@ -96,6 +96,12 @@ The instructions below are the subset this project uses; names are the assembler
 | Memory | `ldm_ro(d, off, n, ireg)` | bank-1 run `d..` = `n` bytes at pointer + bank-0 `off` (the run `off..off+n-1` only sets the count) | 3 | 46 (n = 8) |
 | Logic | `andm`, `orm` `(d, s, n)` | n-byte AND / OR, bank-1 run `d` op= bank-0 run `s` (same alignment rules as `addm`) | 3 | 38 (n = 8) |
 | Logic | `andm0`, `orm0` `(d, s, n)` | the same with the banks swapped: bank-0 run `d` op= bank-1 run `s` (opcodes `$1C`/`$1E`) | 3 | 38 (n = 8) |
+| Logic | `xrm`, `nam` `(d, s, n)` | n-byte XOR / NAND, bank-1 run `d` = `d` op bank-0 run `s` (opcodes `$17`/`$15`; NAND is `~(d & s)`, not AND-NOT) | 3 | 38 (n = 8) |
+| Logic | `xrm0`, `nam0` `(d, s, n)` | the same with the banks swapped: bank-0 run `d` op= bank-1 run `s` (`$1F`/`$1D`) | 3 | 38 (n = 8) |
+| Shift | `byum(first, last)` | shift a register run up one byte: each register takes the old value of the one below, `first` gets 0 (`$E3`; `$EB` for bank 0) | 3 | 38 (8 regs) |
+| Shift | `bydm(first, last)` | shift a run down one byte, walking from the higher `first` to the lower `last`; `first` gets 0 (`$F3`/`$FB`) | 3 | 38 (8 regs) |
+| Shift | `dium(first, last)`, `didm(first, last)` | shift a run up / down one nibble, as one little-endian number (`first` is its low byte for `dium`, its high byte for `didm`); 0 shifted in (`$E5`/`$F5`, bank 0 `$ED`/`$FD`) | 3 | 38 (8 regs) |
+| Shift | `roum(first, last)`, `rodm(first, last)` | rotate a run left / right one bit through carry, the same byte order (`$E7`/`$F7`, bank 0 `$EF`/`$FF`) | 3 | 38 (8 regs) |
 | Arithmetic | `addm0`, `subm0` `(d, s, n)` | n-byte add / subtract with the banks swapped: bank-0 run `d` ±= bank-1 run `s` (opcodes `$1A`/`$1B`) | 3 | 14 (n = 2) |
 | Compare | `tsbm(d, s, n)`, `tsbm0(d, s, n)` | flags of bank-1 `d` − bank-0 `s` (or bank-0 − bank-1), nothing stored; carry = `d` < `s` (`$33`/`$3B`) | 3 | |
 | Memory | `stm(a, b, ireg, bank1)` | store registers `a..b` at pointer `ireg`, pre-increment | 3 | 8 + 4 per register |
@@ -109,7 +115,11 @@ The instructions below are the subset this project uses; names are the assembler
 | LCD | `stlem(a, b, CMD or DAT)` | send registers `a..b` to the LCD, 2 nibbles each | 3 | 70 (8 regs) |
 | LCD | `stlom(a, b, ctrl)` | send the low nibble of each register | 3 | |
 
+Every n-register run (`ldm`, `stm`, the array ALU ops, the shifts) stays inside one aligned group of eight registers: stepping from one register to the next wraps the low three bits (`exec.pas` `NextReg`), so a run that would cross a multiple of 8 wraps to the start of its group instead. The array ALU ops also pair `d` and `s` registers with the same low three bits. `tools/optest.py` checks the XOR, NAND, shift and rotate encodings on the emulator.
+
 There are no relative branches, no multiply or divide, no same-bank register move, and no OR-immediate. Condition codes for `jmp` and `cal` are `"C"`, `"NZ"`, `"UZ"`, `"LZ"`, `"V"` and `"H"`.
+
+**Undecoded opcodes.** The emulator's decode table (Piotr Piatek's) leaves `$0EA`, `$1E1`, `$1E9` and `$1EA` unsupported and runs `$0FA` and `$1FA` as NOP. In those rows bit 3 of the opcode makes no difference elsewhere, so `$0EA`/`$1EA` are probably twins of BUP (`$0E2`/`$1E2`) and `$0FA`/`$1FA` twins of BDN (`$0F2`/`$1F2`). `$1E1`/`$1E9` sits where the pattern of the neighbouring rows suggests an 8-byte form of SWP (a nibble swap across a run). This is a guess from symmetry; only real hardware can confirm it.
 
 ## The Python assembler
 
