@@ -236,16 +236,24 @@ class BallSprite:
         return bytes(out)
 
 
-def hop_pose(t, x):
+BIG_HOP = ((0, 100, 15, -60),                     # rest: tilt, arm1, arm2, shade
+           (6, 122, -12, -95),                     # crouch
+           (-8, 84, 48, -20),                      # spring
+           (-3, 98, 25, -50),                      # fly
+           (5, 118, -5, -85))                      # land
+SMALL_HOP = ((0, 96, 40, -50),                    # short arms: a shallower fold, the head bobs
+             (5, 108, 18, -78),
+             (-6, 86, 58, -18),
+             (-2, 92, 48, -40),
+             (4, 104, 26, -70))
+
+
+def hop_pose(t, x, poses=None):
     """One hop cycle, t in 0..1: crouch, spring, fly, land. Angles in degrees (0 = right, 90 = up),
     facing right: lower arm up and a little back, upper arm forward, shade pointing down ahead.
     Returns (x, lift, tilt, arm1, arm2, shade) in pixels and degrees."""
     def ease(a, b, u): u = max(0.0, min(1.0, u)); return a + (b - a)*(3*u*u - 2*u*u*u)
-    REST = (0, 100, 15, -60)                      # tilt, arm1, arm2, shade
-    CROUCH = (6, 122, -12, -95)
-    SPRING = (-8, 84, 48, -20)
-    FLY = (-3, 98, 25, -50)
-    LAND = (5, 118, -5, -85)
+    REST, CROUCH, SPRING, FLY, LAND = poses or BIG_HOP
     keys = [(0.0, REST, 0), (0.22, CROUCH, 0), (0.36, SPRING, 0), (0.58, FLY, 1), (0.8, LAND, 0), (1.0, REST, 0)]
     for (t0, p0, l0), (t1, p1, l1) in zip(keys, keys[1:]):
         if t0 <= t <= t1: break
@@ -294,9 +302,9 @@ def scene(n=120):
         if 40 <= f < 88:
             k, t = divmod(f - 40, 24); a, b = 47 + 7*k, 54 + 7*k
             hx = a + (b - a)*max(0.0, min(1.0, (t/24 - 0.3)/0.55))
-            _, lift, tilt, a1, a2, sh = hop_pose(t/24, hx); lift *= 0.65
+            _, lift, tilt, a1, a2, sh = hop_pose(t/24, hx, SMALL_HOP); lift *= 0.65
         else:
-            hx = 47 if f < 40 else 61; lift, tilt, a1, a2, sh = 0, 0, 100, 15, -60 + (12 if f < 40 else 0)
+            hx = 47 if f < 40 else 61; tilt, a1, a2, sh = SMALL_HOP[0]; lift = 0; sh += 12 if f < 40 else 0
         ss.append(P(hx, FLOOR - lift, tilt, a1, a2, sh))
     return [big, small, ball], [sb, ss, sl]
 
