@@ -30,6 +30,7 @@ This repository has:
 - **`examples/city/`**, a top-down procedural city of leaning buildings (see below).
 - **`examples/teapot/`**, the Utah teapot, ray marched on the FX-8000G (see below).
 - **`examples/bounce/`**, a bouncing checkered ball in machine code (see below).
+- **`examples/solids/`**, checkered solids rendered in real time (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -520,6 +521,51 @@ python3 examples/bounce/bounce.py            # build out/rom-bounce, check frame
 
 ```bash
 ./build/fxrun -d out/rom-bounce -            # run it
+```
+
+## Checkered solids in real time
+
+![A checkered octahedron tumbling](media/octa.gif)
+![A cuboctahedron with black triangles and white squares](media/cubocta.gif)
+![A rhombicuboctahedron tumbling](media/rhombi.gif)
+
+`examples/solids/` draws checkered solids live on the calculator, in machine
+code from the external ROM: nothing is pre-rendered. They tumble in yaw, tilt
+and roll at about 11 frames a second for the octahedron, 9 for the
+cuboctahedron and 6 for the rhombicuboctahedron.
+
+A 1-bit screen can't shade, so the solids are checkered instead: faces
+alternate black and white, which works on any solid with four faces at every
+vertex. Every edge then separates black from white and draws itself; only the
+silhouette needs a line, a thin black rim where white faces meet the
+background.
+
+- **Rotation without multiplies.** Every entry of the rotation matrix is a
+  product of up to three sines and cosines. Product-to-sum identities turn
+  each into a sum of sines of angles like a + b - c, so the whole matrix is
+  about 30 lookups in a quarter-scale sine table, and adds. Vertices are sums
+  of rotated axes, and a face is visible when its normal points at you.
+- **Edge flags.** The picture is the oversize silhouette filled black, xor
+  the visible white faces. Each edge toggles one pixel per row in a buffer;
+  a running xor along each row fills it as it streams to the LCD, 8 bytes at a
+  time. Vertex rows snap to pixel centres, so an edge needs just one division
+  for its slope, and parallel edges often share it.
+- **Solids from their normals.** A solid is its vertices and face normals; the
+  faces, edges and black and white colouring are worked out from those.
+
+The Python model mirrors the machine code's integer arithmetic, and the
+emulator's screen matches it pixel for pixel, on every frame of each loop.
+
+```bash
+python3 examples/solids/solids.py            # build and check all three
+```
+
+```bash
+python3 examples/solids/solids.py rhombi     # or one: octa, cubocta, rhombi
+```
+
+```bash
+./build/fxrun -d out/rom-rhombicuboctahedron -   # run one (each check leaves out/rom-<solid>)
 ```
 
 ## Binary column renderer
