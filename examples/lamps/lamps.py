@@ -76,9 +76,19 @@ def points(rig, pose, T):
     return P
 
 
+BALLTAB = None
+
+
 def frame(rigs, poses):
+    global BALLTAB
+    BALLTAB = BALLTAB or BallSprite.table()
     buf = [[0]*256 for _ in range(8)]   # columns 96-255: off screen, never shown
     for rig, pose in zip(rigs, poses):
+        if rig is BallSprite:
+            t = BALLTAB[32*pose[1]:]
+            for band in (0, 1):
+                for c in range(16): buf[6 + band][pose[0] + c] ^= t[16*band + c]
+            continue
         T = {r: table(r) for r in rig.radii}
         P = points(rig, pose, T)
         for poly in rig.polys:
@@ -180,6 +190,51 @@ class Ball:
         self.polys = [rim, spot]
 
 
+class BallSprite:
+    """A striped ball, pre-rendered: NP roll phases of a D x D ball (black outline, a black stripe band
+    through the centre, side-on to the viewer), stored as edge flags (each column xor its left
+    neighbour) for bands 6 and 7, 16 columns each. The ball sits on the floor, so its rows are fixed:
+    drawing it is 4 x (8-byte load, xrm, store). Pose: (column, phase)."""
+    NP, D, TOP = 32, 10, 48
+    pts, polys, radii = [], [], []
+
+    @classmethod
+    def image(cls, ph):
+        D, r = cls.D, cls.D/2
+        th = 2*math.pi*ph/cls.NP
+        tilt = math.radians(0)
+        n = (math.cos(tilt), 0.0, math.sin(tilt))                 # stripe plane normal, at phase 0
+        img = [[0]*D for _ in range(D)]
+        for y in range(D):
+            for x in range(D):
+                u, v = (x + 0.5 - r)/r, (y + 0.5 - r)/r
+                d2 = u*u + v*v
+                if d2 >= 1: continue
+                if d2 > (1 - 0.8/r)**2: img[y][x] = 1; continue  # outline
+                w = math.sqrt(1 - d2)
+                cu, sv = math.cos(-th), math.sin(-th)               # undo the roll (about the view axis)
+                pu, pv = u*cu - v*sv, u*sv + v*cu
+                if abs(pu*n[0] + pv*n[1] + w*n[2]) < 0.3: img[y][x] = 1
+        return img
+
+    @classmethod
+    def table(cls):
+        """Per phase: band 6 then band 7, 16 bytes each (edge flags)."""
+        out = bytearray()
+        for ph in range(cls.NP):
+            img = cls.image(ph)
+            cols = []
+            for x in range(16):
+                c = 0
+                for y in range(cls.D):
+                    if x < cls.D and img[y][x]: c |= 1 << y
+                cols.append(c)
+            flags = [cols[x] ^ (cols[x - 1] if x else 0) for x in range(16)]
+            for band in (0, 1):
+                out += bytes(sum(BIT[k] for k in range(8) if (f >> (8*band + k)) & 1) for f in flags)
+        return bytes(out)
+
+
 def hop_pose(t, x):
     """One hop cycle, t in 0..1: crouch, spring, fly, land. Angles in degrees (0 = right, 90 = up),
     facing right: lower arm up and a little back, upper arm forward, shade pointing down ahead.
@@ -221,9 +276,8 @@ def scene(n=120):
     """Big lamp watching, small lamp hopping after a rolling ball. Returns per-rig pose lists."""
     q = lambda d: round(d*256/360) & 255
     P = lambda x, y, *ang: (round(x*256) + XB, round(y*256), *(q(a) for a in ang))
-    small, big, ball = Rig(0.65), Rig(), Ball()
-    BR = 4.5
-    # ball: rolls in from the right and slows to x 76 by frame 40, is bumped at 88, rolls off right
+    small, big, ball = Rig(0.65), Rig(), BallSprite
+        # ball: rolls in from the right and slows to x 76 by frame 40, is bumped at 88, rolls off right
     def bx(f):
         if f < 40: u = f/40; return 104 - 28*(1 - (1 - u)**2)
         if f < 88: return 76
@@ -231,7 +285,7 @@ def scene(n=120):
     sb, ss, sl = [], [], []
     for f in range(n):
         x = bx(f)
-        sl.append(P(x, FLOOR - BR, -(x - 104)*180/(math.pi*BR), 0, 0, 0))
+        sl.append((round(x - BallSprite.D/2), round(x/(BallSprite.D/2)*BallSprite.NP/(2*math.pi)) % BallSprite.NP))
         # big lamp at x 18: rest pose, shade turning to follow the ball
         look = -60 + max(-20, min(25, (x - 76)*0.6))
         sb.append(P(16, FLOOR, 0, 100, 15, look))
@@ -252,6 +306,7 @@ TAB = 0x1000                   # per radius: r sin, lo page then hi page
 ROWT = S.ROWT                  # per row: buffer page, walk entry lo, hi (the shared edge walker reads it here)
 FTAB = 0xB400                  # poses: x lo, x hi, y lo, y hi, tilt, arm1, arm2, shade
 BUF = S.BUF
+BALLT = 0x0400                 # ball sprite: 32 phases x 2 bands x 16 edge-flag bytes
 VREC = 0x4A00                  # rig points: x lo, x hi, y lo, y hi
 
 
@@ -268,7 +323,7 @@ def build_code(rigs, nf, start=0, loop=True):
     for b in range(8):                                        # clear the edge-flag buffer
         a.ldw(2, (BUF + b)*256); a.ld(0x47, 12)
         a.label(f"clr{b}"); a.stm(0x70, 0x77, ireg=2); a.sb(0x47, 1); a.jmp(f"clr{b}", cc="NZ")
-    p0 = FTAB + 8*len(rigs)*start
+    p0 = FTAB + 8*len(rigs)*start                         # 8 bytes a rig a frame
     a.ld(0x6A, p0 & 0xFF); a.ld(0x6B, p0 >> 8); a.ld(0x69, nf - start)
     a.label("A")
     a.ld0(0x38, 0); a.ld0(0x02, 0)                            # I0 lo for lookups; slope cache empty
@@ -277,6 +332,15 @@ def build_code(rigs, nf, start=0, loop=True):
         a.movrr0(0x39, 0x6A); a.movrr0(0x1E, 0x6B); a.movrr(0x79, 0x1E)
         a.ldm(0x20, 0x27, ireg=1, bank1=False)                # pose
         a.movrr(0x6A, 0x39); a.movrr0(0x1E, 0x79); a.movrr(0x6B, 0x1E)
+        if rig is BallSprite:                                 # pose: x, x+1, table lo, hi
+            a.movrr(0x5E, 0x22); a.movrr0(0x39, 0x5E); a.movrr(0x79, 0x23)
+            for band in (6, 7):
+                a.movrr(0x5E, 0x21); a.movrr0(0x38, 0x5E); a.movrr(0x5E, 0x20); a.movrr0(0x3A, 0x5E)
+                a.ld(0x78, BUF + band); a.ld(0x7A, BUF + band)
+                for g in range(2):
+                    a.ldm(0x48, 0x4F, ireg=1); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
+                    a.xrm(0x48, 0x08); a.stm(0x48, 0x4F, ireg=2)
+            continue
         adr = VREC + 4*base - 1
         a.ld0(0x3A, adr & 0xFF); a.ld(0x7A, adr >> 8)
         for k in range(4): a.movrr(0x58 + k, 0x20 + k)
@@ -325,7 +389,11 @@ def build(rigs, seqs, start=0, loop=True, name="rom-lamps"):
     assert TAB + len(tabs) <= 0x4000
     rowt = bytes(BUF + (r >> 3) for r in range(256)) + \
         bytes(e.labels[f"R{r & 7}"] & 0xFF for r in range(256)) + bytes(e.labels[f"R{r & 7}"] >> 8 for r in range(256))
-    poses = b"".join(bytes([x & 0xFF, x >> 8, y & 0xFF, y >> 8, *ang]) for f in zip(*seqs) for (x, y, *ang) in f)
+    def rec(rig, p):
+        if rig is BallSprite:
+            t = BALLT + 32*p[1]; return bytes([p[0] & 0xFF, (p[0] + 1) & 0xFF, t & 0xFF, t >> 8, 0, 0, 0, 0])
+        x, y, *ang = p; return bytes([x & 0xFF, x >> 8, y & 0xFF, y >> 8, *ang])
+    poses = b"".join(rec(rig, p) for f in zip(*seqs) for rig, p in zip(rigs, f))
     assert FTAB + len(poses) <= 0xC000
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
@@ -333,7 +401,7 @@ def build(rigs, seqs, start=0, loop=True, name="rom-lamps"):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
-    extrom.place(rom1, [(CODE, code), (EDGE, ecode), (TAB, tabs), (ROWT, rowt), (FTAB, poses)])
+    extrom.place(rom1, [(CODE, code), (EDGE, ecode), (TAB, tabs), (ROWT, rowt), (FTAB, poses), (BALLT, BallSprite.table())])
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst, a.labels, len(code) + len(ecode)
