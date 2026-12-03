@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""A vertical-scrolling shoot-'em-up starting point, in the spirit of FireTrack: a tiled background
+"""A sideways-scrolling shoot-'em-up starting point, in the spirit of FireTrack: a tiled background
 scrolling under a player-controlled ship. Native, from external ROM.
 
-Portrait: hold the calculator rotated a quarter turn clockwise, so the LCD's left edge is the top
-of a 64-wide x 96-tall playfield. A game row is one LCD column (8 band bytes); a game column of
-8 tiles is one LCD band.
+The level scrolls right to left (the ship flies right). One level column is one LCD column of 8
+band bytes, and a tile is 8 consecutive bytes of one band.
 
-Background: 8x8 tiles from a 256-row map that wraps. Each band has a 256-byte RAM ring holding
-16 tile rows (128 level rows) twice over (at j and j + 128), so the 96 visible bytes are always one
-contiguous run and scrolling is just the start offset. Only when the scroll crosses a tile row
-are 8 new tiles copied in (8 bytes each, twice). Drawing streams each band 8 bytes at a time;
-the groups the ship covers are patched with (bg & ~mask) | ink, from sprite data pre-shifted for
-the ship's position across the bands and padded so its position along the band is just an offset.
+Background: 8x8 tiles from a map 256 tiles long that wraps. Each band has a 256-byte RAM ring holding
+16 tile columns (128 level columns) twice over (at j and j + 128), so the 96 visible bytes are always
+one contiguous run and scrolling is just the start offset. Only when the scroll crosses a tile
+boundary are 8 new tiles copied in (8 bytes each, twice). Drawing streams each band 8 bytes at a
+time; the groups the ship covers are patched with (bg & ~mask) | ink, from sprite data pre-shifted
+for the ship's height and padded so its position along the band is just an offset.
 """
 import math, os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "tools"))
@@ -23,7 +22,7 @@ HOOK, CODE = Kn.HOOK, 0x1800
 MAP, TILES, TPL, TPH, SPR, SPTL, SPTH = 0x0000, 0x0800, 0x0C00, 0x0C40, 0x0E00, 0x0D00, 0x0D20
 BUF = 0x4100                 # 8 ring pages, band b at BUF + 256b
 NT = 256                     # map rows (tile rows); the level wraps after 8*NT = 2048 rows
-SX0, PY0 = 72, 24            # ship start: LCD column (game y) and LCD row of its top (game x = 48 - PY0)
+SX0, PY0 = 12, 24            # ship start: LCD column of its left edge, LCD row of its top
 SPEED = 2                    # ship pixels per frame
 DELAY = 0
 
@@ -46,7 +45,8 @@ NAMES = list(T)
 
 
 def level_map():
-    """map[t][c]: tile name for tile row t (0 = first, rows run upward) and column c (0 = left)."""
+    """map[t][c]: tile name for tile column t of the level and lane c (0 = bottom band ... 7 = top);
+    tiles are drawn as in a vertical scroller and turned a quarter turn (see tables())."""
     m = []
     for t in range(NT):
         ph = 2*math.pi*t/NT
@@ -70,7 +70,7 @@ def level_map():
     return m
 
 
-SHIP = [                     # 16 x 16, game orientation (nose up); 'X' ink, 'o' white inside the mask
+SHIP_UP = [                  # 16 x 16, nose up; 'X' ink, 'o' white inside the mask
     ".......XX.......",
     "......XooX......",
     "......XooX......",
@@ -89,25 +89,23 @@ SHIP = [                     # 16 x 16, game orientation (nose up); 'X' ink, 'o'
     "................",
 ]
 
+SHIP = ["".join(SHIP_UP[15 - c][r] for c in range(16)) for r in range(16)]   # nose right
+
 
 def level_image(m):
-    """[row][gx] for level rows 0 .. 8*NT - 1 (row r, tile row r >> 3, tile line 7 - (r & 7))."""
-    out = []
-    for r in range(8*NT):
-        line = []
-        for c in range(8):
-            line += [1 if ch == "#" else 0 for ch in T[m[r >> 3][c]][7 - (r & 7)]]
-        out.append(line)
-    return out
+    """[c][y] for level columns c: column c is byte c & 7 of the tiles in tile column c >> 3; LCD row y
+    lies in band b = y >> 3, which shows lane 7 - b, tile pixel [c & 7][7 - (y & 7)] (a quarter turn)."""
+    return [[1 if T[m[c >> 3][7 - (y >> 3)]][c & 7][7 - (y & 7)] == "#" else 0 for y in range(64)]
+            for c in range(8*NT)]
 
 
 def model(lv, s, sx, py):
-    """The 64 x 96 LCD image: pixel (x, y) shows game x = 63 - y of level row s + 95 - x; ship over it."""
-    img = [[lv[(s + 95 - x) % (8*NT)][63 - y] for x in range(96)] for y in range(64)]
-    for v in range(16):
-        for u in range(16):
-            ch = SHIP[v][u]
-            if ch != ".": img[py + 15 - u][sx + v] = 1 if ch == "X" else 0
+    """The 64 x 96 LCD image: column x shows level column s + x; the ship's top left at (sx, py)."""
+    img = [[lv[(s + x) % (8*NT)][y] for x in range(96)] for y in range(64)]
+    for u in range(16):
+        for v in range(16):
+            ch = SHIP[u][v]
+            if ch != ".": img[py + u][sx + v] = 1 if ch == "X" else 0
     return img
 
 
@@ -137,23 +135,22 @@ def tables():
                 mk = ik = 0
                 if 0 <= v < 16:
                     for u in range(16):
-                        y = sh + 15 - u - 8*k
-                        if 0 <= y < 8 and SHIP[v][u] != ".":
+                        y = sh + u - 8*k
+                        if 0 <= y < 8 and SHIP[u][v] != ".":
                             mk |= bit(y)
-                            if SHIP[v][u] == "X": ik |= bit(y)
+                            if SHIP[u][v] == "X": ik |= bit(y)
                 mask[i] = ~mk & 0xFF; ink[i] = ik
             p = SPR + len(spr); spr += mask + ink; sptl[4*sh + k], spth[4*sh + k] = p & 0xFF, p >> 8
     return m, dict(map=bytes(mp), tiles=bytes(tiles), tpl=tpl, tph=tph, spr=bytes(spr), sptl=bytes(sptl), spth=bytes(spth))
 
 
 # ---------------- native ----------------
-# bank1 $60/$61 scroll s   bank0 $10 sx (LCD column of the ship's nose end), $11 py (LCD row of its top)
+# bank1 $60/$61 scroll s   bank0 $10 sx (LCD column of the ship's left edge), $11 py (LCD row of its top)
 def emit_tilerow(a):
-    """Subroutine: copy tile row T (bank0 $12) of every band into the rings at j = (-8T - 8) & 127 and + 128."""
+    """Subroutine: copy tile column T (bank0 $12) of every band into the rings at j = 8T & 127 and + 128."""
     a.label("tilerow")
     a.movrr(0x57, 0x12); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57); a.clc(); a.rou(0x57)   # 8T (low byte)
-    a.ld(0x56, 0xF8); a.movrr0(0x1E, 0x57); a.subrr(0x56, 0x1E); a.an(0x56, 0x7F)   # base = (-8T - 8) & 127
-    a.movrr0(0x13, 0x56)
+    a.an(0x57, 0x7F); a.movrr0(0x13, 0x57)                                   # base
     a.ld0(0x19, 0)
     a.label("tb")
     a.movrr(0x57, 0x19); a.sb(0x57, (-(MAP >> 8)) & 0xFF); a.ld0(0x38, 0); a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
@@ -177,8 +174,7 @@ def emit_tilerow(a):
 
 
 def emit_keys(a):
-    """Portrait (rotated clockwise): left arrow = up the playfield (LCD column -), right = down,
-    up arrow = right across it (LCD row -), down = left."""
+    """Arrow keys move the ship, clamped to the screen."""
     a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x17, 0x45)
     for bitm, reg, d, lim in ((0x08, 0x10, -SPEED, 0), (0x10, 0x10, SPEED, 80),
                               (0x20, 0x11, -SPEED, 0), (0x40, 0x11, SPEED, 48)):
@@ -195,8 +191,8 @@ def emit_keys(a):
 
 
 def emit_draw(a):
-    """Stream the 8 bands from the rings at o = (32 - s) & 127, patching the ship's groups."""
-    a.ld(0x57, 32); a.movrr0(0x1E, 0x60); a.subrr(0x57, 0x1E); a.an(0x57, 0x7F); a.movrr0(0x1A, 0x57)   # o
+    """Stream the 8 bands from the rings at o = s & 127, patching the ship's groups."""
+    a.movrr0(0x1E, 0x60); a.movrr(0x57, 0x1E); a.an(0x57, 0x7F); a.movrr0(0x1A, 0x57)   # o
     a.movrr(0x57, 0x10); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.movrr0(0x1B, 0x57)   # g0
     a.movrr(0x57, 0x10); a.an(0x57, 7); a.ld(0x56, 8); a.movrr0(0x1E, 0x57); a.subrr(0x56, 0x1E); a.movrr0(0x1C, 0x56)   # 8 - (sx & 7)
     a.movrr(0x57, 0x11); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.movrr0(0x15, 0x57)   # band of the ship top
@@ -298,20 +294,20 @@ def run(nframes, keys=""):
 
 
 def record_gif(path=os.path.join(ROOT, "media", "firetrack.gif"), ms=50):
-    """Fly for a while at the calculator's real speed, weaving, and save it as a GIF (portrait)."""
+    """Fly for a while at the calculator's real speed, weaving, and save it as a GIF."""
     from PIL import Image
     labels, dst, *_ = build()
     rec = os.path.join(ROOT, "out", "firetrack-frames"); os.makedirs(rec, exist_ok=True)
     for f in os.listdir(rec): os.remove(os.path.join(rec, f))
-    moves = [("LEFT", 400), ("UP", 500), ("RIGHT", 300), ("DOWN", 900), ("LEFT", 200), ("UP", 700),
-             ("RIGHT", 500), ("DOWN", 400), ("UP", 300), ("LEFT", 300), ("DOWN", 300), ("RIGHT", 300)]
+    moves = [("RIGHT", 400), ("UP", 500), ("DOWN", 300), ("RIGHT", 300), ("DOWN", 600), ("LEFT", 200),
+             ("UP", 700), ("RIGHT", 300), ("DOWN", 400), ("LEFT", 500), ("UP", 300), ("DOWN", 200)]
     body = "".join(f"wait 600\nhold {t}\ngap 0\npress {k}\n" for k, t in moves) + "wait 1000\n"
     sc = os.path.join(ROOT, "out", "firetrack-rec.txt")
     open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms}\n{body}record off\n")
     subprocess.run([os.path.join(ROOT, "build", "fxrun"), "-d", dst, sc], check=True, capture_output=True)
     files = sorted(f for f in os.listdir(rec) if f.endswith(".pgm"))
-    frames = [Image.open(os.path.join(rec, f)).convert("L").transpose(Image.Transpose.ROTATE_270)
-              .resize((64*3, 96*3), Image.NEAREST).convert("P") for f in files]
+    frames = [Image.open(os.path.join(rec, f)).convert("L")
+              .resize((96*3, 64*3), Image.NEAREST).convert("P") for f in files]
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=ms, loop=0, optimize=True)
     print(f"{len(frames)} frames -> {path}")
 
