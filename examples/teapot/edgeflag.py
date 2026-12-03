@@ -273,58 +273,75 @@ def chains(es):
     return n
 
 
-COST = dict(vertex=60, cull_cell=40, quad=15, chain=120, segment=50, toggle=50, fill=25, composite=10,
+COST = dict(vertex=60, cull_cell=40, quad=15, chain=120, segment=50, toggle=50, toggle2=70, fill=25, composite=10,
             outline=20, lcd=12000)                 # guessed cycles per item, not measured
 
 
-def render(parts, cam, stats=None, codebook=True, share=True):
-    """Parts in depth order go into fill groups: a part joins the group after the last one holding a
-    part whose screen box it overlaps, so a group's parts never overlap and share one XOR fill. The
-    first group needs no mask; later groups are cut in through their shared mask."""
+TOP = ('rim', 'lid', 'knob')                 # merged into one unit: one walk, one fill, one mask
+
+
+def render(parts, cam, stats=None, codebook=True, share=True, merge=TOP, dual=True):
+    """Units (a part, or the merged top) in depth order go into fill groups: a unit joins the group
+    after the last one holding a unit whose screen box it overlaps, so a group's units never overlap
+    and share one XOR fill. The first group needs no mask; later groups are cut in through their
+    shared mask. Inside a merged unit, front quads of different parts may overlap: the XOR then
+    gets those pixels wrong, which the z-buffer comparison measures.
+    dual: an edge in both the colour and the mask set is walked once, toggling both buffers."""
     facing = OCTN @ cam[2] > 0 if codebook else None
-    order = sorted(parts, key=lambda p: (p.ref - C0) @ cam[2])          # far to near
-    groups, info = [], {}
-    for p in order:
-        sx, sy, _ = project(p.V, cam)
-        ie, me, front = edges(p, sx, sy, facing)
-        vs = sorted({v for e in me for v in e} | {v for e in ie for v in e})
-        if not vs: continue
-        box = (math.floor(min(sx[vs])), math.floor(min(sy[vs])), math.ceil(max(sx[vs])), math.ceil(max(sy[vs])))
-        info[p.name] = (p, sx, sy, ie, me, front, box)
+    depth = lambda p: (p.ref - C0) @ cam[2]
+    units = [[p] for p in parts if p.name not in merge] + ([[p for p in parts if p.name in merge]] if merge else [])
+    units.sort(key=lambda u: max(depth(p) for p in u))                   # far to near
+    groups, info = [], []
+    for u in units:
+        sub = []
+        for p in sorted(u, key=depth):
+            sx, sy, _ = project(p.V, cam)
+            ie, me, front = edges(p, sx, sy, facing)
+            vs = sorted({v for e in me | ie for v in e})
+            if vs: sub.append((p, sx, sy, ie, me, vs))
+        if not sub: continue
+        box = (min(math.floor(min(t[1][t[5]])) for t in sub), min(math.floor(min(t[2][t[5]])) for t in sub),
+               max(math.ceil(max(t[1][t[5]])) for t in sub), max(math.ceil(max(t[2][t[5]])) for t in sub))
         hit = lambda b: not (b[2] < box[0] or box[2] < b[0] or b[3] < box[1] or box[3] < b[1])
-        g = max([k + 1 for k, grp in enumerate(groups) if any(hit(info[n][6]) for n in grp)] + [0]) if share else len(groups)
+        g = max([k + 1 for k, grp in enumerate(groups) if any(hit(info[n][1]) for n in grp)] + [0]) if share else len(groups)
         if g == len(groups): groups.append([])
-        groups[g].append(p.name)
+        groups[g].append(len(info)); info.append((sub, box))
     pid = np.full((H, W), '', dtype=object); col = np.zeros((H, W), np.uint8)
     cnt = dict(vertex=0, quad=sum(len(p.Q) for p in parts), cull_cell=OCT*OCT if codebook else 0,
-               chain=0, segment=0, toggle=0, fill=0, composite=0, outline=0, lcd=1)
+               chain=0, segment=0, toggle=0, toggle2=0, fill=0, composite=0, outline=0, lcd=1)
     if not codebook: cnt['quad'] *= 10                                     # 2 multiplies a quad
     for k, grp in enumerate(groups):
-        Fi = np.zeros((H, W), np.uint8); Fm = np.zeros((H, W), np.uint8)
+        Fi = np.zeros((H, W), np.uint8); Fm = np.zeros((H, W), np.uint8); own = []
         for n in grp:
-            p, sx, sy, ie, me, front, box = info[n]
-            cnt['vertex'] += len({v for e in me for v in e})
-            cnt['toggle'] += flags(ie, sx, sy, Fi)
-            cnt['chain'] += chains(ie); cnt['segment'] += len(ie)
-            if k:
-                cnt['toggle'] += flags(me, sx, sy, Fm)
-                cnt['chain'] += chains(me); cnt['segment'] += len(me)
-            else:
-                flags(me, sx, sy, Fm)                                      # prototype only: part ids
-        b = [min(info[n][6][i] for n in grp) for i in (0, 1)] + [max(info[n][6][i] for n in grp) for i in (2, 3)]
+            for p, sx, sy, ie, me, vs in info[n][0]:
+                cnt['vertex'] += len(vs)
+                if k and dual:
+                    both = ie & me
+                    cnt['toggle2'] += flags(both, sx, sy, Fi)
+                    flags(both, sx, sy, Fm)
+                    walk = [ie - both, me - both, both]
+                    cnt['toggle'] += flags(ie - both, sx, sy, Fi) + flags(me - both, sx, sy, Fm)
+                else:
+                    cnt['toggle'] += flags(ie, sx, sy, Fi)
+                    walk = [ie]
+                    if k: cnt['toggle'] += flags(me, sx, sy, Fm); walk.append(me)
+                    else: flags(me, sx, sy, Fm)                            # prototype only: part ids
+                for es in walk:
+                    cnt['chain'] += chains(es); cnt['segment'] += len(es)
+                Fo = np.zeros((H, W), np.uint8); flags(me, sx, sy, Fo)       # prototype only: part ids
+                own.append((p.name, fill(Fo).astype(bool)))
+        b = [min(info[n][1][i] for n in grp) for i in (0, 1)] + [max(info[n][1][i] for n in grp) for i in (2, 3)]
         cols = max(0, min(W, b[2]) - max(0, b[0])); bands = max(0, min(H - 1, b[3])//8 - max(0, b[1])//8 + 1)
         cnt['fill'] += cols*bands*(2 if k else 1)
         cnt['composite'] += cols*bands if k else 0
         cnt['outline'] += cols*bands
         img, m = fill(Fi), fill(Fm).astype(bool)
-        for n in grp:                                                      # disjoint boxes: id by box
-            x0, y0, x1, y1 = info[n][6]
-            sel = np.zeros((H, W), bool); sel[max(0, y0):max(0, y1 + 1), max(0, x0):max(0, x1 + 1)] = True
-            pid[m & sel] = n
+        for name, o in own: pid[m & o] = name                              # nearest last
         if k: col[m] = img[m]
         else: col = np.where(m, img, col)
     if stats is not None:
-        stats.update(cnt=cnt, groups=groups, cycles={k: cnt[k]*COST[k] for k in cnt})
+        stats.update(cnt=cnt, groups=[[",".join(t[0].name for t in info[n][0]) for n in g] for g in groups],
+                     cycles={k: cnt[k]*COST[k] for k in cnt})
     return outline(pid, col)
 
 
@@ -367,8 +384,9 @@ def main():
     for v in VIEWS:
         cam = camera(*v); st = {}; st0 = {}
         a, b = render(parts, cam, st), zbuffer(parts, cam)
-        render(parts, cam, st0, codebook=False, share=False)
-        report.append((v, int((a != b).sum()), st, st0))
+        render(parts, cam, st0, merge=(), dual=False)
+        a0 = render(parts, cam, {}, merge=())
+        report.append((v, int((a != b).sum()), st, st0, int((a0 != b).sum())))
         d = np.where(a != b, 0, 255).astype(np.uint8)
         rows.append(np.hstack([a, np.full((H, 2), 128, np.uint8), b, np.full((H, 2), 128, np.uint8), d]))
     sheet = np.vstack([np.vstack([r, np.full((2, r.shape[1]), 128, np.uint8)]) for r in rows])
@@ -377,11 +395,11 @@ def main():
     print(f"model: {sum(len(p.V) for p in parts)} vertices, {sum(len(p.Q) for p in parts)} quads; "
           f"cycles are estimates from guessed unit costs: {COST}")
     keys = list(COST)
-    print(f"{'view':16s} {'px off':>6s} {'before':>7s} {'after':>6s}  " + " ".join(f"{k[:7]:>7s}" for k in keys) + "  groups")
-    for v, diff, st, st0 in report:
+    print(f"{'view':16s} {'px off':>6s} {'(was)':>5s} {'before':>7s} {'after':>6s}  " + " ".join(f"{k[:7]:>7s}" for k in keys) + "  groups")
+    for v, diff, st, st0, d0 in report:
         tot, tot0 = sum(st['cycles'].values()), sum(st0['cycles'].values())
-        print(f"{str(v):16s} {diff:6d} {tot0/1000:6.0f}k {tot/1000:5.0f}k  "
-              + " ".join(f"{st['cycles'][k]/1000:6.0f}k" for k in keys) + "  " + " | ".join(",".join(g) for g in st['groups']))
+        print(f"{str(v):16s} {diff:6d} {d0:5d} {tot0/1000:6.0f}k {tot/1000:5.0f}k  "
+              + " ".join(f"{st['cycles'][k]/1000:6.0f}k" for k in keys) + "  " + " | ".join(" + ".join(g) for g in st['groups']))
     return report
 
 
