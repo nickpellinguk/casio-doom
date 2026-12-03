@@ -366,7 +366,15 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     for k in range(3): a.ad(0x28 + k, STEP[k])
     a.jmp("A")
 
-    a = Asm(EDGE)
+    a = Asm(EDGE); emit_edge(a)
+    return main, ents, a
+
+
+def emit_edge(a):
+    """The edge walker, at label "edge": A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F;
+    toggles one pixel per row from the top vertex's row (exclusive of the bottom one) via ROWT and
+    labels R0-R7. Slope cache in bank 0 $00-$02, $08/$09 (clear $02 before the first edge)."""
+    def tob0(d0, s1): a.movrr0(d0, s1); a.movrr0(d0 + 1, s1 + 1)
     # ---- edge: A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F
     a.label("edge")
     a.movrr(0x44, 0x1F); a.subrr(0x44, 0x1B); a.an(0x44, 0xFF); a.jmp("eret", cc="NZ", neg=True)
@@ -417,7 +425,6 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.jmp("R0")
     a.label("wdone"); a.ld0(0x38, 0)
     a.label("eret"); a.rtn()
-    return main, ents, a
 
 
 def build(solid, start=(0, 0, 0), loop=True, name=None):
