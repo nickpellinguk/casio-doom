@@ -8,9 +8,9 @@ high byte. The native code then does the rest of the frame:
 - walk: per segment (8-byte record: entry address for row0 mod 8, rows, page offset, dx, x with
   the band's base folded in), one unrolled pass per row that XORs the row's bit into the byte for
   (band, column) and steps x by dx;
-- fill: a running XOR along each band row, 8 bytes per chunk (seeded with $FF to give an inverted
-  mask);
-- merge: frame = frame AND NOT mask OR image, 8 bytes per chunk with andm / orm;
+- fill: a running XOR along each band row, 8 bytes per chunk (the first group fills the frame);
+- merge (later groups): in one pass per 8-byte chunk, fill the image and the mask (seeded with $FF,
+  so inverted) and merge frame = frame AND NOT mask OR image with andm / orm;
 - the LCD copy.
 
 Buffers are in the LCD's own layout (a byte is 8 rows of one column; rows 0-3 are bits 3..0, rows
@@ -164,10 +164,7 @@ def build_code():
     a.label("later")
     a.ld0(0x07, G); a.cal("clear"); a.ld0(0x07, M); a.cal("clear")
     a.ld0(0x07, G); a.cal("walk"); a.ld0(0x07, M); a.cal("walk")
-    a.ld0(0x07, G); a.ld0(0x00, 0); a.cal("fill")
-    a.ld0(0x07, M); a.ld0(0x00, 0xFF); a.cal("fill")
     a.cal("merge")
-    a.label("aftermerge")
     a.jmp("group")
     a.label("done")
     lcd(a)
@@ -218,27 +215,31 @@ def build_code():
     bands_next(a, "flb")
     a.rtn()
 
-    # ---- merge: F = F & ~M | G over the group's chunks (M holds the inverted mask). Only I0, IY
-    # and IZ can index (ldm's fourth pointer is the stack): IY walks M; F and G are read at IY's low
-    # byte through I0 (offset loads from page:00 with the offset in bank-0 $20)
+    # ---- merge: fill G and M (inverted) and merge F = F & ~M | G, one pass per 8-byte chunk.
+    # Only I0, IY and IZ can index (ldm's fourth pointer is the stack): G and M are read through I0
+    # (offset loads from page:00, offset in bank-0 $20, page switched per load), F through IY.
     a.label("merge")
     a.movrr(0x66, 0x39); a.movrr0(0x30, 0x79)                 # save the stream pointer (IY)
     a.ld0(0x07, F)
     bands_begin(a, "mgb")
-    point(a, 2, 0x60, True)
-    a.movrr0(0x01, 0x60); a.movrr(0x67, 0x01)
-    a.sb(0x67, 0x100 - (M - F)); a.movrr0(0x01, 0x67); a.movrr(0x79, 0x01)   # IY = M page : lo
-    a.movrr0(0x01, 0x61); a.movrr(0x57, 0x01); a.movrr0(0x39, 0x57)
-    a.movrr0(0x20, 0x57); a.ld0(0x38, 0)                                     # offset $20 = lo
-    a.movrr0(0x04, 0x60)                                                     # bank0 $04 = F page
-    a.movrr0(0x01, 0x60); a.movrr(0x48, 0x01); a.sb(0x48, 0x100 - (G - F)); a.movrr0(0x05, 0x48)
+    point(a, 1, 0x60, False); point(a, 2, 0x60, True)          # IY = F page:lo, IZ = one below
+    a.movrr0(0x20, 0x61); a.ld0(0x38, 0)                      # offset = lo
+    a.movrr0(0x01, 0x60); a.movrr(0x48, 0x01)
+    a.sb(0x48, 0x100 - (G - F)); a.movrr0(0x05, 0x48)          # bank0 $05 = G page
+    a.sb(0x48, 0x100 - (M - G)); a.movrr0(0x06, 0x48)          # bank0 $06 = M page
+    a.ld0(0x00, 0); a.ld0(0x01, 0xFF)                         # fill seeds: image, inverted mask
     a.movrr(0x64, 0x15)
     a.label("mgc")
-    a.ldm(0x08, 0x0F, ireg=1, bank1=False)                    # ~mask
-    a.movrr(0x78, 0x04); a.ldm_ro(0x48, 0x20, 8)              # frame
-    a.andm0(0x08, 0x48, 8)
-    a.movrr(0x78, 0x05); a.ldm_ro(0x50, 0x20, 8)              # image
-    a.orm0(0x08, 0x50, 8)
+    a.movrr(0x78, 0x05); a.ldm_ro(0x48, 0x20, 8)              # image toggles -> running XOR
+    a.xorrr(0x48, 0x00)
+    for k in range(7): a.movrr0(0x02, 0x48 + k); a.xorrr(0x49 + k, 0x02)
+    a.movrr0(0x00, 0x4F)
+    a.movrr(0x78, 0x06); a.ldm_ro(0x50, 0x20, 8)              # mask toggles -> running XOR, inverted
+    a.xorrr(0x50, 0x01)
+    for k in range(7): a.movrr0(0x02, 0x50 + k); a.xorrr(0x51 + k, 0x02)
+    a.movrr0(0x01, 0x57)
+    a.ldm(0x08, 0x0F, ireg=1, bank1=False)                    # frame
+    a.andm0(0x08, 0x50, 8); a.orm0(0x08, 0x48, 8)
     a.stm(0x08, 0x0F, ireg=2, bank1=False); a.ad(0x20, 8)
     a.sb(0x64, 1); a.jmp("mgc", cc="NZ")
     a.ld0(0x07, F)
@@ -307,7 +308,7 @@ def run(dst, labels, prof=None):
 
 
 SECTIONS = [("A", "clear frame"), ("group", "group control"), ("clear", "clear"), ("fill", "fill"),
-            ("merge", "merge"), ("walk", "walk setup"), ("R0", "walk rows"), ("wret", "group control"),
+            ("merge", "fill + merge"), ("walk", "walk setup"), ("R0", "walk rows"), ("wret", "group control"),
             ("done", "LCD copy"), ("B", None)]
 
 
