@@ -83,7 +83,7 @@ def frame(rigs, poses):
         P = points(rig, pose, T)
         for poly in rig.polys:
             for k in range(len(poly)):
-                S.edge(buf, P[poly[k]], P[poly[(k + 1) % len(poly)]])
+                S.edge(buf, P[poly[k]], P[poly[(k + 1) % len(poly)]], recip=True)
     img = [[0]*96 for _ in range(64)]
     for band in range(8):
         acc = 0
@@ -138,6 +138,7 @@ TAB = 0x1000                   # per radius: r sin, lo page then hi page
 ROWT = S.ROWT                  # per row: buffer page, walk entry lo, hi (the shared edge walker reads it here)
 FTAB = 0x3000                  # poses: x lo, x hi, y lo, y hi, tilt, arm1, arm2, shade
 BUF = S.BUF
+RECIP = 0x3A00                 # reciprocal and quarter-square pages for the edge slopes
 VREC = 0x4A00                  # rig points: x lo, x hi, y lo, y hi
 
 
@@ -199,7 +200,7 @@ def build_code(rigs, nf, start=0, loop=True):
     a.sb(0x69, 1); a.jmp("A", cc="NZ")
     a.ld(0x6A, FTAB & 0xFF); a.ld(0x6B, FTAB >> 8); a.ld(0x69, nf)
     a.jmp("A")
-    e = Asm(EDGE); S.emit_edge(e)
+    e = Asm(EDGE); S.emit_edge(e, recip=RECIP)
     return a, e, radii
 
 
@@ -220,7 +221,7 @@ def build(rigs, seqs, start=0, loop=True, name="rom-lamps"):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
-    extrom.place(rom1, [(CODE, code), (EDGE, ecode), (TAB, tabs), (ROWT, rowt), (FTAB, poses)])
+    extrom.place(rom1, [(CODE, code), (EDGE, ecode), (TAB, tabs), (ROWT, rowt), (FTAB, poses), (RECIP, S.recip_tables())])
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst, a.labels, len(code) + len(ecode)
