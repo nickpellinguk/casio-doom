@@ -83,7 +83,7 @@ def frame(rigs, poses):
         P = points(rig, pose, T)
         for poly in rig.polys:
             for k in range(len(poly)):
-                S.edge(buf, P[poly[k]], P[poly[(k + 1) % len(poly)]], recip=True)
+                edge8(buf, P[poly[k]], P[poly[(k + 1) % len(poly)]])
     img = [[0]*96 for _ in range(64)]
     for band in range(8):
         acc = 0
@@ -92,6 +92,71 @@ def frame(rigs, poses):
             for r in range(8):
                 if acc & BIT[r]: img[band*8 + r][c] = 1
     return img
+
+
+# ---------------------------------------------------------------- edges, in whole pixels
+def edge8(buf, A_, B_):
+    """Toggle one pixel per row from the top vertex's row (exclusive of the bottom one). Vertices snap
+    to whole pixels (the high bytes); x steps by q = |dx| // |n| a row plus a Bresenham carry from the
+    remainder, all in 8 bits."""
+    (ax, ay), (bx, by) = [(p[0] >> 8, p[1] >> 8) for p in (A_, B_)]
+    n = (by - ay) & 0xFF
+    if n == 0: return
+    if n & 0x80: n, dx, x, row = -n & 0xFF, (ax - bx) & 0xFF, bx, by
+    else: dx, x, row = (bx - ax) & 0xFF, ax, ay
+    sg = 1
+    if dx & 0x80: dx, sg = -dx & 0xFF, 0xFF
+    q, r = divmod(dx, n)
+    q = -q & 0xFF if sg == 0xFF else q
+    e = (256 - n) & 0xFF                          # err - n, so that err >= n shows as a carry
+    for rr in range(row, row + n):
+        buf[(rr & 0xFF) >> 3][x] ^= BIT[rr & 7]
+        e += r
+        if e > 255: e = (e - 256 - n) & 0xFF; x = (x + sg) & 0xFF
+        x = (x + q) & 0xFF
+
+
+def emit_edge8(a):
+    """Native edge8, at label "edge": A in bank 0 $18-$1B (x lo, x hi, y lo, y hi), B in $1C-$1F; uses
+    the high bytes only. One 7-step divmod per edge (|dx| < 128), then per row: toggle, err += r and
+    x += q, plus the sign on the carry. Labels R0-R7 for ROWT."""
+    a.label("edge")
+    a.movrr(0x44, 0x1F); a.subrr(0x44, 0x1B); a.an(0x44, 0xFF); a.jmp("eret", cc="NZ", neg=True)   # n
+    a.movrr(0x40, 0x1D); a.subrr(0x40, 0x19)                                    # dx
+    a.movrr0(0x15, 0x44); a.movrr(0x4F, 0x15); a.an(0x4F, 0x80); a.jmp("eA", cc="NZ", neg=True)
+    a.inv(0x44); a.sb(0x44, 0xFF); a.inv(0x40); a.sb(0x40, 0xFF)                # B on top
+    a.movrr(0x57, 0x1D); a.movrr(0x4A, 0x1F); a.jmp("eS")
+    a.label("eA"); a.movrr(0x57, 0x19); a.movrr(0x4A, 0x1B)
+    a.label("eS")
+    a.movrr0(0x16, 0x4A); a.movrr0(0x12, 0x44); a.movrr0(0x03, 0x44)            # top row, |n|, n
+    a.ld0(0x07, 1); a.ld(0x45, 0)
+    a.movrr0(0x15, 0x40); a.movrr(0x4F, 0x15); a.an(0x4F, 0x80); a.jmp("ep", cc="NZ", neg=True)
+    a.inv(0x40); a.sb(0x40, 0xFF); a.ld0(0x07, 0xFF); a.ld(0x45, 1)              # |dx|, sign
+    a.label("ep")
+    a.ld(0x4B, 0); a.rou(0x40)                       # bit 7 is 0: 7 steps; borrow = inverted bit
+    for i in range(7):
+        a.rou(0x40); a.rou(0x4B); a.subrr(0x4B, 0x03)
+        a.jmp(f"dq{i}", cc="C", neg=True); a.addrr(0x4B, 0x03); a.stc()
+        a.label(f"dq{i}")
+    a.rou(0x40); a.inv(0x40); a.an(0x40, 0x7F)        # q; remainder in $4B
+    a.an(0x45, 0xFF); a.jmp("qp", cc="NZ", neg=True); a.inv(0x40); a.sb(0x40, 0xFF)
+    a.label("qp"); a.movrr0(0x06, 0x40); a.movrr0(0x04, 0x4B)                    # q, r (bank 0)
+    a.ld(0x56, 0); a.subrr(0x56, 0x03)                                          # err - n
+    a.ld(0x78, ROWT >> 8); a.ld_ro(0x7A, 0x16)                # buffer page of the top row
+    a.ld(0x78, (ROWT >> 8) + 1); a.ld_ro(0x4C, 0x16); a.movrr0(0x14, 0x4C)
+    a.ld(0x78, (ROWT >> 8) + 2); a.ld_ro(0x4D, 0x16)
+    a.movrr0(0x13, 0x7A); a.movrr(0x78, 0x13); a.ld0(0x38, 1)
+    a.movrr(0x4E, 0x12)                                       # rows
+    a.ijmp(0x14, 0x4D)
+    for k in range(8):
+        a.label(f"R{k}")
+        a.movrr0(0x3A, 0x57); a.ld_ro(0x5D, 0x3A); a.xr(0x5D, BIT[k]); a.st_inc(0x5D, 2)
+        a.addrr(0x56, 0x04); a.jmp(f"nc{k}", cc="C", neg=True); a.subrr(0x56, 0x03); a.addrr(0x57, 0x07)
+        a.label(f"nc{k}"); a.addrr(0x57, 0x06)
+        a.sb(0x4E, 1); a.jmp("wdone", cc="NZ", neg=True)
+    a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.jmp("R0")
+    a.label("wdone"); a.ld0(0x38, 0)
+    a.label("eret"); a.rtn()
 
 
 # ---------------------------------------------------------------- animation
@@ -138,7 +203,6 @@ TAB = 0x1000                   # per radius: r sin, lo page then hi page
 ROWT = S.ROWT                  # per row: buffer page, walk entry lo, hi (the shared edge walker reads it here)
 FTAB = 0x3000                  # poses: x lo, x hi, y lo, y hi, tilt, arm1, arm2, shade
 BUF = S.BUF
-RECIP = 0x3A00                 # reciprocal and quarter-square pages for the edge slopes
 VREC = 0x4A00                  # rig points: x lo, x hi, y lo, y hi
 
 
@@ -200,7 +264,7 @@ def build_code(rigs, nf, start=0, loop=True):
     a.sb(0x69, 1); a.jmp("A", cc="NZ")
     a.ld(0x6A, FTAB & 0xFF); a.ld(0x6B, FTAB >> 8); a.ld(0x69, nf)
     a.jmp("A")
-    e = Asm(EDGE); S.emit_edge(e, recip=RECIP)
+    e = Asm(EDGE); emit_edge8(e)
     return a, e, radii
 
 
@@ -221,7 +285,7 @@ def build(rigs, seqs, start=0, loop=True, name="rom-lamps"):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
-    extrom.place(rom1, [(CODE, code), (EDGE, ecode), (TAB, tabs), (ROWT, rowt), (FTAB, poses), (RECIP, S.recip_tables())])
+    extrom.place(rom1, [(CODE, code), (EDGE, ecode), (TAB, tabs), (ROWT, rowt), (FTAB, poses)])
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst, a.labels, len(code) + len(ecode)
