@@ -3,7 +3,8 @@
 frame per 100 ms of emulated time). The key script is planned in closed loop: each step holds a key
 in 200 ms taps until fxrun's `regs` reports the pose (cx $14, cz $15, yaw from bank-1 $64/$65) meets
 its goal. Route: start in the corner opposite both portals with both in view, walk to portal A
-and through it (out of B), then turn and walk to A again and through it."""
+and through it (out of B), then turn and walk to A again and through it,
+and cross to beside A to look into A and see A again through itself."""
 import math, os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal as P, logkernel as Kn
@@ -32,7 +33,10 @@ ROUTE = [                                   # (key, goal on (cx, cz, yaw 0..511)
     ("UP",    lambda x, z, y: x >= 56, 300),
     turn_to(128, 256) + (300,),                            # face portal A again
     ("UP",    lambda x, z, y: x < 40 and z < 200, 0),      # through A once more, out of B
-    ("UP",    lambda x, z, y: x >= 40, 800),
+    ("UP",    lambda x, z, y: x >= 40, 300),
+    turn_to(160, 240) + (0,),                              # cross the room to beside portal A
+    ("UP",    lambda x, z, y: z >= 224, 300),
+    ("YAW", 456, 3000),                                    # look into A: A again inside it
 ]
 FXRUN = os.path.join(Kn.ROOT, "build", "fxrun")
 
@@ -48,6 +52,10 @@ def pose(dst, body):
 def plan(dst, route=ROUTE):
     body = "wait 600\n"
     for key, goal, pause in route:
+        if key == "YAW":                    # turn the short way to an absolute yaw
+            x, z, y = pose(dst, body); t = goal
+            key = "RIGHT" if (t - y) % P.NA < P.NA//2 else "LEFT"
+            goal = lambda x, z, y, t=t: abs((y - t + 256) % 512 - 256) <= 4
         if key == "TURN":
             x, z, y = pose(dst, body)
             key = "RIGHT" if (bearing(x, z, *goal) - y) % P.NA < P.NA//2 else "LEFT"
