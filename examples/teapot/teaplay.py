@@ -24,6 +24,7 @@ NF = 64
 BIT = [8 >> r if r < 4 else 0x80 >> (r - 4) for r in range(8)]
 CODE = 0x8000
 FTAB = 0x8400                   # frame addresses: low bytes, then high bytes a page later
+SEQ = US.tumble_frames          # the sequence played: a tumbling loop (US.frames: the plain yaw turn)
 DELAY = 7                       # extra wait per frame, in units of 256 short loops: about 12 fps
 
 
@@ -172,7 +173,7 @@ def shoot(dst, labels, script="wait 2500\npress AC\nwait 3000\nscale 1\nshot {sh
 
 
 if __name__ == "__main__":
-    frames = US.frames(NF)
+    frames = SEQ(NF)
     datas = [encode(f) for f in frames]
     for f, d in zip(frames, datas):
         img = image_of(decode(d)); assert (img[:63, :95] == f).all() and not img[63].any() and not img[:, 95].any()
@@ -201,7 +202,7 @@ def record_gif(datas, delay, path, ms=20, seconds=6):
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
     subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True, env=env)
     # keep the shots that show a whole frame (others caught the LCD mid-update), once each
-    frames = US.frames(NF)
+    frames = SEQ(NF)
     keep, last = [], None
     for f in sorted(os.listdir(rec)):
         im = Image.open(os.path.join(rec, f)).convert("L")
