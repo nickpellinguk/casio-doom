@@ -174,7 +174,7 @@ def build_code():
     return a
 
 
-def emit_backend(a):
+def emit_backend(a, walk=True):
     """Subroutines clear, fill, merge and walk (group header in bank-0 $13-$17, buffer page in $07)."""
     # ---- band iteration shared by clear/fill/merge: $60 page, $61 lo, $62 bands left
     def bands_begin(a, tag):
@@ -253,6 +253,7 @@ def emit_backend(a):
     a.movrr0(0x39, 0x66); a.movrr(0x79, 0x30)
     a.rtn()
 
+    if not walk: return
     # ---- walk: segment records from IY into the buffer whose page base is in bank-0 $07
     a.label("walk")
     a.ld0(0x38, 1)                                            # I0 = page:01 while reading bytes

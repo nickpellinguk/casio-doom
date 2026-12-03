@@ -123,25 +123,58 @@ def box(T, ref, rad):
 
 
 def segment(P0, P1):
-    """Rows j0c..j1c-1 (clipped to the screen) and x at row j0c's centre, x 8.8 + 127."""
+    """Bresenham, exact: (first row, [column per row]), rows clipped to the screen.
+    The toggled column at row j is floor(x + 1/2) at the row's centre, with the start position's
+    sub-pixel parts cut to 1/16: e counts the error in units of 1/(256 dy) pixel against D = 256 dy;
+    each row adds A = 256 |dx| and steps a column while e >= D (mirrored when dx < 0)."""
     (X0, Y0), (X1, Y1) = P0, P1
     Y0, Y1 = s16(Y0), s16(Y1)
     if Y1 < Y0: (X0, Y0), (X1, Y1) = (X1, Y1), (X0, Y0)
     j0, j1 = (Y0 + 127) >> 8, (Y1 + 127) >> 8
-    j0, j1 = max(j0, 0), min(j1, 63)
-    n = j1 - j0
+    j0c, j1 = max(j0, 0), min(j1, 63)
+    n = j1 - j0c
     if n <= 0: return None
     dx, dy = s16(X1 - X0), Y1 - Y0
-    DX = off = 0
-    if dx:
-        D = Z.ilog(abs(dx)) - Z.ilog(dy)
-        if n > 1: DX = Z.iexp(D + 2048)
-        fr = j0*256 + 128 - Y0
-        if fr: off = Z.iexp(D + Z.ilog(fr))
-        if dx < 0: DX, off = -DX, -off
-    X = (X0 + off + 127) & 0xFFFF
-    for k in range(n): assert 0 <= (X + k*DX) >> 8 <= 94, "teapot off screen"
-    return (j0, n, DX, X)
+    adx, st = abs(dx), (1 if dx >= 0 else -1)
+    D, A = 256*dy, 256*adx
+    Xb = (X0 + 128) & 0xFFFF
+    col, e = Xb >> 8, (Xb & 0xF0)*dy
+    if dx < 0: e = D - 1 - e
+    e += ((128 - Y0) & 0xF0)*adx
+    cols = []
+    for k in range(j0c - j0 + n):
+        while e >= D: e -= D; col += st
+        if k >= j0c - j0: cols.append(col)
+        e += A
+    assert all(0 <= c <= 94 for c in cols), "teapot off screen"
+    return (j0c, cols)
+
+
+def expected(plan):
+    """native.expected() for column-list segments: the RAM the native frame must leave."""
+    F, G, M = 0x40, 0x44, 0x48
+    BIT = [8 >> r if r < 4 else 0x80 >> (r - 4) for r in range(8)]
+    ram = np.zeros(0x2000, np.uint8)
+    adr = lambda page, b, col: (page - 0x40 + (b >> 1))*256 + (b & 1)*128 + 1 + col
+    def walk(page, segs):
+        for row0, cols in segs:
+            for k, c in enumerate(cols):
+                r = row0 + k; ram[adr(page, r >> 3, c)] ^= BIT[r & 7]
+    def chunk(b0, nb, c0, nch): return [adr(F, b, c0) + i for b in range(b0, b0 + nb) for i in range(8*nch)]
+    def fill(page, b0, nb, c0, nch, seed):
+        for b in range(b0, b0 + nb):
+            acc = seed
+            for i in range(8*nch):
+                a = adr(page, b, c0) + i; acc ^= ram[a]; ram[a] = acc
+    for k, b0, nb, c0, nch, img, msk in plan:
+        if not k:
+            walk(F, img); fill(F, b0, nb, c0, nch, 0); continue
+        for a in chunk(b0, nb, c0, nch): ram[a + (G - F)*256] = 0; ram[a + (M - F)*256] = 0
+        walk(G, img); walk(M, msk)
+        fill(G, b0, nb, c0, nch, 0); fill(M, b0, nb, c0, nch, 0xFF)
+        for a in chunk(b0, nb, c0, nch):
+            ram[a] = ram[a] & ram[a + (M - F)*256] | ram[a + (G - F)*256]
+    return ram
 
 
 def frame(parts, view):
@@ -180,7 +213,7 @@ if __name__ == "__main__":
     shots = []
     for view in E.VIEWS:
         plan = frame(parts, view)
-        img = NB.to_image(NB.expected(plan))[:H, :W]
+        img = NB.to_image(expected(plan))[:H, :W]
         NB.ENTRY.update({k: 0x8000 for k in range(8)})
         ref = NB.to_image(NB.expected(NB.frame(FP, E.camera(*view))[1]))[:H, :W]
         print(view, "pixels unlike the float front end:", int((img != ref).sum()),
