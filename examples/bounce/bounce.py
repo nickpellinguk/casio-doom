@@ -9,7 +9,7 @@ back the frames play reversed: y(k) = y(N-k) and the spin runs backwards, so the
 same images serve both directions. Horizontal position is free (1 byte = 1 column).
 """
 import math, os, subprocess, sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "tools"))
 from asm import Asm, CMD, DAT
 import logkernel as Kn
 import drawkernel as D
@@ -269,8 +269,9 @@ def build(stop_after=None):
 def run_until(nframes, shot):
     labels, dst, cs, ds, M = build(stop_after=nframes)
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
-    open("/tmp/claude-0/bn.txt", "w").write(f"wait 2500\npress AC\nwait {500 + nframes*70}\nscale 1\nshot {shot}\n")
-    out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, "/tmp/claude-0/bn.txt"],
+    sc = os.path.join(ROOT, "out", "bounce.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait {500 + nframes*70}\nscale 1\nshot {shot}\n")
+    out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc],
                          capture_output=True, text=True, env=env).stderr
     cyc = next((int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")), None)
     return cyc, cs, ds, M
@@ -279,7 +280,7 @@ def run_until(nframes, shot):
 if __name__ == "__main__":
     ok = True
     for n in (0, 5, 30, 71, 80, 143, 150):
-        shot = f"/tmp/claude-0/bn{n}.pgm"
+        shot = os.path.join(ROOT, "out", f"bounce{n}.pgm")
         cyc, cs, ds, (bg, ims, seq) = run_until(n, shot)
         got = D.read_pgm(shot); want = model_frame(n, bg, ims, seq)
         diff = sum(got[y][x] != want[y][x] for y in range(64) for x in range(96))

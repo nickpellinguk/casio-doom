@@ -29,6 +29,7 @@ This repository has:
 - **`examples/blocks/`**, a valley of blocks drawn by grid ray traversal (see below).
 - **`examples/city/`**, a top-down procedural city of leaning buildings (see below).
 - **`examples/teapot/`**, the Utah teapot, ray marched on the FX-8000G (see below).
+- **`examples/bounce/`**, a bouncing checkered ball in machine code (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
 - **`fxrun`**, a command-line, scriptable build of Piotr Piatek's
@@ -497,6 +498,29 @@ takes about 137 hours, just under six days.
 `utah.py` is the Python reference and `calc_model.py` mirrors the calculator
 program statement for statement (its render matches the emulator's to within
 6 pixels). `model2.py`, `teapot.py` and `model.py` are earlier teapots.
+
+## A bouncing ball
+
+![A checkered ball bouncing across the screen with its shadow on the floor](media/bounce.gif)
+
+`examples/bounce/` is a bouncing, spinning checkered ball with a shadow, an
+homage to the classic 16-bit-era demo. It's machine code running from the
+external ROM, at about 19 frames a second on the emulator. The background
+streams from ROM to the LCD 8 bytes at a time; only the 8-column groups the
+ball covers are patched, as (background & mask) | ink. The bounce and the
+spin are locked together, so one bounce needs only 24 prerendered images,
+each with its own height. On the way back they play in reverse, with the
+spin running backwards, and the horizontal position is free (one byte is one
+column). Ball and shadow are stored separately, so mirrored heights share
+shadows. It's 847 bytes of code and 8.4 KB of data.
+
+```bash
+python3 examples/bounce/bounce.py            # build out/rom-bounce, check frames against the model
+```
+
+```bash
+./build/fxrun -d out/rom-bounce -            # run it
+```
 
 ## Binary column renderer
 
