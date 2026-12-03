@@ -174,6 +174,7 @@ def build_code(rigs, nf, start=0, loop=True):
                 a.ld(0x78, page(r, 0)); a.ld_ro(0x42, 0x14); a.ld(0x78, page(r, 1)); a.ld_ro(0x43, 0x14)
                 tob0(0x10 + (acc & 7), 0x42); op(acc, 0x10 + (acc & 7))
             a.stm(0x58, 0x5B, ireg=2)
+        a.label(f"pts{len(a.labels)}") if base else a.label("Pt")
         for poly in rig.polys:
             for k in range(len(poly)):
                 va, vb = base + poly[k], base + poly[(k + 1) % len(poly)]
@@ -181,6 +182,7 @@ def build_code(rigs, nf, start=0, loop=True):
                 a.ldw(1, VREC + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
                 a.cal(EDGE)
         base += len(rig.pts)
+    a.label("Ed")
     for half in (0, 1):                                       # fill, stream, clear behind
         p1 = (0x4 << 1) | half
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
