@@ -42,7 +42,8 @@ def polar(u, v):
 class Rig:
     """Points (index, parent, bone, radius, alpha) in evaluation order; bones: 0 base tilt, 1 lower
     arm, 2 upper arm, 3 shade. Point 0 is the base origin (from the pose). Polygons index points."""
-    def __init__(self, scale=1.0):
+    def __init__(self, scale=1.0, arms=(L1, L2)):
+        """scale: base, rods and shade; arms: arm lengths in pixels (unscaled)."""
         self.pts, self.polys, self.radii = [None], [], []
         def add(parent, bone, u, v):
             r, al = polar(u*scale, v*scale)
@@ -51,8 +52,8 @@ class Rig:
             self.pts.append((parent, bone, q, al)); return len(self.pts) - 1
         base = [add(0, 0, u, v) for u, v in BASE]
         j0 = add(0, 0, 0, 5)
-        j1 = add(j0, 1, L1, 0)
-        j2 = add(j1, 2, L2, 0)
+        j1 = add(j0, 1, arms[0]/scale, 0)
+        j2 = add(j1, 2, arms[1]/scale, 0)
         rod = lambda a, b, bone: [add(a, bone, 0, -ROD), add(b, bone, 0, -ROD), add(b, bone, 0, ROD), add(a, bone, 0, ROD)]
         r1, r2 = rod(j0, j1, 1), rod(j1, j2, 2)
         shade = [add(j2, 3, u, v) for u, v in SHADE]
@@ -276,7 +277,7 @@ def scene(n=120):
     """Big lamp watching, small lamp hopping after a rolling ball. Returns per-rig pose lists."""
     q = lambda d: round(d*256/360) & 255
     P = lambda x, y, *ang: (round(x*256) + XB, round(y*256), *(q(a) for a in ang))
-    small, big, ball = Rig(0.65), Rig(), BallSprite
+    small, big, ball = Rig(0.7, arms=(9, 8)), Rig(1.0, arms=(23, 20)), BallSprite   # tall parent, squat child
         # ball: rolls in from the right and slows to x 76 by frame 40, is bumped at 88, rolls off right
     def bx(f):
         if f < 40: u = f/40; return 104 - 28*(1 - (1 - u)**2)
