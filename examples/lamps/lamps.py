@@ -77,7 +77,7 @@ def points(rig, pose, T):
 
 
 def frame(rigs, poses):
-    buf = [[0]*96 for _ in range(8)]
+    buf = [[0]*256 for _ in range(8)]   # columns 96-255: off screen, never shown
     for rig, pose in zip(rigs, poses):
         T = {r: table(r) for r in rig.radii}
         P = points(rig, pose, T)
@@ -164,6 +164,22 @@ def emit_edge8(a):
 
 
 # ---------------------------------------------------------------- animation
+class Ball:
+    """A ball: a disc of NB points about the pose origin, plus a white spot that rolls with it
+    (bone 0 = spin; the spot's own points use bone 1, posed at 0, so the spot stays round)."""
+    NB = 10
+    def __init__(self, r=4.5):
+        self.pts, self.radii = [None], []
+        def add(parent, bone, rad, al):
+            q = round(rad*4)/4
+            if q not in self.radii: self.radii.append(q)
+            self.pts.append((parent, bone, q, al & 255)); return len(self.pts) - 1
+        rim = [add(0, 0, r, round(256*k/self.NB)) for k in range(self.NB)]
+        c = add(0, 0, r*0.5, 0)
+        spot = [add(c, 1, 1.5, 64*k + 32) for k in range(4)]
+        self.polys = [rim, spot]
+
+
 def hop_pose(t, x):
     """One hop cycle, t in 0..1: crouch, spring, fly, land. Angles in degrees (0 = right, 90 = up),
     facing right: lower arm up and a little back, upper arm forward, shade pointing down ahead.
@@ -201,11 +217,40 @@ def sequence(nhops=2, per=24, x0=32, dx=14):
     return out
 
 
+def scene(n=120):
+    """Big lamp watching, small lamp hopping after a rolling ball. Returns per-rig pose lists."""
+    q = lambda d: round(d*256/360) & 255
+    P = lambda x, y, *ang: (round(x*256) + XB, round(y*256), *(q(a) for a in ang))
+    small, big, ball = Rig(0.65), Rig(), Ball()
+    BR = 4.5
+    # ball: rolls in from the right and slows to x 76 by frame 40, is bumped at 88, rolls off right
+    def bx(f):
+        if f < 40: u = f/40; return 104 - 28*(1 - (1 - u)**2)
+        if f < 88: return 76
+        u = (f - 88)/32; return 76 + 26*(1 - (1 - u)**2)
+    sb, ss, sl = [], [], []
+    for f in range(n):
+        x = bx(f)
+        sl.append(P(x, FLOOR - BR, -(x - 104)*180/(math.pi*BR), 0, 0, 0))
+        # big lamp at x 18: rest pose, shade turning to follow the ball
+        look = -60 + max(-20, min(25, (x - 76)*0.6))
+        sb.append(P(16, FLOOR, 0, 100, 15, look))
+        # small lamp: waits at 47, then two hops (24 frames each) to 61
+        if 40 <= f < 88:
+            k, t = divmod(f - 40, 24); a, b = 47 + 7*k, 54 + 7*k
+            hx = a + (b - a)*max(0.0, min(1.0, (t/24 - 0.3)/0.55))
+            _, lift, tilt, a1, a2, sh = hop_pose(t/24, hx); lift *= 0.65
+        else:
+            hx = 47 if f < 40 else 61; lift, tilt, a1, a2, sh = 0, 0, 100, 15, -60 + (12 if f < 40 else 0)
+        ss.append(P(hx, FLOOR - lift, tilt, a1, a2, sh))
+    return [big, small, ball], [sb, ss, sl]
+
+
 # ---------------------------------------------------------------- native
 CODE, EDGE = 0x8000, 0xB140
 TAB = 0x1000                   # per radius: r sin, lo page then hi page
 ROWT = S.ROWT                  # per row: buffer page, walk entry lo, hi (the shared edge walker reads it here)
-FTAB = 0x3000                  # poses: x lo, x hi, y lo, y hi, tilt, arm1, arm2, shade
+FTAB = 0xB400                  # poses: x lo, x hi, y lo, y hi, tilt, arm1, arm2, shade
 BUF = S.BUF
 VREC = 0x4A00                  # rig points: x lo, x hi, y lo, y hi
 
@@ -275,13 +320,13 @@ def build(rigs, seqs, start=0, loop=True, name="rom-lamps"):
     nf = len(seqs[0])
     a, e, radii = build_code(rigs, nf, start, loop)
     code, ecode = a.assemble(), e.assemble()
-    assert CODE + len(code) <= 0x9FD0 and EDGE + len(ecode) <= 0xC000, (len(code), len(ecode))
+    assert CODE + len(code) <= 0x9FD0 and EDGE + len(ecode) <= FTAB, (len(code), len(ecode))
     tabs = b"".join(bytes(v & 0xFF for v in table(r)) + bytes(v >> 8 for v in table(r)) for r in radii)
-    assert TAB + len(tabs) <= FTAB
+    assert TAB + len(tabs) <= 0x4000
     rowt = bytes(BUF + (r >> 3) for r in range(256)) + \
         bytes(e.labels[f"R{r & 7}"] & 0xFF for r in range(256)) + bytes(e.labels[f"R{r & 7}"] >> 8 for r in range(256))
     poses = b"".join(bytes([x & 0xFF, x >> 8, y & 0xFF, y >> 8, *ang]) for f in zip(*seqs) for (x, y, *ang) in f)
-    assert FTAB + len(poses) <= 0x3900
+    assert FTAB + len(poses) <= 0xC000
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -317,12 +362,13 @@ def record_gif(rigs, seqs, path, seconds=12, ms=90):
 
 if __name__ == "__main__":
     if "gif" in sys.argv[1:]:
-        print(record_gif([Rig()], [sequence()], os.path.join(ROOT, "media", "lamp-hop.gif")), "frames"); sys.exit()
+        rigs, seqs = scene()
+        print(record_gif(rigs, seqs, os.path.join(ROOT, "media", "lamps.gif")), "frames"); sys.exit()
     sys.path.insert(0, os.path.join(ROOT, "examples", "teapot"))
     import teaplay as TP
-    rigs, seqs = [Rig()], [sequence()]
+    rigs, seqs = scene()
     ok = True
-    for k in (0, 5, 9, 14, 30, 61, 88):
+    for k in (0, 20, 45, 52, 60, 75, 90, 110):
         dst, labels, ncode = build(rigs, seqs, k, loop=False)
         cyc, img = TP.shoot(dst, labels)
         want = frame(rigs, [sq[k] for sq in seqs])
