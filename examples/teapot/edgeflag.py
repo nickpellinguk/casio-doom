@@ -71,7 +71,7 @@ class Part:
                 n = np.cross(P[2] - P[0], P[3] - P[1])
                 if np.linalg.norm(n) < 1e-12: continue
                 if np.dot(n, c - inside(c)) < 0: q = q[::-1]
-                self.Q.append((q, colour(*c)))
+                self.Q.append((q, colour(*c), octa(n/np.linalg.norm(n)*(1 if np.dot(n, c - inside(c)) > 0 else -1))))
 
     def done(self):
         self.V = np.array(self.V); return self
@@ -155,6 +155,31 @@ spout_k = lambda x, y: piece(U.SPOUT, x, y)
 handle_k = lambda x, y: piece(U.HANDLE, x, y)
 
 
+# ---------------------------------------------------------------- normal codebook (octahedral map)
+
+OCT = 16                                    # OCT x OCT normal cells
+
+
+def octa(n):
+    """Index of n's cell on a 16x16 octahedral map: quads cull by their cell's facing, worked out
+    once per frame for 256 normals, not per quad."""
+    n = n/np.abs(n).sum()
+    x, y = n[0], n[2]
+    if n[1] < 0: x, y = (1 - abs(y))*np.sign(x or 1), (1 - abs(x))*np.sign(y or 1)
+    i = min(OCT - 1, int((x + 1)/2*OCT)); j = min(OCT - 1, int((y + 1)/2*OCT))
+    return i*OCT + j
+
+
+def octa_centre(k):
+    x, y = ((k//OCT + .5)/OCT)*2 - 1, ((k % OCT + .5)/OCT)*2 - 1
+    yy = 1 - abs(x) - abs(y)
+    if yy < 0: x, y = (1 - abs(y))*np.sign(x), (1 - abs(x))*np.sign(y)
+    n = np.array([x, yy, y]); return n/np.linalg.norm(n)
+
+
+OCTN = np.array([octa_centre(k) for k in range(OCT*OCT)])
+
+
 # ---------------------------------------------------------------- camera
 
 def camera(yaw=0.0, elev=25.0, roll=0.0):
@@ -177,12 +202,16 @@ def project(V, cam):
 
 # ---------------------------------------------------------------- the renderer under test
 
-def edges(part, sx, sy):
-    """Front quads' outlines, XOR-cancelled. Returns ({edge: colour toggle}, {edge: mask toggle})."""
+def edges(part, sx, sy, facing=None):
+    """Front quads' outlines, XOR-cancelled. Returns ({edge: colour toggle}, {edge: mask toggle}).
+    facing: per-codebook-cell front flags (cull by normal cell); None culls by projected area."""
     img, msk, front = {}, {}, 0
-    for q, col in part.Q:
-        a = (sx[q[2]] - sx[q[0]])*(sy[q[3]] - sy[q[1]]) - (sy[q[2]] - sy[q[0]])*(sx[q[3]] - sx[q[1]])
-        if a >= 0: continue                     # screen y points down: front quads wind negative
+    for q, col, nc in part.Q:
+        if facing is not None:
+            if not facing[nc]: continue
+        else:
+            a = (sx[q[2]] - sx[q[0]])*(sy[q[3]] - sy[q[1]]) - (sy[q[2]] - sy[q[0]])*(sx[q[3]] - sx[q[1]])
+            if a >= 0: continue                 # screen y points down: front quads wind negative
         front += 1
         for k in range(4):
             e = (q[k], q[(k + 1) % 4]); key = (min(e), max(e))
@@ -227,21 +256,75 @@ def outline(part_id, colour):
     return img
 
 
-def render(parts, cam, stats=None):
-    pid = np.full((H, W), '', dtype=object); col = np.zeros((H, W), np.uint8)
+def chains(es):
+    """Fewest polylines covering an edge set: per connected piece, half its odd-degree vertices
+    (at least one). Each polyline is one stepped curve on the calculator, set up once."""
+    adj = {}
+    for a, b in es: adj.setdefault(a, []).append(b); adj.setdefault(b, []).append(a)
+    seen, n = set(), 0
+    for v in adj:
+        if v in seen: continue
+        stack, odd = [v], 0; seen.add(v)
+        while stack:
+            u = stack.pop(); odd += len(adj[u]) % 2
+            for w in adj[u]:
+                if w not in seen: seen.add(w); stack.append(w)
+        n += max(1, odd//2)
+    return n
+
+
+COST = dict(vertex=60, cull_cell=40, quad=15, chain=120, segment=50, toggle=50, fill=25, composite=10,
+            outline=20, lcd=12000)                 # guessed cycles per item, not measured
+
+
+def render(parts, cam, stats=None, codebook=True, share=True):
+    """Parts in depth order go into fill groups: a part joins the group after the last one holding a
+    part whose screen box it overlaps, so a group's parts never overlap and share one XOR fill. The
+    first group needs no mask; later groups are cut in through their shared mask."""
+    facing = OCTN @ cam[2] > 0 if codebook else None
     order = sorted(parts, key=lambda p: (p.ref - C0) @ cam[2])          # far to near
+    groups, info = [], {}
     for p in order:
         sx, sy, _ = project(p.V, cam)
-        ie, me, front = edges(p, sx, sy)
+        ie, me, front = edges(p, sx, sy, facing)
+        vs = sorted({v for e in me for v in e} | {v for e in ie for v in e})
+        if not vs: continue
+        box = (math.floor(min(sx[vs])), math.floor(min(sy[vs])), math.ceil(max(sx[vs])), math.ceil(max(sy[vs])))
+        info[p.name] = (p, sx, sy, ie, me, front, box)
+        hit = lambda b: not (b[2] < box[0] or box[2] < b[0] or b[3] < box[1] or box[3] < b[1])
+        g = max([k + 1 for k, grp in enumerate(groups) if any(hit(info[n][6]) for n in grp)] + [0]) if share else len(groups)
+        if g == len(groups): groups.append([])
+        groups[g].append(p.name)
+    pid = np.full((H, W), '', dtype=object); col = np.zeros((H, W), np.uint8)
+    cnt = dict(vertex=0, quad=sum(len(p.Q) for p in parts), cull_cell=OCT*OCT if codebook else 0,
+               chain=0, segment=0, toggle=0, fill=0, composite=0, outline=0, lcd=1)
+    if not codebook: cnt['quad'] *= 10                                     # 2 multiplies a quad
+    for k, grp in enumerate(groups):
         Fi = np.zeros((H, W), np.uint8); Fm = np.zeros((H, W), np.uint8)
-        ti, tm = flags(ie, sx, sy, Fi), flags(me, sx, sy, Fm)
-        m = fill(Fm).astype(bool)
-        pid[m] = p.name; col[m] = fill(Fi)[m]
-        if stats is not None:
-            rows = np.nonzero(m.any(axis=1))[0]
-            stats.append(dict(part=p.name, verts=len(p.V), quads=len(p.Q), front=front,
-                              img_edges=len(ie), mask_edges=len(me), img_toggles=ti, mask_toggles=tm,
-                              bands=len(set(rows//8)) if len(rows) else 0))
+        for n in grp:
+            p, sx, sy, ie, me, front, box = info[n]
+            cnt['vertex'] += len({v for e in me for v in e})
+            cnt['toggle'] += flags(ie, sx, sy, Fi)
+            cnt['chain'] += chains(ie); cnt['segment'] += len(ie)
+            if k:
+                cnt['toggle'] += flags(me, sx, sy, Fm)
+                cnt['chain'] += chains(me); cnt['segment'] += len(me)
+            else:
+                flags(me, sx, sy, Fm)                                      # prototype only: part ids
+        b = [min(info[n][6][i] for n in grp) for i in (0, 1)] + [max(info[n][6][i] for n in grp) for i in (2, 3)]
+        cols = max(0, min(W, b[2]) - max(0, b[0])); bands = max(0, min(H - 1, b[3])//8 - max(0, b[1])//8 + 1)
+        cnt['fill'] += cols*bands*(2 if k else 1)
+        cnt['composite'] += cols*bands if k else 0
+        cnt['outline'] += cols*bands
+        img, m = fill(Fi), fill(Fm).astype(bool)
+        for n in grp:                                                      # disjoint boxes: id by box
+            x0, y0, x1, y1 = info[n][6]
+            sel = np.zeros((H, W), bool); sel[max(0, y0):max(0, y1 + 1), max(0, x0):max(0, x1 + 1)] = True
+            pid[m & sel] = n
+        if k: col[m] = img[m]
+        else: col = np.where(m, img, col)
+    if stats is not None:
+        stats.update(cnt=cnt, groups=groups, cycles={k: cnt[k]*COST[k] for k in cnt})
     return outline(pid, col)
 
 
@@ -253,7 +336,7 @@ def zbuffer(parts, cam, ss=1):
     jj, ii = np.mgrid[0:H, 0:W] + .5
     for p in parts:
         sx, sy, sz = project(p.V, cam)
-        for q, c in p.Q:
+        for q, c, _ in p.Q:
             for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
                 X, Y, D = sx[list(t)], sy[list(t)], sz[list(t)]
                 x0, x1 = max(0, int(X.min())), min(W, int(X.max()) + 2)
@@ -282,20 +365,23 @@ def main():
     parts = model()
     rows, report = [], []
     for v in VIEWS:
-        cam = camera(*v); st = []
+        cam = camera(*v); st = {}; st0 = {}
         a, b = render(parts, cam, st), zbuffer(parts, cam)
-        diff = int((a != b).sum())
-        tog = sum(s['img_toggles'] + s['mask_toggles'] for s in st)
-        report.append((v, diff, tog, sum(s['front'] for s in st), sum(s['bands'] for s in st)))
+        render(parts, cam, st0, codebook=False, share=False)
+        report.append((v, int((a != b).sum()), st, st0))
         d = np.where(a != b, 0, 255).astype(np.uint8)
         rows.append(np.hstack([a, np.full((H, 2), 128, np.uint8), b, np.full((H, 2), 128, np.uint8), d]))
     sheet = np.vstack([np.vstack([r, np.full((2, r.shape[1]), 128, np.uint8)]) for r in rows])
     Image.fromarray(sheet).resize((sheet.shape[1]*3, sheet.shape[0]*3), Image.NEAREST).save(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edgeflag-views.png'))
-    print(f"model: {sum(len(p.V) for p in parts)} vertices, {sum(len(p.Q) for p in parts)} quads")
-    print("view (yaw, elev, roll)   px differ from z-buffer   row toggles   front quads   fill bands")
-    for v, diff, tog, fr, bd in report:
-        print(f"  {str(v):22s} {diff:8d} {tog:22d} {fr:13d} {bd:12d}")
+    print(f"model: {sum(len(p.V) for p in parts)} vertices, {sum(len(p.Q) for p in parts)} quads; "
+          f"cycles are estimates from guessed unit costs: {COST}")
+    keys = list(COST)
+    print(f"{'view':16s} {'px off':>6s} {'before':>7s} {'after':>6s}  " + " ".join(f"{k[:7]:>7s}" for k in keys) + "  groups")
+    for v, diff, st, st0 in report:
+        tot, tot0 = sum(st['cycles'].values()), sum(st0['cycles'].values())
+        print(f"{str(v):16s} {diff:6d} {tot0/1000:6.0f}k {tot/1000:5.0f}k  "
+              + " ".join(f"{st['cycles'][k]/1000:6.0f}k" for k in keys) + "  " + " | ".join(",".join(g) for g in st['groups']))
     return report
 
 
