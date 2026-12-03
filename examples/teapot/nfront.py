@@ -31,7 +31,8 @@ CODE = 0x8000
 TP = 0x4C                                     # table (c, a): lo page TP + 4a + 2c, hi page + 1
 VB, QC, FACE = 0x5800, 0x5C00, 0x5D00
 ORDER = 0x4070
-SINP, VLO, VHI, ROWT, ROWB, CELLS = 0xB700, 0xB800, 0xB900, 0xBA00, 0xBB00, 0xBC00
+ROWT, ROWB = 0xB200, 0xB500                 # row -> walker entry lo / hi / page offset; band base
+SINP, VLO, VHI, CELLS = 0xB700, 0xB800, 0xB900, 0xBC00
 PARTS, ANG = 0xBF00, 0xBF40
 DATA = [(0x3000, 0x3900), (0xA0A0, 0xB120), (0xB140, 0xB200)]      # model grids (and after the code)
 
@@ -306,66 +307,72 @@ def build_code():
 
     a.label("edge")
     vload(0x28, 0x18, False); vload(0x29, 0x40, True)        # X0 Y0 in $18-$1B, X1 Y1 in $40-$43
-    a.movrr0(0x1C, 0x42); a.movrr0(0x1D, 0x43); a.subm(0x42, 0x1A, 2)   # Y1 -> $1C; dy
+    a.subm(0x40, 0x18, 2); a.subm(0x42, 0x1A, 2)              # dx, dy
     a.movrr0(0x1F, 0x43); sign_test(a, 0x1F); a.jmp("ed_o", cc="NZ", neg=True)
-    a.movrr(0x46, 0x28); a.movrr(0x47, 0x29); a.movrr0(0x28, 0x47); a.movrr0(0x29, 0x46); a.jmp("edge")
+    a.addm0(0x18, 0x40, 2); a.addm0(0x1A, 0x42, 2)           # upward: start at the other end
+    for r in (0x00, 0x01, 0x02, 0x03): a.movrr0(r, 0x40 + r)
+    for r in (0x40, 0x41, 0x42, 0x43): a.ld(r, 0)
+    a.subm(0x40, 0x00, 2); a.subm(0x42, 0x02, 2)
     a.label("ed_o")
-    # j0 (raw, $10), j0c ($2D), rows skipped above the screen ($2E)
+    # j0 = hi(Y0 + 127) in $46, j1 = hi(Y0 + dy + 127) in $47
     a.movrr(0x46, 0x1B); a.movrr(0x47, 0x1A); a.sb(0x47, 129); a.jmp("ed_j0", cc="C"); a.sb(0x46, 0xFF)
     a.label("ed_j0")
-    a.movrr0(0x10, 0x46); a.ld0(0x2E, 0); mov8(a, 0x2D, 0x10)
-    sign_test(a, 0x10); a.jmp("ed_j0b", cc="NZ", neg=True)
-    a.ld(0x57, 0); a.subrr(0x57, 0x10); a.movrr0(0x2E, 0x57); a.ld0(0x2D, 0)
-    a.label("ed_j0b")
-    a.movrr(0x47, 0x1D); a.movrr(0x44, 0x1C); a.sb(0x44, 129); a.jmp("ed_j1", cc="C"); a.sb(0x47, 0xFF)
+    a.movrr(0x44, 0x1A); a.movrr(0x45, 0x1B); a.movrr0(0x1C, 0x42); a.movrr0(0x1D, 0x43)
+    a.addm(0x44, 0x1C, 2)                                     # Y1
+    a.movrr0(0x1D, 0x45); a.movrr(0x47, 0x1D); a.sb(0x44, 129); a.jmp("ed_j1", cc="C"); a.sb(0x47, 0xFF)
     a.label("ed_j1")
-    a.movrr0(0x11, 0x47); sign_test(a, 0x11); a.jmp("ed_r", cc="NZ")
-    a.movrr(0x57, 0x11); a.sb(0x57, 64); a.jmp("ed_j1b", cc="C"); a.ld(0x47, 63)
-    a.label("ed_j1b")
-    a.subrr(0x47, 0x2D); a.jmp("ed_r", cc="C"); a.an(0x47, 0xFF); a.jmp("ed_r", cc="NZ", neg=True)
-    a.movrr0(0x11, 0x47)                                      # n
-    a.subm(0x40, 0x18, 2); a.movrr0(0x12, 0x41)               # dx; sign in $12
-    a.ld0(0x0D, 0xFF)                                         # column step (subtracted): +1
+    a.movrr0(0x10, 0x46); a.movrr0(0x11, 0x47)
+    a.movrr(0x57, 0x10); a.an(0x57, 0x80); a.jmp("ed_cl", cc="NZ")
+    a.movrr(0x57, 0x11); a.an(0x57, 0xC0); a.jmp("ed_cl", cc="NZ")
+    a.subrr(0x47, 0x10); a.jmp("ed_r", cc="C"); a.an(0x47, 0xFF); a.jmp("ed_r", cc="NZ", neg=True)
+    a.ld0(0x2E, 0); a.jmp("ed_n")
+    a.label("ed_cl")                                          # clipped: j0c $10, skipped rows $2E
+    a.ld0(0x2E, 0); sign_test(a, 0x10); a.jmp("ed_c1", cc="NZ", neg=True)
+    a.ld(0x57, 0); a.subrr(0x57, 0x10); a.movrr0(0x2E, 0x57); a.ld0(0x10, 0)
+    a.label("ed_c1")
+    sign_test(a, 0x11); a.jmp("ed_r", cc="NZ")
+    a.movrr(0x57, 0x11); a.sb(0x57, 64); a.jmp("ed_c2", cc="C"); a.ld(0x47, 63)
+    a.label("ed_c2")
+    a.subrr(0x47, 0x10); a.jmp("ed_r", cc="C"); a.an(0x47, 0xFF); a.jmp("ed_r", cc="NZ", neg=True)
+    a.label("ed_n")
+    a.movrr0(0x0A, 0x47)                                      # rows
+    a.ld0(0x1C, 0); a.movrr0(0x1D, 0x42); a.movrr0(0x1E, 0x43)          # D = 256 dy
+    a.movrr0(0x34, 0x42); a.movrr0(0x35, 0x43); a.ld0(0x36, 0)          # dy for the start product
+    a.movrr0(0x12, 0x41); a.ld0(0x0D, 0xFF)                   # dx sign; column step +1
+    a.movrr(0x48, 0x18); a.xr(0x48, 0x80); a.an(0x48, 0xF0); a.clc(); a.rod(0x48)    # a << 3
     sign_test(a, 0x12); a.jmp("ed_p", cc="NZ", neg=True)
     a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.ld(0x40, 0); a.ld(0x41, 0); a.subm(0x40, 0x00, 2)
-    a.ld0(0x0D, 1)
+    a.ld0(0x0D, 1); a.movrr0(0x1F, 0x48); a.ld(0x48, 0x80); a.subrr(0x48, 0x1F)       # (16 - a) << 3
     a.label("ed_p")
-    a.ld0(0x04, 0); a.movrr0(0x05, 0x40); a.movrr0(0x06, 0x41)            # A = 256 |dx|
-    # column and start fractions (X0 Y0 still in $18-$1B)
+    a.ld0(0x04, 0); a.movrr0(0x05, 0x40); a.movrr0(0x06, 0x41)                       # A = 256 |dx|
+    a.movrr0(0x3C, 0x40); a.movrr0(0x3D, 0x41); a.ld0(0x3E, 0)                       # |dx| for the product
     a.movrr(0x4B, 0x19); a.movrr(0x45, 0x18); a.sb(0x45, 0x80); a.jmp("ed_c", cc="C"); a.sb(0x4B, 0xFF)
-    a.label("ed_c")
-    a.ld(0x4D, 0x80); a.subrr(0x4D, 0x1A); a.an(0x4D, 0xF0); a.movrr0(0x0E, 0x4D)   # f
-    # e = 16 (a' dy + f |dx|) (- 1 if dx < 0), a' = a or 16 - a (nibbles): one 5-step shift-add
-    a.movrr(0x47, 0x18); a.xr(0x47, 0x80); a.an(0x47, 0xF0); shr(a, 0x47, 1)      # a << 3
-    sign_test(a, 0x12); a.jmp("ed_a", cc="NZ", neg=True)
-    a.movrr0(0x1F, 0x47); a.ld(0x47, 0x80); a.subrr(0x47, 0x1F)                    # (16 - a) << 3
-    a.label("ed_a")
-    a.movrr(0x48, 0x0E); shr(a, 0x48, 1)                                           # f << 3
-    a.ld0(0x1C, 0); a.movrr0(0x1D, 0x42); a.movrr0(0x1E, 0x43)                     # D = 256 dy
-    a.movrr0(0x34, 0x42); a.movrr0(0x35, 0x43); a.ld0(0x36, 0)
-    a.movrr0(0x3C, 0x40); a.movrr0(0x3D, 0x41); a.ld0(0x3E, 0)
-    a.ld(0x44, 0); a.ld(0x45, 0); a.ld(0x46, 0); a.ld(0x4F, 5)
-    a.label("mw_l")
-    a.clc(); a.rou(0x44); a.rou(0x45); a.rou(0x46)
-    a.rou(0x47); a.jmp("mw_a", cc="C", neg=True); a.addm(0x44, 0x34, 3)
-    a.label("mw_a")
-    a.rou(0x48); a.jmp("mw_b", cc="C", neg=True); a.addm(0x44, 0x3C, 3)
-    a.label("mw_b"); a.sb(0x4F, 1); a.jmp("mw_l", cc="NZ")
+    a.label("ed_c")                                           # column $4B
+    a.ld(0x49, 0x80); a.subrr(0x49, 0x1A); a.an(0x49, 0xF0); a.clc(); a.rod(0x49)    # f << 3
+    # e = 16 (a' dy + f |dx|): five shift-add steps on both nibbles
+    a.ld(0x44, 0); a.ld(0x45, 0); a.ld(0x46, 0)
+    for k in range(5):
+        if k: a.clc(); a.rou(0x44); a.rou(0x45); a.rou(0x46)
+        a.rou(0x48); a.jmp(f"mw{k}a", cc="C", neg=True); a.addm(0x44, 0x34, 3)
+        a.label(f"mw{k}a")
+        a.rou(0x49); a.jmp(f"mw{k}b", cc="C", neg=True); a.addm(0x44, 0x3C, 3)
+        a.label(f"mw{k}b")
     for _ in range(4): a.clc(); a.rou(0x44); a.rou(0x45); a.rou(0x46)
     sign_test(a, 0x12); a.jmp("ed_e", cc="NZ", neg=True)
     a.ld0(0x34, 1); a.ld0(0x35, 0); a.subm(0x44, 0x34, 3)
     a.label("ed_e"); a.cal("norm")
-    mov8(a, 0x1F, 0x2E)
+    zero_test(a, 0x2E); a.jmp("ed_sd", cc="NZ", neg=True)
     a.label("ed_sk")
-    zero_test(a, 0x1F); a.jmp("ed_sd", cc="NZ", neg=True)
-    a.addm(0x44, 0x04, 3); a.cal("norm"); a.ad(0x1F, 0xFF); a.jmp("ed_sk")
+    a.addm(0x44, 0x04, 3); a.cal("norm"); a.movrr(0x57, 0x2E); a.sb(0x57, 1); a.movrr0(0x2E, 0x57)
+    a.an(0x57, 0xFF); a.jmp("ed_sk", cc="NZ")
     a.label("ed_sd")
     a.movrr0(0x3C, 0x44); a.movrr0(0x3D, 0x45); a.movrr0(0x3E, 0x46)
-    # record in registers: entry, rows, page offset, column + band base
-    a.movrr(0x57, 0x2D); a.addrr(0x57, 0x2D); a.movrr0(0x1F, 0x57); a.addrr(0x57, 0x1F)
-    a.movrr0(0x38, 0x57); a.ld(0x78, ROWT >> 8); a.ldm(0x08, 0x0B, ireg=0, bank1=False)
-    mov8(a, 0x0A, 0x11)
-    a.ld(0x78, ROWB >> 8); a.ld0(0x38, 0); a.ld_ro(0x44, 0x2D); a.movrr0(0x1F, 0x44); a.addrr(0x4B, 0x1F)
+    # entry, page offset, band base, by j0c ($10)
+    a.ld0(0x38, 0)
+    a.ld(0x78, ROWT >> 8); a.ld_ro(0x44, 0x10); a.movrr0(0x08, 0x44)
+    a.ld(0x78, (ROWT >> 8) + 1); a.ld_ro(0x44, 0x10); a.movrr0(0x09, 0x44)
+    a.ld(0x78, (ROWT >> 8) + 2); a.ld_ro(0x44, 0x10); a.movrr0(0x0B, 0x44)
+    a.ld(0x78, ROWB >> 8); a.ld_ro(0x44, 0x10); a.movrr0(0x1F, 0x44); a.addrr(0x4B, 0x1F)
     a.movrr0(0x0C, 0x4B)
     a.movrr(0x57, 0x2A); a.an(0x57, 2); a.jmp("ed_m", cc="NZ", neg=True)
     zero_test(a, 0x27); a.jmp("ed_g", cc="NZ")
@@ -410,7 +417,8 @@ def build_code():
 
 def data(parts, labels, view, code_end):
     ent = [labels[f"R{k}"] for k in range(8)]
-    rowt = bytes(b for j in range(64) for b in (ent[j & 7] & 0xFF, ent[j & 7] >> 8, 0, j >> 4))
+    rowt = bytes([ent[j & 7] & 0xFF for j in range(64)] + [0]*192 + [ent[j & 7] >> 8 for j in range(64)] + [0]*192
+                 + [j >> 4 for j in range(64)])
     rowb = bytes(((j >> 3) & 1)*128 for j in range(64))
     cells = bytes(b for nn in S.N15 for b in (nn[0] + 15, nn[1] + 15 + 32, nn[2] + 15 + 64))
     free = [(code_end, 0x9FD0)] + list(DATA)
