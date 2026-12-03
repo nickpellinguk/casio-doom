@@ -133,6 +133,9 @@ def emit_edge8(a):
     a.movrr0(0x15, 0x40); a.movrr(0x4F, 0x15); a.an(0x4F, 0x80); a.jmp("ep", cc="NZ", neg=True)
     a.inv(0x40); a.sb(0x40, 0xFF); a.ld0(0x07, 0xFF); a.ld(0x45, 1)              # |dx|, sign
     a.label("ep")
+    a.movrr0(0x04, 0x40); a.movrr(0x4B, 0x04); a.subrr(0x4B, 0x03)               # steep: q 0, r |dx|
+    a.jmp("dv", cc="C", neg=True); a.ld0(0x06, 0); a.jmp("qr")
+    a.label("dv")
     a.ld(0x4B, 0); a.rou(0x40)                       # bit 7 is 0: 7 steps; borrow = inverted bit
     for i in range(7):
         a.rou(0x40); a.rou(0x4B); a.subrr(0x4B, 0x03)
@@ -141,6 +144,7 @@ def emit_edge8(a):
     a.rou(0x40); a.inv(0x40); a.an(0x40, 0x7F)        # q; remainder in $4B
     a.an(0x45, 0xFF); a.jmp("qp", cc="NZ", neg=True); a.inv(0x40); a.sb(0x40, 0xFF)
     a.label("qp"); a.movrr0(0x06, 0x40); a.movrr0(0x04, 0x4B)                    # q, r (bank 0)
+    a.label("qr")
     a.ld(0x56, 0); a.subrr(0x56, 0x03)                                          # err - n
     a.ld(0x78, ROWT >> 8); a.ld_ro(0x7A, 0x16)                # buffer page of the top row
     a.ld(0x78, (ROWT >> 8) + 1); a.ld_ro(0x4C, 0x16); a.movrr0(0x14, 0x4C)
@@ -240,12 +244,11 @@ def build_code(rigs, nf, start=0, loop=True):
                 tob0(0x10 + (acc & 7), 0x42); op(acc, 0x10 + (acc & 7))
             a.stm(0x58, 0x5B, ireg=2)
         a.label(f"pts{len(a.labels)}") if base else a.label("Pt")
-        for poly in rig.polys:
-            for k in range(len(poly)):
-                va, vb = base + poly[k], base + poly[(k + 1) % len(poly)]
-                a.ldw(1, VREC + 4*va); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
-                a.ldw(1, VREC + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
-                a.cal(EDGE)
+        for poly in rig.polys:                                # edges are symmetric: each vertex
+            for k in range(len(poly) + 1):                    # loads once, alternating A and B
+                slot = 0x1C if k & 1 else 0x18
+                a.ldw(1, VREC + 4*(base + poly[k % len(poly)])); a.ldm(slot, slot + 3, ireg=1, bank1=False)
+                if k: a.cal(EDGE)
         base += len(rig.pts)
     a.label("Ed")
     for half in (0, 1):                                       # fill, stream, clear behind

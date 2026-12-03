@@ -212,30 +212,13 @@ def vertices(solid, Es):
     return out
 
 
-def recip_tables():
-    """Pages for emit_edge(recip=...): ceil(65536/n) lo >> 1, its hi byte, then k*k//4 lo, hi."""
-    R = [0, 0] + [-(-65536 // n) for n in range(2, 256)]
-    Q = [k*k//4 for k in range(256)]
-    return bytes((r & 0xFF) >> 1 for r in R) + bytes(r >> 8 for r in R) + \
-        bytes(q & 0xFF for q in Q) + bytes(q >> 8 for q in Q)
-
-
-def recip_div(d, n):
-    """|dx| / |n| as the reciprocal path computes it: d * ceil(65536/n) >> 16 from three 8x8 products
-    (quarter squares), dropping the low x low one and the low bit of each low byte."""
-    if n == 1: return d
-    r = -(-65536 // n); dh, dl, rh, rl = d >> 8, (d & 0xFF) >> 1, r >> 8, (r & 0xFF) >> 1
-    assert dh < 128, d
-    return (dh*rh + ((dh*rl + dl*rh) >> 7)) & 0xFFFF
-
-
-def edge(buf, A_, B_, recip=False):
+def edge(buf, A_, B_):
     n = (B_[1] >> 8) - (A_[1] >> 8)
     if n == 0: return
     dx = s16(B_[0] - A_[0])
     top, flip = (B_, 1) if n < 0 else (A_, 0)
     if dx < 0: flip ^= 1
-    q = recip_div(abs(dx), abs(n)) if recip else abs(dx) // abs(n)
+    q = abs(dx) // abs(n)
     slope = (-q if flip else q) & 0xFFFF
     x, row = top[0], top[1] >> 8
     for r in range(row, row + abs(n)):
@@ -387,12 +370,10 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     return main, ents, a
 
 
-def emit_edge(a, recip=None):
+def emit_edge(a):
     """The edge walker, at label "edge": A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F;
     toggles one pixel per row from the top vertex's row (exclusive of the bottom one) via ROWT and
-    labels R0-R7. Slope cache in bank 0 $00-$02, $08/$09 (clear $02 before the first edge).
-    recip: address of recip_tables() (4 pages) to divide by reciprocal and quarter-square products
-    instead of the 16-step loop (also uses bank 0 $05, $0C, $0D; |dx| < 128 pixels)."""
+    labels R0-R7. Slope cache in bank 0 $00-$02, $08/$09 (clear $02 before the first edge)."""
     def tob0(d0, s1): a.movrr0(d0, s1); a.movrr0(d0 + 1, s1 + 1)
     # ---- edge: A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F
     a.label("edge")
@@ -419,35 +400,12 @@ def emit_edge(a, recip=None):
     a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); a.jmp("hit")
     a.label("miss")
     a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.movrr0(0x02, 0x44)
-    if recip is None:
-        a.ld(0x4B, 0)                                         # |dx| / |n|: the borrow is the
-        for i in range(16):                                   # inverted quotient bit
-            a.rou(0x40); a.rou(0x41); a.rou(0x4B); a.subrr(0x4B, 0x12)
-            a.jmp(f"dq{i}", cc="C", neg=True); a.addrr(0x4B, 0x12); a.stc()
-            a.label(f"dq{i}")
-        a.rou(0x40); a.rou(0x41); a.inv(0x40); a.inv(0x41)
-    else:                                                     # |dx| * ceil(65536/|n|) >> 16
-        RL, RH, QL, QH = (recip >> 8) + 0, (recip >> 8) + 1, (recip >> 8) + 2, (recip >> 8) + 3
-        def mul(x0, y0, k):                                   # 5C/5D <- x*y = Q[x+y] - Q[|x-y|]
-            a.movrr(0x4B, x0); a.addrr(0x4B, y0); a.movrr0(0x13, 0x4B)
-            a.movrr(0x4B, x0); a.subrr(0x4B, y0); a.jmp(f"qa{k}", cc="C", neg=True)
-            a.inv(0x4B); a.sb(0x4B, 0xFF)
-            a.label(f"qa{k}"); a.movrr0(0x05, 0x4B)
-            a.ld(0x78, QL); a.ld_ro(0x4B, 0x05); a.movrr0(0x14, 0x4B)
-            a.ld(0x78, QH); a.ld_ro(0x4B, 0x05); a.movrr0(0x15, 0x4B)
-            a.ld(0x78, QL); a.ld_ro(0x5C, 0x13); a.ld(0x78, QH); a.ld_ro(0x5D, 0x13)
-            a.subm(0x5C, 0x14)
-        a.movrr(0x4B, 0x12); a.sb(0x4B, 1); a.jmp("qd", cc="NZ", neg=True)   # |n| = 1: |dx|
-        a.movrr0(0x10, 0x41)                                  # Dh
-        a.movrr0(0x11, 0x40); a.movrr(0x4B, 0x11); a.rod(0x4B); a.an(0x4B, 0x7F); a.movrr0(0x11, 0x4B)
-        a.ld(0x78, RH); a.ld_ro(0x4B, 0x12); a.movrr0(0x03, 0x4B)          # Rh
-        a.ld(0x78, RL); a.ld_ro(0x4B, 0x12); a.movrr0(0x04, 0x4B)          # Rl >> 1
-        mul(0x10, 0x04, 0); a.movrr0(0x0C, 0x5C); a.movrr0(0x0D, 0x5D)
-        mul(0x11, 0x03, 1); a.addm(0x5C, 0x0C); a.rou(0x5C); a.rou(0x5D)    # (sum >> 7) in 5D
-        a.movrr0(0x0C, 0x5D); a.ld0(0x0D, 0)
-        mul(0x10, 0x03, 2); a.addm(0x5C, 0x0C)
-        a.movrr0(0x14, 0x5C); a.movrr0(0x15, 0x5D); a.movrr(0x40, 0x14); a.movrr(0x41, 0x15)
-        a.label("qd")
+    a.ld(0x4B, 0)                                             # |dx| / |n|: the borrow is the
+    for i in range(16):                                       # inverted quotient bit
+        a.rou(0x40); a.rou(0x41); a.rou(0x4B); a.subrr(0x4B, 0x12)
+        a.jmp(f"dq{i}", cc="C", neg=True); a.addrr(0x4B, 0x12); a.stc()
+        a.label(f"dq{i}")
+    a.rou(0x40); a.rou(0x41); a.inv(0x40); a.inv(0x41)
     a.movrr0(0x08, 0x40); a.movrr0(0x09, 0x41)
     a.label("hit")
     a.an(0x45, 0xFF); a.jmp("es", cc="NZ", neg=True)
