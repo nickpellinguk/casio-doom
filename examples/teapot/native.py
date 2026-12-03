@@ -170,6 +170,12 @@ def build_code():
     lcd(a)
     a.label("B"); a.jmp("B")
 
+    emit_backend(a)
+    return a
+
+
+def emit_backend(a):
+    """Subroutines clear, fill, merge and walk (group header in bank-0 $13-$17, buffer page in $07)."""
     # ---- band iteration shared by clear/fill/merge: $60 page, $61 lo, $62 bands left
     def bands_begin(a, tag):
         a.movrr(0x60, 0x16); a.addrr(0x60, 0x07)              # page = base + pgoff
@@ -268,7 +274,6 @@ def build_code():
     a.movrr0(0x0E, 0x55); a.movrr(0x57, 0x0E); a.an(0x57, 0x80); a.jmp("R0", cc="NZ")
     a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.jmp("R0")            # odd -> even band: next page
     a.label("wret"); a.rtn()
-    return a
 
 
 def lcd(a):
