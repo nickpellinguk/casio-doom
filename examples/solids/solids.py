@@ -226,6 +226,17 @@ def edge(buf, A_, B_):
         x = (x + slope) & 0xFFFF
 
 
+def by_direction(solid):
+    """Edges in groups of parallel ones (the native slope cache reuses a division)."""
+    def key(e):
+        p, q = (np.array([math.copysign(solid.mags[abs(c) - 1], c) if c else 0.0 for c in solid.verts[i]])
+                for i in e[:2])
+        d = q - p; d = d/np.linalg.norm(d)
+        if next(x for x in d if abs(x) > 1e-9) < 0: d = -d
+        return tuple(np.round(d, 6))
+    return sorted(solid.edges, key=key)
+
+
 def frame(solid, ang):
     """The LCD image (64 x 96, 1 = black) of the native frame for angles (yaw, tilt, roll)."""
     T = tables(solid)
@@ -325,9 +336,14 @@ def build_code(solid, start=(0, 0, 0), loop=True):
         ptr(1, rec + 4*va); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
         ptr(1, rec + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
         a.cal(EDGE)
-    for k, (va, vb, w, bl) in enumerate(solid.edges):
-        a.an(V(w), 0xFF); a.jmp(f"wh{k}", cc="NZ", neg=True)
+    a.ld0(0x02, 0)                                            # slope cache: empty
+    edges = by_direction(solid)                               # parallel edges one after another,
+    for k, (va, vb, w, bl) in enumerate(edges):               # white faces' first, then silhouette
+        a.an(V(w), 0xFF); a.jmp(f"nw{k}", cc="NZ", neg=True)
         call(VREC, va, vb)
+        a.label(f"nw{k}")
+    for k, (va, vb, w, bl) in enumerate(edges):
+        a.an(V(w), 0xFF); a.jmp(f"wh{k}", cc="NZ", neg=True)
         a.an(V(bl), 0xFF); a.jmp(f"nx{k}", cc="NZ"); a.jmp(f"sil{k}")
         a.label(f"wh{k}")
         a.an(V(bl), 0xFF); a.jmp(f"nx{k}", cc="NZ", neg=True)
@@ -366,12 +382,24 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     tob0(0x10, 0x40); a.movrr(0x4F, 0x11); a.an(0x4F, 0x80); a.jmp("ep", cc="NZ", neg=True)
     a.ld(0x40, 0); a.ld(0x41, 0); a.subm(0x40, 0x10); a.xr(0x45, 1)       # |dx|
     a.label("ep")
-    a.movrr0(0x12, 0x44); a.ld(0x4B, 0)                       # |dx| / |n|: the borrow is the
+    a.movrr0(0x12, 0x44)                                      # |n| (bank 0)
+    # slope cache: the last division's |dx|, |n| (bank 0 $00-$02) and quotient ($08, $09);
+    # parallel edges, drawn one after another, often divide the same numbers
+    a.movrr(0x5C, 0x12); a.xorrr(0x5C, 0x02); a.an(0x5C, 0xFF); a.jmp("miss", cc="NZ")
+    tob0(0x03, 0x40)
+    a.movrr(0x5C, 0x03); a.xorrr(0x5C, 0x00); a.an(0x5C, 0xFF); a.jmp("miss", cc="NZ")
+    a.movrr(0x5C, 0x04); a.xorrr(0x5C, 0x01); a.an(0x5C, 0xFF); a.jmp("miss", cc="NZ")
+    a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); a.jmp("hit")
+    a.label("miss")
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.movrr0(0x02, 0x44)
+    a.ld(0x4B, 0)                                             # |dx| / |n|: the borrow is the
     for i in range(16):                                       # inverted quotient bit
         a.rou(0x40); a.rou(0x41); a.rou(0x4B); a.subrr(0x4B, 0x12)
         a.jmp(f"dq{i}", cc="C", neg=True); a.addrr(0x4B, 0x12); a.stc()
         a.label(f"dq{i}")
     a.rou(0x40); a.rou(0x41); a.inv(0x40); a.inv(0x41)
+    a.movrr0(0x08, 0x40); a.movrr0(0x09, 0x41)
+    a.label("hit")
     a.an(0x45, 0xFF); a.jmp("es", cc="NZ", neg=True)
     tob0(0x10, 0x40); a.ld(0x40, 0); a.ld(0x41, 0); a.subm(0x40, 0x10)
     a.label("es")
