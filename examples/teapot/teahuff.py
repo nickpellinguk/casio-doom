@@ -22,7 +22,7 @@ import extrom
 import teaplay as TP
 from asm import Asm, CMD, DAT
 
-NF = TP.NF
+NF = 64                         # the experiments' 64-frame loop (they wrap with a mask)
 K = 48                          # coded values (plus the escape)
 MINLEN = 2                      # shortest code: a nibble ends at most two symbols
 NONE, ESC = 0xFF, 0xFE          # table symbol bytes; these two values are always escaped

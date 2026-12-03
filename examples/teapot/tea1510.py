@@ -14,7 +14,7 @@ import teahuff as H
 import teaplay as TP
 from asm import Asm, CMD, DAT
 
-NF = TP.NF
+NF = 64                         # the experiments' 64-frame loop (they wrap with a mask)
 W = 3
 
 

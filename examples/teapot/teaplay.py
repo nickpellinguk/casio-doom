@@ -2,7 +2,7 @@
 """Pre-rendered spinning teapot: utah.py's ray-marched frames, stored as compressed XOR edge flags,
 played back on the fx-7000G with a decoder that fills and writes to the LCD in one pass.
 
-Offline: 64 frames of a 360-degree yaw turn (utahspin.py). Each frame becomes edge flags (a pixel
+Offline: 85 frames of a tumbling loop (utahspin.py). Each frame becomes edge flags (a pixel
 xor its left neighbour), in the LCD's byte layout (a byte is 8 rows of one column), coded per band:
   2 bytes: a 12-bit mask of the band's non-empty 8-column chunks, chunk 0 in the top bit;
   per non-empty chunk: a byte mask of its non-zero columns (column 0 in the top bit), then those bytes.
@@ -20,7 +20,7 @@ import extrom
 import utahspin as US
 from asm import Asm, CMD, DAT
 
-NF = 64
+NF = 85                         # as many frames as the free ROM holds
 BIT = [8 >> r if r < 4 else 0x80 >> (r - 4) for r in range(8)]
 CODE = 0x8000
 FTAB = 0x8400                   # frame addresses: low bytes, then high bytes a page later
@@ -120,8 +120,8 @@ def build_code(first, loop=True, delay=DELAY):
     if delay:
         a.ld(0x58, delay); a.ld(0x59, 0)
         a.label("dl"); a.sb(0x59, 1); a.jmp("dl", cc="NZ"); a.sb(0x58, 1); a.jmp("dl", cc="NZ")
-    a.ad(0x20, 1); a.an0(0x20, NF - 1)
-    a.jmp("A")
+    a.ad(0x20, 1); a.movrr(0x5A, 0x20); a.sb(0x5A, NF); a.jmp("A", cc="NZ")   # wrap by compare
+    a.ld0(0x20, 0); a.jmp("A")
     return a
 
 
