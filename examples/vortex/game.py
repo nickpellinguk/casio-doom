@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, os.pardir, os.pardir, "tools")]
 from asm import Asm, CMD, DAT
 import logkernel as Kn, drawkernel as D, extrom as X
-import vortex as V, trench as T
+import vortex as V, trench as T, land as L
 
 ROOT = Kn.ROOT
 W, NP, SW, SH, SY, XMAX, SX0 = V.W, V.NP, V.SW, V.SH, V.SY, V.XMAX, V.SX0
@@ -25,10 +25,11 @@ bit = V.bit
 
 # ---- ROM layout (CPU addresses)
 HW = W//2                                              # frames are left-right symmetric: only the left half is stored
-FPAGES = [[0x00, 0x04, 0x08, 0x0C], [0x10, 0x14, 0x18, 0x1C]]   # 4 pages a frame: 2 bands a page, 128 apart
-FBT, PTAB, RTL, RTH = 0x2000, 0x2100, 0x2200, 0x2300   # frame pages; view per ship column; routine lo, hi
-GTAB = 0x2400                                          # 8 pages per bg: white edge, bar rows; black edge, bar rows
-SPR = 0x2C00                                           # ship sprites: a page per bank
+NBG = 3                                                # land, trench, vortex
+FPAGES = [[16*bg + 4*f for f in range(4)] for bg in range(NBG)]   # 4 pages a frame: 2 bands a page, 128 apart
+FBT, PTAB, RTL, RTH = 0x3B00, 0x3C00, 0x3D00, 0x3E00   # frame pages; view per ship column; routine lo, hi
+GTAB = 0xA100                                          # 4 pages per bg: white edge, bar rows; black edge, bar rows
+SPR = 0xAD00                                           # ship sprites: a page per bank
 CODE = 0x8000                                          # main code, then the gather routines
 GX = 0x3000                                            # gate column runs: page per view, 16 bytes a step (white, black)
 RAMF = 0x4200                                          # RAM: the current background's right halves, decoded
@@ -53,9 +54,11 @@ def floor_y(k):
 
 def gate_y(k, bg):
     """Gate centre row. Trench: a world rectangle standing on the floor, so it rides the curve up and away.
-    Vortex: the same screen size, on the vortex centre, dropping toward the ship as it nears."""
+    Land and vortex: the same screen size, on the horizon / vortex centre, dropping toward the ship as it nears."""
     hw = gate_size(k)
     if bg == 0:
+        return L.HORIZON + (SY + SH/2 - L.HORIZON)*(hw/gate_size(K - 1))**2
+    if bg == 1:
         return floor_y(k) - (floor_y(K - 1) - (SY + SH/2))*(hw/gate_size(K - 1))**2   # lift: end on the ship
     return 31.5 + (SY + SH/2 - 31.5)*(hw/gate_size(K - 1))**2           # from the vortex centre to the ship
 
@@ -88,7 +91,7 @@ def gate_cols(k, p, g=0):
 _frames = {}
 def frames(bg):
     if bg not in _frames:
-        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in (T.frame(f) if bg == 0 else V.vortex(f))] for f in range(4)]
+        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in [L.frame, T.frame, V.vortex][bg](f)] for f in range(4)]
 
     return _frames[bg]
 
@@ -116,16 +119,16 @@ def model(idx, sx, bank, gate, k8):
 
 def tables():
     rom = []
-    for bg in (0, 1):
+    for bg in range(NBG):
         for f, img in enumerate(frames(bg)):
             data = bytearray()
             for b in range(8):
                 data += bytes(sum(bit(w) for w in range(8) if img[8*b + w][x]) for x in range(HW)) + bytes(128 - HW)
             rom.append((FPAGES[bg][f] << 8, bytes(data)))
-    rom.append((FBT, bytes(FPAGES[0] + FPAGES[1])))
+    rom.append((FBT, bytes(sum(FPAGES, []))))
     rom.append((PTAB, bytes(V.pos(min(sx, XMAX)) for sx in range(256))))
     g = bytearray()
-    for bg in (0, 1):
+    for bg in range(NBG):
         for gr in (0, 1):
             E8, H8 = bytearray(256), bytearray(256)
             for k in range(K):
@@ -164,7 +167,7 @@ def emit_decode(a):
     a.label("decode")
     a.ld0(0x1C, 0)
     a.label("dpg")
-    a.movrr(0x57, 0x1D); a.an(0x57, 0x04)                                              # ROM page: 4 * (idx & 4) + j
+    a.movrr(0x57, 0x1D); a.an(0x57, 0x0C)                                              # ROM page: 4 * (idx & $0C) + j
     for _ in range(2): a.movrr0(0x1E, 0x57); a.addrr(0x57, 0x1E)
     a.addrr(0x57, 0x1C); a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
     a.ld(0x7A, RAMF >> 8); a.addrr(0x7A, 0x1C)
@@ -204,7 +207,7 @@ def emit_frame(a):
     a.ld(0x78, PTAB >> 8); a.ld_ro(0x57, 0x10); a.movrr0(0x1F, 0x57)                   # view
     a.ld(0x78, RTL >> 8); a.ld_ro(0x57, 0x10); a.movrr0(0x1A, 0x57)
     a.ld(0x78, RTH >> 8); a.ld_ro(0x57, 0x10); a.movrr0(0x1E, 0x57); a.movrr(0x5A, 0x1E)
-    a.movrr(0x5E, 0x1D); a.an(0x5E, 0x04); a.sb(0x5E, (-(GTAB >> 8)) & 0xFF)  # gate rows page
+    a.movrr(0x5E, 0x1D); a.an(0x5E, 0x0C); a.sb(0x5E, (-(GTAB >> 8)) & 0xFF)  # gate rows page
     a.movrr(0x57, 0x18); a.addrr(0x57, 0x18); a.movrr0(0x39, 0x57)                     # gate column runs (16k)
     a.ld(0x79, GX >> 8); a.addrr(0x79, 0x1F); a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2B, ireg=1, bank1=False)
     a.movrr(0x56, 0x1D); a.an(0x56, 0x03)                                              # $17 = RAMF page + 4f
@@ -262,7 +265,7 @@ def emit_state(a):
     """Advance the background loop, the cruise timer and the gate."""
     a.movrr(0x57, 0x15); a.sb(0x57, 1); a.movrr0(0x15, 0x57); a.jmp("an1", cc="NZ")
     a.ld0(0x15, ANIM)
-    a.movrr(0x57, 0x1D); a.movrr(0x56, 0x1D); a.an(0x56, 0x04); a.sb(0x57, 0xFF); a.an(0x57, 0x03)
+    a.movrr(0x57, 0x1D); a.movrr(0x56, 0x1D); a.an(0x56, 0x0C); a.sb(0x57, 0xFF); a.an(0x57, 0x03)
     a.movrr0(0x1E, 0x56); a.addrr(0x57, 0x1E); a.movrr0(0x1D, 0x57)                  # idx = bg | (f + 1) & 3
     a.label("an1")
     a.movrr(0x57, 0x14); a.an(0x57, 0xFF); a.jmp("cruise", cc="NZ", neg=True)
@@ -275,7 +278,10 @@ def emit_state(a):
     a.jmp("sdone", cc="C")                                                            # left of the gate: missed
     a.movrr(0x56, 0x25); a.movrr0(0x1E, 0x56); a.subrr(0x57, 0x1E)
     a.jmp("sdone", cc="C", neg=True)                                                  # right of it: missed
-    a.movrr(0x57, 0x1D); a.xr(0x57, 0x04); a.movrr0(0x1D, 0x57); a.cal("decode"); a.jmp("sdone")
+    nw = Kn.L("nw")
+    a.movrr(0x57, 0x1D); a.sb(0x57, 0xFC); a.movrr(0x56, 0x1D); a.sb(0x56, 4*NBG - 4)   # next background, wrapping
+    a.jmp(nw, cc="C"); a.movrr0(0x1E, 0x56); a.movrr(0x57, 0x1E)
+    a.label(nw); a.movrr0(0x1D, 0x57); a.cal("decode"); a.jmp("sdone")
     a.label("cruise")
     a.movrr(0x57, 0x11); a.sb(0x57, 1); a.movrr0(0x11, 0x57); a.jmp("sdone", cc="NZ")
     a.ld0(0x14, 1); a.ld0(0x18, 0); a.ld0(0x1B, GSTEP)
@@ -323,7 +329,6 @@ def build(stop_after=None):
     emit_state(a)
     a.jmp("frame")
     a.label("halt"); a.jmp("halt")
-    assert FPAGES == [[0x00, 0x04, 0x08, 0x0C], [0x10, 0x14, 0x18, 0x1C]]           # decode assumes this
     emit_andrun(a); emit_decode(a)
     code = a.assemble()
     rbase = (CODE + len(code) + 0xFF) & ~0xFF
@@ -381,7 +386,7 @@ if __name__ == "__main__":
     if "gif" in sys.argv[1:]: record_gif(); sys.exit()
     ok = True
     for n, keys in ((0, ""), (40, ""), (160, ""), (175, ""), (188, ""), (200, ""), (370, ""), (400, ""),
-                    (380, "hold 12000\npress LEFT\n"), (200, "hold 12000\npress LEFT\n")):
+                    (380, "hold 12000\npress LEFT\n"), (200, "hold 12000\npress LEFT\n"), (560, "")):
         cyc, got, rd, cs = run(n, keys)
         sx, bank, gate, k8, idx = rd[0x10], rd[0x12] - 1, rd[0x14], rd[0x18], rd[0x1D]
         want = model(idx, sx, bank, gate, k8)
