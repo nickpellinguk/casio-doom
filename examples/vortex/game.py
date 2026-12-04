@@ -55,7 +55,7 @@ def gate_y(k, bg):
     hw = gate_size(k)
     if bg == 0:
         return floor_y(k) - (floor_y(K - 1) - (SY + SH/2))*(hw/gate_size(K - 1))**2   # lift: end on the ship
-    return 31.5 + 13*min(1.0, hw/26)
+    return 31.5 + (SY + SH/2 - 31.5)*(hw/gate_size(K - 1))**2           # from the vortex centre to the ship
 
 
 def gate_rows(k, bg, g=0):
