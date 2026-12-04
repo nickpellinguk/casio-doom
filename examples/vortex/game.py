@@ -34,7 +34,7 @@ BUF = 0x4100                                           # the band being built, c
 
 # ---- timing (in drawn frames)
 WAIT, GSTEP, ANIM = 150, 2, 3                          # cruise before a gate; frames per gate step; per bg frame
-GHW, GHH = 0.45, 0.28                                  # the gate in the trench: world half-width, half-height
+GHW, GHH = 0.45, 0.45                                  # the gate in the trench: world half-width, half-height
 
 
 def gate_size(k): return 2*1.2**k                      # screen half-width at step k (both backgrounds)
@@ -56,7 +56,7 @@ def gate_y(k, bg):
 def gate_rows(k, bg, g=0):
     """Per band: (edge rows, bar rows) bit masks for step k; g = 1 grows the frame by a pixel each side
     (the black outline, drawn first, under the white frame)."""
-    hw = gate_size(k); hh = hw*0.62; th = max(1, round(hh/7))
+    hw = gate_size(k); hh = hw; th = max(1, round(hh/7))
     y0, y1 = round(gate_y(k, bg) - hh) - g, round(gate_y(k, bg) + hh) + g
     E, H = [0]*8, [0]*8
     for y in range(max(0, y0), min(63, y1) + 1):
