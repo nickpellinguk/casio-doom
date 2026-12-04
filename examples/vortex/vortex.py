@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Vortex: a spaceship flying into a rolling tunnel, native from external ROM.
 
-The background is a 4-frame vortex loop, each frame 160 columns wide (two thirds wider than the screen),
-stored band by band. Since an LCD byte is one column of a band, any 96 of the 160 columns can be
-shown just by choosing which bytes to load. Each view position (11, set by the ship's column) has
-its own unrolled routine: runs of kept columns load straight into the 8 output registers with one
-ldm each, dropped columns are stepped over with a throwaway ldm, and every 8 go out with stlem. The
-dropped columns bunch up on the side the ship moves toward: fly left and the left wall opens out
-while the far end of the tunnel slides away to the right.
+The background is a 4-frame vortex loop, each frame 160 columns wide, stored band by band. Since an
+LCD byte is one column of a band, the screen can show any source column in any screen column just
+by choosing which bytes to load. The vortex centre always stays on screen column 48; around it,
+columns are dropped on the ship's side and shown twice on the other, with the density changing
+smoothly across the screen, to finesse the perspective. Each view position (11, set by the ship's
+column) has its own unrolled routine: runs of consecutive source columns load straight into the 8
+output registers with one ldm each, a skip or a repeat just sets the read pointer's low byte, and
+every 8 go out with stlem.
 
 The ship (from 3D Wars) sits at the bottom front (rows 49-63, bands 6 and 7). Those two bands are copied to RAM,
 the ship is patched in with 8-byte AND (mask) and OR (ink) at any column (bytes are columns, so no
@@ -40,9 +41,9 @@ def vortex(f):
     tones at mid-grey. Every term moves a whole number of periods per 4 frames, so the loop is
     seamless."""
     import numpy as np
-    cx, cy = (W - 1)/2, 31.5
+    cx, cy = W/2, 31.5
     y, x = np.mgrid[0:64, 0:W].astype(float)
-    dx, dy = (x - cx)*96/W, (y - cy)*1.15                # drawn narrow: the centre view keeps 96 of W
+    dx, dy = x - cx, (y - cy)*1.15
     r = np.maximum(np.hypot(dx, dy), 0.5)
     th = np.arctan2(dy, dx)
     lr = np.log(r)
@@ -92,15 +93,18 @@ def ship(bank):
 
 
 def colmap(p):
-    """The 96 source columns (of W) shown at view position p (0..NP-1). All W - 96 dropped columns are
-    spread with a density that leans to one side: at the centre the same everywhere; turned fully,
-    twice that on the ship's side and none on the other."""
-    t = -(p - (NP - 1)/2)/((NP - 1)/2)                        # squeeze the side the ship moves toward
-    S, acc = [], 0.0
-    for x in range(96):
-        S.append(x + round(acc))
-        acc += (W - 96)/96*(1 + t*(2*x/95 - 1))
-    assert all(b > a for a, b in zip(S, S[1:])) and S[-1] <= W - 1
+    """The source column (of W) shown in each screen column at view position p (0..NP-1). The
+    vortex centre (source W/2) always lands on screen column 48; around it the step through the
+    source changes smoothly across the screen: at the centre view 1 everywhere, turned fully 1.8
+    at the ship's edge of the screen (columns dropped) falling to 0.2 at the other (columns shown
+    again and again). The ship's side seems to turn away, the other to come toward you."""
+    t = (p - (NP - 1)/2)/((NP - 1)/2)                         # -1: ship at the left
+    step = lambda x: 1 - 0.8*t*(1 - 2*x/95)
+    S, acc = [0]*96, W/2
+    for x in range(48, 96): S[x] = round(acc); acc += step(x)
+    acc = W/2
+    for x in range(47, -1, -1): acc -= step(x); S[x] = round(acc)
+    assert all(b >= a for a, b in zip(S, S[1:])) and 0 <= S[0] and S[-1] < W
     return S
 
 
@@ -137,20 +141,20 @@ def tables():
 
 
 def emit_routines(r, kinds=("lcd", "ram")):
-    """Per view position, two unrolled band routines (to the LCD, to the RAM band): I0 at source
-    column 0; each run of consecutive source columns loads with one ldm into the output group, each
-    gap is skipped by a throwaway ldm, and each full group goes out with stlem (or stm)."""
+    """Per view position, unrolled band routines (to the LCD, or to the RAM band): each run of
+    consecutive source columns loads with one ldm into the output group; wherever the next column
+    is not the next byte (a skip, or a column shown again) the read pointer's low byte ($38, I0) is
+    simply set. Each full group goes out with stlem (or stm)."""
     for p in range(NP):
         S = colmap(p)
         for kind in kinds:
             r.label(f"{kind}{p}")
-            cur = 0
+            cur = None
             for g in range(12):
                 k = 0
                 while k < 8:
                     src = S[8*g + k]
-                    while cur < src:                                   # skip
-                        n = min(8, src - cur); r.ldm(0x28, 0x28 + n - 1, ireg=0, bank1=False); cur += n
+                    if src != cur: r.ld0(0x38, src); cur = src         # skip or repeat
                     n = 1
                     while k + n < 8 and S[8*g + k + n] == src + n: n += 1
                     r.ldm(0x48 + k, 0x48 + k + n - 1, ireg=0); cur += n; k += n
