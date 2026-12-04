@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Vortex: a spaceship flying into a rolling tunnel, native from external ROM.
 
-The background is a 4-frame vortex loop, each frame 120 columns wide (25% wider than the screen),
-stored band by band. Since an LCD byte is one column of a band, any 96 of the 120 columns can be
+The background is a 4-frame vortex loop, each frame 160 columns wide (two thirds wider than the screen),
+stored band by band. Since an LCD byte is one column of a band, any 96 of the 160 columns can be
 shown just by choosing which bytes to load. Each view position (11, set by the ship's column) has
 its own unrolled routine: runs of kept columns load straight into the 8 output registers with one
 ldm each, dropped columns are stepped over with a throwaway ldm, and every 8 go out with stlem. The
 dropped columns bunch up on the side the ship moves toward: fly left and the left wall opens out
 while the far end of the tunnel slides away to the right.
 
-The ship sits at the bottom front (rows 48-59, bands 6 and 7). Those two bands are copied to RAM,
+The ship (from 3D Wars) sits at the bottom front (rows 49-63, bands 6 and 7). Those two bands are copied to RAM,
 the ship is patched in with 8-byte AND (mask) and OR (ink) at any column (bytes are columns, so no
 shifting), and then streamed like the rest. Three sprites: banking left, level, banking right.
 """
@@ -19,14 +19,15 @@ from asm import Asm, CMD, DAT
 import logkernel as Kn, drawkernel as D, extrom as X
 
 ROOT = Kn.ROOT
-HOOK, CODE = Kn.HOOK, 0x1800
-VORT, RTAB, SPR = 0x0000, 0x1000, 0x1400       # 4 frames x 8 bands x 128 (120 used); routine tables; sprites
-ROUT = 0x8000                                  # the unrolled column-gather routines
+HOOK, CODE = Kn.HOOK, 0x2800
+VORT, RTAB, SPR = 0x0000, 0x2000, 0x2400       # 4 frames x 8 bands x 256 (160 used); routine tables; sprites (a page each)
+ROUT, ROUT2 = 0x8000, 0x2A00                   # the unrolled column-gather routines: to the LCD, to RAM
 NP = 11                                        # view positions
 BUF = 0x4100                                   # bands 6 and 7, columns at +1..+96
-W, NF = 120, 4
-SX0, SPEED, ANIM = 40, 2, 3                    # ship start column, pixels a frame, frames per vortex step
-SY = 48                                        # ship top row
+W, NF = 160, 4
+SW, SH, SY = 40, 15, 49                         # ship box: width (5 groups), height, top row (bands 6-7)
+XMAX = 96 - SW
+SX0, SPEED, ANIM = XMAX // 2, 2, 3             # ship start column, pixels a frame, frames per vortex step
 
 
 def bit(w): return (0x8 >> (w % 4)) << (4*(w // 4))
@@ -41,7 +42,7 @@ def vortex(f):
     import numpy as np
     cx, cy = (W - 1)/2, 31.5
     y, x = np.mgrid[0:64, 0:W].astype(float)
-    dx, dy = x - cx, (y - cy)*1.15
+    dx, dy = (x - cx)*96/W, (y - cy)*1.15                # drawn narrow: the centre view keeps 96 of W
     r = np.maximum(np.hypot(dx, dy), 0.5)
     th = np.arctan2(dy, dx)
     lr = np.log(r)
@@ -57,56 +58,60 @@ def vortex(f):
     return out.tolist()
 
 
-SHIP = ["................",              # inset a pixel all round, so the white halo
-        "......####......",              # (the mask, one pixel wider) closes everywhere
-        ".....######.....",
-        ".....##..##.....",
-        "....########....",
-        ".##.########.##.",
-        ".##############.",
-        ".##############.",
-        ".#####.##.#####.",
-        "..###..##..###..",
-        "......#..#......",
-        "................"]
+# The ship from 3D Wars (Nick Pelling's unreleased BBC Micro game), resampled from a screenshot to square
+# pixels: left half, mirrored. Red engine pods become a checker.
+HALF = ["..........####.....",
+        ".........###o###.##",
+        "........###oo#####o",
+        "......###ooooo##ooo",
+        ".....###o#####oo#oo",
+        "#########o###o#####",
+        "#ooooo##o###o#oo#oo",
+        "#####o##o####ooo#oo",
+        "..######oo##o#oo#o#",
+        "......###o#########",
+        ".........#######..."]
+SHIP = ["." * SW] * 2 + ["." + h + h[::-1] + "." for h in HALF] + ["." * SW] * 2
 
 
 def ship(bank):
-    """(ink, mask) as 12 rows x 16 of 0/1; bank -1, 0, 1 rolls the ship about its centre."""
-    a = math.radians(14*bank)
-    ink = [[0]*16 for _ in range(12)]
-    for y in range(12):
-        for x in range(16):
-            u, v = x - 7.5, y - 5.5
-            su, sv = u*math.cos(a) + v*math.sin(a) + 7.5, -u*math.sin(a) + v*math.cos(a) + 5.5
-            i, j = round(sv), round(su)
-            if 0 <= i < 12 and 0 <= j < 16 and SHIP[i][j] == "#": ink[y][x] = 1
-    cover = [[int(any(ink[y + dy][x + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)
-                      if 0 <= y + dy < 12 and 0 <= x + dx < 16)) for x in range(16)] for y in range(12)]
+    """(ink, cover) as SH rows x SW of 0/1; bank -1, 0, 1 rolls the ship a little about its centre.
+    cover is the ship grown by a pixel: a white halo so it reads on black."""
+    a = math.radians(5*bank)
+    cx, cy = (SW - 1)/2, (SH - 1)/2
+    ink = [[0]*SW for _ in range(SH)]; body = [[0]*SW for _ in range(SH)]
+    for y in range(SH):
+        for x in range(SW):
+            u, v = x - cx, y - cy
+            j, i = round(u*math.cos(a) + v*math.sin(a) + cx), round(-u*math.sin(a) + v*math.cos(a) + cy)
+            if 0 <= i < SH and 0 <= j < SW and SHIP[i][j] != ".":
+                body[y][x] = 1; ink[y][x] = int(SHIP[i][j] == "#")
+    cover = [[int(any(body[y + dy][x + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                      if 0 <= y + dy < SH and 0 <= x + dx < SW)) for x in range(SW)] for y in range(SH)]
     return ink, cover
 
 
 def colmap(p):
-    """The 96 source columns (of 120) shown at view position p (0..NP-1). All 24 dropped columns are
-    spread with a density that leans to one side: at the centre one in five everywhere; turned
-    fully, every other column on the ship's side and none on the other."""
+    """The 96 source columns (of W) shown at view position p (0..NP-1). All W - 96 dropped columns are
+    spread with a density that leans to one side: at the centre the same everywhere; turned fully,
+    twice that on the ship's side and none on the other."""
     t = -(p - (NP - 1)/2)/((NP - 1)/2)                        # squeeze the side the ship moves toward
     S, acc = [], 0.0
     for x in range(96):
         S.append(x + round(acc))
-        acc += 0.25*(1 + t*(2*x/95 - 1))
+        acc += (W - 96)/96*(1 + t*(2*x/95 - 1))
     assert all(b > a for a, b in zip(S, S[1:])) and S[-1] <= W - 1
     return S
 
 
-def pos(sx): return min(NP - 1, (sx + 4)//8)
+def pos(sx): return min(NP - 1, round(sx*(NP - 1)/XMAX))
 
 
 def model(f, sx, bank):
     img = vortex(f); S = colmap(pos(sx)); ink, cover = ship(bank)
     out = [[row[c] for c in S] for row in img]
-    for y in range(12):
-        for x in range(16):
+    for y in range(SH):
+        for x in range(SW):
             if cover[y][x]: out[SY + y][sx + x] = ink[y][x]
     return out
 
@@ -116,25 +121,28 @@ def tables():
     for f in range(NF):
         img = vortex(f)
         for b in range(8):
-            vort += bytes(sum(bit(w) for w in range(8) if img[8*b + w][x]) for x in range(W)) + bytes(128 - W)
+            vort += bytes(sum(bit(w) for w in range(8) if img[8*b + w][x]) for x in range(W)) + bytes(256 - W)
     spr = bytearray()
-    for bank in (-1, 0, 1):
+    for bank in (-1, 0, 1):                                  # a page each: per band 6, 7, per group: mask, ink
         ink, cover = ship(bank)
+        page = bytearray()
         for b in range(2):
-            col = lambda m, x: sum(bit(w) for w in range(8) if 8*b + w < 12 and m[8*b + w][x])
-            for g in range(2):
-                spr += bytes(~col(cover, 8*g + x) & 0xFF for x in range(8))
-                spr += bytes(col(ink, 8*g + x) & col(cover, 8*g + x) for x in range(8))
+            rows = [(w, 48 + 8*b + w - SY) for w in range(8)]
+            col = lambda m, x: sum(bit(w) for w, y in rows if 0 <= y < SH and m[y][x])
+            for g in range(SW // 8):
+                page += bytes(~col(cover, 8*g + x) & 0xFF for x in range(8))
+                page += bytes(col(ink, 8*g + x) & col(cover, 8*g + x) for x in range(8))
+        spr += page + bytes(256 - len(page))
     return bytes(vort), bytes(spr)
 
 
-def emit_routines(r):
+def emit_routines(r, kinds=("lcd", "ram")):
     """Per view position, two unrolled band routines (to the LCD, to the RAM band): I0 at source
     column 0; each run of consecutive source columns loads with one ldm into the output group, each
     gap is skipped by a throwaway ldm, and each full group goes out with stlem (or stm)."""
     for p in range(NP):
         S = colmap(p)
-        for kind in ("lcd", "ram"):
+        for kind in kinds:
             r.label(f"{kind}{p}")
             cur = 0
             for g in range(12):
@@ -154,9 +162,9 @@ def emit_routines(r):
 # ---------------------------------------------------------------- native
 # bank 0 state: $10 ship column, $12 sprite offset (0, 64, 128), $13 frame * 4, $14 window offset, $15 anim count
 def emit_keys(a):
-    a.ld0(0x12, 64)
+    a.ld0(0x12, 1)
     a.pst("KO", 0x44); a.gst_ki(0x45); a.movrr0(0x17, 0x45)
-    for bitm, d, lim, spr in ((0x08, -SPEED, 0, 0), (0x10, SPEED, 80, 128)):
+    for bitm, d, lim, spr in ((0x08, -SPEED, 0, 0), (0x10, SPEED, XMAX, 2)):
         no, ok = Kn.L("k"), Kn.L("ko")
         a.movrr(0x45, 0x17); a.an(0x45, bitm); a.jmp(no, cc="NZ", neg=True)
         a.ld0(0x12, spr)
@@ -185,8 +193,7 @@ def emit_draw(a):
     D.gfx_cmd(a, 0); a.jmp(nb)
     a.label(b1); D.gfx_cmd(a, 1)
     a.label(nb)
-    a.movrr(0x57, 0x19); a.clc(); a.rod(0x57); a.ld(0x56, 0); a.jmp("lo0", cc="C", neg=True); a.ld(0x56, 0x80)
-    a.label("lo0"); a.movrr0(0x38, 0x56)
+    a.ld0(0x38, 0); a.movrr(0x57, 0x19)                                      # I0 = band page of this frame
     a.sb(0x57, (-(VORT >> 8)) & 0xFF); a.addrr(0x57, 0x13); a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
     a.movrr(0x57, 0x19); a.sb(0x57, 6); a.jmp("ship", cc="C", neg=True)
     a.ijmp(0x1A, 0x5A)
@@ -197,12 +204,12 @@ def emit_draw(a):
     a.ijmp(0x1B, 0x5B)
     a.label("rram")
     a.movrr(0x57, 0x19); a.sb(0x57, 6)
-    a.ld(0x56, SPR & 0xFF); a.an(0x57, 1); a.jmp("s0", cc="NZ", neg=True); a.ld(0x56, (SPR + 32) & 0xFF)
-    a.label("s0"); a.addrr(0x56, 0x12); a.movrr0(0x39, 0x56); a.ld(0x79, SPR >> 8)
+    a.ld0(0x39, 0); a.an(0x57, 1); a.jmp("s0", cc="NZ", neg=True); a.ld0(0x39, 16*SW//8)   # I1 = sprite band
+    a.label("s0"); a.ld(0x79, SPR >> 8); a.addrr(0x79, 0x12)
     a.movrr0(0x1E, 0x5C); a.movrr(0x7A, 0x1E); a.movrr(0x78, 0x1E)
     a.movrr(0x56, 0x10); a.movrr0(0x3A, 0x56)                         # I2 = BUF + sx (pre-inc)
     a.sb(0x56, 0xFF); a.movrr0(0x38, 0x56)                            # I0 = BUF + sx + 1
-    for g in range(2):
+    for g in range(SW // 8):
         a.ldm(0x48, 0x4F, ireg=0); a.ldm(0x00, 0x07, ireg=1, bank1=False); a.ldm(0x08, 0x0F, ireg=1, bank1=False)
         a.andm(0x48, 0x00); a.orm(0x48, 0x08); a.stm(0x48, 0x4F, ireg=2)
     a.ld0(0x38, 1); lp2 = Kn.L("s"); a.ld(0x47, 12); a.label(lp2)
@@ -229,15 +236,17 @@ def build(stop_after=None):
     a.ad(0x16, 1)                                                     # frame count (for the tests)
     a.movrr(0x57, 0x15); a.sb(0x57, 1); a.movrr0(0x15, 0x57); a.jmp("frame", cc="NZ")
     a.ld0(0x15, ANIM)
-    a.movrr(0x57, 0x13); a.sb(0x57, 0xFC); a.an(0x57, 0x0C); a.movrr0(0x13, 0x57)  # next vortex frame
+    a.movrr(0x57, 0x13); a.sb(0x57, 0xF8); a.an(0x57, 0x18); a.movrr0(0x13, 0x57)  # next vortex frame (8 pages)
     a.jmp("frame")
     a.label("halt"); a.jmp("halt")
     code = a.assemble()                                  # first, for the labels the routines return to
-    r = Asm(ROUT)
-    for k in ("rlcd", "rram"): r.labels[k] = a.labels[k]
-    emit_routines(r); rcode = r.assemble()
-    assert CODE + len(code) <= 0x3000 and ROUT + len(rcode) <= 0x9FD0, (len(code), len(rcode))
-    rt = [r.labels[f"{k}{pos(sx)}"] for k in ("lcd", "ram") for sx in range(256)]
+    r, r2 = Asm(ROUT), Asm(ROUT2)
+    for q in (r, r2):
+        for k in ("rlcd", "rram"): q.labels[k] = a.labels[k]
+    emit_routines(r, ("lcd",)); emit_routines(r2, ("ram",)); rcode, rcode2 = r.assemble(), r2.assemble()
+    assert CODE + len(code) <= ROUT2 and ROUT2 + len(rcode2) <= 0x4000 and ROUT + len(rcode) <= 0x9FD0, \
+        (len(code), len(rcode), len(rcode2))
+    rt = [r.labels[f"lcd{pos(sx)}"] for sx in range(256)] + [r2.labels[f"ram{pos(sx)}"] for sx in range(256)]
     rtab = bytes(v & 0xFF for v in rt[:256]) + bytes(v >> 8 for v in rt[:256]) + \
         bytes(v & 0xFF for v in rt[256:]) + bytes(v >> 8 for v in rt[256:])
     dst = os.path.join(ROOT, "out", "rom-vortex"); os.makedirs(dst, exist_ok=True)
@@ -245,10 +254,10 @@ def build(stop_after=None):
         open(os.path.join(dst, fn), "wb").write(open(os.path.join(ROOT, "rom", fn), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     X.wipe(rom1)
-    X.place(rom1, [(CODE, code), (ROUT, rcode), (VORT, vort), (RTAB, rtab), (SPR, spr)])
+    X.place(rom1, [(CODE, code), (ROUT, rcode), (ROUT2, rcode2), (VORT, vort), (RTAB, rtab), (SPR, spr)])
     rom1[HOOK:HOOK+3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return a.labels, dst, len(code) + len(rcode)
+    return a.labels, dst, len(code) + len(rcode) + len(rcode2)
 
 
 def run(nframes, keys=""):
@@ -287,9 +296,9 @@ if __name__ == "__main__":
     if "gif" in sys.argv[1:]: record_gif(); sys.exit()
     ok = True
     for n, keys in ((0, ""), (5, ""), (13, ""), (250, "hold 400\npress LEFT\n"), (250, "hold 300\npress RIGHT\n"),
-                    (250, "hold 5000\npress LEFT\n"), (250, "hold 200\npress LEFT\nhold 5000\npress RIGHT\n")):
+                    (250, "hold 12000\npress LEFT\n"), (250, "hold 200\npress LEFT\nhold 12000\npress RIGHT\n")):
         cyc, got, rd, cs = run(n, keys)
-        sx, bank, f = rd[0x10], {0: -1, 64: 0, 128: 1}[rd[0x12]], rd[0x13] >> 2
+        sx, bank, f = rd[0x10], rd[0x12] - 1, rd[0x13] >> 3
         want = model(f, sx, bank)
         diff = sum(got[y][x] != want[y][x] for y in range(64) for x in range(96))
         ok &= diff == 0
