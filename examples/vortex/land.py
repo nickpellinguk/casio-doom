@@ -1,30 +1,29 @@
 """The land background for game.py: 4 looping frames, W x 64, rows of 0/1 (1 = black), ray-cast.
 
-White sky down to a horizon three-quarters of the way up the screen; below it black rolling land
-whose shape shows only through white circular spots laid on the ground in a grid, each row of spots
-threaded on a thin line that follows the undulations. The land undulates
-across the direction of travel: ridges and valleys run along the track, the ship flying down a valley.
-The spots move a quarter spacing a frame, so 4 frames loop. Left-right symmetric about the centre.
+White sky down to a horizon three-quarters of the way up the screen; below it black land: a diagonal
+lattice of humps, h = AMP cos(2 pi x/P) cos(2 pi z/P), whose peaks sit on a checkerboard. Its shape
+shows only through thin white lines running diagonally from peak to peak (x +- z = multiples of P),
+draped over the humps. The land moves P/4 a frame, so 4 frames loop; beyond ZDET it is plain black.
+Left-right symmetric about the centre.
 """
 import numpy as np
 
 HORIZON, FOCAL = 16, 56           # horizon row; pixels per unit at depth 1
 CAM = 1.3                         # camera height above the mean ground
-D = 1.1                           # spot spacing
-RS = 0.19                         # spot radius
-AMP = 0.275                       # hill height
-PX = 2*D                          # ridge spacing across the track
+P = 2.2                           # lattice period
+AMP = 0.35                        # hump height
+ZDET = 10                         # lines drawn out to here; black beyond
 ZFAR = 40
 
 
 def ground(x, z):
-    return -AMP*np.cos(2*np.pi*x/PX)                     # ridges running along the track; a valley under the camera
+    return AMP*np.cos(2*np.pi*x/P)*np.cos(2*np.pi*z/P)
 
 
 def frame(f, W=160):
     img = np.zeros((64, W), dtype=int)            # white sky
     img[HORIZON:] = 1
-    shift = D*f/4
+    shift = P*f/4
     zs = np.concatenate([np.arange(0.4, 10, 0.01), np.arange(10, ZFAR, 0.04)])
     cx = W/2
     for y in range(HORIZON - 4, 64):
@@ -37,8 +36,9 @@ def frame(f, W=160):
                 img[y, x] = 0 if y < HORIZON + 1 else 1   # sky, or too far: black land
                 continue
             i = hit[0]; zw = zs[i] + shift; xw = X[i]
-            if zs[i] > 16: img[y, x] = 1; continue        # spots too fine to draw
-            gx, gz = xw - D*np.round(xw/D), zw - D*np.round(zw/D)
-            line = abs(gz) < max(0.02, 0.3*zs[i]/FOCAL)      # a thin line across, through each row of spots
-            img[y, x] = 0 if gx*gx + gz*gz < RS*RS or line else 1
+            if zs[i] > ZDET: img[y, x] = 1; continue
+            w = max(0.045, 0.55*zs[i]/FOCAL)              # line half-width: about a pixel
+            d1 = abs((xw - zw + P/2) % P - P/2)/np.sqrt(2)
+            d2 = abs((xw + zw + P/2) % P - P/2)/np.sqrt(2)
+            img[y, x] = 0 if min(d1, d2) < w else 1
     return img.tolist()
