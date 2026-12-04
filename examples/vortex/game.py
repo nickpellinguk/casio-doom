@@ -34,19 +34,29 @@ BUF = 0x4100                                           # the band being built, c
 
 # ---- timing (in drawn frames)
 WAIT, GSTEP, ANIM = 150, 2, 3                          # cruise before a gate; frames per gate step; per bg frame
-GY = [T.HORIZON, 31.5]                                 # gate centre row: each background's vanishing point
+GHW, GHH = 0.45, 0.28                                  # the gate in the trench: world half-width, half-height
 
 
-def gate_size(k): return 3*1.18**k
+def gate_size(k): return 2*1.2**k                      # screen half-width at step k (both backgrounds)
 
 
-K = next(k for k in range(64) if gate_size(k) > 72)     # the step at which the ship is through
+K = next(k for k in range(64) if gate_size(k) > 26)     # the step at which the ship reaches it
+
+
+def gate_y(k, bg):
+    """Gate centre row. Trench: a world rectangle standing on the floor, so it rides the curve up and away.
+    Vortex: the same screen size, on the vortex centre, dropping toward the ship as it nears."""
+    hw = gate_size(k)
+    if bg == 0:
+        z = T.FOCAL*GHW/hw
+        return T.HORIZON - T.FOCAL*(T.axis(z) - T.R + GHH + 0.05)/z
+    return 31.5 + 13*min(1.0, hw/26)
 
 
 def gate_rows(k, bg):
     """Per band: (edge rows, bar rows) bit masks for step k."""
     hw = gate_size(k); hh = hw*0.62; th = max(1, round(hh/7))
-    y0, y1 = round(GY[bg] - hh), round(GY[bg] + hh)
+    y0, y1 = round(gate_y(k, bg) - hh), round(gate_y(k, bg) + hh)
     E, H = [0]*8, [0]*8
     for y in range(max(0, y0), min(63, y1) + 1):
         E[y >> 3] |= bit(y & 7)
@@ -213,7 +223,12 @@ def emit_state(a):
     a.movrr(0x57, 0x1B); a.sb(0x57, 1); a.movrr0(0x1B, 0x57); a.jmp("sdone", cc="NZ")
     a.ld0(0x1B, GSTEP); a.movrr(0x57, 0x18); a.sb(0x57, 0xF8); a.movrr0(0x18, 0x57)    # next gate step
     a.sb(0x57, 8*K); a.jmp("sdone", cc="NZ")
-    a.ld0(0x14, 0); a.ld0(0x11, WAIT)                                                 # through: flip
+    a.ld0(0x14, 0); a.ld0(0x11, WAIT)                                                 # reached: gate off
+    a.movrr(0x57, 0x10); a.sb(0x57, 0x100 - SW//2)                                    # ship centre = sx + SW/2
+    a.movrr(0x56, 0x24); a.movrr0(0x1E, 0x56); a.subrr(0x57, 0x1E)
+    a.jmp("sdone", cc="C")                                                            # left of the gate: missed
+    a.movrr(0x56, 0x25); a.movrr0(0x1E, 0x56); a.subrr(0x57, 0x1E)
+    a.jmp("sdone", cc="C", neg=True)                                                  # right of it: missed
     a.movrr(0x57, 0x1D); a.xr(0x57, 0x04); a.movrr0(0x1D, 0x57); a.jmp("sdone")
     a.label("cruise")
     a.movrr(0x57, 0x11); a.sb(0x57, 1); a.movrr0(0x11, 0x57); a.jmp("sdone", cc="NZ")
@@ -296,7 +311,7 @@ if __name__ == "__main__":
     if "gif" in sys.argv[1:]: record_gif(); sys.exit()
     ok = True
     for n, keys in ((0, ""), (40, ""), (160, ""), (175, ""), (188, ""), (200, ""), (370, ""), (400, ""),
-                    (380, "hold 12000\npress LEFT\n")):
+                    (380, "hold 12000\npress LEFT\n"), (200, "hold 12000\npress LEFT\n")):
         cyc, got, rd, cs = run(n, keys)
         sx, bank, gate, k8, idx = rd[0x10], rd[0x12] - 1, rd[0x14], rd[0x18], rd[0x1D]
         want = model(idx, sx, bank, gate, k8)
