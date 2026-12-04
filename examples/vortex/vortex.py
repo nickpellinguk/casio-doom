@@ -36,26 +36,23 @@ def bit(w): return (0x8 >> (w % 4)) << (4*(w // 4))
 
 # ---------------------------------------------------------------- art
 def vortex(f):
-    """Frame f (0..3) as rows of 0/1, W x 64: a swirling maelstrom. Six gently twisted spiral arms
-    broken into streaks that flow outward, lit by a glow at the far end and darkening outward, then cut to two
-    tones at mid-grey. Every term moves a whole number of periods per 4 frames, so the loop is
-    seamless."""
+    """Frame f (0..3) as rows of 0/1, W x 64: a 3D Wars-style tunnel of elliptical rings rushing
+    toward the viewer (depth z = K / r, alternating bands, so rings bunch up toward the centre),
+    where each of NR rays around the centre pushes its rings in and out sinusoidally: the depth
+    offset is a smooth function of angle whose amplitude pulses over the loop. The rings move half a
+    band a frame (a black and a white band per loop), so 4 frames loop."""
     import numpy as np
+    NR = 8
     cx, cy = W/2, 31.5
     y, x = np.mgrid[0:64, 0:W].astype(float)
-    dx, dy = x - cx, (y - cy)*1.15
+    dx, dy = x - cx, (y - cy)*1.3                              # elliptical, wider than tall
     r = np.maximum(np.hypot(dx, dy), 0.5)
     th = np.arctan2(dy, dx)
-    lr = np.log(r)
-    ph = f/4*2*np.pi                                          # one loop = one period of the motion below
-    u = th + 0.7*lr                                           # gently twisted (logarithmic spiral)
-    arms = np.sin(6*u - ph)                                   # six arms: a quarter of their spacing a frame
-    bands = np.cos(2*np.pi*1.2*lr - ph)                       # streaks flowing outward, toward the viewer
-    tex = 1/(1 + np.exp(-3*(0.9*arms + 0.35*bands)))
-    glow = np.exp(-(r/7)**2)                                  # the light at the end of the tunnel
-    fade = np.clip((r - 6)/50, 0, 1)                          # arms emerge from the glow, darken outward
-    lum = np.clip(tex*(1 - 0.2*fade) + 1.3*glow, 0, 1)
-    out = (lum < 0.5).astype(int)                             # two tones, no dither: black = 1
+    ph = 2*np.pi*f/4
+    ray = np.sin(NR*th)*np.cos(ph) + 0.5*np.sin(NR*th + np.pi/2)*np.sin(ph)   # rays pulse in and out
+    z = 60/(r*(1 + 0.07*ray))                                  # each ray's rings pushed out / in a few %
+    out = (np.floor(2*z + f/2) % 2 == 0).astype(int)              # bands: 1 = black
+    out[r < 9] = 1                                             # the far end: solid black
     return out.tolist()
 
 
