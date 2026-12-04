@@ -4,10 +4,10 @@
 The background is a 4-frame vortex loop, each frame 160 columns wide, stored band by band. Since an
 LCD byte is one column of a band, the screen can show any source column in any screen column just
 by choosing which bytes to load. The vortex centre sits near screen column 48, moving a little away from the ship; around it,
-columns are dropped on the ship's side and shown twice on the other, with the density changing
-smoothly across the screen, to finesse the perspective. Each view position (11, set by the ship's
+columns are dropped on the ship's side, increasingly toward the screen edge, while the other side
+is shown 1:1 and just clips, to finesse the perspective. Each view position (11, set by the ship's
 column) has its own unrolled routine: runs of consecutive source columns load straight into the 8
-output registers with one ldm each, a skip or a repeat just sets the read pointer's low byte, and
+output registers with one ldm each, a skip just sets the read pointer's low byte, and
 every 8 go out with stlem.
 
 The ship (from 3D Wars) sits at the bottom front (rows 49-63, bands 6 and 7). Those two bands are copied to RAM,
@@ -92,12 +92,14 @@ def ship(bank):
 
 def colmap(p):
     """The source column (of W) shown in each screen column at view position p (0..NP-1). The
-    vortex centre (source W/2) always lands on screen column 48; around it the step through the
-    source changes smoothly across the screen: at the centre view 1 everywhere, turned fully 1.8
-    at the ship's edge of the screen (columns dropped) falling to 0.2 at the other (columns shown
-    again and again). The ship's side seems to turn away, the other to come toward you."""
+    vortex centre (source W/2) lands near screen column 48, moved up to SHIFT away from the ship's
+    side. On the ship's side columns are dropped, more and more toward the screen edge (a step of up
+    to 1.8 when fully turned), so that side seems to turn away; the other side is shown 1:1 and
+    simply runs off the screen edge."""
     t = (p - (NP - 1)/2)/((NP - 1)/2)                         # -1: ship at the left
-    step = lambda x: 1 - 0.8*t*(1 - 2*x/95)
+    def step(x):                                              # 1 on the far side (it just clips at the edge);
+        d = (x - 47.5)/47.5                                   # on the ship's side, growing toward the edge
+        return 1 + 0.8*abs(t)*max(0.0, -d if t < 0 else d)
     xc = round(48 - SHIFT*t)                                  # the centre moves a little, away from the ship
     S, acc = [0]*96, W/2
     for x in range(xc, 96): S[x] = round(acc); acc += step(x)
