@@ -26,10 +26,10 @@ bit = V.bit
 # ---- ROM layout (CPU addresses)
 FPAGES = [[0x30, 0x38, 0x97, 0xA1], [0x00, 0x08, 0x10, 0x18]]
 FBT, PTAB, RTL, RTH = 0x2000, 0x2100, 0x2200, 0x2300   # frame pages; view per ship column; routine lo, hi
-GTAB = 0x2400                                          # 4 pages: edge rows bg 0, bar rows bg 0, then bg 1
-SPR = 0x2800                                           # ship sprites: a page per bank
+GTAB = 0x2400                                          # 8 pages per bg: white edge, bar rows; black edge, bar rows
+SPR = 0x2C00                                           # ship sprites: a page per bank
 CODE = 0x8000                                          # main code, then the gather routines
-GX = 0x8C00                                            # gate column runs: page per view, 8 bytes a step
+GX = 0x8C00                                            # gate column runs: page per view, 16 bytes a step (white, black)
 BUF = 0x4100                                           # the band being built, columns at +1..+96
 
 # ---- timing (in drawn frames)
@@ -53,23 +53,25 @@ def gate_y(k, bg):
     return 31.5 + 13*min(1.0, hw/26)
 
 
-def gate_rows(k, bg):
-    """Per band: (edge rows, bar rows) bit masks for step k."""
+def gate_rows(k, bg, g=0):
+    """Per band: (edge rows, bar rows) bit masks for step k; g = 1 grows the frame by a pixel each side
+    (the black outline, drawn first, under the white frame)."""
     hw = gate_size(k); hh = hw*0.62; th = max(1, round(hh/7))
-    y0, y1 = round(gate_y(k, bg) - hh), round(gate_y(k, bg) + hh)
+    y0, y1 = round(gate_y(k, bg) - hh) - g, round(gate_y(k, bg) + hh) + g
     E, H = [0]*8, [0]*8
     for y in range(max(0, y0), min(63, y1) + 1):
         E[y >> 3] |= bit(y & 7)
-        if y < y0 + th or y > y1 - th: H[y >> 3] |= bit(y & 7)
+        if y < y0 + th + 2*g or y > y1 - th - 2*g: H[y >> 3] |= bit(y & 7)
     return E, H
 
 
-def gate_cols(k, p):
+def gate_cols(k, p, g=0):
     """(left edge, right edge, bars) as (start, count) column runs, clipped to the screen."""
     t = (p - (NP - 1)/2)/((NP - 1)/2)
     xc = round(48 - V.SHIFT*t)
     hw = gate_size(k); th = max(1, round(hw/7))
-    x0, x1 = round(xc - hw), round(xc + hw)
+    x0, x1 = round(xc - hw) - g, round(xc + hw) + g
+    th += 2*g
     def run(a, b):                                      # [a, b) clipped
         a, b = max(0, a), min(96, b)
         return (a, b - a) if b > a else (0, 0)
@@ -87,13 +89,15 @@ def model(idx, sx, bank, gate, k8):
     img = frames(bg)[f]; p = V.pos(sx); S = V.colmap(p)
     out = [[row[c] for c in S] for row in img]
     if gate:
-        k = k8 // 8; E, H = gate_rows(k, bg); a0, an, b0, bn, c0, cn = gate_cols(k, p)
-        for y in range(64):
-            b, m = y >> 3, bit(y & 7)
-            for x in list(range(a0, a0 + an)) + list(range(b0, b0 + bn)):
-                if E[b] & m: out[y][x] = 0
-            for x in range(c0, c0 + cn):
-                if H[b] & m: out[y][x] = 0
+        k = k8 // 8
+        for g, ink in ((1, 1), (0, 0)):                 # black outline, then the white frame
+            E, H = gate_rows(k, bg, g); a0, an, b0, bn, c0, cn = gate_cols(k, p, g)
+            for y in range(64):
+                b, m = y >> 3, bit(y & 7)
+                for x in list(range(a0, a0 + an)) + list(range(b0, b0 + bn)):
+                    if E[b] & m: out[y][x] = ink
+                for x in range(c0, c0 + cn):
+                    if H[b] & m: out[y][x] = ink
     ink, cover = V.ship(bank)
     for y in range(SH):
         for x in range(SW):
@@ -113,16 +117,17 @@ def tables():
     rom.append((PTAB, bytes(V.pos(min(sx, XMAX)) for sx in range(256))))
     g = bytearray()
     for bg in (0, 1):
-        E8, H8 = bytearray(256), bytearray(256)
-        for k in range(K):
-            E, H = gate_rows(k, bg)
-            for b in range(8): E8[8*k + b], H8[8*k + b] = E[b], H[b]
-        g += E8 + H8
+        for gr in (0, 1):
+            E8, H8 = bytearray(256), bytearray(256)
+            for k in range(K):
+                E, H = gate_rows(k, bg, gr)
+                for b in range(8): E8[8*k + b], H8[8*k + b] = E[b], H[b]
+            g += E8 + H8
     rom.append((GTAB, bytes(g)))
     gx = bytearray()
     for p in range(NP):
         page = bytearray(256)
-        for k in range(K): page[8*k:8*k + 6] = bytes(gate_cols(k, p))
+        for k in range(K): page[16*k:16*k + 12] = bytes(gate_cols(k, p) + gate_cols(k, p, 1))
         gx += page
     rom.append((GX, bytes(gx)))
     spr = bytearray()
@@ -143,22 +148,24 @@ def tables():
 # ---------------------------------------------------------------- native
 # bank 0: $10 ship column, $11 cruise timer, $12 sprite page (0..2), $13 frame page, $14 gate on,
 # $15 anim count, $16 frame count, $18 gate step*8, $19 band, $1C gate row index, $1A routine lo, $1B gate step count,
-# $1D background*4 + frame, $1F view, $20-$25 gate column runs; bank 1: $5A routine hi, $5E gate page
+# $1D background*4 + frame, $1F view, $20-$25 white / $26-$2B black gate column runs; bank 1: $5A routine hi, $5E gate page
 def emit_andrun(a):
-    """Clear (AND with bank 0 $00-$07) count $46 bytes of the band buffer from column $56."""
-    a.label("andrun")
-    a.an(0x46, 0xFF); a.jmp("arx", cc="NZ", neg=True)
-    a.ld(0x78, BUF >> 8); a.ld(0x7A, BUF >> 8)
-    a.movrr0(0x3A, 0x56); a.sb(0x56, 0xFF); a.movrr0(0x38, 0x56)
-    a.label("ar8")
-    a.movrr0(0x1E, 0x46); a.movrr(0x57, 0x1E); a.sb(0x57, 8); a.jmp("ar1", cc="C")
-    a.ldm(0x48, 0x4F, ireg=0); a.andm(0x48, 0x00); a.stm(0x48, 0x4F, ireg=2)
-    a.sb(0x46, 8); a.jmp("ar8")
-    a.label("ar1")
-    a.an(0x46, 0xFF); a.jmp("arx", cc="NZ", neg=True)
-    a.ldm(0x48, 0x48, ireg=0); a.andm(0x48, 0x00, n=1); a.stm(0x48, 0x48, ireg=2)
-    a.sb(0x46, 1); a.jmp("ar1")
-    a.label("arx"); a.rtn()
+    """andrun / orrun: AND / OR bank 0 $00-$07 into count $46 bytes of the band buffer from column $56."""
+    for name, op in (("andrun", a.andm), ("orrun", a.orm)):
+        x, l8, l1 = name + "x", name + "8", name + "1"
+        a.label(name)
+        a.an(0x46, 0xFF); a.jmp(x, cc="NZ", neg=True)
+        a.ld(0x78, BUF >> 8); a.ld(0x7A, BUF >> 8)
+        a.movrr0(0x3A, 0x56); a.sb(0x56, 0xFF); a.movrr0(0x38, 0x56)
+        a.label(l8)
+        a.movrr0(0x1E, 0x46); a.movrr(0x57, 0x1E); a.sb(0x57, 8); a.jmp(l1, cc="C")
+        a.ldm(0x48, 0x4F, ireg=0); op(0x48, 0x00); a.stm(0x48, 0x4F, ireg=2)
+        a.sb(0x46, 8); a.jmp(l8)
+        a.label(l1)
+        a.an(0x46, 0xFF); a.jmp(x, cc="NZ", neg=True)
+        a.ldm(0x48, 0x48, ireg=0); op(0x48, 0x00, n=1); a.stm(0x48, 0x48, ireg=2)
+        a.sb(0x46, 1); a.jmp(l1)
+        a.label(x); a.rtn()
 
 
 def emit_frame(a):
@@ -167,9 +174,9 @@ def emit_frame(a):
     a.ld(0x78, PTAB >> 8); a.ld_ro(0x57, 0x10); a.movrr0(0x1F, 0x57)                   # view
     a.ld(0x78, RTL >> 8); a.ld_ro(0x57, 0x10); a.movrr0(0x1A, 0x57)
     a.ld(0x78, RTH >> 8); a.ld_ro(0x57, 0x10); a.movrr0(0x1E, 0x57); a.movrr(0x5A, 0x1E)
-    a.movrr(0x5E, 0x1D); a.clc(); a.rod(0x5E); a.an(0x5E, 0x02); a.sb(0x5E, (-(GTAB >> 8)) & 0xFF)  # gate rows page
-    a.movrr(0x57, 0x18); a.movrr0(0x39, 0x57)                                          # gate column runs
-    a.ld(0x79, GX >> 8); a.addrr(0x79, 0x1F); a.ldm(0x20, 0x25, ireg=1, bank1=False)
+    a.movrr(0x5E, 0x1D); a.an(0x5E, 0x04); a.sb(0x5E, (-(GTAB >> 8)) & 0xFF)  # gate rows page
+    a.movrr(0x57, 0x18); a.addrr(0x57, 0x18); a.movrr0(0x39, 0x57)                     # gate column runs (16k)
+    a.ld(0x79, GX >> 8); a.addrr(0x79, 0x1F); a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2B, ireg=1, bank1=False)
     a.ld0(0x19, 0)
     a.label("band")
     nb, b1 = Kn.L("nb"), Kn.L("b1")
@@ -185,15 +192,16 @@ def emit_frame(a):
     # the gate
     a.movrr(0x57, 0x14); a.an(0x57, 0xFF); a.jmp("nogate", cc="NZ", neg=True)
     a.movrr(0x57, 0x18); a.addrr(0x57, 0x19); a.movrr0(0x1C, 0x57)                     # 8k + band
-    for half, runs in ((0, ((0x20, 0x21), (0x22, 0x23))), (1, ((0x24, 0x25),))):
+    for pg, runs, black in ((2, ((0x26, 0x27), (0x28, 0x29)), 1), (3, ((0x2A, 0x2B),), 1),
+                            (0, ((0x20, 0x21), (0x22, 0x23)), 0), (1, ((0x24, 0x25),), 0)):
         skip = Kn.L("gs")
         a.movrr0(0x1E, 0x5E); a.movrr(0x78, 0x1E)                                     # bank 1 to bank 1 via bank 0
-        if half: a.sb(0x78, 0xFF)
+        if pg: a.sb(0x78, 0x100 - pg)
         a.ld0(0x38, 0); a.ld_ro(0x5D, 0x1C); a.an(0x5D, 0xFF); a.jmp(skip, cc="NZ", neg=True)
-        a.inv(0x5D)
+        if not black: a.inv(0x5D)
         for r in range(8): a.movrr0(r, 0x5D)
         for st, n in runs:
-            a.movrr(0x56, st); a.movrr(0x46, n); a.cal("andrun")
+            a.movrr(0x56, st); a.movrr(0x46, n); a.cal("orrun" if black else "andrun")
         a.label(skip)
     a.label("nogate")
     # the ship, in bands 6 and 7
