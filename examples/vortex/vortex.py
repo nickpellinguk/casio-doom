@@ -2,9 +2,11 @@
 """Vortex: a spaceship flying into a rolling tunnel, native from external ROM.
 
 The background is a 4-frame vortex loop, each frame 120 columns wide (25% wider than the screen),
-stored band by band. Since an LCD byte is one column of a band, showing a different 96-column window
-is only a different start address: as the ship moves right the window slides left, so the far end
-of the tunnel follows the ship across the screen and the view seems to swing round inside it.
+stored band by band. Since an LCD byte is one column of a band, any 96 of the 120 columns can be
+shown just by choosing which bytes to load. Each view position (11, set by the ship's column) has
+its own unrolled routine: runs of kept columns load straight into the 8 output registers with one
+ldm each, dropped columns are stepped over with a throwaway ldm, and every 8 go out with stlem. The
+dropped columns bunch up on the side away from the ship, so that side seems to turn away.
 
 The ship sits at the bottom front (rows 48-59, bands 6 and 7). Those two bands are copied to RAM,
 the ship is patched in with 8-byte AND (mask) and OR (ink) at any column (bytes are columns, so no
@@ -17,7 +19,9 @@ import logkernel as Kn, drawkernel as D, extrom as X
 
 ROOT = Kn.ROOT
 HOOK, CODE = Kn.HOOK, 0x1800
-VORT, OTAB, SPR = 0x0000, 0x1000, 0x1100       # 4 frames x 8 bands x 128 (120 used); offset table; sprites
+VORT, RTAB, SPR = 0x0000, 0x1000, 0x1400       # 4 frames x 8 bands x 128 (120 used); routine tables; sprites
+ROUT = 0x8000                                  # the unrolled column-gather routines
+NP = 11                                        # view positions
 BUF = 0x4100                                   # bands 6 and 7, columns at +1..+96
 W, NF = 120, 4
 SX0, SPEED, ANIM = 40, 2, 3                    # ship start column, pixels a frame, frames per vortex step
@@ -74,14 +78,26 @@ def ship(bank):
     return ink, cover
 
 
-def offset(sx):
-    """Window start for ship column sx (0..80): ship right -> window left."""
-    return 24 - (sx*24 + 40)//80
+def colmap(p):
+    """The 96 source columns (of 120) shown at view position p (0..NP-1). All 24 dropped columns are
+    spread with a density that leans to one side: at the centre one in five everywhere; turned
+    fully, every other column on one side and none on the other. The squeezed side seems to turn
+    away, the other to face you."""
+    t = (p - (NP - 1)/2)/((NP - 1)/2)
+    S, acc = [], 0.0
+    for x in range(96):
+        S.append(x + round(acc))
+        acc += 0.25*(1 + t*(2*x/95 - 1))
+    assert all(b > a for a, b in zip(S, S[1:])) and S[-1] <= W - 1
+    return S
+
+
+def pos(sx): return min(NP - 1, (sx + 4)//8)
 
 
 def model(f, sx, bank):
-    img = vortex(f); o = offset(sx); ink, cover = ship(bank)
-    out = [row[o:o + 96] for row in img]
+    img = vortex(f); S = colmap(pos(sx)); ink, cover = ship(bank)
+    out = [[row[c] for c in S] for row in img]
     for y in range(12):
         for x in range(16):
             if cover[y][x]: out[SY + y][sx + x] = ink[y][x]
@@ -102,8 +118,30 @@ def tables():
             for g in range(2):
                 spr += bytes(~col(cover, 8*g + x) & 0xFF for x in range(8))
                 spr += bytes(col(ink, 8*g + x) & col(cover, 8*g + x) for x in range(8))
-    otab = bytes(offset(min(sx, 80)) for sx in range(256))
-    return bytes(vort), otab, bytes(spr)
+    return bytes(vort), bytes(spr)
+
+
+def emit_routines(r):
+    """Per view position, two unrolled band routines (to the LCD, to the RAM band): I0 at source
+    column 0; each run of consecutive source columns loads with one ldm into the output group, each
+    gap is skipped by a throwaway ldm, and each full group goes out with stlem (or stm)."""
+    for p in range(NP):
+        S = colmap(p)
+        for kind in ("lcd", "ram"):
+            r.label(f"{kind}{p}")
+            cur = 0
+            for g in range(12):
+                k = 0
+                while k < 8:
+                    src = S[8*g + k]
+                    while cur < src:                                   # skip
+                        n = min(8, src - cur); r.ldm(0x28, 0x28 + n - 1, ireg=0, bank1=False); cur += n
+                    n = 1
+                    while k + n < 8 and S[8*g + k + n] == src + n: n += 1
+                    r.ldm(0x48 + k, 0x48 + k + n - 1, ireg=0); cur += n; k += n
+                if kind == "lcd": r.stlem(0x48, 0x4F, DAT)
+                else: r.stm(0x48, 0x4F, ireg=2)
+            r.jmp(f"r{kind}")
 
 
 # ---------------------------------------------------------------- native
@@ -126,34 +164,49 @@ def emit_keys(a):
 
 
 def emit_draw(a):
-    a.ld(0x78, OTAB >> 8); a.ld0(0x38, 0); a.ld_ro(0x57, 0x10); a.movrr0(0x14, 0x57)     # o
-    for b in range(8):
-        if b in (0, 4): D.gfx_cmd(a, b // 4)
-        a.ld(0x56, (b & 1)*128); a.addrr(0x56, 0x14); a.movrr0(0x38, 0x56)              # I0 = source band
-        a.ld(0x78, (VORT >> 8) + b//2); a.addrr(0x78, 0x13)
-        lp = Kn.L("g")
-        if b < 6:
-            a.ld(0x47, 12); a.label(lp)
-            a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT)
-            a.sb(0x47, 1); a.jmp(lp, cc="NZ")
-            continue
-        page = (BUF >> 8) + b - 6
-        a.ld(0x7A, page); a.ld0(0x3A, 0); a.ld(0x47, 12); a.label(lp)                   # copy to RAM
-        a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
-        a.sb(0x47, 1); a.jmp(lp, cc="NZ")
-        a.movrr(0x56, 0x10); a.movrr0(0x3A, 0x56); a.ld(0x7A, page)                        # I2 = BUF + sx (pre-inc)
-        a.sb(0x56, 0xFF); a.movrr0(0x38, 0x56); a.ld(0x78, page)                          # I0 = BUF + sx + 1
-        a.ld(0x56, (SPR + 32*(b - 6)) & 0xFF); a.addrr(0x56, 0x12); a.movrr0(0x39, 0x56); a.ld(0x79, SPR >> 8)
-        for g in range(2):
-            a.ldm(0x48, 0x4F, ireg=0); a.ldm(0x00, 0x07, ireg=1, bank1=False); a.ldm(0x08, 0x0F, ireg=1, bank1=False)
-            a.andm(0x48, 0x00); a.orm(0x48, 0x08); a.stm(0x48, 0x4F, ireg=2)
-        a.ld0(0x38, 1); lp2 = Kn.L("s"); a.ld(0x47, 12); a.label(lp2)                    # stream it
-        a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT)
-        a.sb(0x47, 1); a.jmp(lp2, cc="NZ")
+    """Band loop: point I0 at the band in the current vortex frame, jump into the routine for this
+    view position; bands 6 and 7 gather into RAM, get the ship patched in, then stream."""
+    for i, (t, reg) in enumerate(((0x1A, None), (None, 0x5A), (0x1B, None), (None, 0x5B))):
+        a.ld(0x78, (RTAB >> 8) + i); a.ld0(0x38, 0); a.ld_ro(0x57, 0x10)
+        if t: a.movrr0(t, 0x57)
+        else: a.movrr0(0x1E, 0x57); a.movrr(reg, 0x1E)
+    a.ld0(0x19, 0)
+    a.label("band")
+    nb, b1 = Kn.L("nb"), Kn.L("b1")
+    a.movrr(0x57, 0x19); a.an(0x57, 0x03); a.jmp(nb, cc="NZ")
+    a.movrr(0x57, 0x19); a.an(0x57, 0x04); a.jmp(b1, cc="NZ")
+    D.gfx_cmd(a, 0); a.jmp(nb)
+    a.label(b1); D.gfx_cmd(a, 1)
+    a.label(nb)
+    a.movrr(0x57, 0x19); a.clc(); a.rod(0x57); a.ld(0x56, 0); a.jmp("lo0", cc="C", neg=True); a.ld(0x56, 0x80)
+    a.label("lo0"); a.movrr0(0x38, 0x56)
+    a.sb(0x57, (-(VORT >> 8)) & 0xFF); a.addrr(0x57, 0x13); a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
+    a.movrr(0x57, 0x19); a.sb(0x57, 6); a.jmp("ship", cc="C", neg=True)
+    a.ijmp(0x1A, 0x5A)
+    a.label("rlcd"); a.jmp("next")
+    a.label("ship")                                                  # $57 = band - 6
+    a.ld(0x5C, BUF >> 8); a.movrr0(0x1E, 0x57); a.addrr(0x5C, 0x1E)
+    a.movrr0(0x1E, 0x5C); a.movrr(0x7A, 0x1E); a.ld0(0x3A, 0)
+    a.ijmp(0x1B, 0x5B)
+    a.label("rram")
+    a.movrr(0x57, 0x19); a.sb(0x57, 6)
+    a.ld(0x56, SPR & 0xFF); a.an(0x57, 1); a.jmp("s0", cc="NZ", neg=True); a.ld(0x56, (SPR + 32) & 0xFF)
+    a.label("s0"); a.addrr(0x56, 0x12); a.movrr0(0x39, 0x56); a.ld(0x79, SPR >> 8)
+    a.movrr0(0x1E, 0x5C); a.movrr(0x7A, 0x1E); a.movrr(0x78, 0x1E)
+    a.movrr(0x56, 0x10); a.movrr0(0x3A, 0x56)                         # I2 = BUF + sx (pre-inc)
+    a.sb(0x56, 0xFF); a.movrr0(0x38, 0x56)                            # I0 = BUF + sx + 1
+    for g in range(2):
+        a.ldm(0x48, 0x4F, ireg=0); a.ldm(0x00, 0x07, ireg=1, bank1=False); a.ldm(0x08, 0x0F, ireg=1, bank1=False)
+        a.andm(0x48, 0x00); a.orm(0x48, 0x08); a.stm(0x48, 0x4F, ireg=2)
+    a.ld0(0x38, 1); lp2 = Kn.L("s"); a.ld(0x47, 12); a.label(lp2)
+    a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT)
+    a.sb(0x47, 1); a.jmp(lp2, cc="NZ")
+    a.label("next")
+    a.ad(0x19, 1); a.movrr(0x57, 0x19); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
 
 
 def build(stop_after=None):
-    vort, otab, spr = tables()
+    vort, spr = tables()
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -172,17 +225,23 @@ def build(stop_after=None):
     a.movrr(0x57, 0x13); a.sb(0x57, 0xFC); a.an(0x57, 0x0C); a.movrr0(0x13, 0x57)  # next vortex frame
     a.jmp("frame")
     a.label("halt"); a.jmp("halt")
-    code = a.assemble()
-    assert CODE + len(code) <= 0x3000, len(code)
+    code = a.assemble()                                  # first, for the labels the routines return to
+    r = Asm(ROUT)
+    for k in ("rlcd", "rram"): r.labels[k] = a.labels[k]
+    emit_routines(r); rcode = r.assemble()
+    assert CODE + len(code) <= 0x3000 and ROUT + len(rcode) <= 0x9FD0, (len(code), len(rcode))
+    rt = [r.labels[f"{k}{pos(sx)}"] for k in ("lcd", "ram") for sx in range(256)]
+    rtab = bytes(v & 0xFF for v in rt[:256]) + bytes(v >> 8 for v in rt[:256]) + \
+        bytes(v & 0xFF for v in rt[256:]) + bytes(v >> 8 for v in rt[256:])
     dst = os.path.join(ROOT, "out", "rom-vortex"); os.makedirs(dst, exist_ok=True)
     for fn in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, fn), "wb").write(open(os.path.join(ROOT, "rom", fn), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     X.wipe(rom1)
-    X.place(rom1, [(CODE, code), (VORT, vort), (OTAB, otab), (SPR, spr)])
+    X.place(rom1, [(CODE, code), (ROUT, rcode), (VORT, vort), (RTAB, rtab), (SPR, spr)])
     rom1[HOOK:HOOK+3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return a.labels, dst, len(code)
+    return a.labels, dst, len(code) + len(rcode)
 
 
 def run(nframes, keys=""):
