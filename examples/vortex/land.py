@@ -12,7 +12,7 @@ HORIZON, FOCAL = 16, 56           # horizon row; pixels per unit at depth 1
 CAM = 1.3                         # camera height above the mean ground
 D = 1.1                           # spot spacing
 RS = 0.19                         # spot radius
-AMP = 0.55                        # hill height
+AMP = 0.275                       # hill height
 PX = 2*D                          # ridge spacing across the track
 ZFAR = 40
 
