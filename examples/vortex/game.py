@@ -24,12 +24,13 @@ W, NP, SW, SH, SY, XMAX, SX0 = V.W, V.NP, V.SW, V.SH, V.SY, V.XMAX, V.SX0
 bit = V.bit
 
 # ---- ROM layout (CPU addresses)
-FPAGES = [[0x30, 0x38, 0x97, 0xA1], [0x00, 0x08, 0x10, 0x18]]
+HW = W//2                                              # frames are left-right symmetric: only the left half is stored
+FPAGES = [[0x00, 0x04, 0x08, 0x0C], [0x10, 0x14, 0x18, 0x1C]]   # 4 pages a frame: 2 bands a page, 128 apart
 FBT, PTAB, RTL, RTH = 0x2000, 0x2100, 0x2200, 0x2300   # frame pages; view per ship column; routine lo, hi
 GTAB = 0x2400                                          # 8 pages per bg: white edge, bar rows; black edge, bar rows
 SPR = 0x2C00                                           # ship sprites: a page per bank
 CODE = 0x8000                                          # main code, then the gather routines
-GX = 0x8C00                                            # gate column runs: page per view, 16 bytes a step (white, black)
+GX = 0x3000                                            # gate column runs: page per view, 16 bytes a step (white, black)
 BUF = 0x4100                                           # the band being built, columns at +1..+96
 
 # ---- timing (in drawn frames)
@@ -85,7 +86,9 @@ def gate_cols(k, p, g=0):
 
 _frames = {}
 def frames(bg):
-    if bg not in _frames: _frames[bg] = [T.frame(f) if bg == 0 else V.vortex(f) for f in range(4)]
+    if bg not in _frames:
+        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in (T.frame(f) if bg == 0 else V.vortex(f))] for f in range(4)]
+
     return _frames[bg]
 
 
@@ -116,7 +119,7 @@ def tables():
         for f, img in enumerate(frames(bg)):
             data = bytearray()
             for b in range(8):
-                data += bytes(sum(bit(w) for w in range(8) if img[8*b + w][x]) for x in range(W)) + bytes(256 - W)
+                data += bytes(sum(bit(w) for w in range(8) if img[8*b + w][x]) for x in range(HW)) + bytes(128 - HW)
             rom.append((FPAGES[bg][f] << 8, bytes(data)))
     rom.append((FBT, bytes(FPAGES[0] + FPAGES[1])))
     rom.append((PTAB, bytes(V.pos(min(sx, XMAX)) for sx in range(256))))
@@ -190,7 +193,11 @@ def emit_frame(a):
     D.gfx_cmd(a, 0); a.jmp(nb)
     a.label(b1); D.gfx_cmd(a, 1)
     a.label(nb)
-    a.ld0(0x38, 0); a.movrr(0x57, 0x19); a.addrr(0x57, 0x13); a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
+    hb = Kn.L("hb")
+    a.ld0(0x38, 0); a.movrr(0x57, 0x19); a.clc(); a.rod(0x57); a.addrr(0x57, 0x13)                # page: band / 2
+    a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
+    a.movrr(0x56, 0x19); a.an(0x56, 0x01); a.jmp(hb, cc="NZ", neg=True); a.ld0(0x38, 0x80)         # odd band: upper half
+    a.label(hb)
     a.ld(0x7A, BUF >> 8); a.ld0(0x3A, 0)
     a.ijmp(0x1A, 0x5A)
     a.label("rram")
@@ -249,6 +256,26 @@ def emit_state(a):
     a.label("sdone")
 
 
+def emit_routines(r):
+    """Per view, the band gather from a half-width symmetric frame. The caller points I0 at the band's
+    stored half; all pointer moves are relative (ad $38), so the band may sit at either half of a page.
+    Source columns past the centre are read mirrored: one at a time, stepping the pointer back."""
+    for p in range(NP):
+        S = [c if c < HW else W - 1 - c for c in V.colmap(p)]
+        r.label(f"ram{p}")
+        cur = 0
+        for g in range(12):
+            k = 0
+            while k < 8:
+                src = S[8*g + k]
+                if src != cur: r.ad(0x38, (src - cur) & 0xFF); cur = src
+                n = 1
+                while k + n < 8 and S[8*g + k + n] == src + n: n += 1
+                r.ldm(0x48 + k, 0x48 + k + n - 1, ireg=0); cur += n; k += n
+            r.stm(0x48, 0x4F, ireg=2)
+        r.jmp("rram")
+
+
 def build(stop_after=None):
     rom = tables()
     a = Asm(CODE)
@@ -271,8 +298,8 @@ def build(stop_after=None):
     code = a.assemble()
     rbase = (CODE + len(code) + 0xFF) & ~0xFF
     r = Asm(rbase); r.labels["rram"] = a.labels["rram"]
-    V.emit_routines(r, ("ram",)); rcode = r.assemble()
-    assert rbase + len(rcode) <= GX, (len(code), len(rcode))
+    emit_routines(r); rcode = r.assemble()
+    assert rbase + len(rcode) <= 0xA000, (len(code), len(rcode))
     rt = [r.labels[f"ram{V.pos(min(sx, XMAX))}"] for sx in range(256)]
     rom += [(RTL, bytes(v & 0xFF for v in rt)), (RTH, bytes(v >> 8 for v in rt)), (CODE, code), (rbase, rcode)]
     spans = sorted((s, s + len(d)) for s, d in rom)
