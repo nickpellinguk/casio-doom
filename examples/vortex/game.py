@@ -31,6 +31,7 @@ GTAB = 0x2400                                          # 8 pages per bg: white e
 SPR = 0x2C00                                           # ship sprites: a page per bank
 CODE = 0x8000                                          # main code, then the gather routines
 GX = 0x3000                                            # gate column runs: page per view, 16 bytes a step (white, black)
+RAMF = 0x4200                                          # RAM: the current background's right halves, decoded
 BUF = 0x4100                                           # the band being built, columns at +1..+96
 
 # ---- timing (in drawn frames)
@@ -157,6 +158,27 @@ def tables():
 # bank 0: $10 ship column, $11 cruise timer, $12 sprite page (0..2), $13 frame page, $14 gate on,
 # $15 anim count, $16 frame count, $18 gate step*8, $19 band, $1C gate row index, $1A routine lo, $1B gate step count,
 # $1D background*4 + frame, $1F view, $20-$25 white / $26-$2B black gate column runs; bank 1: $5A routine hi, $5E gate page
+def emit_decode(a):
+    """Unpack the current background's 4 frames' right halves into RAM: each stored half band read
+    backward from ROM, 8 bytes at a time, and written forward at RAMF (pages as in ROM, offset +1)."""
+    a.label("decode")
+    a.ld0(0x1C, 0)
+    a.label("dpg")
+    a.movrr(0x57, 0x1D); a.an(0x57, 0x04)                                              # ROM page: 4 * (idx & 4) + j
+    for _ in range(2): a.movrr0(0x1E, 0x57); a.addrr(0x57, 0x1E)
+    a.addrr(0x57, 0x1C); a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
+    a.ld(0x7A, RAMF >> 8); a.addrr(0x7A, 0x1C)
+    for h in (0, 0x80):
+        l = Kn.L("dl")
+        a.ld0(0x38, h + HW - 1); a.ld0(0x3A, h); a.ld(0x41, HW // 8)
+        a.label(l)
+        for i in range(8): a.ldm(0x48 + i, 0x48 + i, ireg=0); a.ad(0x38, 0xFE)
+        a.stm(0x48, 0x4F, ireg=2)
+        a.sb(0x41, 1); a.jmp(l, cc="NZ")
+    a.ad(0x1C, 1); a.movrr(0x57, 0x1C); a.sb(0x57, 16); a.jmp("dpg", cc="NZ")
+    a.rtn()
+
+
 def emit_andrun(a):
     """andrun / orrun: AND / OR bank 0 $00-$07 into count $46 bytes of the band buffer from column $56."""
     for name, op in (("andrun", a.andm), ("orrun", a.orm)):
@@ -185,6 +207,9 @@ def emit_frame(a):
     a.movrr(0x5E, 0x1D); a.an(0x5E, 0x04); a.sb(0x5E, (-(GTAB >> 8)) & 0xFF)  # gate rows page
     a.movrr(0x57, 0x18); a.addrr(0x57, 0x18); a.movrr0(0x39, 0x57)                     # gate column runs (16k)
     a.ld(0x79, GX >> 8); a.addrr(0x79, 0x1F); a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2B, ireg=1, bank1=False)
+    a.movrr(0x56, 0x1D); a.an(0x56, 0x03)                                              # $17 = RAMF page + 4f
+    for _ in range(2): a.movrr0(0x1E, 0x56); a.addrr(0x56, 0x1E)
+    a.sb(0x56, (-(RAMF >> 8)) & 0xFF); a.movrr0(0x17, 0x56)
     a.ld0(0x19, 0)
     a.label("band")
     nb, b1 = Kn.L("nb"), Kn.L("b1")
@@ -198,6 +223,7 @@ def emit_frame(a):
     a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
     a.movrr(0x56, 0x19); a.an(0x56, 0x01); a.jmp(hb, cc="NZ", neg=True); a.ld0(0x38, 0x80)         # odd band: upper half
     a.label(hb)
+    a.movrr(0x57, 0x19); a.clc(); a.rod(0x57); a.addrr(0x57, 0x17); a.movrr0(0x1E, 0x57)  # RAM page: $17 + band/2
     a.ld(0x7A, BUF >> 8); a.ld0(0x3A, 0)
     a.ijmp(0x1A, 0x5A)
     a.label("rram")
@@ -249,7 +275,7 @@ def emit_state(a):
     a.jmp("sdone", cc="C")                                                            # left of the gate: missed
     a.movrr(0x56, 0x25); a.movrr0(0x1E, 0x56); a.subrr(0x57, 0x1E)
     a.jmp("sdone", cc="C", neg=True)                                                  # right of it: missed
-    a.movrr(0x57, 0x1D); a.xr(0x57, 0x04); a.movrr0(0x1D, 0x57); a.jmp("sdone")
+    a.movrr(0x57, 0x1D); a.xr(0x57, 0x04); a.movrr0(0x1D, 0x57); a.cal("decode"); a.jmp("sdone")
     a.label("cruise")
     a.movrr(0x57, 0x11); a.sb(0x57, 1); a.movrr0(0x11, 0x57); a.jmp("sdone", cc="NZ")
     a.ld0(0x14, 1); a.ld0(0x18, 0); a.ld0(0x1B, GSTEP)
@@ -259,18 +285,20 @@ def emit_state(a):
 def emit_routines(r):
     """Per view, the band gather from a half-width symmetric frame. The caller points I0 at the band's
     stored half; all pointer moves are relative (ad $38), so the band may sit at either half of a page.
-    Source columns past the centre are read mirrored: one at a time, stepping the pointer back."""
+    Source columns past the centre come from the decoded right half in RAM (page in bank 0 $1E), read forward."""
     for p in range(NP):
-        S = [c if c < HW else W - 1 - c for c in V.colmap(p)]
+        full = V.colmap(p)
+        S = [c if c < HW else c - HW + 1 for c in full]          # offset in the ROM half, or in the RAM half (+1)
         r.label(f"ram{p}")
-        cur = 0
+        cur, inram = 0, False
         for g in range(12):
             k = 0
             while k < 8:
                 src = S[8*g + k]
+                if full[8*g + k] >= HW and not inram: r.movrr(0x78, 0x1E); inram = True     # on to the RAM half
                 if src != cur: r.ad(0x38, (src - cur) & 0xFF); cur = src
                 n = 1
-                while k + n < 8 and S[8*g + k + n] == src + n: n += 1
+                while k + n < 8 and S[8*g + k + n] == src + n and (full[8*g + k + n] >= HW) == inram: n += 1
                 r.ldm(0x48 + k, 0x48 + k + n - 1, ireg=0); cur += n; k += n
             r.stm(0x48, 0x4F, ireg=2)
         r.jmp("rram")
@@ -283,6 +311,7 @@ def build(stop_after=None):
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld0(0x10, SX0); a.ld0(0x11, WAIT); a.ld0(0x14, 0); a.ld0(0x18, 0); a.ld0(0x15, ANIM); a.ld0(0x1D, 0)
     a.ld0(0x16, 0)
+    a.cal("decode")
     if stop_after is not None: a.ld(0x6E, stop_after & 0xFF); a.ld(0x6D, stop_after >> 8)
     a.label("frame"); a.label("A")
     emit_frame(a)
@@ -294,7 +323,8 @@ def build(stop_after=None):
     emit_state(a)
     a.jmp("frame")
     a.label("halt"); a.jmp("halt")
-    emit_andrun(a)
+    assert FPAGES == [[0x00, 0x04, 0x08, 0x0C], [0x10, 0x14, 0x18, 0x1C]]           # decode assumes this
+    emit_andrun(a); emit_decode(a)
     code = a.assemble()
     rbase = (CODE + len(code) + 0xFF) & ~0xFF
     r = Asm(rbase); r.labels["rram"] = a.labels["rram"]
