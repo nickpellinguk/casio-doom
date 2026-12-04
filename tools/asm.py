@@ -277,6 +277,56 @@ class Asm:
         x1, x2 = _xy_for_aluarr(dstf, srcf, n)
         self.buf += bytes([0x16, x1, x2])
 
+    def xrm(self, dstf, srcf, n=8):      # XRM: n-byte XOR (Xary OpXr, $17), bank-1 run dst ^= bank-0 run src
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([0x17, x1, x2])
+
+    def nam(self, dstf, srcf, n=8):      # NAM: n-byte NAND (Xary OpNa, $15), dst = ~(dst & src); sets C, V, H
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([0x15, x1, x2])
+
+    def xrm0(self, dstf, srcf, n=8):     # XRM, banks swapped: bank-0 run dst ^= bank-1 run src (Yary $1F)
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)
+        self.buf += bytes([0x1F, x1, x2])
+
+    def nam0(self, dstf, srcf, n=8):     # NAM, banks swapped: bank-0 run dst = ~(dst & bank-1 run src) (Yary $1D)
+        x1, x2 = _xy_for_aluarr(srcf, dstf, n)
+        self.buf += bytes([0x1D, x1, x2])
+
+    # --- unary / rotate ops on a register run (UnAry / RotAry). The run stays inside one aligned group
+    #     of 8 registers (exec.pas NextReg wraps the low 3 bits). Upward ops walk first -> last with
+    #     first < last; downward ops (byd, did, rod) walk from the higher register down. ---
+    def _unary_run(self, op1, first, last, down):
+        assert (first & ~7) == (last & ~7), "run must stay in one aligned group of 8"
+        assert (first > last) == down or first == last, "upward ops need first <= last, downward first >= last"
+        bank1 = first >= 0x40
+        op = op1 if bank1 else op1 | 0x08          # bit 3 clear selects bank 1 (regbank)
+        if bank1:
+            x, y = first & 7, ((first >> 3) & 7) | ((last & 7) << 5)
+            assert reg3(x, y) == first
+        else:
+            x, y = ((first & 0x38) << 1) | (first & 7), (last & 7) << 5
+            assert reg1(x) == first and regbank(op) == 0
+        self.buf += bytes([op, x, y])
+
+    def byum(self, first, last):         # BYUM: shift the run up a byte: r[first+1..last] = old r[first..last-1], r[first] = 0
+        self._unary_run(0xE3, first, last, False)
+
+    def bydm(self, first, last):         # BYDM: shift down a byte, walking first (high) -> last (low): r[first-1] = old r[first]..., r[first] = 0
+        self._unary_run(0xF3, first, last, True)
+
+    def dium(self, first, last):         # DIUM: shift the run up a nibble (first is the least significant byte), 0 in
+        self._unary_run(0xE5, first, last, False)
+
+    def didm(self, first, last):         # DIDM: shift the run down a nibble (first is the most significant byte), 0 in
+        self._unary_run(0xF5, first, last, True)
+
+    def roum(self, first, last):         # ROUM: rotate the run left a bit through carry (first least significant)
+        self._unary_run(0xE7, first, last, False)
+
+    def rodm(self, first, last):         # RODM: rotate the run right a bit through carry (first most significant)
+        self._unary_run(0xF7, first, last, True)
+
     def andm0(self, dstf, srcf, n=8):    # ANM: n-byte AND, dst in bank 0, src in bank 1 (Yary $1C)
         x1, x2 = _xy_for_aluarr(srcf, dstf, n)
         self.buf += bytes([0x1C, x1, x2])
