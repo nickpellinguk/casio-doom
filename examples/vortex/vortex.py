@@ -3,7 +3,7 @@
 
 The background is a 4-frame vortex loop, each frame 160 columns wide, stored band by band. Since an
 LCD byte is one column of a band, the screen can show any source column in any screen column just
-by choosing which bytes to load. The vortex centre always stays on screen column 48; around it,
+by choosing which bytes to load. The vortex centre sits near screen column 48, moving a little away from the ship; around it,
 columns are dropped on the ship's side and shown twice on the other, with the density changing
 smoothly across the screen, to finesse the perspective. Each view position (11, set by the ship's
 column) has its own unrolled routine: runs of consecutive source columns load straight into the 8
@@ -24,6 +24,7 @@ HOOK, CODE = Kn.HOOK, 0x2800
 VORT, RTAB, SPR = 0x0000, 0x2000, 0x2400       # 4 frames x 8 bands x 256 (160 used); routine tables; sprites (a page each)
 ROUT, ROUT2 = 0x8000, 0x2A00                   # the unrolled column-gather routines: to the LCD, to RAM
 NP = 11                                        # view positions
+SHIFT = 8                                      # how far the vortex centre moves, fully turned
 BUF = 0x4100                                   # bands 6 and 7, columns at +1..+96
 W, NF = 160, 4
 SW, SH, SY = 40, 15, 49                         # ship box: width (5 groups), height, top row (bands 6-7)
@@ -97,10 +98,11 @@ def colmap(p):
     again and again). The ship's side seems to turn away, the other to come toward you."""
     t = (p - (NP - 1)/2)/((NP - 1)/2)                         # -1: ship at the left
     step = lambda x: 1 - 0.8*t*(1 - 2*x/95)
+    xc = round(48 - SHIFT*t)                                  # the centre moves a little, away from the ship
     S, acc = [0]*96, W/2
-    for x in range(48, 96): S[x] = round(acc); acc += step(x)
+    for x in range(xc, 96): S[x] = round(acc); acc += step(x)
     acc = W/2
-    for x in range(47, -1, -1): acc -= step(x); S[x] = round(acc)
+    for x in range(xc - 1, -1, -1): acc -= step(x); S[x] = round(acc)
     assert all(b >= a for a, b in zip(S, S[1:])) and 0 <= S[0] and S[-1] < W
     return S
 
