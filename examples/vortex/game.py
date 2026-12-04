@@ -43,13 +43,18 @@ def gate_size(k): return 2*1.2**k                      # screen half-width at st
 K = next(k for k in range(64) if gate_size(k) > 26)     # the step at which the ship reaches it
 
 
+def floor_y(k):
+    """Trench gate centre row if it stood on the floor."""
+    z = T.FOCAL*GHW/gate_size(k)
+    return T.HORIZON - T.FOCAL*(T.axis(z) - T.R + GHH + 0.05)/z
+
+
 def gate_y(k, bg):
     """Gate centre row. Trench: a world rectangle standing on the floor, so it rides the curve up and away.
     Vortex: the same screen size, on the vortex centre, dropping toward the ship as it nears."""
     hw = gate_size(k)
     if bg == 0:
-        z = T.FOCAL*GHW/hw
-        return T.HORIZON - T.FOCAL*(T.axis(z) - T.R + GHH + 0.05)/z
+        return floor_y(k) - (floor_y(K - 1) - (SY + SH/2))*(hw/gate_size(K - 1))**2   # lift: end on the ship
     return 31.5 + 13*min(1.0, hw/26)
 
 
