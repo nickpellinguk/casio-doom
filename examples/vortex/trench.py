@@ -2,13 +2,14 @@
 
 A straight, round-bottomed trench (a half-pipe of radius R) whose far end rises up the screen, like
 the inside of a ring world: the pipe's axis climbs as CURVE * z^2. Nothing but the trench and stars.
-The wall is banded in depth, colour-cycled AABB / BAAB / BBAA / ABBA, so 4 frames loop.
+The wall is a checkerboard: 30-degree sectors around the pipe against depth bands colour-cycled AABB / BAAB / BBAA / ABBA, so 4 frames loop.
 """
 import numpy as np
 
 HORIZON, FOCAL = 14, 56          # row straight ahead; pixels per unit at depth 1
-R, AXIS, CURVE = 1.3, -0.45, 0.035
+R, AXIS, CURVE = 1.3, -0.2, 0.035
 BAND, ZFAR = 0.7, 26
+SECTOR = 30                      # degrees of pipe per checkerboard tile
 
 
 def axis(z): return AXIS + CURVE*z*z          # height of the pipe's axis (and of the rims, the plain)
@@ -38,5 +39,8 @@ def frame(f, W=160):
             z = zs[hit[0]]
             if z > ZFAR: img[y, x] = 1; continue             # too fine to band
             band = int((z + 64*BAND) // BAND) + f            # colour cycle: AABB BAAB BBAA ABBA
-            img[y, x] = 1 if band % 4 < 2 else 0
+            i = hit[0]
+            ang = np.degrees(np.arctan2(X[i], yc[i] - Y[i]))      # around the pipe, 0 at the bottom
+            tile = int((ang + 180 + SECTOR/2) // SECTOR)          # a tile straddles the bottom line
+            img[y, x] = 1 if (band % 4 < 2) ^ (tile % 2 == 1) else 0   # checkerboard on the curved wall
     return img.tolist()
