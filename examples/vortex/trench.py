@@ -7,7 +7,7 @@ The wall is banded in depth, colour-cycled AABB / BAAB / BBAA / ABBA, so 4 frame
 import numpy as np
 
 HORIZON, FOCAL = 14, 56          # row straight ahead; pixels per unit at depth 1
-R, AXIS, CURVE = 1.3, 0.25, 0.035
+R, AXIS, CURVE = 1.3, -0.45, 0.035
 BAND, ZFAR = 0.7, 26
 
 
@@ -25,7 +25,7 @@ def frame(f, W=160):
     rng = np.random.default_rng(3)
     for _ in range(90):
         img[rng.integers(0, 40), rng.integers(0, W)] = 0    # stars (the rising trench covers some)
-    zs = np.concatenate([np.arange(0.3, 8, 0.002), np.arange(8, 90, 0.03)])
+    zs = np.concatenate([np.arange(0.02, 8, 0.001), np.arange(8, 90, 0.03)])
     yc = axis(zs)
     for y in range(64):
         v = (HORIZON - y - 0.5)/FOCAL
@@ -37,6 +37,6 @@ def frame(f, W=160):
             if len(hit) == 0: continue                       # stars
             z = zs[hit[0]]
             if z > ZFAR: img[y, x] = 1; continue             # too fine to band
-            band = int((z + 64*BAND) // BAND) - f            # colour cycle: AABB BAAB BBAA ABBA
+            band = int((z + 64*BAND) // BAND) + f            # colour cycle: AABB BAAB BBAA ABBA
             img[y, x] = 1 if band % 4 < 2 else 0
     return img.tolist()
