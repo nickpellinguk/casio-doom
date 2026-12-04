@@ -6,7 +6,8 @@ stored band by band. Since an LCD byte is one column of a band, any 96 of the 12
 shown just by choosing which bytes to load. Each view position (11, set by the ship's column) has
 its own unrolled routine: runs of kept columns load straight into the 8 output registers with one
 ldm each, dropped columns are stepped over with a throwaway ldm, and every 8 go out with stlem. The
-dropped columns bunch up on the side away from the ship, so that side seems to turn away.
+dropped columns bunch up on the side the ship moves toward: fly left and the left wall opens out
+while the far end of the tunnel slides away to the right.
 
 The ship sits at the bottom front (rows 48-59, bands 6 and 7). Those two bands are copied to RAM,
 the ship is patched in with 8-byte AND (mask) and OR (ink) at any column (bytes are columns, so no
@@ -33,10 +34,10 @@ def bit(w): return (0x8 >> (w % 4)) << (4*(w // 4))
 
 # ---------------------------------------------------------------- art
 def vortex(f):
-    """Frame f (0..3) as rows of 0/1, W x 64: a swirling maelstrom. Three logarithmic-spiral arms
-    with wispy harmonics, lit by a glow at the far end and darkening outward, then error-diffusion
-    dithered (which survives column skipping better than an ordered pattern). Every term moves a
-    whole number of periods per 4 frames, so the loop is seamless."""
+    """Frame f (0..3) as rows of 0/1, W x 64: a swirling maelstrom. Six gently twisted spiral arms
+    broken into streaks that flow outward, lit by a glow at the far end and darkening outward, then cut to two
+    tones at mid-grey. Every term moves a whole number of periods per 4 frames, so the loop is
+    seamless."""
     import numpy as np
     cx, cy = (W - 1)/2, 31.5
     y, x = np.mgrid[0:64, 0:W].astype(float)
@@ -45,29 +46,14 @@ def vortex(f):
     th = np.arctan2(dy, dx)
     lr = np.log(r)
     ph = f/4*2*np.pi                                          # one loop = one period of the motion below
-    u = th + 1.6*lr                                           # logarithmic spiral: how real vortices wind
-    tex = 0.9*np.sin(3*u - ph)                                # three main arms, turning a third a loop
-    rng = np.random.default_rng(7)
-    for fu, fv, amp in ((5, 1, 0.45), (7, 2, 0.35), (11, 3, 0.25), (17, 4, 0.15)):  # wispy detail
-        a, b = rng.uniform(0, 2*np.pi, 2)
-        tex += amp*np.sin(fu*u + a - ph*(fu % 3 == 0))*np.cos(fv*3*lr - fv*ph + b)
-    tex = 1/(1 + np.exp(-2.4*tex))                            # steep tone curve: clear arms, little mid-grey
+    u = th + 0.7*lr                                           # gently twisted (logarithmic spiral)
+    arms = np.sin(6*u - ph)                                   # six arms: a quarter of their spacing a frame
+    bands = np.cos(2*np.pi*1.2*lr - ph)                       # streaks flowing outward, toward the viewer
+    tex = 1/(1 + np.exp(-3*(0.9*arms + 0.35*bands)))
     glow = np.exp(-(r/7)**2)                                  # the light at the end of the tunnel
     fade = np.clip((r - 6)/50, 0, 1)                          # arms emerge from the glow, darken outward
-    lum = np.clip(tex*(1 - 0.55*fade) + 1.3*glow, 0, 1)
-    # Floyd-Steinberg, serpentine; black = 1
-    g = lum.copy(); out = np.zeros_like(g, dtype=int)
-    for j in range(64):
-        xs = range(W) if j % 2 == 0 else range(W - 1, -1, -1); d = 1 if j % 2 == 0 else -1
-        for i in xs:
-            v = 1.0 if g[j, i] >= 0.5 else 0.0
-            out[j, i] = 0 if v else 1
-            e = g[j, i] - v
-            if 0 <= i + d < W: g[j, i + d] += e*7/16
-            if j + 1 < 64:
-                if 0 <= i - d < W: g[j + 1, i - d] += e*3/16
-                g[j + 1, i] += e*5/16
-                if 0 <= i + d < W: g[j + 1, i + d] += e*1/16
+    lum = np.clip(tex*(1 - 0.2*fade) + 1.3*glow, 0, 1)
+    out = (lum < 0.5).astype(int)                             # two tones, no dither: black = 1
     return out.tolist()
 
 
@@ -103,9 +89,8 @@ def ship(bank):
 def colmap(p):
     """The 96 source columns (of 120) shown at view position p (0..NP-1). All 24 dropped columns are
     spread with a density that leans to one side: at the centre one in five everywhere; turned
-    fully, every other column on one side and none on the other. The squeezed side seems to turn
-    away, the other to face you."""
-    t = (p - (NP - 1)/2)/((NP - 1)/2)
+    fully, every other column on the ship's side and none on the other."""
+    t = -(p - (NP - 1)/2)/((NP - 1)/2)                        # squeeze the side the ship moves toward
     S, acc = [], 0.0
     for x in range(96):
         S.append(x + round(acc))
