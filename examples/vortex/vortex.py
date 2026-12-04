@@ -3,8 +3,8 @@
 
 The background is a 4-frame vortex loop, each frame 120 columns wide (25% wider than the screen),
 stored band by band. Since an LCD byte is one column of a band, showing a different 96-column window
-is only a different start address: as the ship moves right the window slides left, so the vortex
-centre drifts the other way and the view seems to swing round inside the tunnel.
+is only a different start address: as the ship moves right the window slides left, so the far end
+of the tunnel follows the ship across the screen and the view seems to swing round inside it.
 
 The ship sits at the bottom front (rows 48-59, bands 6 and 7). Those two bands are copied to RAM,
 the ship is patched in with 8-byte AND (mask) and OR (ink) at any column (bytes are columns, so no
