@@ -33,20 +33,42 @@ def bit(w): return (0x8 >> (w % 4)) << (4*(w // 4))
 
 # ---------------------------------------------------------------- art
 def vortex(f):
-    """Frame f (0..3) as rows of 0/1, W x 64: a twisted checker tunnel. Depth z = K / r; the
-    checker moves half a cell in depth a frame, so 4 frames loop."""
+    """Frame f (0..3) as rows of 0/1, W x 64: a swirling maelstrom. Three logarithmic-spiral arms
+    with wispy harmonics, lit by a glow at the far end and darkening outward, then error-diffusion
+    dithered (which survives column skipping better than an ordered pattern). Every term moves a
+    whole number of periods per 4 frames, so the loop is seamless."""
+    import numpy as np
     cx, cy = (W - 1)/2, 31.5
-    img = [[0]*W for _ in range(64)]
-    for y in range(64):
-        for x in range(W):
-            dx, dy = x - cx, (y - cy)*1.15
-            r = math.hypot(dx, dy)
-            if r < 7: img[y][x] = 1; continue                    # the far end: solid black
-            z = 40/r
-            u = math.atan2(dy, dx)*8/(2*math.pi) + 0.6*z
-            v = 2*z + f/2
-            img[y][x] = (math.floor(u) + math.floor(v)) & 1
-    return img
+    y, x = np.mgrid[0:64, 0:W].astype(float)
+    dx, dy = x - cx, (y - cy)*1.15
+    r = np.maximum(np.hypot(dx, dy), 0.5)
+    th = np.arctan2(dy, dx)
+    lr = np.log(r)
+    ph = f/4*2*np.pi                                          # one loop = one period of the motion below
+    u = th + 1.6*lr                                           # logarithmic spiral: how real vortices wind
+    tex = 0.9*np.sin(3*u - ph)                                # three main arms, turning a third a loop
+    rng = np.random.default_rng(7)
+    for fu, fv, amp in ((5, 1, 0.45), (7, 2, 0.35), (11, 3, 0.25), (17, 4, 0.15)):  # wispy detail
+        a, b = rng.uniform(0, 2*np.pi, 2)
+        tex += amp*np.sin(fu*u + a - ph*(fu % 3 == 0))*np.cos(fv*3*lr - fv*ph + b)
+    tex = 1/(1 + np.exp(-2.4*tex))                            # steep tone curve: clear arms, little mid-grey
+    glow = np.exp(-(r/7)**2)                                  # the light at the end of the tunnel
+    fade = np.clip((r - 6)/50, 0, 1)                          # arms emerge from the glow, darken outward
+    lum = np.clip(tex*(1 - 0.55*fade) + 1.3*glow, 0, 1)
+    # Floyd-Steinberg, serpentine; black = 1
+    g = lum.copy(); out = np.zeros_like(g, dtype=int)
+    for j in range(64):
+        xs = range(W) if j % 2 == 0 else range(W - 1, -1, -1); d = 1 if j % 2 == 0 else -1
+        for i in xs:
+            v = 1.0 if g[j, i] >= 0.5 else 0.0
+            out[j, i] = 0 if v else 1
+            e = g[j, i] - v
+            if 0 <= i + d < W: g[j, i + d] += e*7/16
+            if j + 1 < 64:
+                if 0 <= i - d < W: g[j + 1, i - d] += e*3/16
+                g[j + 1, i] += e*5/16
+                if 0 <= i + d < W: g[j + 1, i + d] += e*1/16
+    return out.tolist()
 
 
 SHIP = ["................",              # inset a pixel all round, so the white halo
