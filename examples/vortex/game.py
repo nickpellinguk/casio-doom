@@ -371,9 +371,9 @@ def record_gif(path=os.path.join(ROOT, "media", "vortex-game.gif"), ms=40, secon
     labels, dst, _ = build()
     rec = os.path.join(ROOT, "out", "vortex-game-frames"); os.makedirs(rec, exist_ok=True)
     for fn in os.listdir(rec): os.remove(os.path.join(rec, fn))
-    moves = [("LEFT", 500), ("RIGHT", 900), ("LEFT", 400), ("RIGHT", 300), ("LEFT", 700), ("RIGHT", 600),
-             ("LEFT", 500), ("RIGHT", 400)]
-    body = "".join(f"wait 1800\nhold {t}\ngap 0\npress {k}\n" for k, t in moves)
+    # weave left and right in balanced pairs, so the ship is back in the middle for every gate
+    moves = [(k, t) for t in (400, 600, 300, 500, 400, 600, 300, 500) for k in ("LEFT", "RIGHT")]
+    body = "".join(f"wait 1200\nhold {t}\ngap 0\npress {k}\n" for k, t in moves)
     sc = os.path.join(ROOT, "out", "vortex-game-rec.txt")
     open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms}\n{body}wait 2000\nrecord off\n")
     subprocess.run([os.path.join(ROOT, "build", "fxrun"), "-d", dst, sc], check=True, capture_output=True)
