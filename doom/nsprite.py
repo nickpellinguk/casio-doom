@@ -49,10 +49,10 @@ def to_bytes(b, rows):
 def phases_of(sd): return range(8) if sd == 0 else range(F.PH)   # (T0: phases 8..15 by mirror)
 
 
-def build():
+def build(fams=None):
     """pieces: list of bytes; index[(sd, b, i)] = [(piece id, first column)]."""
     pieces, pid, index = [], {}, {}
-    for sd in range(F.NS):
+    for sd in (range(F.NS) if fams is None else fams):
         for b in F.BANDS:
             for i in phases_of(sd):
                 ph = (i + 0.5) / F.PH; lst = []
@@ -65,6 +65,9 @@ def build():
                     lst.append((pid[pc], nz[0]))
                 index[sd, b, i] = lst
     return pieces, index
+
+
+def build_family(sd): return build([sd])
 
 
 def band(pieces, index, sd, b, i):
