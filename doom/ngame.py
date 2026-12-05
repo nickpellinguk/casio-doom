@@ -2,7 +2,7 @@
 """The game build: span-caster walls (nspan.py) and the sprite chequer floor (nfloor8.py).
 
 Per frame: input (native.emit_input: turn, step, slide), CAST (the span caster: CV per column),
-the column render (native.emit_render: CV -> bitmap, the wall bottoms WBA and WMAX for the floor),
+the column render (nspan.emit_render: CV -> bitmap, the wall bottoms WBA and WMAX for the floor),
 the floor, the copy to the LCD.
 
 ROM: a few tables stay at fixed addresses (LOG/EXP/SIN, the render's tables, ZMAP, WBK); everything
@@ -13,7 +13,7 @@ the floor model over the walls' own wall bottoms.
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "tools"))
-import native as N, nwalls as NW, nspan as SP, nfloor8 as F, rcast as RCS, zfix as M
+import native as N, nwalls as NW, nspan as SP, nfloor8 as F, rcast as RCS, zfix as M, nceil as CE
 import extrom as E
 from asm import Asm, CMD
 from mac import *
@@ -60,9 +60,8 @@ def pages(free, n):
 
 def relocate(free):
     """Place the caster's pages and rebind its module constants to them."""
-    tp = [pages(free, 1) >> 8 for _ in NW.KEYS]
+    p0 = pages(free, len(NW.KEYS)) >> 8; tp = [p0 + i for i in range(len(NW.KEYS))]   # (consecutive: grey by x & 3)
     NW.PAGES = {key: p for key, p in zip(NW.KEYS, tp)}
-    for p in tp: free.append([(p << 8) + 244, (p << 8) + 256])          # (page tails)
     NW.TMAP = pages(free, 2)
     SP.WMP = pages(free, 1)
     SP.HT = pages(free, 4)
@@ -80,8 +79,8 @@ def layout():
     ft = N.floor_tables()
     fixed = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)),
                           (N.COLTAB + 8 * 255, bytes(ct[8 * 255:])),       # (only the empty column is drawn from here)
-                          (N.GTAB, N.grey_table(ct, True)), (N.HIDX, bytes(M.hidx(h) for h in range(256))),
-                          (N.LJLO, bytes(256)), (N.LLZ, bytes(256)), (N.EJLO, bytes(16))] + list(ft.items())
+                          (N.GTAB, N.grey_table(ct, True, lines=False)),
+                          (N.LJLO, bytes(256)), (N.LLZ, bytes(256)), (N.EJLO, bytes(16))] + [(N.WBK, SP.wbe_table()), (N.GREYWT, ft[N.GREYWT])]
     free = usable()
     for a, b in fixed: take(free, a, len(b))
     take(free, N.ZMAP, 144)
@@ -90,6 +89,7 @@ def layout():
     NW.FREE[:] = [[0, 0]] * 4 + [[NW.RBASE, NW.RBASE + 8]] + [list(f) for f in free]
     SP.FREE[:] = NW.FREE
     db, zm = SP.data_blobs()
+    global WMPB; WMPB = next(b for a_, b in db if a_ == SP.WMP)
     db = [(a, b) for a, b in db if a != N.ZMAP] + [(N.ZMAP, bytes(zm))]
     for a, b in db:
         if a not in [p << 8 for p in NW.PAGES.values()] + [NW.TMAP, NW.TMAP + 0x100, SP.WMP, SP.HT, NW.RBASE, SP.NQ, SP.NQ + 8, N.ZMAP]:
@@ -98,27 +98,46 @@ def layout():
     N.AKT = alloc(free, 16, page=True); N.DIRT = alloc(free, 64, page=True)
     blobs = [(a, b) for a, b in fixed if a not in (N.LJLO, N.LLZ, N.EJLO)] + db
     blobs += N.game_tables()
+    # ceiling lights
+    T = CE.tables(); where = {"WMP": SP.WMP}
+    for lo, hi in free:                                                   # masks at $xx20: band b's base + wb, no carry
+        a = (lo + 0xDF) & ~0xFF | 0x20
+        if a - 0x100 >= lo: a -= 0x100
+        if a + 128 <= hi: where["MK"] = take(free, a, 128); break
+    for key in ("CS", "KO"): where[key] = alloc(free, len(T[key]), page=True)
+    for key, v in T.items():
+        if key not in ("MK", "CS", "KO"): where[key] = alloc(free, len(v))
+    adr = lambda ks: bytes(where[k] & 0xFF for k in ks) + bytes(where[k] >> 8 for k in ks)
+    lk, sk = [("L", k) for k in range(4)], [("S", i) for i in range(CE.NB)]
+    for name, ks in (("LLO", lk), ("SLO", sk)):
+        t = adr(ks); n = len(ks)
+        where[name] = alloc(free, n, page=True); where[name.replace("LO", "HI")] = alloc(free, n, page=True)
+        blobs += [(where[name], t[:n]), (where[name.replace("LO", "HI")], t[n:])]
+    blobs += [(where[k], v) for k, v in T.items()]
+    global CEIL; CEIL = where
     return blobs, free, zm
 
 
-def build(name="rom-game", game=None, demo=None, pose=None, floor=True):
+CEIL = {}
+
+
+def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=True):
     """game = (px, py, view) with the keyboard, or demo key bytes; pose = (px, py, view): one frame."""
     blobs, free, zm = layout()
-    if demo is not None:
-        N.POSES = alloc(free, len(demo) + 1); blobs.append((N.POSES, bytes(demo) + b"\xff"))
     a = Asm(N.CODE)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)
-    if demo is not None: a.ld(N.PPLO, N.POSES & 0xFF); a.ld(N.PPHI, N.POSES >> 8)
+    if demo is not None: a.label("PPSET"); a.ld(N.PPLO, 0); a.ld(N.PPHI, 0)   # (-> POSES, after the code)
     live = pose is None and demo is None
     a.label("A")
     a.label("FRAME")
     if pose is None: N.emit_input(a, demo is not None)
     a.cal("CAST")
     if live: N.poll_keys(a)
-    a.label("RENDER"); N.emit_render(a, True)
+    a.label("RENDER"); SP.emit_render(a, True)
+    if lights: a.cal("LIGHTS")
     if floor: a.cal(N.FLOOR)
     if live: N.poll_keys(a)
     a.label("COPY"); N.emit_copy(a)
@@ -126,7 +145,12 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True):
     else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
     N.emit_log(a); N.emit_exp(a); SP.emit_frame(a)
     if pose is None: N.emit_chk(a)
+    N.emit_mul(a); CE.emit_lights(a, CEIL)
+    if demo is not None: a.label("POSES"); a.buf += bytes(demo) + b"\xff"   # the demo keys: at the end of the code
     code = a.assemble()
+    if demo is not None:
+        o = a.labels["PPSET"] - N.CODE; p = a.labels["POSES"]; code = bytearray(code)
+        code[o + 2], code[o + 5] = p & 0xFF, p >> 8; code = bytes(code)
     assert N.CODE + len(code) <= N.SPRA, f"main code ends at {N.CODE + len(code):04X}"
     free += [[N.CODE + len(code), N.SPRA], [N.STRIPS, CODE_END]]          # (the floor block ends before STRIPS)
     F.regions = lambda: [tuple(f) for f in free if f[1] - f[0] >= 8]
@@ -139,7 +163,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True):
 
 
 def test(views):
-    """CV against nspan.spec; the screen against the floor model applied over the same frame without the floor."""
+    """CV against nspan.spec; the screen against the light and floor models applied over the same frame without them."""
     import drawkernel as D
     ok = True; cy = []
     for px, py, k in views:
@@ -149,10 +173,11 @@ def test(views):
         got_scr = D.read_pgm(shot)
         want = SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
         bad = sum(g != w for g, w in zip(got, want))
-        d2, l2, *_ = build("rom-game0", pose=(px, py, k), floor=False)
+        d2, l2, *_ = build("rom-game0", pose=(px, py, k), floor=False, lights=False)
         _, wb = N.run(d2, l2, ram=(N.WBA + 1, 96), shot=shot); walls = D.read_pgm(shot)
         scr = {b: bytearray([0] + [sum(M.lcd_bits(1 << r) for r in range(8) if 8 * b + r < 63 and walls[8 * b + r][x]) for x in range(95)] + [0])
                for b in range(8)}
+        CE.spec(px, py, k, wb, scr)
         F.spec(F.build_tables(), px, py, k, wb[:95] + [63], scr)              # (column 95 is off screen)
         exp = [[1 if scr[y // 8][1 + x] & M.lcd_bits(1 << (y % 8)) else 0 for x in range(95)] for y in range(63)]
         pd = sum(got_scr[y][x] != exp[y][x] for y in range(63) for x in range(95))

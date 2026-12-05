@@ -757,7 +757,7 @@ def floor_tables():
             GREYWT: bytes(M.lcd_bits(sum(1 << r for r in range(7) if FZ.GREYROW[(32 + r) % 4][x] == 0)) for x in range(4))}
 
 
-def grey_table(ct, floor):
+def grey_table(ct, floor, lines=True):
     """The render's grey path done offline for each height h < GREY_BELOW and x & 3 (see emit_render)."""
     out = bytearray(512)
     if floor:
@@ -766,12 +766,13 @@ def grey_table(ct, floor):
         for h in range(M.GREY_BELOW):
             k = M.hidx(h); e = ct[8 * k: 8 * k + 8]
             b = [~(v & M.GREYB[x3]) & 0xFF for v in e]
-            for i in range(3): b[i] &= PATM
-            t = 8 - ((h + 1) >> 1)
-            if t == 8:                                # (h = 0: the native code reads the byte after MASKFROM, $17F8)
-                mf = open(os.path.join(ROOT, "rom", "rom1.bin"), "rb").read()[MFROMT + 8]
-            else: mf = M.MASKFROM[t]
-            b[3] &= (PATM | mf) if t != 0 else PATM
+            if lines:                                 # (ceiling lines above the wall)
+                for i in range(3): b[i] &= PATM
+                t = 8 - ((h + 1) >> 1)
+                if t == 8:                                # (h = 0: the native code reads the byte after MASKFROM, $17F8)
+                    mf = open(os.path.join(ROOT, "rom", "rom1.bin"), "rb").read()[MFROMT + 8]
+                else: mf = M.MASKFROM[t]
+                b[3] &= (PATM | mf) if t != 0 else PATM
             if floor:
                 wb = WBKT[k]
                 if wb < 39: b[4] &= ~(M.MASKFROM[wb - 32] & GREYW[x3]) & 0xFF
