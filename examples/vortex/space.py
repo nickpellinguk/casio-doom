@@ -1,7 +1,7 @@
 """The star-field background for game.py: 4 looping frames, W x 64, rows of 0/1 (1 = black).
 
 A classic starship star field around a black sun: at the vanishing point a black shadow in a thin
-white photon ring, lensed light, and a tilted accretion disc whose bands fall inward. Stars stream
+white photon ring, lensed light, and a tilted accretion disc whose bands pulse outward. Stars stream
 out from behind it (none drawn over the sun or its disc), dim pinpoints far away, growing into short
 streaks as they rush past. Each ray carries a string of stars evenly spaced QS in
 depth; they move QS/4 a frame, so each takes a small step outward and the next along takes its
@@ -31,7 +31,7 @@ def frame(f, W=160):
     y, x = np.mgrid[0:64, 0:W].astype(float)
     dx, dy = x - CX + 0.5, y - CY
     e = np.hypot(dx, dy/0.32)
-    disc = np.clip(1 - np.abs(e - 17)/9, 0, 1)*(0.55 + 0.45*np.cos(2*np.pi*(e/5 + f/4)))
+    disc = np.clip(1 - np.abs(e - 17)/9, 0, 1)*(0.55 + 0.45*np.cos(2*np.pi*(e/5 - f/4)))
     r = np.hypot(dx, dy*1.25)
     halo = np.clip(1 - np.abs(r - 9.5)/5, 0, 1)*0.7
     b = np.clip(1.5*np.maximum(disc, halo), 0, 1)
