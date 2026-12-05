@@ -9,6 +9,7 @@ as nfloor8 (P1 forward AND P2 backward AND C). Checked bit-exact against nfloor8
 """
 import math, os, sys, random
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
+os.environ.setdefault("FLOOR", "lines")
 import nfloor8 as F, oct as O, zfix as M
 
 W = 95
