@@ -99,3 +99,108 @@ if __name__ == "__main__":
         print(f"k={k} pos=({px},{py}): {diff} pixels differ of {lit} lit")
         pics += [ref, tab]
     save(pics, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "out", "oct-floor.png"))
+
+
+# ============================================================ walls, all 8 directions
+# A wall face lies on a grid line, x = Wx (or y = Wy), one cell long. For the view ray f + c r
+# (perpendicular depth 1 per unit), with D = Wx - px:
+#   depth z = D / G(c),  G = f.x + c r.x       ->  height K/z = K * G(c) / D: linear in the column
+#   along   = py + D * R(c),  R = (f.y + c r.y) / (f.x + c r.x)
+# Over the 8 directions G is one of 1, +-c, sqrt(1/2)(1 -+ c) and R one of +-c, +-1/c,
+# +-(1+c)/(1-c) or its mirror: three column tables, each (anti)symmetric about the centre. A face is
+# drawn on the columns where along falls inside it - that is also its clip, no corner projection.
+import zones as Z
+MAP = Z.MAP
+
+
+def raycast(px, py, k):
+    """Reference: per column, the nearest wall (perpendicular depth, texture position along it)."""
+    f, r = axes(k); out = []
+    for c in C:
+        dx, dy = f[0] + c * r[0], f[1] + c * r[1]
+        mx, my = int(px), int(py); sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+        ddx = abs(1 / dx) if abs(dx) > 1e-12 else 1e30; ddy = abs(1 / dy) if abs(dy) > 1e-12 else 1e30
+        tx = ((mx + 1 - px) if dx > 0 else (px - mx)) * ddx; ty = ((my + 1 - py) if dy > 0 else (py - my)) * ddy
+        while True:
+            if tx < ty: mx += sx; t = tx; tx += ddx; side = 0
+            else: my += sy; t = ty; ty += ddy; side = 1
+            if MAP[my][mx] == "#": break
+        out.append((t, (py + t * dy) if side == 0 else (px + t * dx)))
+    return out
+
+
+def faces():
+    """Wall faces: (axis, line coordinate, cell start, facing sign). axis 0: x = line."""
+    fs = []
+    for y in range(len(MAP)):
+        for x in range(len(MAP[0])):
+            if MAP[y][x] != "#": continue
+            if x + 1 < len(MAP[0]) and MAP[y][x + 1] != "#": fs.append((0, x + 1, y, +1))
+            if x > 0 and MAP[y][x - 1] != "#": fs.append((0, x, y, -1))
+            if y + 1 < len(MAP) and MAP[y + 1][x] != "#": fs.append((1, y + 1, x, +1))
+            if y > 0 and MAP[y - 1][x] != "#": fs.append((1, y, x, -1))
+    return fs
+
+
+def tabled_walls(px, py, k):
+    """Per face: one reciprocal of D, then per column G[x] * (K/D) and D * R[x] (table x table)."""
+    f, r = axes(k); best = [(math.inf, 0.0)] * W
+    for axis, line, cell, facing in faces():
+        a, b = (0, 1) if axis == 0 else (1, 0)
+        D = line - (px, py)[a]
+        if D * facing >= 0: continue                         # back face
+        p_along = (px, py)[b]
+        for x, c in enumerate(C):                            # natively: G and R are column tables
+            G = f[a] + c * r[a]
+            if G * D <= 0: continue
+            z = D / G; along = p_along + z * (f[b] + c * r[b])
+            if cell <= along < cell + 1 and z < best[x][0]: best[x] = (z, along)
+    return best
+
+
+def kinds():
+    """Which table each (direction, axis) uses: shows that 3 tables cover all 16 cases."""
+    out = {}
+    for k in range(8):
+        f, r = axes(k)
+        for a in (0, 1):
+            g = (round(f[a], 3), round(r[a], 3)); out[(k, a)] = g
+    return out
+
+
+def check_walls(n=40, seed=1):
+    import random
+    rnd = random.Random(seed); worst = 0; bad = 0; cols = 0
+    opens = [(x, y) for y in range(len(MAP)) for x in range(len(MAP[0])) if MAP[y][x] != "#"]
+    for _ in range(n):
+        cx, cy = rnd.choice(opens); px, py = cx + rnd.uniform(0.2, 0.8), cy + rnd.uniform(0.2, 0.8)
+        for k in range(8):
+            ref, tab = raycast(px, py, k), tabled_walls(px, py, k)
+            for (z0, u0), (z1, u1) in zip(ref, tab):
+                cols += 1; e = abs(K / z0 - K / z1)
+                worst = max(worst, e); bad += e > 0.01 or abs((u0 - u1)) > 1e-6
+    return cols, bad, worst
+
+
+def check_floor(n=20, seed=2):
+    """All 8 directions from the two tables: phases swapped / negated, rows mirrored."""
+    import random
+    T0, T45 = build_tables(); rnd = random.Random(seed); tot = diff = 0
+    for _ in range(n):
+        px, py = rnd.uniform(0, 8), rnd.uniform(0, 8)
+        for k in range(8):
+            ref = reference(px, py, k); img = floor8(px, py, k, T0, T45)
+            tot += sum(map(sum, ref)); diff += sum(ref[y][x] != img[y][x] for y in range(H) for x in range(W))
+    return tot, diff
+
+
+def floor8(px, py, k, T0, T45):
+    """Rotate the problem to k = 0 or 1: a quarter turn maps (px, py) -> (py, -px)."""
+    q, odd = divmod(k, 2)
+    for _ in range(q): px, py = py, -px
+    return tabled(px, py, odd, T0, T45)
+
+
+if __name__ == "__main__" and os.environ.get("WALLS", "1") == "1":
+    print("walls: columns, mismatches, worst height error =", check_walls())
+    t, d = check_floor(); print(f"floor, all 8 directions: {d} of {t} lit pixels differ ({100 * d / t:.1f}%)")
