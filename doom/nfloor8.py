@@ -25,6 +25,8 @@ Y0, Y1 = 40, 61                                    # rows with lines (y + 1 <= 6
 PH = 16
 PATTERN = os.environ.get("FLOOR", "lines")         # "lines" (grid lines, AND) or "chequer" (XOR fills)
 CHQ = PATTERN == "chequer"
+SCALE = 2 if os.environ.get("TILE") == "half" else 1   # tiles per map cell, across
+SH = {1: 4, 2: 3}[SCALE]                          # phase = (position fraction * SCALE) >> 4
 FB = {5: 0x5A00, 6: 0x5A80, 7: 0x5B00}            # RAM: band buffers, column x at +1 + x
 REV = 0x5B80                                      # RAM: the backward source, reversed
 KV, WMAX = F2.KV, F2.WMAX
@@ -71,10 +73,10 @@ def build_chequer():
     for b in BANDS:
         for i in range(PH):
             ph = (i + 0.5) / PH
-            T["A", b, i] = fill_bytes(b, lambda y, x: par(ph + O.depth(y) * S2 * (1 - C[x])))
-            if i < 8: T["T0", b, i] = fill_bytes(b, lambda y, x: par(ph + O.depth(y) * C[x]))
+            T["A", b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * S2 * (1 - C[x])))
+            if i < 8: T["T0", b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * C[x]))
         T["CR", b] = bytes(M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
-                                          and par((i + 0.5) / PH + O.depth(y)))) for i in range(PH))
+                                          and par((i + 0.5) / PH + SCALE * O.depth(y)))) for i in range(PH))
         T["VR", b] = M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1))
         T["NAT", b] = F2.natab(b)
     T["ONES"] = bytes(95)                           # (the neutral source: zero for XOR)
@@ -83,7 +85,7 @@ def build_chequer():
 
 def phases(px, py, k):
     """(iu, iv) from 8.8 positions: the quarter turn q = k >> 1 maps (x, y) -> (y, -x)."""
-    ix, iy = (px & 0xFF) >> 4, (py & 0xFF) >> 4
+    ix, iy = ((px * SCALE) & 0xFF) >> 4, ((py * SCALE) & 0xFF) >> 4
     q = k >> 1
     u, v = (ix, iy) if q % 2 == 0 else (iy, ix)
     if q in (2, 3): u ^= 15
@@ -103,7 +105,7 @@ def spec(T, px, py, k, wb, screen):
     for b in BANDS:
         p1, p2, c = sources(T, b, k, iu, iv)
         if CHQ:
-            if ((px >> 8) + (py >> 8)) & 1: c ^= T["VR", b]   # parity of the whole tiles
+            if ((px * SCALE >> 8) + (py * SCALE >> 8)) & 1: c ^= T["VR", b]   # parity of the whole tiles
             f = [~(p1[x] ^ p2[94 - x] ^ c) & 0xFF for x in range(95)] + [0xFF]
         else: f = [p1[x] & p2[94 - x] & c for x in range(95)] + [0xFF]
         for x in range(96):
@@ -142,7 +144,7 @@ def layout():
 # ---------------------------------------------------------------- native code
 def idx(a, src, dst):                               # bank-0 dst <- (bank-0 src) >> 4
     a.movrr(0x57, src)
-    for _ in range(4): a.clc(); a.rod(0x57)
+    for _ in range(SH): a.clc(); a.rod(0x57)
     a.an(0x57, 0x0F); a.movrr0(dst, 0x57)
 
 
@@ -171,7 +173,9 @@ def emit_floor(a, where):
     a.movrr(0x57, IV); a.xr(0x57, 15); a.movrr0(IV, 0x57)
     a.label(s)
     if CHQ:                                         # bank-0 $15 bit 0: parity of int(px) + int(py)
-        a.movrr(0x57, N.PX + 1); a.addrr(0x57, N.PY + 1); a.movrr0(0x15, 0x57)
+        if SCALE == 1: a.movrr(0x57, N.PX + 1); a.addrr(0x57, N.PY + 1)
+        else: a.movrr(0x57, N.PX); a.xorrr(0x57, N.PY); a.clc(); a.rou(0x57); a.rou(0x57)   # bit 7 of each fraction
+        a.movrr0(0x15, 0x57)
     # ---- pass 1: each band into RAM
     for b in BANDS:
         odd, done = L("od"), L("go")
