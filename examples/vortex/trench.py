@@ -2,14 +2,15 @@
 
 A straight, round-bottomed trench (a half-pipe of radius R) whose far end rises up the screen, like
 the inside of a ring world: the pipe's axis climbs as CURVE * z^2. Nothing but the trench and stars.
-The wall is a checkerboard: 30-degree sectors around the pipe against depth bands colour-cycled AABB / BAAB / BBAA / ABBA, so 4 frames loop.
+The wall is lined with recessed tech panels, 30 degrees around by PANEL along, moving a quarter
+of a panel a frame, so 4 frames loop.
 """
 import numpy as np
 
 HORIZON, FOCAL = 14, 56          # row straight ahead; pixels per unit at depth 1
 R, AXIS, CURVE = 1.3, -0.2, 0.035
-BAND, ZFAR = 0.7, 26
-SECTOR = 30                      # degrees of pipe per checkerboard tile
+PANEL, ZDET = 1.4, 14             # panel length along the trench; panels drawn to here, black beyond
+SECTOR = 30                      # degrees of pipe per panel
 
 
 def axis(z): return AXIS + CURVE*z*z          # height of the pipe's axis (and of the rims, the plain)
@@ -37,10 +38,24 @@ def frame(f, W=160):
             hit = np.nonzero(solid)[0]
             if len(hit) == 0: continue                       # stars
             z = zs[hit[0]]
-            if z > ZFAR: img[y, x] = 1; continue             # too fine to band
-            band = int((z + 64*BAND) // BAND) + f            # colour cycle: AABB BAAB BBAA ABBA
+            if z > ZDET: img[y, x] = 1; continue             # too fine for panels
             i = hit[0]
             ang = np.degrees(np.arctan2(X[i], yc[i] - Y[i]))      # around the pipe, 0 at the bottom
-            tile = int((ang + 180 + SECTOR/2) // SECTOR)          # a tile straddles the bottom line
-            img[y, x] = 1 if (band % 4 < 2) ^ (tile % 2 == 1) else 0   # checkerboard on the curved wall
+            q = (ang + 180 + SECTOR/2)/SECTOR                     # a panel straddles the bottom line
+            col, b = int(q), q % 1                                # panel column; across it, 0..1
+            a = ((z + PANEL*f/4)/PANEL) % 1                       # along it, 0 near .. 1 far
+            img[y, x] = panel(a, b, col, x + y, z)
     return img.tolist()
+
+
+def panel(a, b, col, parity, z):
+    """One recessed tech panel: black seam, a bevel lit on the edges facing the viewer (the far edge
+    and the upper side), dark on the others, a dithered face, and a vent slot on alternate columns."""
+    seam = 0.05 + 0.004*z
+    if a < seam or b < seam or a > 1 - seam or b > 1 - seam: return 1
+    bev = 0.17 + 0.006*z
+    d = {"near": a, "far": 1 - a, "lo": b, "hi": 1 - b}
+    edge, dist = min(d.items(), key=lambda kv: kv[1])
+    if dist < bev: return 0 if edge in ("far", "hi") else 1
+    if col % 2 and abs(a - 0.5) < 0.07 and 0.32 < b < 0.68: return 1     # vent slot
+    return parity & 1                                                     # the face: 50% grey
