@@ -175,7 +175,7 @@ def test(views):
         _, wb = N.run(d2, l2, ram=(N.WBA + 1, 96), shot=shot); walls = D.read_pgm(shot)
         scr = {b: bytearray([0] + [sum(M.lcd_bits(1 << r) for r in range(8) if 8 * b + r < 63 and walls[8 * b + r][x]) for x in range(95)] + [0])
                for b in range(8)}
-        CE.spec(px, py, k, wb, scr, WMPB)
+        CE.spec(px, py, k, wb, scr)
         F.spec(F.build_tables(), px, py, k, wb[:95] + [63], scr)              # (column 95 is off screen)
         exp = [[1 if scr[y // 8][1 + x] & M.lcd_bits(1 << (y % 8)) else 0 for x in range(95)] for y in range(63)]
         pd = sum(got_scr[y][x] != exp[y][x] for y in range(63) for x in range(95))

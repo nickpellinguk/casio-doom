@@ -5,7 +5,7 @@ sprites. Only the lights within DMAX cells are drawn (no small distant ones).
 Per frame: the camera's fraction within its cell, rotated into the view (4 MUL): -Pd, -Pl. Per
 view, a list of the cell offsets (i, j) whose light can be in view, each with its centre rotated
 (A = depth, B = lateral, x 127 x 256, 24-bit). Per light: d = A - Pd, l = B - Pl (>> 8: cells x 127),
-skipped if its cell is a wall (WMP) or d is out of range. The sprite by log d (1/16 octave buckets:
+skipped if d is out of range (lights over wall cells are always behind a wall face). The sprite by log d (1/16 octave buckets:
 the light's row and size depend only on d), the centre column 47 +- EXP(log|l| - log d + log 146) / 2.
 Sprites hold the ceiling bands' bytes column by column (bit = light) and clear bitmap bits where
 the sprite is set and the row is above the column's wall: rows < 63 - wb (WBA, the render's).
@@ -19,8 +19,9 @@ import native as N, zfix as M, oct as O
 from mac import L
 from asm import _byte1_reg1, _byte2_reg2
 
-DIAM = 0.24                                           # light diameter, cells
-DMIN, DMAX = 152, 762                                 # depth range, cells x 254 (0.6 .. 3.0)
+DIAM = 0.144                                          # light diameter, cells
+GS, GH = 154, 77                                      # light spacing (0.6 cell) and half, 1/256 cell
+DMIN, DMAX = 76, 381                                  # depth range, cells x 127 (0.6 .. 3.0)
 STEP = 16                                             # bucket: 1/16 octave of d
 LDMIN = M.ilog(DMIN)
 NB = (M.ilog(DMAX) - LDMIN) // STEP + 1
@@ -43,28 +44,29 @@ def llog(v): return M.ilog(v) if v else 0
 
 
 def lights(k):
-    """[(i, j, A, B)]: the cell offsets whose light can be in range and in view from anywhere in the cell;
-    A, B = the centre's depth and lateral x 127 x 256 / 128 (exact). Views k and k + 4 share them, the
-    offsets turned a quarter."""
+    """[(A, B)]: the grid offsets whose light can be in range and in view from anywhere in the camera's
+    grid square: the centre's depth and lateral x 127 x 256 (24-bit). The quarter turns share them."""
     c, s = cs(k); out = []
-    for j in range(-4, 5):
-        for i in range(-4, 5):
-            ok = False
-            for fx in range(0, 256, 32):
-                for fy in range(0, 256, 32):
-                    dx, dy = 256 * i + 128 - fx, 256 * j + 128 - fy
-                    d, l = (dx * c + dy * s) / 128, (-dx * s + dy * c) / 128
-                    if DMIN * 0.9 <= d <= DMAX * 1.05 and abs(l) <= d * O.PLANE * 1.5 + 20: ok = True
-            if ok:
-                A = (2 * i + 1) * c + (2 * j + 1) * s
-                B = -(2 * i + 1) * s + (2 * j + 1) * c
-                out.append((i, j, A, B))
+    for j in range(-6, 7):
+        for i in range(-6, 7):
+            A = GH * ((2 * i + 1) * c + (2 * j + 1) * s); B = GH * (-(2 * i + 1) * s + (2 * j + 1) * c)
+            ok = any(DMIN * 0.9 <= (A - fx * c - fy * s) / 256 <= DMAX * 1.05 and
+                     abs(B + fx * s - fy * c) / 256 <= (A - fx * c - fy * s) / 256 * O.PLANE * 1.5 + 20
+                     for fx in range(0, GS, 22) for fy in range(0, GS, 22))
+            if ok: out.append((A, B))
     return out
+
+
+def grid_frac(p):
+    """The position within its light-grid square (the native code: a remainder per cell, then <= 2 steps)."""
+    r = (256 * (p >> 8)) % GS + (p & 255)
+    while r >= GS: r -= GS
+    return r
 
 
 def sprite(idx):
     """(b0, nb, w, bytes column-major): the light at the bucket's middle depth, on the centre column."""
-    d = 2 ** ((LDMIN + STEP * idx + STEP / 2) / 256) / 254
+    d = 2 ** ((LDMIN + STEP * idx + STEP / 2) / 256) / 127
     lit = set()
     for y in range(32):
         D = K / (2 * (31.5 - y))
@@ -79,20 +81,20 @@ def sprite(idx):
     return b0, nb, w, bytes(data)
 
 
+_i0 = next(i for i in range(NB) if sprite(i)[1])                  # (nearer: above the screen)
+LDMIN += STEP * _i0; NB -= _i0
 NB = next((i for i in range(NB) if not sprite(i)[1]), NB)       # (beyond: under a pixel; not drawn)
+DMIN, DMAX = 2 ** (LDMIN / 256), 2 ** ((LDMIN + STEP * NB) / 256)   # (the lists: only these depths)
 
 
 def mask(wb, b): return M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if y < 63 - wb))
 
 
-def frame_lights(px, py, k, wmp):
+def frame_lights(px, py, k):
     """The native code's lights: [(idx, xc)]."""
-    c, s = cs(k); fx, fy = px & 255, py & 255; cell = ((py >> 8) * 16 + (px >> 8)) & 0xFF
-    npd = 2 * (-(fx * c) - fy * s); npl = 2 * (fx * s - fy * c); out = []
-    for i, j, A, B in lights(k & 3):
-        for _ in range(k >> 2): i, j = -j, i
-        if not wmp[(cell + 16 * j + i) & 0xFF]: continue
-        A, B = A << 8, B << 8
+    c, s = cs(k); fx, fy = grid_frac(px), grid_frac(py)
+    npd = -(fx * c) - fy * s; npl = fx * s - fy * c; out = []
+    for A, B in lights(k & 3):
         d = ((A + npd) & 0xFFFFFF) >> 8
         Ld = llog(d); t = Ld - LDMIN
         if t < 0 or (t >> 4) >= NB: continue
@@ -105,9 +107,9 @@ def frame_lights(px, py, k, wmp):
     return out
 
 
-def spec(px, py, k, wb, screen, wmp):
+def spec(px, py, k, wb, screen):
     """screen: {band: bytearray(97)} (column x at 1 + x; bit = black) -> updated in place."""
-    for idx, xc in frame_lights(px, py, k, wmp):
+    for idx, xc in frame_lights(px, py, k):
         b0, nb, w, data = sprite(idx)
         for u in range(2 * w + 1):
             x = (xc - w + u) & 0xFF
@@ -122,10 +124,11 @@ def tables():
     T = {"CS": bytes(v & 0xFF for k in range(N.VIEWS) for v in (cs(k)[0], cs(k)[1], -cs(k)[1]))}
     for k in range(4):
         l = lights(k); b = bytearray([len(l)])
-        for i, j, A, B in l: b += bytes([A & 0xFF, (A >> 8) & 0xFF, B & 0xFF, (B >> 8) & 0xFF, i & 0xFF, j & 0xFF])
+        for A, B in l: b += bytes([A & 0xFF, (A >> 8) & 0xFF, (A >> 16) & 0xFF, B & 0xFF, (B >> 8) & 0xFF, (B >> 16) & 0xFF])
         T["L", k] = bytes(b)
     for i in range(NB):
         b0, nb, w, data = sprite(i); assert nb, i; T["S", i] = bytes([b0, nb, w]) + data
+    T["MR"] = bytes((256 * h) % GS for h in range(16))
     T["MK"] = bytes(mask(wb, b) for wb in range(32, 64) for b in range(4))
     return T
 
@@ -136,9 +139,9 @@ def st_ro(a, src1, off0, ireg): a.buf += bytes([0x80 | ireg, _byte1_reg1(off0, T
 
 NPD, NPL = 0x20, 0x28                                # bank 0: -Pd, -Pl (24-bit)
 X1, MI = 0x0E, 0x0F                                   # bank 0: x + 1, the mask index
-AR, QQ, BR = 0x60, 0x63, 0x68                         # bank 1: the entry's A, B (x 256: 24-bit); the quarter turn
-RI, RJ = 0x5D, 0x5E                                   # bank 1: the cell offset
-LDS, CNT, IDX, SGN, CELLB, PLO, PHI = 0x64, 0x66, 0x67, 0x6F, 0x6E, 0x6C, 0x6D
+AR, BR = 0x60, 0x68                                   # bank 1: the entry's A, B (24-bit)
+FX, FY = 0x12, 0x13                                   # bank 0: the position within the grid square
+LDS, CNT, IDX, SGN, PLO, PHI = 0x64, 0x66, 0x67, 0x6F, 0x6C, 0x6D
 PG, NBR, WC = 0x6B, 0x5D, 0x4F
 
 
@@ -148,37 +151,31 @@ def emit_lights(a, where):
     cst = where["CS"]
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.addrr(0x57, 0x1D)   # 3k
     a.movrr0(0x10, 0x57)                                                        # (the view's C8, S8, -S8)
-    for n, (dst, src, kof) in enumerate(((NPD, N.PX, 0), (NPD, N.PY, 1), (NPL, N.PX, 2), (NPL, N.PY, 0))):
+    for p, f in ((N.PX, FX), (N.PY, FY)):                                       # position within the grid square
+        a.movrr(0x57, p + 1); a.movrr0(0x11, 0x57); a.ldw(0, where["MR"]); a.ld_ro(0x58, 0x11); a.ld(0x59, 0)
+        a.movrr(0x57, p); a.movrr0(0x08, 0x57); a.ld0(0x09, 0); a.addm(0x58, 0x08, 2)
+        for _ in range(2):
+            a.ld0(0x08, GS); a.subm(0x58, 0x08, 2); ok = L("gf")
+            a.movrr0(0x1D, 0x59); a.movrr(0x57, 0x1D); a.an(0x57, 0x80); a.jmp(ok, cc="NZ", neg=True)
+            a.addm(0x58, 0x08, 2)
+            a.label(ok)
+        a.movrr0(f, 0x58)
+    for n, (dst, src, kof) in enumerate(((NPD, FX, 0), (NPD, FY, 1), (NPL, FX, 2), (NPL, FY, 0))):
         a.ldw(0, cst + kof); a.ld_ro(0x58, 0x10); a.movrr0(N.KP, 0x58)
         a.ld0(N.T1 + 1, 0); a.movrr(0x57, src); a.movrr0(N.T1, 0x57); a.cal("MUL")
         if n in (0, 2):
             for r in range(3): a.movrr0(dst + r, 0x50 + r)
         else:
-            a.addm(0x50, dst, 3); a.clc(); a.rou(0x50); a.rou(0x51); a.rou(0x52)   # x 2
+            a.addm(0x50, dst, 3)
             for r in range(3): a.movrr0(dst + r, 0x50 + r)
-    a.movrr(0x57, N.PY + 1)
-    for _ in range(4): a.clc(); a.rou(0x57)
-    a.addrr(0x57, N.PX + 1); a.movrr0(0x1D, 0x57); a.movrr(CELLB, 0x1D)
     # the view's list
-    a.movrr0(0x1D, N.KVIEW); a.movrr(QQ, 0x1D); a.movrr(0x57, 0x1D); a.an(0x57, 3); a.movrr0(0x10, 0x57)
-    for _ in range(2): a.clc(); a.rod(QQ)
+    a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 3); a.movrr0(0x10, 0x57)
     a.ldw(0, where["LLO"]); a.ld_ro(0x58, 0x10); a.ldw(0, where["LHI"]); a.ld_ro(0x59, 0x10)
     a.movrr0(0x39, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x79, 0x1D)
     a.ldm(CNT, CNT, ireg=1)
     a.label("lt_lp")
-    a.ld(AR, 0); a.ldm(AR + 1, AR + 2, ireg=1); a.ld(BR, 0); a.ldm(BR + 1, BR + 2, ireg=1); a.ldm(RI, RJ, ireg=1)
+    a.ldm(AR, AR + 2, ireg=1); a.ldm(BR, BR + 2, ireg=1)
     a.movrr(PLO, 0x39); a.movrr0(0x1D, 0x79); a.movrr(PHI, 0x1D)
-    h = L("rh"); a.movrr0(0x1D, QQ); a.movrr(0x57, 0x1D); a.an(0x57, 2); a.jmp(h, cc="NZ", neg=True)   # q & 2: (-i, -j)
-    for r in (RI, RJ): a.xr(r, 0xFF); a.sb(r, 0xFF)
-    a.label(h)
-    h = L("rq"); a.movrr0(0x1D, QQ); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.jmp(h, cc="NZ", neg=True)   # q & 1: (-j, i)
-    a.movrr0(0x1C, RI); a.xr(RJ, 0xFF); a.sb(RJ, 0xFF); a.movrr0(0x1D, RJ); a.movrr(RI, 0x1D); a.movrr(RJ, 0x1C)
-    a.label(h)
-    a.movrr0(0x1D, RJ); a.movrr(0x57, 0x1D)
-    for _ in range(4): a.clc(); a.rou(0x57)
-    a.movrr0(0x1D, RI); a.addrr(0x57, 0x1D); a.movrr0(0x1D, CELLB); a.addrr(0x57, 0x1D)
-    a.movrr0(0x38, 0x57); a.ld(0x78, where["WMP"] >> 8); a.ldm(0x57, 0x57, ireg=0)
-    a.an(0x57, 0xFF); a.jmp("lt_nx", cc="NZ", neg=True)
     a.addm(AR, NPD, 3); a.addm(BR, NPL, 3)
     a.movrr0(0x00, AR + 1); a.movrr0(0x01, AR + 2); a.cal("LOG")
     a.movrr(0x58, 0x02); a.movrr(0x59, 0x03); a.movrr(LDS, 0x02); a.movrr(LDS + 1, 0x03)
