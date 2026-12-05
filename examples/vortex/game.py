@@ -310,7 +310,7 @@ def emit_state(a):
     nw = Kn.L("nw")
     a.movrr(0x57, 0x1D); a.sb(0x57, 0xFC); a.movrr(0x56, 0x1D); a.sb(0x56, 4*NBG - 4)   # next background, wrapping
     a.jmp(nw, cc="C"); a.movrr0(0x1E, 0x56); a.movrr(0x57, 0x1E)
-    a.label(nw); a.movrr0(0x1D, 0x57); a.cal("decode"); a.jmp("sdone")
+    a.label(nw); a.movrr0(0x1D, 0x57); a.ld0(0x10, SX0); a.cal("decode"); a.jmp("sdone")   # through: ship snaps to the middle
     a.label("cruise")
     a.movrr(0x57, 0x11); a.sb(0x57, 1); a.movrr0(0x11, 0x57); a.jmp("sdone", cc="NZ")
     a.ld0(0x14, 1); a.ld0(0x18, 0); a.ld0(0x1B, GSTEP)
@@ -399,12 +399,12 @@ def record_gif(path=os.path.join(ROOT, "media", "vortex-game.gif"), ms=40, secon
     labels, dst, _ = build()
     rec = os.path.join(ROOT, "out", "vortex-game-frames"); os.makedirs(rec, exist_ok=True)
     for fn in os.listdir(rec): os.remove(os.path.join(rec, fn))
-    # no steering: a held key moves the ship a whole number of frames that depends on how the hold
-    # falls against the frame timing, so after any weaving it never lands exactly back in the middle
-    # and the loop could not close. Flying straight, the game state is periodic over a cycle of levels.
-    body = ""
+    # weave left and right; going through each portal snaps the ship back to the middle, so after a
+    # full cycle of levels the picture comes round to the opening frames again
+    moves = [(k, t) for t in (400, 600, 300, 500, 400, 600, 300) for k in ("LEFT", "RIGHT")]
+    body = "".join(f"wait 1200\nhold {t}\ngap 0\npress {k}\n" for k, t in moves)
     sc = os.path.join(ROOT, "out", "vortex-game-rec.txt")
-    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms} {labels['A']:04X}\n{body}wait 34000\nrecord off\n")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms} {labels['A']:04X}\n{body}wait 12000\nrecord off\n")
     subprocess.run([os.path.join(ROOT, "build", "fxrun"), "-d", dst, sc], check=True, capture_output=True)
     files = sorted(fn for fn in os.listdir(rec) if fn.endswith(".pgm"))
     raw = [open(os.path.join(rec, fn), "rb").read() for fn in files]
