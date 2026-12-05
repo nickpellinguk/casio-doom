@@ -22,6 +22,7 @@ C_SEG, C_BOUND, C_COL, C_PERCOL = 1000, 280 + 7 * 45 + 120, 130, 950
 
 BK = {}
 CORNER = True
+FLAT = False
 PREDICT = True
 C_CORNER = 1100 + 550                                 # project the run's end (2 LOG, a search), check the run
 
@@ -163,8 +164,9 @@ def frame(px, py, k, ZM):
             for c in range(x, b + 1):
                 l2, d2, s2 = colinfo(f, T, c, px, py)[:3]
                 if height(l2, d2) < M.GREY_BELOW: cyc += C_COL                # grey: no texel needed
+                elif FLAT: cyc += C_COL                                       # far: the band's commonest type
                 else: npc += 1; cyc += C_PERCOL
-                out[c] = (height(l2, d2), ty(offv(l2, s2)))
+                out[c] = (height(l2, d2), max(set(tmap), key=tmap.count) if FLAT and height(l2, d2) >= M.GREY_BELOW else ty(offv(l2, s2)))
         else:
             nb += len(bounds); cyc += C_BOUND * len(bounds) + C_COL * (b - x + 1)
             # boundary v starts at the first column whose off is >= v (rising) or < v (falling):
