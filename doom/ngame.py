@@ -2,7 +2,7 @@
 """The game build: span-caster walls (nspan.py) and the sprite chequer floor (nfloor8.py).
 
 Per frame: input (native.emit_input: turn, step, slide), CAST (the span caster: CV per column),
-the column render (native.emit_render: CV -> bitmap, the wall bottoms WBA and WMAX for the floor),
+the column render (nspan.emit_render: CV -> bitmap, the wall bottoms WBA and WMAX for the floor),
 the floor, the copy to the LCD.
 
 ROM: a few tables stay at fixed addresses (LOG/EXP/SIN, the render's tables, ZMAP, WBK); everything
@@ -60,9 +60,8 @@ def pages(free, n):
 
 def relocate(free):
     """Place the caster's pages and rebind its module constants to them."""
-    tp = [pages(free, 1) >> 8 for _ in NW.KEYS]
+    p0 = pages(free, len(NW.KEYS)) >> 8; tp = [p0 + i for i in range(len(NW.KEYS))]   # (consecutive: grey by x & 3)
     NW.PAGES = {key: p for key, p in zip(NW.KEYS, tp)}
-    for p in tp: free.append([(p << 8) + 244, (p << 8) + 256])          # (page tails)
     NW.TMAP = pages(free, 2)
     SP.WMP = pages(free, 1)
     SP.HT = pages(free, 4)
@@ -80,8 +79,8 @@ def layout():
     ft = N.floor_tables()
     fixed = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)),
                           (N.COLTAB + 8 * 255, bytes(ct[8 * 255:])),       # (only the empty column is drawn from here)
-                          (N.GTAB, N.grey_table(ct, True)), (N.HIDX, bytes(M.hidx(h) for h in range(256))),
-                          (N.LJLO, bytes(256)), (N.LLZ, bytes(256)), (N.EJLO, bytes(16))] + list(ft.items())
+                          (N.GTAB, N.grey_table(ct, True)),
+                          (N.LJLO, bytes(256)), (N.LLZ, bytes(256)), (N.EJLO, bytes(16))] + [(N.WBK, SP.wbe_table()), (N.GREYWT, ft[N.GREYWT])]
     free = usable()
     for a, b in fixed: take(free, a, len(b))
     take(free, N.ZMAP, 144)
@@ -118,7 +117,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True):
     if pose is None: N.emit_input(a, demo is not None)
     a.cal("CAST")
     if live: N.poll_keys(a)
-    a.label("RENDER"); N.emit_render(a, True)
+    a.label("RENDER"); SP.emit_render(a, True)
     if floor: a.cal(N.FLOOR)
     if live: N.poll_keys(a)
     a.label("COPY"); N.emit_copy(a)

@@ -48,12 +48,24 @@ def column(face, px, py, T, x):
     else: L, ls, sb, p, band = (la + ldy) & 0xFFFF, lsy, sx, px, by
     e = (LKH + BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
     h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp(e & ~1))   # (a table by e >> 1)
-    if h < M.GREY_BELOW: return GPAGE, h                 # grey: drawn without texels, any page will do
-    if h < HFLAT: return FLAT[x & 1][band], h
+    if h < M.GREY_BELOW: return grey_page(x), hcode(h)   # grey: the finished columns, by x & 3
+    if h < HFLAT: return FLAT[x & 1][band], hcode(h)
     a = (la - BIAS + ls) & 0xFFFF; a -= 0x10000 if a & 0x8000 else 0
     al = ((p & 0xFF) + (M.iexp(a) if sb > 0 else -M.iexp(a))) & 0xFF
     u = al >> 3; t = u if sb > 0 else u ^ 31
-    return NW.TMAPS[x & 1][band * 32 + t], h
+    return NW.TMAPS[x & 1][band * 32 + t], hcode(h)
+
+
+def hcode(h):
+    """CV's second byte: the offset of the column's address in its page (lo, hi): 2h for the grey
+    heights (in the first four type pages, one per x & 3), 24 + 2 hidx(h) above."""
+    return 2 * h if h < M.GREY_BELOW else 2 * M.GREY_BELOW + 2 * M.hidx(h)
+
+
+def grey_page(x): return NW.PAGES[NW.KEYS[0]] + (x & 3)
+
+
+EGREY, EFLAT = 2 * M.GREY_BELOW, 2 * M.GREY_BELOW + 2 * M.hidx(24)   # (hcode is monotonic: h < 24 <=> code < EFLAT)
 
 
 def same_run(f0, c0, f1, c1, ZM):
@@ -129,7 +141,17 @@ def data_blobs():
     tm = {NW.TMAP, NW.TMAP + 0x100}
     blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else FLAT[p][i >> 3] if (i & 7) == 6 and i >> 3 < 6 else 0 for i in range(256))) for p in (0, 1)]
     blobs.append((WMP, bytes(0 if (c >= 144 or zm[c] == 0xFF) else 1 for c in range(256))))
-    blobs.append((HT, bytes(min(255, M.iexp(2 * i)) for i in range(1024))))
+    blobs.append((HT, bytes(hcode(min(255, M.iexp(2 * i))) for i in range(1024))))
+    pg = {p << 8 for p in NW.PAGES.values()}
+    for i, (adr, b) in enumerate(blobs):                                  # type pages: (lo, hi) at 24 + 2k
+        if adr in pg:
+            new = bytearray(256)
+            for k in range(116): new[EGREY + 2 * k], new[EGREY + 2 * k + 1] = b[k], b[128 + k]
+            x3 = (adr >> 8) - NW.PAGES[NW.KEYS[0]]
+            if 0 <= x3 < 4:                                               # grey: GTAB + 128 x3 + 8h
+                for h in range(M.GREY_BELOW):
+                    g = N.GTAB + 128 * x3 + 8 * h; new[2 * h], new[2 * h + 1] = g & 0xFF, g >> 8
+            blobs[i] = (adr, bytes(new))
     sm = []
     for k in range(16):
         T = RCS.log_tables(k); m = 0
@@ -338,10 +360,10 @@ def emit_phase2(a, sw):
         a.movrr0(T, EF + 1); a.movrr(0x57, T); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
         a.clc(); a.rod(EF + 1); a.rod(EF); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
         a.movrr0(0x38, EF); a.movrr0(T, EF + 1); a.movrr(0x78, T); a.ldm(HH, HH, ireg=0); a.jmp(dn)
-        a.label(rg); a.ld(HH, 255); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
+        a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
-        a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, M.GREY_BELOW); a.jmp(f"ns_gy{sw}", cc="C")
-        fl = L("fl"); a.sb(0x57, HFLAT - M.GREY_BELOW); a.jmp(fl, cc="C", neg=True)
+        a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")
+        fl = L("fl"); a.sb(0x57, EFLAT - EGREY); a.jmp(fl, cc="C", neg=True)
         a.movrr(HP, BF); a.an(HP, 7)
         for _ in range(3): a.clc(); a.rou(HP)
         a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
@@ -355,7 +377,7 @@ def emit_phase2(a, sw):
         if axis: a.label(f"ns_nx{sw}")
         a.ad(XP, 1); a.movrr(0x57, XP); a.xr(0x57, W); a.an(0x57, 0xFF); a.jmp(f"c2{sw}", cc="NZ")
         a.rtn()
-    a.label(f"ns_gy{sw}"); a.ld(0x56, GPAGE); a.st_inc(0x56, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
+    a.label(f"ns_gy{sw}"); a.movrr(0x57, XP); a.an(0x57, 3); a.sb(0x57, (-grey_page(0)) & 0xFF); a.st_inc(0x57, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
 
 
 def emit_tex(a):
@@ -374,19 +396,61 @@ def emit_tex(a):
     a.rtn()
 
 
+def wbe_table():
+    """The wall bottom row by CV code (for native.WBK's page)."""
+    wbk = N.floor_tables()[N.WBK]
+    return bytes(wbk[M.hidx(e >> 1)] if e < EGREY else wbk[(e - EGREY) >> 1] if e <= 254 else 0 for e in range(256))
+
+
+def emit_render(a, floor=False):
+    """CV -> bitmap, a column at a time: (page, code) by one load, the column's address from the page
+    at the code, its 8 bytes, stored by page + index. Writes the wall bottoms WBA (by code: WBK) and,
+    with the floor, WMAX and the far floor grey (rows 32..38 under a distant wall)."""
+    XO = 0x1F                                                            # bank 0: x + 1
+    if floor: a.ld(WMAX_, 0)
+    a.ld0(0x39, (N.CV + 1) & 0xFF); a.ld(0x79, (N.CV + 1) >> 8)
+    a.ld0(0x3A, 0); a.ld0(XO, 1); a.ld(0x5E, W)
+    a.label("rn_lp")
+    a.ldm(0x68, 0x69, ireg=1)                                            # page, code
+    a.movrr0(0x38, 0x69); a.movrr0(0x1D, 0x68); a.movrr(0x78, 0x1D); a.ldm(0x5A, 0x5B, ireg=0)
+    a.movrr0(0x38, 0x5A); a.movrr0(0x1D, 0x5B); a.movrr(0x78, 0x1D); a.ldm(0x48, 0x4F, ireg=0)
+    a.movrr0(0x38, 0x69); a.ld(0x78, N.WBK >> 8); a.ldm(0x56, 0x56, ireg=0)   # wall bottom
+    a.ld(0x7A, N.WBA >> 8); st_ro(a, 0x56, XO, 2)
+    if floor:
+        a.movrr0(0x1D, 0x56)
+        a.movrr0(0x1C, WMAX_); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
+        mx = L("rmx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX_, 0x1D)
+        a.label(mx)
+        ng = L("rng")                                                    # far floor grey: band 4 &= ~(MFROM[wb-32] & GREYW[x&3])
+        a.movrr0(0x1C, 0x69); a.movrr(0x57, 0x1C); a.sb(0x57, EGREY); a.jmp(ng, cc="C")   # (the grey columns have it built in)
+        a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp(ng, cc="C", neg=True)
+        a.sb(0x57, (256 - 7 - (N.MFROMT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, N.MFROMT >> 8)
+        a.ldm(0x5B, 0x5B, ireg=0)
+        a.movrr(0x57, XO); a.sb(0x57, 1); a.an(0x57, 3); a.sb(0x57, (256 - (N.GREYWT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
+        a.ld(0x78, N.GREYWT >> 8); a.ldm(0x5C, 0x5C, ireg=0)
+        a.movrr0(0x1D, 0x5C); a.andrr(0x5B, 0x1D); a.inv(0x5B); a.movrr0(0x1D, 0x5B); a.andrr(0x4C, 0x1D)
+        a.label(ng)
+    for b in range(8): a.ld(0x7A, N.BM + b); st_ro(a, 0x48 + b, XO, 2)
+    a.movrr(0x57, XO); a.sb(0x57, 0xFF); a.movrr0(XO, 0x57)
+    a.sb(0x5E, 1); a.jmp("rn_lp", cc="NZ")
+
+
+WMAX_ = N.WMAX
+
+
 def build_test(px, py, k, name="rom-span16"):
     a = Asm(N.CODE)
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(0x75, k)
     a.label("A"); a.cal("CAST"); a.label("B0")
-    N.emit_render(a, False); N.emit_copy(a)
+    emit_render(a, False); N.emit_copy(a)
     a.label("B"); a.jmp("B")
     N.emit_log(a); N.emit_exp(a); emit_frame(a)
     code = a.assemble(); assert N.CODE + len(code) <= 0x3400, len(code)
     ct = bytearray(); P = M.planes()
     for kk in range(256): ct += bytes(P[b][kk] if (kk < 244 or kk == 255) else 0xFF for b in range(8))
     blobs = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)), (N.COLTAB, bytes(ct)),
-                          (N.GTAB, N.grey_table(ct, False)), (N.HIDX, bytes(M.hidx(h) for h in range(256)))]
+                          (N.GTAB, N.grey_table(ct, False)), (N.WBK, wbe_table())]
     db, zm = data_blobs()
     blobs += db + N.log_tables(a.labels) + N.exp_tables(a.labels) + [(N.CODE, code)]
     dst = N.make_rom(blobs, name)
