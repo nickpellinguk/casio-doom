@@ -26,7 +26,13 @@ PH = 16
 PATTERN = os.environ.get("FLOOR", "lines")         # "lines" (grid lines, AND) or "chequer" (XOR fills)
 CHQ = PATTERN == "chequer"
 SCALE = 2 if os.environ.get("TILE") == "half" else 1   # tiles per map cell, across
-SH = {1: 4, 2: 3}[SCALE]                          # phase = (position fraction * SCALE) >> 4
+SH = {1: 4, 2: 3}[SCALE]
+DIRS = int(os.environ.get("DIRS", "8"))           # view directions: 8 or 16
+NS = DIRS // 4                                    # sub-directions per quarter turn
+SB = NS.bit_length() - 1                          # k >> SB = quarter turn, k & (NS - 1) = sub-direction
+
+
+def theta(s): return s * math.pi / 2 / NS                          # phase = (position fraction * SCALE) >> 4
 FB = {5: 0x5A00, 6: 0x5A80, 7: 0x5B00}            # RAM: band buffers, column x at +1 + x
 REV = 0x5B80                                      # RAM: the backward source, reversed
 KV, WMAX = F2.KV, F2.WMAX
@@ -57,7 +63,9 @@ def build_tables():
     for b in BANDS:
         for i in range(PH):
             ph = (i + 0.5) / PH
-            T["A", b, i] = band_bytes(b, lambda y: O.crossings(y, ph + O.depth(y) * S2, -S2, S2))
+            for sd in range(1, NS):                 # X(theta): lines x = const, view at theta
+                cs, sn = math.cos(theta(sd)), math.sin(theta(sd))
+                T["X", sd, b, i] = band_bytes(b, lambda y: O.crossings(y, ph + O.depth(y) * cs, -sn, cs))
             if i < 8: T["T0", b, i] = band_bytes(b, lambda y: O.crossings(y, ph, 1.0, 0.0))
         T["CR", b] = bytes(inv(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
                                    and math.floor((i + 0.5) / PH + O.depth(y)) != math.floor((i + 0.5) / PH + O.depth(y + 1))))
@@ -73,7 +81,9 @@ def build_chequer():
     for b in BANDS:
         for i in range(PH):
             ph = (i + 0.5) / PH
-            T["A", b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * S2 * (1 - C[x])))
+            for sd in range(1, NS):
+                cs, sn = math.cos(theta(sd)), math.sin(theta(sd))
+                T["X", sd, b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * (cs - sn * C[x])))
             if i < 8: T["T0", b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * C[x]))
         T["CR", b] = bytes(M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
                                           and par((i + 0.5) / PH + SCALE * O.depth(y)))) for i in range(PH))
@@ -84,9 +94,9 @@ def build_chequer():
 
 
 def phases(px, py, k):
-    """(iu, iv) from 8.8 positions: the quarter turn q = k >> 1 maps (x, y) -> (y, -x)."""
+    """(iu, iv) from 8.8 positions: the quarter turn q = k >> SB maps (x, y) -> (y, -x)."""
     ix, iy = ((px * SCALE) & 0xFF) >> 4, ((py * SCALE) & 0xFF) >> 4
-    q = k >> 1
+    q = k >> SB
     u, v = (ix, iy) if q % 2 == 0 else (iy, ix)
     if q in (2, 3): u ^= 15
     if q in (1, 2): v ^= 15
@@ -94,7 +104,8 @@ def phases(px, py, k):
 
 
 def sources(T, b, k, iu, iv):
-    if k & 1: return T["A", b, iu], T["A", b, iv], (0 if CHQ else 0xFF)
+    sd = k & (NS - 1)                               # lines y = const at theta = mirror of X(90 - theta)
+    if sd: return T["X", sd, b, iu], T["X", NS - sd, b, iv], (0 if CHQ else 0xFF)
     p1, p2 = (T["T0", b, iv], T["ONES"]) if iv < 8 else (T["ONES"], T["T0", b, 15 - iv])
     return p1, p2, T["CR", b][iu]
 
@@ -119,8 +130,12 @@ def layout():
     items = [(key, v) for key, v in T.items() if key[0] != "VR"]
     lists = {}
     for b in BANDS:
-        for name in ("AL", "AL2", "E1", "E2"): items.append(((name, b), bytes(32)))       # placeholders
-    free = [list(r) for r in F2.REGIONS]
+        for name in ("E1", "E2"): items.append(((name, b), bytes(32)))       # placeholders
+        for sd in range(1, NS): items += [(("XL", sd, b), bytes(32)), (("XL2", sd, b), bytes(32))]
+    if os.environ.get("ROM") == "all":                # standalone tests: the whole freed window
+        from extrom import high_free
+        free = [list(r) for r in high_free()] + [[0x0000, 0x1800], [0x2000, 0x3000]]
+    else: free = [list(r) for r in F2.REGIONS]       # the old floor's space in the game ROM
     where = {}
     for key, v in sorted(items, key=lambda kv: -len(kv[1])):
         for f in free:
@@ -131,10 +146,11 @@ def layout():
         else: raise AssertionError(f"no room for {key}")
     def addr_list(adrs): return bytes(a & 0xFF for a in adrs) + bytes(a >> 8 for a in adrs)
     for b in BANDS:
-        T["AL", b] = addr_list([where["A", b, i] for i in range(PH)])
+        for sd in range(1, NS):
+            T["XL", sd, b] = addr_list([where["X", sd, b, i] for i in range(PH)])
+            T["XL2", sd, b] = addr_list([94 + where["X", sd, b, i] for i in range(PH)])   # (read backward)
         T["E1", b] = addr_list([where["T0", b, i] if i < 8 else where["ONES"] for i in range(PH)])
         T["E2", b] = addr_list([94 + (where["ONES"] if i < 8 else where["T0", b, 15 - i]) for i in range(PH)])
-        T["AL2", b] = addr_list([94 + where["A", b, i] for i in range(PH)])         # (read backward from the end)
     blobs = [(where[key], T[key]) for key in where]
     global T_VR
     T_VR = {b: T.get(("VR", b), 0) for b in BANDS}
@@ -162,14 +178,14 @@ def emit_floor(a, where):
     # ---- phases: px, py fractions -> u, v by quarter turn
     idx(a, N.PX, 0x16); idx(a, N.PY, 0x17)
     a.movrr(0x57, 0x16); a.movrr0(IU, 0x57); a.movrr(0x57, 0x17); a.movrr0(IV, 0x57)   # q even: u = x, v = y
-    a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 2); s = L("qe"); a.jmp(s, cc="NZ", neg=True)
+    a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 1 << SB); s = L("qe"); a.jmp(s, cc="NZ", neg=True)
     a.movrr(0x57, 0x17); a.movrr0(IU, 0x57); a.movrr(0x57, 0x16); a.movrr0(IV, 0x57)   # q odd: swapped
     a.label(s)
-    a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 4); s = L("nu"); a.jmp(s, cc="NZ", neg=True)
+    a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 2 << SB); s = L("nu"); a.jmp(s, cc="NZ", neg=True)
     a.movrr(0x57, IU); a.xr(0x57, 15); a.movrr0(IU, 0x57)                              # q 2, 3: -u
     a.label(s)
-    a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 6); s = L("nv"); a.jmp(s, cc="NZ", neg=True)
-    a.xr(0x57, 6); a.an(0x57, 0xFF); a.jmp(s, cc="NZ", neg=True)                                       # q 1, 2: -v
+    a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 3 << SB); s = L("nv"); a.jmp(s, cc="NZ", neg=True)
+    a.xr(0x57, 3 << SB); a.an(0x57, 0xFF); a.jmp(s, cc="NZ", neg=True)                                       # q 1, 2: -v
     a.movrr(0x57, IV); a.xr(0x57, 15); a.movrr0(IV, 0x57)
     a.label(s)
     if CHQ:                                         # bank-0 $15 bit 0: parity of int(px) + int(py)
@@ -178,29 +194,22 @@ def emit_floor(a, where):
         a.movrr0(0x15, 0x57)
     # ---- pass 1: each band into RAM
     for b in BANDS:
-        odd, done = L("od"), L("go")
-        a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.jmp(odd, cc="NZ")
+        subs, done = [L("sd") for _ in range(NS)], L("go")
+        for sd in range(1, NS):
+            a.movrr0(0x1D, KV); a.movrr(0x57, 0x1D); a.an(0x57, NS - 1); a.xr(0x57, sd); a.an(0x57, 0xFF)
+            a.jmp(subs[sd], cc="NZ", neg=True)
         a.ldw(0, where["CR", b]); a.ld_ro(0x4C, IU)                           # (I0 last: the fetches use it)
         fetch_addr(a, where["E2", b], 1, IV); fetch_addr(a, where["E1", b], 0, IV); a.jmp(done)
-        a.label(odd)
-        fetch_addr(a, where["AL2", b], 1, IV); fetch_addr(a, where["AL", b], 0, IU); a.ld(0x4C, 0 if CHQ else 0xFF)
+        for sd in range(1, NS):
+            a.label(subs[sd])
+            fetch_addr(a, where["XL2", NS - sd, b], 1, IV); fetch_addr(a, where["XL", sd, b], 0, IU)
+            a.ld(0x4C, 0 if CHQ else 0xFF); a.jmp(done)
         a.label(done)
-        a.ldw(2, REV); a.ld(0x6E, 5)                                         # P2 backward -> REV + 1..
-        lp = L("rv"); a.label(lp)
-        for _ in range(19): a.ld_dec(0x48, 1); a.st_inc(0x48, 2)
-        a.sb(0x6E, 1); a.jmp(lp, cc="NZ")
-        a.ldw(1, REV + 1); a.ldw(2, FB[b]); a.ld(0x6E, 12)
-        if CHQ:                                                                # C' = ~(C ^ (VR if k & 2))
+        if CHQ:                                                                # C' = ~(C ^ (VR if odd tile parity))
             nf = L("nf"); a.movrr(0x57, 0x15); a.an(0x57, 1); a.jmp(nf, cc="NZ", neg=True)
             a.xr(0x4C, T_VR[b])
             a.label(nf); a.xr(0x4C, 0xFF)
-        for r in range(8): a.movrr0(0x08 + r, 0x4C)                            # C in bank 0 $08-$0F
-        lp = L("p1"); a.label(lp)
-        a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x50, 0x57, ireg=1)
-        op = a.xrm if CHQ else a.andm
-        op(0x50, 0x00, 8); op(0x50, 0x08, 8); a.stm(0x50, 0x57, ireg=2)
-        a.sb(0x6E, 1); a.jmp(lp, cc="NZ")
-        a.ld(0x48, 0xFF); a.ldw(2, FB[b] + 96); a.stm(0x48, 0x48, ireg=2)     # column 95
+        a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8); a.cal("PASS1")
     # ---- pass 2: below the walls, into the bitmap (as nfloor2's BLOCK, the floor bytes ready-made)
     for b in BANDS:
         base, nat = FB[b] + 1, where["NAT", b] - 32
@@ -213,6 +222,20 @@ def emit_floor(a, where):
         a.label(nw)
         a.ld(0x6E, 12)
         bl = L("bl"); a.label(bl); a.cal("BLOCK8"); a.sb(0x6E, 1); a.jmp(bl, cc="NZ")
+    a.rtn()
+    # PASS1: band = P1 (I0, forward) op P2 (I1, backward) op C' ($4C) -> RAM at ($4E:$4D) + 1..
+    a.label("PASS1")
+    a.ldw(2, REV); a.ld(0x6E, 5)                                             # P2 backward -> REV + 1..
+    lp = L("rv"); a.label(lp)
+    for _ in range(19): a.ld_dec(0x48, 1); a.st_inc(0x48, 2)
+    a.sb(0x6E, 1); a.jmp(lp, cc="NZ")
+    a.ldw(1, REV + 1); set_ireg(a, 2, 0x4D, 0x4E); a.ld(0x6E, 12)
+    for r in range(8): a.movrr0(0x08 + r, 0x4C)                                # C in bank 0 $08-$0F
+    lp = L("p1"); a.label(lp)
+    a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x50, 0x57, ireg=1)
+    op = a.xrm if CHQ else a.andm
+    op(0x50, 0x00, 8); op(0x50, 0x08, 8); a.stm(0x50, 0x57, ireg=2)           # (column 95 comes out unlit:
+    a.sb(0x6E, 1); a.jmp(lp, cc="NZ")                                        #  pass 2 ignores it)
     a.rtn()
     a.label("BLOCK8")
     a.ldm(0x50, 0x57, ireg=0)
@@ -264,10 +287,10 @@ def test(views, seed=3):
         want = [[1 if scr[y // 8][1 + x] & M.lcd_bits(1 << (y % 8)) else 0 for x in range(95)] for y in range(63)]
         diff = sum(got[y][x] != want[y][x] for y in range(63) for x in range(95))
         allok &= diff == 0
-        print(f"view ({px / 256:.2f}, {py / 256:.2f}, {45 * k} deg): {cyc} cycles, pixel diffs {diff}")
+        print(f"view ({px / 256:.2f}, {py / 256:.2f}, {360 * k / DIRS:.1f} deg): {cyc} cycles, pixel diffs {diff}")
     print("all exact:", allok)
     return allok
 
 
 if __name__ == "__main__":
-    test([(512 + 37, 896 + 200, k) for k in range(8)] + [(2176, 640, 1), (1152 + 99, 1664 + 250, 6)])
+    test([(512 + 37, 896 + 200, k) for k in range(DIRS)] + [(2176, 640, 1), (1152 + 99, 1664 + 250, DIRS - 2)])
