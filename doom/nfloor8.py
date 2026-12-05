@@ -23,6 +23,8 @@ import zfix as M, oct as O, nfloor2 as F2
 BANDS = (5, 6, 7)
 Y0, Y1 = 40, 61                                    # rows with lines (y + 1 <= 62 is sampled)
 PH = 16
+PATTERN = os.environ.get("FLOOR", "lines")         # "lines" (grid lines, AND) or "chequer" (XOR fills)
+CHQ = PATTERN == "chequer"
 FB = {5: 0x5A00, 6: 0x5A80, 7: 0x5B00}            # RAM: band buffers, column x at +1 + x
 REV = 0x5B80                                      # RAM: the backward source, reversed
 KV, WMAX = F2.KV, F2.WMAX
@@ -38,7 +40,17 @@ def band_bytes(b, fn):
     return bytes(inv(sum(1 << (y - 8 * b) for y in rows if rows[y] >> x & 1)) for x in range(95))
 
 
+def fill_bytes(b, fn):
+    """fn(y, x) -> 1 for black; rows Y0..Y1 only -> 95 LCD bytes (1 = black, not inverted)."""
+    rows = [y for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1]
+    return bytes(M.lcd_bits(sum(1 << (y - 8 * b) for y in rows if fn(y, x))) for x in range(95))
+
+
+def par(v): return math.floor(v) & 1
+
+
 def build_tables():
+    if CHQ: return build_chequer()
     S2 = O.S2; T = {}
     for b in BANDS:
         for i in range(PH):
@@ -53,6 +65,22 @@ def build_tables():
     return T
 
 
+def build_chequer():
+    """Chequerboard: black where floor(U) + floor(V) is odd = stripes(U) XOR stripes(V)."""
+    S2 = O.S2; T = {}; C = O.C
+    for b in BANDS:
+        for i in range(PH):
+            ph = (i + 0.5) / PH
+            T["A", b, i] = fill_bytes(b, lambda y, x: par(ph + O.depth(y) * S2 * (1 - C[x])))
+            if i < 8: T["T0", b, i] = fill_bytes(b, lambda y, x: par(ph + O.depth(y) * C[x]))
+        T["CR", b] = bytes(M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
+                                          and par((i + 0.5) / PH + O.depth(y)))) for i in range(PH))
+        T["VR", b] = M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1))
+        T["NAT", b] = F2.natab(b)
+    T["ONES"] = bytes(95)                           # (the neutral source: zero for XOR)
+    return T
+
+
 def phases(px, py, k):
     """(iu, iv) from 8.8 positions: the quarter turn q = k >> 1 maps (x, y) -> (y, -x)."""
     ix, iy = (px & 0xFF) >> 4, (py & 0xFF) >> 4
@@ -64,7 +92,7 @@ def phases(px, py, k):
 
 
 def sources(T, b, k, iu, iv):
-    if k & 1: return T["A", b, iu], T["A", b, iv], 0xFF
+    if k & 1: return T["A", b, iu], T["A", b, iv], (0 if CHQ else 0xFF)
     p1, p2 = (T["T0", b, iv], T["ONES"]) if iv < 8 else (T["ONES"], T["T0", b, 15 - iv])
     return p1, p2, T["CR", b][iu]
 
@@ -74,7 +102,10 @@ def spec(T, px, py, k, wb, screen):
     iu, iv = phases(px, py, k)
     for b in BANDS:
         p1, p2, c = sources(T, b, k, iu, iv)
-        f = [p1[x] & p2[94 - x] & c for x in range(95)] + [0xFF]
+        if CHQ:
+            if ((px >> 8) + (py >> 8)) & 1: c ^= T["VR", b]   # parity of the whole tiles
+            f = [~(p1[x] ^ p2[94 - x] ^ c) & 0xFF for x in range(95)] + [0xFF]
+        else: f = [p1[x] & p2[94 - x] & c for x in range(95)] + [0xFF]
         for x in range(96):
             screen[b][1 + x] &= f[x] | T["NAT", b][wb[x] - 32]
 
@@ -83,7 +114,7 @@ def spec(T, px, py, k, wb, screen):
 def layout():
     """First fit, largest first, into the old floor's free regions."""
     T = build_tables()
-    items = [(key, v) for key, v in T.items()]
+    items = [(key, v) for key, v in T.items() if key[0] != "VR"]
     lists = {}
     for b in BANDS:
         for name in ("AL", "AL2", "E1", "E2"): items.append(((name, b), bytes(32)))       # placeholders
@@ -103,6 +134,8 @@ def layout():
         T["E2", b] = addr_list([94 + (where["ONES"] if i < 8 else where["T0", b, 15 - i]) for i in range(PH)])
         T["AL2", b] = addr_list([94 + where["A", b, i] for i in range(PH)])         # (read backward from the end)
     blobs = [(where[key], T[key]) for key in where]
+    global T_VR
+    T_VR = {b: T.get(("VR", b), 0) for b in BANDS}
     return T, where, blobs
 
 
@@ -137,6 +170,8 @@ def emit_floor(a, where):
     a.xr(0x57, 6); a.an(0x57, 0xFF); a.jmp(s, cc="NZ", neg=True)                                       # q 1, 2: -v
     a.movrr(0x57, IV); a.xr(0x57, 15); a.movrr0(IV, 0x57)
     a.label(s)
+    if CHQ:                                         # bank-0 $15 bit 0: parity of int(px) + int(py)
+        a.movrr(0x57, N.PX + 1); a.addrr(0x57, N.PY + 1); a.movrr0(0x15, 0x57)
     # ---- pass 1: each band into RAM
     for b in BANDS:
         odd, done = L("od"), L("go")
@@ -144,17 +179,22 @@ def emit_floor(a, where):
         a.ldw(0, where["CR", b]); a.ld_ro(0x4C, IU)                           # (I0 last: the fetches use it)
         fetch_addr(a, where["E2", b], 1, IV); fetch_addr(a, where["E1", b], 0, IV); a.jmp(done)
         a.label(odd)
-        fetch_addr(a, where["AL2", b], 1, IV); fetch_addr(a, where["AL", b], 0, IU); a.ld(0x4C, 0xFF)
+        fetch_addr(a, where["AL2", b], 1, IV); fetch_addr(a, where["AL", b], 0, IU); a.ld(0x4C, 0 if CHQ else 0xFF)
         a.label(done)
         a.ldw(2, REV); a.ld(0x6E, 5)                                         # P2 backward -> REV + 1..
         lp = L("rv"); a.label(lp)
         for _ in range(19): a.ld_dec(0x48, 1); a.st_inc(0x48, 2)
         a.sb(0x6E, 1); a.jmp(lp, cc="NZ")
         a.ldw(1, REV + 1); a.ldw(2, FB[b]); a.ld(0x6E, 12)
+        if CHQ:                                                                # C' = ~(C ^ (VR if k & 2))
+            nf = L("nf"); a.movrr(0x57, 0x15); a.an(0x57, 1); a.jmp(nf, cc="NZ", neg=True)
+            a.xr(0x4C, T_VR[b])
+            a.label(nf); a.xr(0x4C, 0xFF)
         for r in range(8): a.movrr0(0x08 + r, 0x4C)                            # C in bank 0 $08-$0F
         lp = L("p1"); a.label(lp)
         a.ldm(0x00, 0x07, ireg=0, bank1=False); a.ldm(0x50, 0x57, ireg=1)
-        a.andm(0x50, 0x00, 8); a.andm(0x50, 0x08, 8); a.stm(0x50, 0x57, ireg=2)
+        op = a.xrm if CHQ else a.andm
+        op(0x50, 0x00, 8); op(0x50, 0x08, 8); a.stm(0x50, 0x57, ireg=2)
         a.sb(0x6E, 1); a.jmp(lp, cc="NZ")
         a.ld(0x48, 0xFF); a.ldw(2, FB[b] + 96); a.stm(0x48, 0x48, ireg=2)     # column 95
     # ---- pass 2: below the walls, into the bitmap (as nfloor2's BLOCK, the floor bytes ready-made)
