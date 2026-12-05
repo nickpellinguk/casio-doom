@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Profile the native Doom renderer (floor build): cycles per routine for one frame at each test view.
 Attributes fxbench's per-address cycle counts to the nearest preceding named label in the main
-code, the strip routine and the floor block."""
+code and the floor block (ngame.py: span-caster walls, chequer floor)."""
 import os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import native as N, nfloor8
+import native as N, nfloor8, ngame as G
 
-VIEWS = [(2.0, 3.5, 0), (3.5, 1.6, 1), (8.5, 2.5, 0), (4.5, 6.5, 12), (5.0, 7.5, 0), (13.5, 3.5, 8)]
+VIEWS = [(2.0, 3.5, 0), (3.5, 1.6, 2), (8.5, 2.5, 0), (4.5, 6.5, 13), (5.0, 7.5, 0), (13.5, 3.5, 10)]   # (view: 0..15)
 _stash = {}
 _fb = nfloor8.floor_block
 
@@ -19,30 +19,19 @@ def _floor_block():                                   # the floor block, keeping
     return code, blobs, T
 
 
-_es = N.emit_strips
-
-
-def _emit_strips(labels):                             # the strip routine, keeping its labels
-    a = N.Asm(N.STRIPS); code = _es(labels)
-    import asm
-    _stash["strips"] = {"STRIPS": N.STRIPS}
-    return code
-
-
-nfloor8.floor_block, N.emit_strips = _floor_block, _emit_strips
+nfloor8.floor_block = _floor_block
 GROUPS = [                                            # (first label, group)
-    ("FRAME", "frame setup: trig, corner tables, zone, cull mask"), ("cv_clr", "coverage clear"),
-    ("FL", "face loop"), ("FL_done", "column render (walls -> bitmap)"), ("B", "(idle)"),
-    ("LOG", "LOG"), ("EXP", "EXP"), ("CORNER", "CORNER (corner cache)"), ("MUL", "MUL"),
-    ("NCLIP0", "near/side clip"), ("SWAP", "SWAP"), ("FILL0", "FILL (column fill)"), ("PROJ", "PROJ"),
-    ("FLOOR", "floor"), ("STRIPS", "strip lists"),
+    ("FRAME", "frame start"), ("RENDER", "column render (walls -> bitmap)"), ("COPY", "LCD copy"), ("B", "(idle)"),
+    ("LOG", "LOG"), ("EXP", "EXP"), ("CAST", "walls: frame setup, span loop"), ("P2A", "walls: phase 2 (columns)"),
+    ("SPANS", "walls: spans"), ("CASTX", "walls: column casts"), ("TEX", "walls: TEX"),
+    ("SPRA", "floor pieces"), ("FLOOR", "floor"),
 ]
 
 
 def profile(view):
     px, py = round(view[0] * 256), round(view[1] * 256); k = view[2]
-    dst, labels, *_ = N.build([(px, py, N.AK[k], k)], floor=True)
-    allabs = dict(labels); allabs.update(_stash["floor"]); allabs["STRIPS"] = N.STRIPS
+    dst, labels, *_ = G.build("rom-prof", pose=(px, py, k))
+    allabs = dict(labels); allabs.update(_stash["floor"]); allabs["SPRA"] = N.SPRA
     named = {n: v for n, v in allabs.items() if not re.match(r"^[a-z_]+\d+(_\d+)?$", n)}
     marks = sorted((v, n) for n, v in named.items())
     gmarks = sorted((allabs[l], g) for l, g in GROUPS)

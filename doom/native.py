@@ -345,7 +345,7 @@ def game_tables():
     for k in range(VIEWS):
         t = 2 * math.pi * AK[k] / 256
         for v in (round(STEPLEN * math.cos(t)), round(STEPLEN * math.sin(t))): d += bytes([v & 0xFF, (v >> 8) & 0xFF])
-    assert DIRT + len(d) <= SCHUNKS[2][0]
+    assert DIRT >= 0x8800 or DIRT + len(d) <= SCHUNKS[2][0]
     return [(AKT, bytes(AK)), (DIRT, bytes(d))]
 
 

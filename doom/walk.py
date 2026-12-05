@@ -8,7 +8,7 @@ turning left/right while held."""
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import native as N, tour as T
+import native as N, ngame as G, tour as T
 from PIL import Image
 
 RECORD_S = 75                                      # long enough for the route; the still end is trimmed
@@ -20,7 +20,7 @@ def script(rec_dir):
 
 def main(out=os.path.join(HERE, "..", "media", "doom-walk.gif")):
     keys, _ = T.plan()
-    dst, labels, _, n = N.build([], name="rom-game", floor=True, game=T.START, demo=[0] * 3 + keys)
+    dst, labels, n, *_ = G.build("rom-game", game=T.START, demo=[0] * 3 + keys)
     rec = os.path.join(N.ROOT, "out", "walk-frames")
     os.makedirs(rec, exist_ok=True)
     for f in os.listdir(rec): os.remove(os.path.join(rec, f))
