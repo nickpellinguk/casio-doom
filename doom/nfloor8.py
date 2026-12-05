@@ -25,7 +25,7 @@ Y0, Y1 = 40, 61                                    # rows with lines (y + 1 <= 6
 PH = 16
 PATTERN = os.environ.get("FLOOR", "chequer")       # "chequer" (XOR fills: the game's) or "lines" (grid lines, AND)
 CHQ = PATTERN == "chequer"
-SCALE = 2 if os.environ.get("TILE") == "half" else 1   # tiles per map cell, across
+SCALE = 1 if os.environ.get("TILE") == "full" else 2   # tiles per map cell, across (default: half-cell tiles)
 SH = {1: 4, 2: 3}[SCALE]
 DIRS = int(os.environ.get("DIRS", N.VIEWS))       # view directions: 16 (the game's) or 8
 NS = DIRS // 4                                    # sub-directions per quarter turn
@@ -140,13 +140,32 @@ def spec(T, px, py, k, wb, screen):
 
 
 # ---------------------------------------------------------------- ROM placement
+def pack(pieces):
+    """Overlap the pieces (a piece may start anywhere): drop those inside another, then merge greedily
+    by the longest suffix/prefix overlap. -> (strings, piece -> (string, offset))."""
+    if os.environ.get("NOPACK"): return list(pieces), [(p, 0) for p in range(len(pieces))]
+    uniq = sorted(set(pieces), key=len, reverse=True); s = []
+    for p in uniq:
+        if not any(p in q for q in s): s.append(p)
+    def ov(a, b):
+        for k in range(min(len(a), len(b)) - 1, 0, -1):
+            if a[-k:] == b[:k]: return k
+        return 0
+    while True:
+        k, i, j = max(((ov(a, b), i, j) for i, a in enumerate(s) for j, b in enumerate(s) if i != j), default=(0, 0, 0))
+        if k < 2: break
+        m = s[i] + s[j][k:]; s = [x for t, x in enumerate(s) if t not in (i, j)] + [m]
+    return s, [next((j, q.find(p)) for j, q in enumerate(s) if p in q) for p in pieces]
+
+
 def layout():
     """First fit, largest first, into the old floor's free regions."""
     T = build_tables()
     items = [(key, v) for key, v in T.items() if key[0] != "VR" and not (SPR and (key == "ONES" or key[0] in ("T0", "X")))]
     if SPR:
         pieces, index, bases = spr_data()
-        for p, v in enumerate(pieces): items.append((("PC", p), v))
+        packs, pcoff = pack(pieces)
+        for j, v in enumerate(packs): items.append((("PS", j), v))
         for sd in range(NS):
             for b in BANDS:
                 for i in (range(8) if sd == 0 else range(PH)):
@@ -183,14 +202,14 @@ def layout():
         for (sd, b, i), l in index.items():
             r = bytearray([len(l)])
             for p, x0, nt in l:
-                a_ = where["PC", p]; r += bytes([a_ & 0xFF, a_ >> 8, x0, len(pieces[p]) // 8] + ([nt] if CHQ else []))
+                j, o = pcoff[p]; a_ = where["PS", j] + o; r += bytes([a_ & 0xFF, a_ >> 8, x0, len(pieces[p]) // 8] + ([nt] if CHQ else []))
             T["RL", sd, b, i] = bytes(r)
         for sd in range(NS):
             for b in BANDS:                         # (straight on, phases 8..15: 15 - i, mirrored)
                 ph = [i if (sd or i < 8) else 15 - i for i in range(PH)]
                 T["LL", sd, b] = addr_list([where["RL", sd, b, i] for i in ph]) + \
                                  (bytes(bases[sd, b, i] for i in ph) if CHQ else b"")
-        T.update({k: v for k, v in items if k[0] == "PC"})
+        T.update({k: v for k, v in items if k[0] == "PS"})
     if "MK" in where: assert (where["MK"] & 0xFF) + 72 <= 256, "masks cross a page"
     blobs = [(where[key], T[key]) for key in where]
     global T_VR
@@ -334,7 +353,9 @@ def emit_floor(a, where):
     a.label(s)
     if CHQ:                                         # bank-0 $15 bit 0: parity of int(px) + int(py)
         if SCALE == 1: a.movrr(0x57, N.PX + 1); a.addrr(0x57, N.PY + 1)
-        else: a.movrr(0x57, N.PX); a.xorrr(0x57, N.PY); a.clc(); a.rou(0x57); a.rou(0x57)   # bit 7 of each fraction
+        else:                                                            # bit 7 of each fraction
+            a.movrr(0x57, N.PX); a.xorrr(0x57, N.PY); a.an(0x57, 0x80); z = L("pz"); a.jmp(z, cc="NZ", neg=True)
+            a.ld(0x57, 1); a.label(z)
         a.movrr0(0x15, 0x57)
     # ---- pass 1: each band into RAM
     for b in BANDS:
@@ -352,8 +373,9 @@ def emit_floor(a, where):
             SP = spr_block(where)[1]
             def lst(sd, ph): a.ld(0x41, where["LL", sd, b] & 0xFF); a.ld(0x42, where["LL", sd, b] >> 8); a.movrr(0x57, ph)
             a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8)
-            lst(0, IV)
-            if CHQ: a.ld(0x4F, T_VR[b]); a.ld(0x49, (where["MK"] + 24 * (b - 5)) & 0xFF); a.cal(SP["SP"]); a.cal(SP["SX"])
+            if CHQ: a.ld(0x4F, T_VR[b]); a.ld(0x49, (where["MK"] + 24 * (b - 5)) & 0xFF); a.cal(SP["SP"])
+            lst(0, IV)                                                    # (after SP: it uses $57)
+            if CHQ: a.cal(SP["SX"])
             a.cal(SP["SF"])
             a.movrr(0x57, IV); rv = L("rv0"); a.an(0x57, 8); a.jmp(rv, cc="NZ")
             a.movrr(0x57, IV); a.cal(SP["SL"]); a.jmp(nx)
