@@ -104,9 +104,10 @@ def layout():
         a = (lo + 0xDF) & ~0xFF | 0x20
         if a - 0x100 >= lo: a -= 0x100
         if a + 128 <= hi: where["MK"] = take(free, a, 128); break
-    for key in ("CS", "KO"): where[key] = alloc(free, len(T[key]), page=True)
+    PS = ("DT",)                              # (indexed: no page crossing)
+    for key in PS: where[key] = alloc(free, len(T[key]), page=True)
     for key, v in T.items():
-        if key not in ("MK", "CS", "KO"): where[key] = alloc(free, len(v))
+        if key != "MK" and key not in PS: where[key] = alloc(free, len(v))
     adr = lambda ks: bytes(where[k] & 0xFF for k in ks) + bytes(where[k] >> 8 for k in ks)
     lk, sk = [("L", k) for k in range(4)], [("S", i) for i in range(CE.NB)]
     for name, ks in (("LLO", lk), ("SLO", sk)):
