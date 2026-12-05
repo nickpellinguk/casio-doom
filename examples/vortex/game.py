@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, os.pardir, os.pardir, "tools")]
 from asm import Asm, CMD, DAT
 import logkernel as Kn, drawkernel as D, extrom as X
-import vortex as V, trench as T, land as L
+import vortex as V, trench as T, land as L, tvortex as TV, space as SP
 
 ROOT = Kn.ROOT
 W, NP, SW, SH, SY, XMAX, SX0 = V.W, V.NP, V.SW, V.SH, V.SY, V.XMAX, V.SX0
@@ -25,13 +25,13 @@ bit = V.bit
 
 # ---- ROM layout (CPU addresses)
 HW = W//2                                              # frames are left-right symmetric: only the left half is stored
-NBG = 3                                                # land, trench, vortex
+NBG = 4                                                # land, trench, vortex, deep space
 FPAGES = [[16*bg + 4*f for f in range(4)] for bg in range(NBG)]   # 4 pages a frame: 2 bands a page, 128 apart
-FBT, PTAB, RTL, RTH = 0x3B00, 0x3C00, 0x3D00, 0x3E00   # frame pages; view per ship column; routine lo, hi
+FBT, PTAB, RTL, RTH = 0x9B00, 0x9C00, 0x9D00, 0x9E00   # frame pages; view per ship column; routine lo, hi
 GTAB = 0xA100                                          # 4 pages per bg: white edge, bar rows; black edge, bar rows
-SPR = 0xAD00                                           # ship sprites: a page per bank
+SPR = 0xB200                                           # ship sprites: a page per bank
 CODE = 0x8000                                          # main code, then the gather routines
-GX = 0x3000                                            # gate column runs: page per view, 16 bytes a step (white, black)
+GX = 0xB500                                            # gate column runs: page per view, 16 bytes a step (white, black)
 RAMF = 0x4200                                          # RAM: the current background's right halves, decoded
 BUF = 0x4100                                           # the band being built, columns at +1..+96
 
@@ -54,7 +54,8 @@ def floor_y(k):
 
 def gate_y(k, bg):
     """Gate centre row. Trench: a world rectangle standing on the floor, so it rides the curve up and away.
-    Land and vortex: the same screen size, on the horizon / vortex centre, dropping toward the ship as it nears."""
+    Land, vortex and space: the same screen size, on the horizon / vortex centre / singularity, dropping
+    toward the ship as it nears."""
     hw = gate_size(k)
     if bg == 0:
         return L.HORIZON + (SY + SH/2 - L.HORIZON)*(hw/gate_size(K - 1))**2
@@ -91,7 +92,7 @@ def gate_cols(k, p, g=0):
 _frames = {}
 def frames(bg):
     if bg not in _frames:
-        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in [L.frame, T.frame, V.vortex][bg](f)] for f in range(4)]
+        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in [L.frame, T.frame, TV.frame, SP.frame][bg](f)] for f in range(4)]
 
     return _frames[bg]
 
@@ -334,7 +335,7 @@ def build(stop_after=None):
     rbase = (CODE + len(code) + 0xFF) & ~0xFF
     r = Asm(rbase); r.labels["rram"] = a.labels["rram"]
     emit_routines(r); rcode = r.assemble()
-    assert rbase + len(rcode) <= 0xA000, (len(code), len(rcode))
+    assert rbase + len(rcode) <= FBT, (len(code), len(rcode))
     rt = [r.labels[f"ram{V.pos(min(sx, XMAX))}"] for sx in range(256)]
     rom += [(RTL, bytes(v & 0xFF for v in rt)), (RTH, bytes(v >> 8 for v in rt)), (CODE, code), (rbase, rcode)]
     spans = sorted((s, s + len(d)) for s, d in rom)
@@ -386,7 +387,7 @@ if __name__ == "__main__":
     if "gif" in sys.argv[1:]: record_gif(); sys.exit()
     ok = True
     for n, keys in ((0, ""), (40, ""), (160, ""), (175, ""), (188, ""), (200, ""), (370, ""), (400, ""),
-                    (380, "hold 12000\npress LEFT\n"), (200, "hold 12000\npress LEFT\n"), (560, "")):
+                    (380, "hold 12000\npress LEFT\n"), (200, "hold 12000\npress LEFT\n"), (560, ""), (600, ""), (760, "")):
         cyc, got, rd, cs = run(n, keys)
         sx, bank, gate, k8, idx = rd[0x10], rd[0x12] - 1, rd[0x14], rd[0x18], rd[0x1D]
         want = model(idx, sx, bank, gate, k8)
