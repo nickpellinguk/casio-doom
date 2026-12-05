@@ -63,22 +63,48 @@ def decompose(sd, b, ph):
     return base, recs
 
 
+def runs(recs):
+    """Tails paired off: [(column, piece, run blocks k, overshoot o)]. Every tail XORs VR from its
+    piece's end e to the band's end, so they cancel in pairs: only [e0, e1), [e2, e3).. (sorted ends;
+    an odd last one to the end) are left. A run is k blocks from its start; the o bytes past the next
+    end are XORed back by one masked block (VR on the block's last o bytes)."""
+    ends = sorted(x0 + len(pc) for x0, pc, _ in recs)
+    seg = {}
+    for j in range(0, len(ends), 2):
+        a = ends[j]; b = ends[j + 1] if j + 1 < len(ends) else None
+        if b == a: continue
+        if b is None: seg[a] = (max(0, -(-(W - a) // 8)), 0)
+        else: k = -(-(b - a) // 8); seg[a] = (k, 8 * k - (b - a))
+    out = []
+    for x0, pc, _ in recs:
+        e = x0 + len(pc); k, o = seg.pop(e, (0, 0)); out.append((x0, pc, k, o))
+    assert not seg
+    return out
+
+
+def build_band(base, rr, VR):
+    buf = [base] * (W + 120)
+    for x0, pc, k, o in rr:
+        e = x0 + len(pc)
+        for j, val in enumerate(pc): buf[x0 + j] ^= val
+        for j in range(8 * k): buf[e + j] ^= VR
+        for j in range(8 * k - o, 8 * k): buf[e + j] ^= VR
+    return bytes(buf[:W])
+
+
 def check():
-    T = F.build_tables(); bad = 0; pieces = {}; nrec = 0; cyc = {}
+    T = F.build_tables(); bad = 0; pieces = {}; nrec = 0; cyc = {}; old_t = {}
     for sd in range(F.NS):
         for b in F.BANDS:
             VR = M.lcd_bits(sum(1 << (y - 8 * b) for y in rows_of(b)))
             for i in (range(8) if sd == 0 else range(F.PH)):
                 base, recs = decompose(sd, b, (i + 0.5) / F.PH)
-                buf = [base] * (W + 120)
-                for x0, pc, nt in recs:
-                    e = x0 + len(pc)
-                    for j, val in enumerate(pc): buf[x0 + j] ^= val
-                    for j in range(8 * nt): buf[e + j] ^= VR
-                    pieces[pc] = 1; nrec += 1
+                rr = runs(recs)
+                for x0, pc, k, o in rr: pieces[pc] = 1; nrec += 1
                 want = T["T0", b, i] if sd == 0 else T["X", sd, b, i]
-                bad += bytes(buf[:W]) != want
-                cyc[sd, b, i] = sum(C_REC + C_BLOCK * (len(pc) // 8) + C_TAIL * nt for _, pc, nt in recs)
+                bad += build_band(base, rr, VR) != want
+                cyc[sd, b, i] = sum(C_REC + C_BLOCK * (len(pc) // 8) + C_TAIL * (k + (o > 0)) for _, pc, k, o in rr)
+                old_t[sd, b, i] = sum(C_TAIL * nt for _, _, nt in recs)
     old = sum(len(v) for k, v in T.items() if k[0] in ("X", "T0"))
     data = sum(len(p) for p in pieces)
     print(f"tables rebuilt: {bad} mismatches; pieces {len(pieces)}, {data} B; {nrec} records "
@@ -92,7 +118,8 @@ def check():
                     if k: c += cyc[k, b, iu] + cyc[F.NS - k, b, iv] + 12 * 40
                     else: c += cyc[0, b, iv if iv < 8 else 15 - iv] + 12 * 40
                 worst = max(worst, c)
-    print(f"pass 1 (model): worst {worst} cycles")
+    print(f"pass 1 (model, paired runs): worst {worst} cycles; tail cycles summed over every list: "
+          f"{sum(old_t.values())} -> (see nfloor8 for cycles)")
 
 
 if __name__ == "__main__":

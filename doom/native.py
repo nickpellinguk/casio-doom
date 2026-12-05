@@ -176,6 +176,7 @@ RV = 0x5520                                      # the face's k3 and its strips 
 BL = 0x5510                                      # the face's strip list: (page, next change column) pairs
 CK, DIRF = 0x6C, 0x6E                            # bank 1: current strip page (+ next column at CK + 1); Xa > Xb
 NC = 0x2E                                        # bank 0: next change column
+SPRA = 0x3200                                      # the floor's piece routines (main code: $1800 up to here)
 FLOOR = 0x3400                                     # floor block (main code: $1800 up to here)
 GREYWT = 0x8108                                    # far floor grey pattern, x & 3 (rows 32..38, LCD bits)
 WMAX = 0x7B                                        # bank 1: the lowest wall bottom of the frame (for the floor)
@@ -859,7 +860,7 @@ def build(poses, name="rom-zdoom", floor=False, game=None, demo=None):
     a.label("B"); a.jmp("B")
     emit_log(a); emit_exp(a); emit_corner(a); emit_mul(a); emit_subs(a)
     code = a.assemble()
-    assert CODE + len(code) <= FLOOR, len(code)
+    assert CODE + len(code) <= SPRA, len(code)
     scode = emit_strips(a.labels); assert STRIPS + len(scode) <= 0x4000, len(scode)
     extra = []
     if floor:
