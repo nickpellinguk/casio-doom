@@ -21,10 +21,61 @@ C_SEG, C_BOUND, C_COL, C_PERCOL = 1000, 280 + 7 * 45 + 120, 130, 950
 
 
 BK = {}
+CORNER = True
+PREDICT = True
+C_CORNER = 1100 + 550                                 # project the run's end (2 LOG, a search), check the run
+
+
+def corner(px, py, k, f, c0, a, b, ZM):
+    """Face f's wall run from cell c0, followed in the direction the columns sweep, to its end (a
+    wall cell with open space in front): the last column whose ray passes before that end, if it
+    falls in [a, b). None if it does not (then halving takes over)."""
+    import math, oct as O
+    axis, s, D = f
+    st = 16 if axis == 0 else 1; front = -s if axis == 0 else -16 * s
+    ang = k * 2 * math.pi / 16; fw = (math.cos(ang), math.sin(ang)); r = (-fw[1], fw[0])
+    P = (px / 256, py / 256)
+    def col_of(pt):                                   # columns whose ray passes before pt (cross < 0)
+        n = 0
+        for x, c in enumerate(O.C):
+            d = (fw[0] + c * r[0], fw[1] + c * r[1])
+            if d[0] * (pt[1] - P[1]) - d[1] * (pt[0] - P[0]) > 0: n = x + 1
+        return n - 1
+    # the line's coordinate, then the run's ends either way
+    lx, ly = c0 % 16, c0 // 16
+    line = (lx if s > 0 else lx + 1) if axis == 0 else (ly if s > 0 else ly + 1)
+    best = None
+    for dirn in (1, -1):
+        c = c0
+        while True:
+            n = (c + dirn * st) & 0xFF
+            if not (ZM[n] == 0xFF and ZM[(n + front) & 0xFF] != 0xFF): break
+            c = n
+        cx, cy = c % 16, c // 16
+        alo = (cy if axis == 0 else cx) + (1 if dirn > 0 else 0)
+        pt = (line, alo) if axis == 0 else (alo, line)
+        xl = col_of(pt)
+        if a <= xl < b and best is None:
+            n = (c + dirn * st) & 0xFF
+            nxt = None
+            if ZM[n] == 0xFF:                             # concave: the wall in front of the next cell
+                fc = (n + front) & 0xFF                 # (a wall too): its face toward the player
+                if axis == 0:                           # the next face lies along a y line
+                    sy = 1 if fc // 16 > (c // 16) else -1
+                    sy = -dirn if True else sy
+                    ln = (fc // 16) if dirn > 0 else (fc // 16 + 1)
+                    Dn = (ln * 256 - py) * (1 if ln * 256 > py else -1)
+                    nxt = ((1, 1 if ln * 256 > py else -1, Dn), fc)
+                else:
+                    ln = (fc % 16) if dirn > 0 else (fc % 16 + 1)
+                    Dn = (ln * 256 - px) * (1 if ln * 256 > px else -1)
+                    nxt = ((0, 1 if ln * 256 > px else -1, Dn), fc)
+            best = (xl, nxt)
+    return best
 
 
 def faces(px, py, k, ZM):
-    T = RCS.log_tables(k); hits = {}; face = [None] * W; spans = [0]
+    T = RCS.log_tables(k); hits = {}; face = [None] * W; spans = [0]; corners = [0]; predicted = [0]
     def get(x):
         if x not in hits: hits[x] = S.cast(px, py, T, x, ZM)
         return hits[x]
@@ -35,13 +86,27 @@ def faces(px, py, k, ZM):
         if S.same_run(fa, ca, fb, cb, ZM):
             for x in range(a + 1, b): face[x] = fa
             return
+        if CORNER:
+            cr = corner(px, py, k, fa, ca, a, b, ZM)
+            xl, nxt = cr if cr else (None, None)
+            if xl is not None and a < xl < b:
+                corners[0] += 1
+                fl, cl, _ = get(xl)                     # confirm: cast there, check the run a .. xl
+                if fl == fa and S.same_run(fa, ca, fl, cl, ZM):
+                    spans[0] += 1
+                    for x in range(a + 1, xl): face[x] = fa
+                    if xl + 1 < b:
+                        if nxt and PREDICT: hits[xl + 1] = (nxt[0], nxt[1], 0); predicted[0] += 1
+                        else: get(xl + 1)
+                        span(xl + 1, b)
+                    return
         m = (a + b) // 2; span(a, m); span(m, b)
     xs = list(range(0, W - 1, S.STEP)) + [W - 1]
     for a, b in zip(xs, xs[1:]): span(a, b)
     for x in hits: face[x] = hits[x][0]
     steps = sum(h[2] for h in hits.values())
-    BK.update(cast=len(hits) * C_CAST + steps * C_STEP, spans=spans[0] * C_SPAN, ncast=len(hits), steps=steps)
-    return T, face, C_LA + len(hits) * C_CAST + steps * C_STEP + spans[0] * C_SPAN
+    BK.update(cast=(len(hits) - predicted[0]) * C_CAST + steps * C_STEP, spans=spans[0] * C_SPAN, ncast=len(hits) - predicted[0], steps=steps, predicted=predicted[0], corners=corners[0])
+    return T, face, C_LA + (len(hits) - predicted[0]) * C_CAST + steps * C_STEP + spans[0] * C_SPAN + corners[0] * C_CORNER
 
 
 def colinfo(face, T, x, px, py):
