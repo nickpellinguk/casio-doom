@@ -61,11 +61,11 @@ def texel_rows(h):
 
 
 def type_column(levels, h, par):
-    """8 LCD bytes (1 = black): the wall at height h, ceiling lines above, white below."""
+    """8 LCD bytes (1 = black): the wall at height h, ceiling lines above, black below (for the floor)."""
     rows = texel_rows(h); px = [0] * 64
     for y in range(64):
         if y < rows[0]: px[y] = M.ceil_pixel(y)
-        elif y >= rows[32]: px[y] = 0
+        elif y >= rows[32]: px[y] = 1                                 # (black: the floor carves its white out of it)
         else:
             lev = levels[max(t for t in range(32) if rows[t] <= y)]
             px[y] = 1 if lev >= 16 else 0 if lev <= 0 else (y + par) & 1
