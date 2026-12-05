@@ -248,6 +248,10 @@ def emit_spr(a, mk=None):
         for r in range(8): a.movrr0(0x08 + r, 0x4F)                    # VR -> bank 0 $08-$0F (the tails)
     a.rtn()
     if CHQ:
+        a.label("SP")                                                    # $4C = ~($4C ^ (VR if odd tile parity))
+        nf = L("sp_n"); a.movrr(0x57, 0x15); a.an(0x57, 1); a.jmp(nf, cc="NZ", neg=True)
+        a.movrr0(0x1D, 0x4F); a.xorrr(0x4C, 0x1D)
+        a.label(nf); a.xr(0x4C, 0xFF); a.rtn()
         a.label("SX")                                                    # $4C ^= the list's base at the phase
         set_ireg(a, 0, 0x41, 0x42); a.sb(0x57, 256 - 32); a.movrr0(0x18, 0x57); a.ld_ro(0x4A, 0x18)
         a.movrr0(0x1D, 0x4A); a.xorrr(0x4C, 0x1D); a.rtn()
@@ -349,7 +353,7 @@ def emit_floor(a, where):
             def lst(sd, ph): a.ld(0x41, where["LL", sd, b] & 0xFF); a.ld(0x42, where["LL", sd, b] >> 8); a.movrr(0x57, ph)
             a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8)
             lst(0, IV)
-            if CHQ: a.ld(0x4F, T_VR[b]); a.ld(0x49, (where["MK"] + 24 * (b - 5)) & 0xFF); a.cal("SP"); a.cal(SP["SX"])
+            if CHQ: a.ld(0x4F, T_VR[b]); a.ld(0x49, (where["MK"] + 24 * (b - 5)) & 0xFF); a.cal(SP["SP"]); a.cal(SP["SX"])
             a.cal(SP["SF"])
             a.movrr(0x57, IV); rv = L("rv0"); a.an(0x57, 8); a.jmp(rv, cc="NZ")
             a.movrr(0x57, IV); a.cal(SP["SL"]); a.jmp(nx)
@@ -358,7 +362,7 @@ def emit_floor(a, where):
                 a.label(subs[sd])
                 a.ld(0x4C, 0 if CHQ else 0xFF); a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8)
                 if CHQ:
-                    a.ld(0x4F, T_VR[b]); a.ld(0x49, (where["MK"] + 24 * (b - 5)) & 0xFF); a.cal("SP")
+                    a.ld(0x4F, T_VR[b]); a.ld(0x49, (where["MK"] + 24 * (b - 5)) & 0xFF); a.cal(SP["SP"])
                     lst(sd, IU); a.cal(SP["SX"]); lst(NS - sd, IV); a.cal(SP["SX"])
                 a.cal(SP["SF"])
                 lst(sd, IU); a.cal(SP["SL"]); lst(NS - sd, IV); a.cal(SP["SR"]); a.jmp(nx)
@@ -375,27 +379,37 @@ def emit_floor(a, where):
                 a.label(nf); a.xr(0x4C, 0xFF)
             a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8); a.cal("PASS1")
         a.label(nx)
-    # ---- pass 2: below the walls, into the bitmap (the floor bytes ready-made)
+    # ---- pass 2: below the walls, into the bitmap. Per 8 columns, the three bands together: wall
+    # bottoms once (bank 0, the lookup offsets), then per band: mask bytes NAT[wb] (bank 1), floor
+    # (bank 0) |= masks, bitmap (bank 1) &= that. I0 = the band's NAT, I1 = wall bottoms / floor,
+    # I2 = the bitmap (read, stepped back, written). $5E = 1 + 8 block.
+    FL = {b: 0x58 + i for i, b in enumerate(BANDS)}                      # bank 1: does a wall reach band b?
     for b in BANDS:
-        base, nat = FB[b] + 1, where["NAT", b] - 32
-        a.ld0(0x38, base & 0xFF); a.ld(0x78, base >> 8); a.ld(0x5D, base >> 8)
-        a.ld0(0x39, 1); a.ld(0x79, N.BM + b); a.ld0(0x3A, 0); a.ld(0x7A, N.BM + b)
-        a.ld(0x5B, nat & 0xFF); a.ld(0x5C, nat >> 8)
-        a.ld(0x5A, 0)
+        a.ld(FL[b], 0)
         a.movrr0(0x1D, WMAX); a.ld(0x57, 8 * b); a.subrr(0x57, 0x1D); nw = L("nw"); a.jmp(nw, cc="C", neg=True)
-        a.ld(0x5A, 1)
+        a.ld(FL[b], 1)
         a.label(nw)
-        a.ld(0x6E, 12)
-        bl = L("bl"); a.label(bl); a.cal("BLOCK8"); a.sb(0x6E, 1); a.jmp(bl, cc="NZ")
+    a.ld(0x5E, 1); a.ld(0x6E, 12)
+    bl = L("bl"); a.label(bl)
+    a.movrr0(0x39, 0x5E); a.ld(0x79, N.WBA >> 8); a.ldm(0x00, 0x07, ireg=1, bank1=False)   # wall bottoms
+    for b in BANDS:
+        nat = where["NAT", b] - 32; nn = L("nn")
+        fb = FB[b] + 1 - 1                                               # (column x at FB + 1 + x; $5E = 1 + x)
+        a.movrr0(0x39, 0x5E); a.ad(0x39, fb & 0xFF); a.ld(0x79, fb >> 8)
+        a.ldm(0x08, 0x0F, ireg=1, bank1=False)                           # floor
+        a.an(FL[b], 0xFF); a.jmp(nn, cc="NZ", neg=True)
+        a.ld0(0x38, nat & 0xFF); a.ld(0x78, nat >> 8)
+        for x in range(8): a.ld_ro(0x48 + x, x)
+        a.orm0(0x08, 0x48, 8)
+        a.label(nn)
+        a.movrr0(0x3A, 0x5E); a.ld(0x7A, N.BM + b); a.ldm(0x50, 0x57, ireg=2)   # bitmap
+        a.andm(0x50, 0x08, 8)
+        a.movrr0(0x3A, 0x5E); a.ad(0x3A, 0xFF); a.stm(0x50, 0x57, ireg=2)
+    a.sb(0x5E, 256 - 8); a.sb(0x6E, 1); a.jmp(bl, cc="NZ")
     a.rtn()
     # PASS1: band = P1 (I0, forward) op P2 (I1, backward) op C' ($4C) -> RAM at ($4E:$4D) + 1..
-    if SPR:
-        if CHQ:
-            a.label("SP")                                                # $4C = ~($4C ^ (VR if odd tile parity))
-            nf = L("sp_n"); a.movrr(0x57, 0x15); a.an(0x57, 1); a.jmp(nf, cc="NZ", neg=True)
-            a.movrr0(0x1D, 0x4F); a.xorrr(0x4C, 0x1D)
-            a.label(nf); a.xr(0x4C, 0xFF); a.rtn()
-        return emit_block8(a)
+    if True:
+        if SPR: return
     a.label("PASS1")
     a.ldw(2, REV); a.ld(0x6E, 5)                                             # P2 backward -> REV + 1..
     lp = L("rv"); a.label(lp)
@@ -409,7 +423,7 @@ def emit_floor(a, where):
     op(0x50, 0x00, 8); op(0x50, 0x08, 8); a.stm(0x50, 0x57, ireg=2)           # (column 95 comes out unlit:
     a.sb(0x6E, 1); a.jmp(lp, cc="NZ")                                        #  pass 2 ignores it)
     a.rtn()
-    emit_block8(a)
+    return
 
 
 def emit_block8(a):
