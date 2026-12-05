@@ -124,6 +124,7 @@ class Asm:
         return self.org + len(self.buf)
 
     def label(self, name):
+        assert name not in self.labels or self.labels[name] == self._here(), f"label {name} defined twice"
         self.labels[name] = self._here()
 
     # --- control flow ---

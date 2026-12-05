@@ -41,7 +41,7 @@ def trace(u, v, tan_phi):
         return 16 if edge else 0
     # into the recess: inner top/bottom faces first (fixed shading by v)
     if v < LIP + 2: return 16                                              # shadow under the top lip
-    if v >= TH - LIP - 1: return 8                                         # lit bottom ledge
+    if v >= TH - LIP - 1: return 0                                         # lit bottom ledge
     px0, px1, ph = PLATE
     # march down to the plate (raised) or the recess floor; side walls of the recess catch the ray
     for depth, inside in ((DEPTH - ph, lambda x: px0 <= x < px1), (DEPTH, lambda x: True)):
