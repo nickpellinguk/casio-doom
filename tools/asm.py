@@ -179,6 +179,11 @@ class Asm:
         b1 = _byte1_for_reg(op0, reg) & 0x7F
         self.buf += bytes([op0, b1])
 
+    def ld_dec(self, reg, ireg):        # reg(bank1) <- [I] ; (I<ireg>) -= 1  (LdRegMemo $A4..$A7)
+        op0 = 0xA4 | (ireg & 3)
+        b1 = _byte1_for_reg(op0, reg) & 0x7F
+        self.buf += bytes([op0, b1])
+
     def ijmp(self, lo, hi):             # pc <- hi(bank1):lo(bank0)  (NotCond IJMP $50)
         b1 = _byte1_reg1(lo & 0x3F, hi7=False)
         self.buf += bytes([0x50, b1, _byte2_reg2(hi)])
@@ -224,6 +229,11 @@ class Asm:
 
     def ldm(self, first, last, ireg=0, bank1=True):  # LDM regs <- (I<ireg>)+
         op0 = (0xB0 if bank1 else 0xB8) | (ireg & 3)  # PostIncw; B0->bank1, B8->bank0
+        x, y = _xy_for_regrange(op0, first, last)
+        self.buf += bytes([op0, x, y])
+
+    def ldmd(self, first, last, ireg=0, bank1=True):  # LDM regs <- (I<ireg>)-: ascending regs from descending addresses
+        op0 = (0xB4 if bank1 else 0xBC) | (ireg & 3)  # PostDecw
         x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
