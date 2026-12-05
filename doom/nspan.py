@@ -35,23 +35,19 @@ def cast(px, py, T, x, ZM):
 
 
 GPAGE = NW.TMAPS[0][0]
-HALF = True                                           # a far column's neighbour copies it
-FR = 0x6A
 HFLAT = 24                                            # below: far, a texel under ~2 pixels: the band's commonest type
 FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
 
 
-def column(face, px, py, T, x, want_band=False):
+def column(face, px, py, T, x):
     """A column on a face (axis, sign, D): nwalls.spec's hit formulas."""
     axis, s, D = face
     ldx, ldy, lsx, lsy, bx, by, sx, sy = T[x]
     la = (NW.lgi(D) + BIAS) & 0xFFFF
     if axis == 0: L, ls, sb, p, band = (la + ldx) & 0xFFFF, lsx, sy, py, bx
     else: L, ls, sb, p, band = (la + ldy) & 0xFFFF, lsy, sx, px, by
-    band_ = band & 7
     e = (LKH + BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
     h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp(e & ~1))   # (a table by e >> 1)
-    if want_band: return band_
     if h < M.GREY_BELOW: return GPAGE, h                 # grey: drawn without texels, any page will do
     if h < HFLAT: return FLAT[x & 1][band], h
     a = (la - BIAS + ls) & 0xFFFF; a -= 0x10000 if a & 0x8000 else 0
@@ -87,14 +83,7 @@ def spec(px, py, k, ZM, stats=None):
     for a, b in zip(xs, xs[1:]): span(a, b)
     for x in hits: face[x] = hits[x][0]
     if stats is not None: stats.append((len(hits), sum(h[2] for h in hits.values())))
-    out = []; far = 0                                  # a far column (grey or flat): the next one copies it
-    for x in range(W):
-        if far and HALF:
-            ph, pb = far
-            out.append((GPAGE, ph) if ph < M.GREY_BELOW else (FLAT[x & 1][pb], ph)); far = 0; continue
-        out.append(column(face[x], px, py, T, x))
-        far = (out[-1][1], column(face[x], px, py, T, x, want_band=True)) if out[-1][1] < HFLAT else 0
-    return out
+    return [column(face[x], px, py, T, x) for x in range(W)]
 
 
 def check(n=40, seed=3):
@@ -224,7 +213,7 @@ def emit_frame(a):
     # phase 2: the columns
     if os.environ.get('STOP1'): a.rtn()
     a.movrr(0x57, RB); a.movrr0(0x39, 0x57); a.movrr(0x79, RB + 1)
-    a.ldw(2, N.CV); a.ld0(XP, 0); a.ld(FR, 0)
+    a.ldw(2, N.CV); a.ld0(XP, 0)
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
     emit_phase2(a, 0); emit_phase2(a, 1)
     emit_spans(a); emit_castx(a); emit_tex(a)
@@ -336,7 +325,6 @@ def emit_phase2(a, sw):
     a.label(f"P2{'AB'[sw]}")
     a.label(f"c2{sw}")
     a.ldm(LDA, LDB + 1, ireg=1, bank1=False); a.ldm(LSA, BB, ireg=1, bank1=False)
-    if HALF: a.an(FR, 0xFF); a.jmp(f"ns_cp{sw}", cc="NZ")
     rd(a, 0x56, FA, XP, 0); a.an(0x56, 1); a.jmp(f"y2{sw}", cc="NZ")
     for axis in (0, 1):
         if axis: a.label(f"y2{sw}")
@@ -356,7 +344,7 @@ def emit_phase2(a, sw):
         fl = L("fl"); a.sb(0x57, HFLAT - M.GREY_BELOW); a.jmp(fl, cc="C", neg=True)
         a.movrr(HP, BF); a.an(HP, 7)
         for _ in range(3): a.clc(); a.rou(HP)
-        a.sb(HP, 0xFA); a.ld(FR, 2); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
+        a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
         a.label(fl)
         a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
         a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1); a.cal("EXP")
@@ -367,10 +355,7 @@ def emit_phase2(a, sw):
         if axis: a.label(f"ns_nx{sw}")
         a.ad(XP, 1); a.movrr(0x57, XP); a.xr(0x57, W); a.an(0x57, 0xFF); a.jmp(f"c2{sw}", cc="NZ")
         a.rtn()
-    a.label(f"ns_cp{sw}"); a.sb(FR, 1); a.jmp(f"ns_g2{sw}", cc="NZ", neg=True)
-    a.ld(FR, 0); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
-    a.label(f"ns_gy{sw}"); a.ld(FR, 1)
-    a.label(f"ns_g2{sw}"); a.ld(0x56, GPAGE); a.st_inc(0x56, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
+    a.label(f"ns_gy{sw}"); a.ld(0x56, GPAGE); a.st_inc(0x56, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
 
 
 def emit_tex(a):
