@@ -170,7 +170,7 @@ HIT0, HIT1 = 0x72, 0x73
 # Wall strips: each has a ROM page with the address of its column at height index k (lo at k, hi at
 # k + 128); a column record holds its strip's page. Seam and plain columns are the old COLTAB entries.
 SPAGE = {M.SEAM: 0x9C, M.EDGE: 0x88, M.PLAIN: 0x9D, M.REV: 0x89}
-SCHUNKS = [(0x0F40, 0x1100), (0x1760, 0x17F0), (0x8640, 0x8800), (0x9E00, 0x9FD0), (0x810C, 0x8200), (0x8D00, 0x8E00)]
+SCHUNKS = [(0x0F40, 0x1100), (0x1760, 0x17F0), (0x8650, 0x8800), (0x9E00, 0x9FD0), (0x810C, 0x8200), (0x8D00, 0x8E00)]
 STRIPS = 0x3980                                  # the strip-change routine (after the floor block)
 RV = 0x5520                                      # the face's k3 and its strips r2, r3, r4
 BL = 0x5510                                      # the face's strip list: (page, next change column) pairs
@@ -344,7 +344,7 @@ def game_tables():
     for k in range(VIEWS):
         t = 2 * math.pi * AK[k] / 256
         for v in (round(STEPLEN * math.cos(t)), round(STEPLEN * math.sin(t))): d += bytes([v & 0xFF, (v >> 8) & 0xFF])
-    assert DIRT + len(d) <= 0x8640
+    assert DIRT + len(d) <= SCHUNKS[2][0]
     return [(AKT, bytes(AK)), (DIRT, bytes(d))]
 
 

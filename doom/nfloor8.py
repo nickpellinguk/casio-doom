@@ -33,11 +33,12 @@ SB = NS.bit_length() - 1                          # k >> SB = quarter turn, k & 
 
 
 def theta(s): return s * math.pi / 2 / NS                          # phase = (position fraction * SCALE) >> 4
-FB = {5: 0x5A00, 6: 0x5A80, 7: 0x5B00}            # RAM: band buffers, column x at +1 + x
+FB = {5: 0x5A08, 6: 0x5A88, 7: 0x5B08}            # RAM: band buffers, column x at +1 + x (pieces spill -7..101)
 REV = 0x5B80                                      # RAM: the backward source, reversed
-SPR0 = os.environ.get("SPRITE0", "1") == "1" and not CHQ   # straight on: bands built from line pieces
-SPRA = 0x3EA0                                     # the SPR routine (the old floor's multiply slot)
+SPR = os.environ.get("SPRITE", "1") == "1" and not CHQ   # bands built from line pieces (nsprite.py)
+SPRA = 0x3EA0                                     # the piece routines SF / SL / SR (the old floor's multiply slot)
 KV, WMAX = N.KVIEW, N.WMAX
+IU, IV, OFF, TMP, CC = 0x13, 0x14, 0x10, 0x08, 0x20  # bank 0
 
 
 def natab(b):                                      # band b, wall bottom wb 32..63: rows y < wb, LCD bits
@@ -45,14 +46,12 @@ def natab(b):                                      # band b, wall bottom wb 32..
 
 
 def regions():
-    """Free ROM for the tables in the game build (what the old 12-direction floor used, less the
-    cull masks' overflow into $8F90)."""
-    import zones as Z
-    _, cend = N.cull_slots(sum((z[2] - z[0] + 1) * (z[3] - z[1] + 1) for z in Z.ZONES))
-    return [(cend, 0x9C00), (0xA0A0, 0xAA40), (0x1100, 0x1700), (0x1700, 0x1760), (0x8200, 0x8380),
-            (0xBD20, 0xC000), (0x8D70, 0x8E00), (0xB97C, 0xBA00), (0x8E90, 0x8F00),
-            (0xA000, 0xA070), (0x8380, 0x8400), (0x8100, 0x8108), (0xB0FC, 0xB120)]
-IU, IV, OFF, TMP, CC = 0x13, 0x14, 0x10, 0x08, 0x20  # bank 0
+    """Free ROM for the tables in the game build (measured: the game's blobs without the floor's;
+    not $8C20.. after the demo script, which grows with the tour)."""
+    return [(0x1100, 0x1760), (0x8100, 0x8108), (0x81FC, 0x8400), (0x88F4, 0x8900), (0x89F4, 0x8A00),
+            (0x8D80, 0x8E00), (0x8E90, 0x8F00), (0x93A0, 0x9C00), (0x9CF4, 0x9D00), (0x9DF4, 0x9E00),
+            (0xA000, 0xA070), (0xA0A0, 0xAA40), (0xB0D0, 0xB120), (0xB960, 0xBA00), (0xBB00, 0xBC00),
+            (0xBD10, 0xC000)]
 
 
 def inv(rows): return ~M.lcd_bits(rows) & 0xFF
@@ -143,20 +142,19 @@ def spec(T, px, py, k, wb, screen):
 def layout():
     """First fit, largest first, into the old floor's free regions."""
     T = build_tables()
-    items = [(key, v) for key, v in T.items() if key[0] != "VR" and not (SPR0 and key[0] == "T0")]
-    lists = {}
-    if SPR0:                                        # pieces (inverted, padded to 8-byte blocks with $FF)
+    items = [(key, v) for key, v in T.items() if key[0] != "VR" and not (SPR and (key == "ONES" or key[0] in ("T0", "X")))]
+    if SPR:                                         # pieces (inverted, padded to 8-byte blocks with $FF)
         import nsprite as NP
-        pieces, index = NP.build_family(0)
-        pieces, index = spr_mirror(pieces, index)
+        pieces, index = NP.build()
         for p, v in enumerate(pieces): items.append((("PC", p), bytes(~x & 0xFF for x in v) + bytes([0xFF] * (-len(v) % 8))))
-        for b in BANDS:
-            for i in range(PH): items.append((("RL", b, i), bytes(1 + 4 * len(index[0, b, i]))))   # placeholders
-            items.append((("LL", b), bytes(32)))
+        for sd in range(NS):
+            for b in BANDS:
+                for i in NP.phases_of(sd): items.append((("RL", sd, b, i), bytes(1 + 4 * len(index[sd, b, i]))))
+                items.append((("LL", sd, b), bytes(32)))                    # (placeholders)
     for b in BANDS:
-        if not SPR0:
+        if not SPR:
             for name in ("E1", "E2"): items.append(((name, b), bytes(32)))   # placeholders
-        for sd in range(1, NS): items += [(("XL", sd, b), bytes(32)), (("XL2", sd, b), bytes(32))]
+            for sd in range(1, NS): items += [(("XL", sd, b), bytes(32)), (("XL2", sd, b), bytes(32))]
     if os.environ.get("ROM") == "all":                # standalone tests: the whole freed window
         from extrom import high_free
         free = [list(r) for r in high_free()] + [[0x0000, 0x1800], [0x2000, 0x3000]]
@@ -170,21 +168,22 @@ def layout():
                 where[key] = a; f[0] = a + len(v); break
         else: raise AssertionError(f"no room for {key}")
     def addr_list(adrs): return bytes(a & 0xFF for a in adrs) + bytes(a >> 8 for a in adrs)
-    for b in BANDS:
+    for b in BANDS if not SPR else ():
         for sd in range(1, NS):
             T["XL", sd, b] = addr_list([where["X", sd, b, i] for i in range(PH)])
             T["XL2", sd, b] = addr_list([94 + where["X", sd, b, i] for i in range(PH)])   # (read backward)
-        if not SPR0:
-            T["E1", b] = addr_list([where["T0", b, i] if i < 8 else where["ONES"] for i in range(PH)])
-            T["E2", b] = addr_list([94 + (where["ONES"] if i < 8 else where["T0", b, 15 - i]) for i in range(PH)])
-        else:                                       # a phase's record list: count, then (piece lo, hi, column, blocks)
-            for i in range(PH):
-                l = index[0, b, i]; r = bytearray([len(l)])
-                for p, x0 in l:
-                    a_ = where["PC", p]; r += bytes([a_ & 0xFF, a_ >> 8, x0, (len(pieces[p]) + 7) // 8])
-                T["RL", b, i] = bytes(r)
-            T["LL", b] = addr_list([where["RL", b, i] for i in range(PH)])
-        if SPR0: T.update({("PC", p): dict(items)[("PC", p)] for p in range(len(pieces))})
+        T["E1", b] = addr_list([where["T0", b, i] if i < 8 else where["ONES"] for i in range(PH)])
+        T["E2", b] = addr_list([94 + (where["ONES"] if i < 8 else where["T0", b, 15 - i]) for i in range(PH)])
+    if SPR:                                         # a phase's record list: count, then (piece lo, hi, column, blocks)
+        for (sd, b, i), l in index.items():
+            r = bytearray([len(l)])
+            for p, x0 in l:
+                a_ = where["PC", p]; r += bytes([a_ & 0xFF, a_ >> 8, x0, (len(pieces[p]) + 7) // 8])
+            T["RL", sd, b, i] = bytes(r)
+        for sd in range(NS):
+            for b in BANDS:                         # (straight on, phases 8..15: 15 - i, mirrored)
+                T["LL", sd, b] = addr_list([where["RL", sd, b, i if (sd or i < 8) else 15 - i] for i in range(PH)])
+        T.update({k: v for k, v in items if k[0] == "PC"})
     blobs = [(where[key], T[key]) for key in where]
     global T_VR
     T_VR = {b: T.get(("VR", b), 0) for b in BANDS}
@@ -207,48 +206,47 @@ def fetch_addr(a, lst, ireg_n, ix):                 # I<ireg_n> <- list[ix] (lo,
     set_ireg(a, ireg_n, 0x4A, 0x4B)
 
 
-def spr_mirror(pieces, index):
-    """Phases 8..15 straight on: phase 15 - i mirrored (T0 read backward), as pieces of their own."""
-    pid = {v: p for p, v in enumerate(pieces)}; pieces = list(pieces)
-    for b in BANDS:
-        for i in range(8, PH):
-            l = []
-            for p, x0 in index[0, b, 15 - i]:
-                v = bytes(reversed(pieces[p]))
-                if v not in pid: pid[v] = len(pieces); pieces.append(v)
-                l.append((pid[v], 94 - (x0 + len(v) - 1)))
-            index[0, b, i] = l
-    return pieces, index
-
-
 def emit_spr(a):
-    """SPR: the straight-on band, finished: ($4E:$4D) + 1.. = C ($4C), AND each record's piece.
-    $42:$41 = the band's list table (by IV)."""
-    a.label("SPR")
-    set_ireg(a, 0, 0x41, 0x42); a.ld_ro(0x4A, IV)
-    a.movrr(0x57, IV); a.sb(0x57, 256 - 16); a.movrr0(0x18, 0x57); a.ld_ro(0x4B, 0x18)
-    set_ireg(a, 0, 0x4A, 0x4B)
+    """The band at ($4E:$4D) + 1 + x, from line pieces (inverted: AND).
+    SF: fill 96 columns with $4C. SL / SR: AND every piece of a record list, forward / mirrored
+    (column x <- piece column 94 - x); $42:$41 = the list table, $57 = the phase."""
+    a.label("SF")
     a.movrr0(0x1D, 0x4C)
     for r in range(0x50, 0x58): a.movrr(r, 0x1D)
     set_ireg(a, 2, 0x4D, 0x4E)
     for _ in range(12): a.stm(0x50, 0x57, ireg=2)
-    a.movrr0(0x1D, 0x4E); a.movrr(0x47, 0x1D)                           # (the page)
-    a.ldm(0x40, 0x40, ireg=0)
-    dn = L("sp_d"); a.an(0x40, 0xFF); a.jmp(dn, cc="NZ", neg=True)
-    rl = L("sp_r"); a.label(rl)
-    a.ldm(0x41, 0x44, ireg=0)                                            # piece lo, hi, column, blocks
-    a.movrr(0x45, 0x38); a.movrr0(0x1D, 0x78); a.movrr(0x46, 0x1D)       # (the list pointer)
-    set_ireg(a, 0, 0x41, 0x42)
-    a.movrr0(0x1D, 0x4D); a.addrr(0x43, 0x1D)                           # FB + x0 (no carry)
-    a.movrr0(0x3A, 0x43); a.movrr0(0x39, 0x43); a.ad(0x39, 1)
-    a.movrr0(0x1D, 0x47); a.movrr(0x79, 0x1D); a.movrr(0x7A, 0x1D)
-    bl = L("sp_b"); a.label(bl)
-    a.ldm(0x50, 0x57, ireg=1); a.ldm(0x00, 0x07, ireg=0, bank1=False)
-    a.andm(0x50, 0x00, 8); a.stm(0x50, 0x57, ireg=2)
-    a.sb(0x44, 1); a.jmp(bl, cc="NZ")
-    a.movrr0(0x38, 0x45); a.movrr0(0x1D, 0x46); a.movrr(0x78, 0x1D)
-    a.sb(0x40, 1); a.jmp(rl, cc="NZ")
-    a.label(dn); a.rtn()
+    a.rtn()
+    for rev in (False, True):
+        a.label("SR" if rev else "SL")
+        set_ireg(a, 0, 0x41, 0x42); a.movrr0(0x19, 0x57); a.ld_ro(0x4A, 0x19)
+        a.sb(0x57, 256 - 16); a.movrr0(0x18, 0x57); a.ld_ro(0x4B, 0x18)
+        set_ireg(a, 0, 0x4A, 0x4B)
+        a.ldm(0x40, 0x40, ireg=0)
+        dn = L("sp_d"); a.an(0x40, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+        rl = L("sp_r"); a.label(rl)
+        a.ldm(0x41, 0x44, ireg=0)                                        # piece lo, hi, column, blocks
+        a.movrr(0x45, 0x38); a.movrr0(0x1D, 0x78); a.movrr(0x46, 0x1D)   # (the list pointer)
+        set_ireg(a, 0, 0x41, 0x42)
+        if rev: a.movrr0(0x1D, 0x43); a.ld(0x43, 87); a.subrr(0x43, 0x1D)   # first block at 87 - column
+        a.movrr0(0x1D, 0x4D); a.addrr(0x43, 0x1D)                       # FB + column (no carry)
+        a.movrr0(0x3A, 0x43); a.movrr0(0x39, 0x43); a.ad(0x39, 1)
+        a.movrr0(0x1D, 0x4E); a.movrr(0x79, 0x1D); a.movrr(0x7A, 0x1D)
+        bl = L("sp_b"); a.label(bl)
+        a.ldm(0x50, 0x57, ireg=1); a.ldm(0x00, 0x07, ireg=0, bank1=False)
+        if rev:
+            for r in range(8): a.andrr(0x50 + r, 7 - r)
+        else: a.andm(0x50, 0x00, 8)
+        a.stm(0x50, 0x57, ireg=2)
+        if rev: a.ad(0x39, 256 - 16); a.ad(0x3A, 256 - 16)
+        a.sb(0x44, 1); a.jmp(bl, cc="NZ")
+        a.movrr0(0x38, 0x45); a.movrr0(0x1D, 0x46); a.movrr(0x78, 0x1D)
+        a.sb(0x40, 1); a.jmp(rl, cc="NZ")
+        a.label(dn); a.rtn()
+
+
+def spr_block():
+    sp = Asm(SPRA); emit_spr(sp); code = sp.assemble(); assert SPRA + len(code) <= 0x4000, len(code)
+    return code, sp.labels
 
 
 def emit_floor(a, where):
@@ -278,11 +276,19 @@ def emit_floor(a, where):
             a.jmp(subs[sd], cc="NZ", neg=True)
         a.ldw(0, where["CR", b]); a.ld_ro(0x4C, IU)                           # (I0 last: the fetches use it)
         nx = L("nx")
-        if SPR0:
-            a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8)
-            a.ld(0x41, where["LL", b] & 0xFF); a.ld(0x42, where["LL", b] >> 8); a.cal(SPRA); a.jmp(nx)
+        if SPR:
+            SP = spr_block()[1]
+            def lst(sd, ph): a.ld(0x41, where["LL", sd, b] & 0xFF); a.ld(0x42, where["LL", sd, b] >> 8); a.movrr(0x57, ph)
+            a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8); a.cal(SP["SF"])
+            lst(0, IV); rv = L("rv0"); a.an(0x57, 8); a.jmp(rv, cc="NZ")
+            a.movrr(0x57, IV); a.cal(SP["SL"]); a.jmp(nx)
+            a.label(rv); a.movrr(0x57, IV); a.xr(0x57, 15); a.cal(SP["SR"]); a.jmp(nx)
+            for sd in range(1, NS):
+                a.label(subs[sd])
+                a.ld(0x4C, 0xFF); a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8); a.cal(SP["SF"])
+                lst(sd, IU); a.cal(SP["SL"]); lst(NS - sd, IV); a.cal(SP["SR"]); a.jmp(nx)
         else: fetch_addr(a, where["E2", b], 1, IV); fetch_addr(a, where["E1", b], 0, IV); a.jmp(done)
-        for sd in range(1, NS):
+        for sd in range(1, NS) if not SPR else ():
             a.label(subs[sd])
             fetch_addr(a, where["XL2", NS - sd, b], 1, IV); fetch_addr(a, where["XL", sd, b], 0, IU)
             a.ld(0x4C, 0 if CHQ else 0xFF); a.jmp(done)
@@ -339,9 +345,7 @@ def floor_block():
     T, where, blobs = layout()
     b = Asm(N.FLOOR); emit_floor(b, where); code = b.assemble()
     assert N.FLOOR + len(code) <= N.STRIPS, len(code)
-    if SPR0:
-        sp = Asm(SPRA); emit_spr(sp); sc = sp.assemble(); assert SPRA + len(sc) <= 0x4000, len(sc)
-        blobs = blobs + [(SPRA, sc)]
+    if SPR: blobs = blobs + [(SPRA, spr_block()[0])]
     return code, blobs, T
 
 
