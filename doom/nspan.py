@@ -34,6 +34,11 @@ def cast(px, py, T, x, ZM):
             m += 1
 
 
+GPAGE = NW.TMAPS[0][0]
+HFLAT = 24                                            # below: far, a texel under ~2 pixels: the band's commonest type
+FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
+
+
 def column(face, px, py, T, x):
     """A column on a face (axis, sign, D): nwalls.spec's hit formulas."""
     axis, s, D = face
@@ -43,6 +48,8 @@ def column(face, px, py, T, x):
     else: L, ls, sb, p, band = (la + ldy) & 0xFFFF, lsy, sx, px, by
     e = (LKH + BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
     h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp(e & ~1))   # (a table by e >> 1)
+    if h < M.GREY_BELOW: return GPAGE, h                 # grey: drawn without texels, any page will do
+    if h < HFLAT: return FLAT[x & 1][band], h
     a = (la - BIAS + ls) & 0xFFFF; a -= 0x10000 if a & 0x8000 else 0
     al = ((p & 0xFF) + (M.iexp(a) if sb > 0 else -M.iexp(a))) & 0xFF
     u = al >> 3; t = u if sb > 0 else u ^ 31
@@ -120,7 +127,7 @@ def data_blobs():
     NW.FREE[:] = [list(f) for f in FREE]
     blobs, zm = NW.data_blobs()
     tm = {NW.TMAP, NW.TMAP + 0x100}
-    blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else 0 for i in range(256))) for p in (0, 1)]
+    blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else FLAT[p][i >> 3] if (i & 7) == 6 and i >> 3 < 6 else 0 for i in range(256))) for p in (0, 1)]
     blobs.append((WMP, bytes(0 if (c >= 144 or zm[c] == 0xFF) else 1 for c in range(256))))
     blobs.append((HT, bytes(min(255, M.iexp(2 * i)) for i in range(1024))))
     sm = []
@@ -146,6 +153,11 @@ HB, HS, HP, HH = 0x50, 0x51, 0x52, 0x6C
 
 def b2b(a, dst1, src1): a.movrr0(T, src1); a.movrr(dst1, T)          # bank1 -> bank1
 def rd(a, dst1, page, off0, ireg=2): a.ldw(ireg, page + 1); a.ld_ro(dst1, off0, ireg)
+def st_ro(a, src1, off0, ireg):                                     # (I + off) <- src
+    from asm import _byte1_reg1, _byte2_reg2
+    a.buf += bytes([0x80 | ireg, _byte1_reg1(off0, True), _byte2_reg2(src1)])
+
+
 def wr(a, src1, page, x0):                                           # (page + x + 1) <- src
     a.movrr(0x57, x0); a.movrr0(0x3A, 0x57); a.ld(0x7A, page >> 8); a.st_inc(src1, 2)
 
@@ -245,10 +257,10 @@ def emit_spans(a):
         if axis == 0: a.label(nx)
     a.label("ns_sp_fill")                                                 # x = a + 1 .. b - 1 <- face (a)
     for i, pg in enumerate((FA, FL, FH)): rd(a, 0x40 + i, pg, RA)
-    a.movrr(0x57, RA); a.movrr0(RM, 0x57)
+    a.movrr(0x57, RA); a.movrr0(RM, 0x57); a.ld0(0x3A, 1)                  # (page + 1 + x)
     a.label("ns_sp_f")
     a.ad(RM, 1); a.movrr(0x57, RM); a.xorrr(0x57, RBX); a.an(0x57, 0xFF); a.jmp("ns_sp", cc="NZ", neg=True)
-    for i, pg in enumerate((FA, FL, FH)): wr(a, 0x40 + i, pg, RM)
+    for i, pg in enumerate((FA, FL, FH)): a.ld(0x7A, pg >> 8); st_ro(a, 0x40 + i, RM, 2)
     a.jmp("ns_sp_f")
     a.label("ns_sp_mid")
     a.movrr(0x57, RA); a.addrr(0x57, RBX); a.clc(); a.rod(0x57); a.movrr0(RM, 0x57)
@@ -328,14 +340,22 @@ def emit_phase2(a, sw):
         a.movrr0(0x38, EF); a.movrr0(T, EF + 1); a.movrr(0x78, T); a.ldm(HH, HH, ireg=0); a.jmp(dn)
         a.label(rg); a.ld(HH, 255); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
+        a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, M.GREY_BELOW); a.jmp(f"ns_gy{sw}", cc="C")
+        fl = L("fl"); a.sb(0x57, HFLAT - M.GREY_BELOW); a.jmp(fl, cc="C", neg=True)
+        a.movrr(HP, BF); a.an(HP, 7)
+        for _ in range(3): a.clc(); a.rou(HP)
+        a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
+        a.label(fl)
         a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
         a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1); a.cal("EXP")
         a.movrr(0x57, BO); a.movrr0(T, 0x57); xr0rr(a, T, MY if axis == 0 else MX)
         a.movrr(HS, T); a.movrr(HB, BF); a.movrr(HP, N.PY if axis == 0 else N.PX)
         if sw == 0 and axis == 0: pass
         a.cal("TEX")
+        if axis: a.label(f"ns_nx{sw}")
         a.ad(XP, 1); a.movrr(0x57, XP); a.xr(0x57, W); a.an(0x57, 0xFF); a.jmp(f"c2{sw}", cc="NZ")
         a.rtn()
+    a.label(f"ns_gy{sw}"); a.ld(0x56, GPAGE); a.st_inc(0x56, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
 
 
 def emit_tex(a):
