@@ -19,8 +19,11 @@
     shot FILE          save the 96x64 display as a PGM image (4x scaled)
     ascii              print the display as text to stdout
     regs R ...         print main registers R (hex) to stdout
-    record DIR [MS]    from now on, save a frame every MS emulated ms
-                       (default 100) as DIR/frameNNNNN.pgm; "record off" stops
+    record DIR [MS [SYNC]]  from now on, save a frame every MS emulated ms
+                       (default 100) as DIR/frameNNNNN.pgm; "record off" stops.
+                       With SYNC (a hex address), each frame is taken the next
+                       time the program counter reaches SYNC, e.g. the start of
+                       a game's frame loop, so no capture lands mid-redraw
     scale N            pixel scale for shot (default 4)
     init               press the memory-initialisation button (P on the back)
 
@@ -129,8 +132,17 @@ var
   RecEvery: integer = 100;  { emulated ms between recorded frames }
   RecElapsed: integer = 0;
   RecFrame: integer = 0;
+  RecSync: integer = -1;    { capture only when pc reaches this, or -1 }
+  RecPending: boolean = false;
 
 procedure Shot (const fname: string); forward;
+
+procedure RecShot;
+begin
+  Shot (IncludeTrailingPathDelimiter (RecDir) + Format ('frame%.5d.pgm', [RecFrame]));
+  Inc (RecFrame);
+  RecPending := false;
+end;
 
 { the body of TMainForm.OnRunTimer, minus the debugger hooks }
 procedure RunCycles (ms: integer);
@@ -147,6 +159,7 @@ begin
     end;
     x := x * CpuRun;
     Dec (acycles, x);
+    if RecPending and (pc = RecSync) then RecShot;
 
     { INT1 interrupt from the LCD controller }
     if ((lcdctrl and VDD2_bit) = 0) or ((ie and $84) = $84) then
@@ -194,8 +207,7 @@ begin
     if RecElapsed >= RecEvery then
     begin
       RecElapsed := 0;
-      Shot (IncludeTrailingPathDelimiter (RecDir) + Format ('frame%.5d.pgm', [RecFrame]));
-      Inc (RecFrame);
+      if RecSync >= 0 then RecPending := true else RecShot;
     end;
   end;
 end;
@@ -468,11 +480,19 @@ begin
       rest := Trim (rest);
       if LowerCase (rest) = 'off' then RecDir := '' else
       begin
+        RecSync := -1; RecPending := false;
         sp := Pos (' ', rest);
         if sp > 0 then
         begin
-          RecEvery := StrToInt (Trim (Copy (rest, sp + 1, MaxInt)));
+          tok := Trim (Copy (rest, sp + 1, MaxInt));
           rest := Copy (rest, 1, sp - 1);
+          sp := Pos (' ', tok);
+          if sp > 0 then
+          begin
+            RecSync := StrToInt ('$' + Trim (Copy (tok, sp + 1, MaxInt)));
+            tok := Copy (tok, 1, sp - 1);
+          end;
+          RecEvery := StrToInt (tok);
         end;
         RecDir := rest;
         ForceDirectories (RecDir);

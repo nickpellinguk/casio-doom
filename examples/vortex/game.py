@@ -25,6 +25,8 @@ bit = V.bit
 
 # ---- ROM layout (CPU addresses)
 HW = W//2                                              # frames are left-right symmetric: only the left half is stored
+ROT = {2}                                              # backgrounds whose right half is the left rotated 180 (else mirrored)
+REV = 0x9A00                                           # band byte flipped upside down
 NBG = 4                                                # land, trench, vortex, deep space
 FPAGES = [[16*bg + 4*f for f in range(4)] for bg in range(NBG)]   # 4 pages a frame: 2 bands a page, 128 apart
 FBT, PTAB, RTL, RTH = 0x9B00, 0x9C00, 0x9D00, 0x9E00   # frame pages; view per ship column; routine lo, hi
@@ -92,7 +94,10 @@ def gate_cols(k, p, g=0):
 _frames = {}
 def frames(bg):
     if bg not in _frames:
-        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in [L.frame, T.frame, TV.frame, SP.frame][bg](f)] for f in range(4)]
+        def whole(img):
+            if bg in ROT: return [img[y][:HW] + img[63 - y][:HW][::-1] for y in range(64)]
+            return [row[:HW] + row[:HW][::-1] for row in img]
+        _frames[bg] = [whole([L.frame, T.frame, TV.frame, SP.frame][bg](f)) for f in range(4)]
 
     return _frames[bg]
 
@@ -127,6 +132,7 @@ def tables():
                 data += bytes(sum(bit(w) for w in range(8) if img[8*b + w][x]) for x in range(HW)) + bytes(128 - HW)
             rom.append((FPAGES[bg][f] << 8, bytes(data)))
     rom.append((FBT, bytes(sum(FPAGES, []))))
+    rom.append((REV, bytes(sum(bit(7 - w) for w in range(8) if v & bit(w)) for v in range(256))))
     rom.append((PTAB, bytes(V.pos(min(sx, XMAX)) for sx in range(256))))
     g = bytearray()
     for bg in range(NBG):
@@ -167,6 +173,8 @@ def emit_decode(a):
     backward from ROM, 8 bytes at a time, and written forward at RAMF (pages as in ROM, offset +1)."""
     a.label("decode")
     a.ld0(0x1C, 0)
+    assert ROT == {2}
+    a.movrr(0x57, 0x1D); a.an(0x57, 0x0C); a.sb(0x57, 8); a.jmp("drot", cc="NZ", neg=True)
     a.label("dpg")
     a.movrr(0x57, 0x1D); a.an(0x57, 0x0C)                                              # ROM page: 4 * (idx & $0C) + j
     for _ in range(2): a.movrr0(0x1E, 0x57); a.addrr(0x57, 0x1E)
@@ -180,6 +188,26 @@ def emit_decode(a):
         a.stm(0x48, 0x4F, ireg=2)
         a.sb(0x41, 1); a.jmp(l, cc="NZ")
     a.ad(0x1C, 1); a.movrr(0x57, 0x1C); a.sb(0x57, 16); a.jmp("dpg", cc="NZ")
+    a.rtn()
+    # rotated: RAM band b of a frame is ROM band 7 - b, read backward, each byte flipped upside down
+    a.label("drot")
+    a.ld(0x79, REV >> 8); a.ld0(0x39, 0)
+    a.label("rpg")
+    a.movrr(0x57, 0x1D); a.an(0x57, 0x0C)                                              # ROM page: 16 bg + (j ^ 3)
+    for _ in range(2): a.movrr0(0x1E, 0x57); a.addrr(0x57, 0x1E)
+    a.movrr(0x56, 0x1C); a.xr(0x56, 0x03); a.movrr0(0x1E, 0x56); a.addrr(0x57, 0x1E)
+    a.movrr0(0x1E, 0x57); a.movrr(0x78, 0x1E)
+    a.ld(0x7A, RAMF >> 8); a.addrr(0x7A, 0x1C)
+    for h in (0, 0x80):
+        l = Kn.L("rl")
+        a.ld0(0x38, (h ^ 0x80) + HW - 1); a.ld0(0x3A, h); a.ld(0x41, HW // 8)
+        a.label(l)
+        for i in range(8):
+            a.ldm(0x48 + i, 0x48 + i, ireg=0); a.ad(0x38, 0xFE)
+            a.movrr0(0x1E, 0x48 + i); a.ld_ro(0x48 + i, 0x1E, ireg=1)                  # flip via the table
+        a.stm(0x48, 0x4F, ireg=2)
+        a.sb(0x41, 1); a.jmp(l, cc="NZ")
+    a.ad(0x1C, 1); a.movrr(0x57, 0x1C); a.sb(0x57, 16); a.jmp("rpg", cc="NZ")
     a.rtn()
 
 
@@ -335,7 +363,7 @@ def build(stop_after=None):
     rbase = (CODE + len(code) + 0xFF) & ~0xFF
     r = Asm(rbase); r.labels["rram"] = a.labels["rram"]
     emit_routines(r); rcode = r.assemble()
-    assert rbase + len(rcode) <= FBT, (len(code), len(rcode))
+    assert rbase + len(rcode) <= REV, (len(code), len(rcode))
     rt = [r.labels[f"ram{V.pos(min(sx, XMAX))}"] for sx in range(256)]
     rom += [(RTL, bytes(v & 0xFF for v in rt)), (RTH, bytes(v >> 8 for v in rt)), (CODE, code), (rbase, rcode)]
     spans = sorted((s, s + len(d)) for s, d in rom)
@@ -371,17 +399,20 @@ def record_gif(path=os.path.join(ROOT, "media", "vortex-game.gif"), ms=40, secon
     labels, dst, _ = build()
     rec = os.path.join(ROOT, "out", "vortex-game-frames"); os.makedirs(rec, exist_ok=True)
     for fn in os.listdir(rec): os.remove(os.path.join(rec, fn))
-    # weave left and right in balanced pairs, so the ship is back in the middle for every gate
-    moves = [(k, t) for t in (400, 600, 300, 500, 400, 600, 300) for k in ("LEFT", "RIGHT")]
-    body = "".join(f"wait 1200\nhold {t}\ngap 0\npress {k}\n" for k, t in moves)
+    # no steering: a held key moves the ship a whole number of frames that depends on how the hold
+    # falls against the frame timing, so after any weaving it never lands exactly back in the middle
+    # and the loop could not close. Flying straight, the game state is periodic over a cycle of levels.
+    body = ""
     sc = os.path.join(ROOT, "out", "vortex-game-rec.txt")
-    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms}\n{body}wait 7000\nrecord off\n")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms} {labels['A']:04X}\n{body}wait 34000\nrecord off\n")
     subprocess.run([os.path.join(ROOT, "build", "fxrun"), "-d", dst, sc], check=True, capture_output=True)
     files = sorted(fn for fn in os.listdir(rec) if fn.endswith(".pgm"))
     raw = [open(os.path.join(rec, fn), "rb").read() for fn in files]
-    # loop seamlessly: cut where the picture is back to the opening frames, after a full cycle of levels
-    cut = next(k for k in range(len(raw)*2//3, len(raw) - 1) if raw[k] == raw[0] and raw[k + 1] == raw[1])
-    files = files[:cut]
+    # loop seamlessly: find a stretch whose end runs back into its start (two frames matching exactly),
+    # spanning a full cycle of levels
+    i, cut = next((i, k) for i in range(len(raw)//3) for k in range(i + len(raw)//2, len(raw) - 1)
+                  if raw[k] == raw[i] and raw[k + 1] == raw[i + 1])
+    files = files[i:cut]
     frames_ = [Image.open(os.path.join(rec, fn)).convert("L").resize((96*3, 64*3), Image.NEAREST).convert("P") for fn in files]
     frames_[0].save(path, save_all=True, append_images=frames_[1:], duration=ms, loop=0, optimize=True)
     print(f"{len(frames_)} frames -> {path}")
