@@ -52,6 +52,31 @@ LOGS = []
 IDS = []
 
 
+def sflip(T, axis):
+    """The first column whose ray's along sign differs from column 0's (95 if none)."""
+    sb = [(T[x][7] if axis == 0 else T[x][6]) > 0 for x in range(W)]
+    return next((x for x in range(W) if sb[x] != sb[0]), W)
+
+
+def edge(T, v0, v1, axis, la, t):
+    """(E, P0): ge(t) at v0 and its first flip in [v0, v1). The sign splits the range at xs: on one
+    side ge is fixed, on the other a log compare searched alone (as the native code does)."""
+    gx = sflip(T, axis); xs = gx if v0 < gx < v1 else v1
+    pos = (T[v0][7] if axis == 0 else T[v0][6]) > 0
+    if t == 0: return xs, pos
+    c = t < 0                                             # the fixed side's value
+    th = lgi(abs(t))
+    cmp = (lambda x: la + (T[x][2] if axis == 0 else T[x][3]) >= th) if t > 0 else \
+          (lambda x: la + (T[x][2] if axis == 0 else T[x][3]) <= th)
+    if pos == c:                                          # [v0, xs) is the fixed side
+        if xs == v1: return v1, c
+        if cmp(xs) != c: return xs, c
+        return first_flip(T, xs, v1, cmp)[0], c
+    f, pn = first_flip(T, v0, xs, cmp)
+    if f < xs or xs == v1: return f, pn
+    return (xs if c != pn else v1), pn
+
+
 def vis(px, py, k):
     T = RCS.log_tables(k)
     cell = (py >> 8) * 16 + (px >> 8)
@@ -65,8 +90,8 @@ def vis(px, py, k):
         if v0 == v1: continue
         la = lgi(D)
         tlo, thi = a0 * 256 - q, (a1 + 1) * 256 - q
-        elo, plo = first_flip(T, v0, v1, lambda x: ge(T, x, axis, la, tlo))
-        ehi, phi = first_flip(T, v0, v1, lambda x: ge(T, x, axis, la, thi))
+        elo, plo = edge(T, v0, v1, axis, la, tlo)
+        ehi, phi = edge(T, v0, v1, axis, la, thi)
         # columns with ge(tlo) and not ge(thi)
         def inr(x):
             a = plo if x < elo else not plo
@@ -171,6 +196,12 @@ def data_blobs():
             n = 223 if FPAGES[2 * f + h] == 0x9F else 256
             blobs.append((FPAGES[2 * f + h] << 8, bytes(pg[:n])))
     blobs.append((FPT, bytes(FPAGES[2 * f + h] for h in range(2) for f in list(range(10)) + [0] * 6)[:32]))
+    xst = []
+    for kc in range(4):
+        for F in (0, 1):
+            col = [ft[(9 if F == 0 else 8, kc >> 1, (kc & 1) * 128 + x)] & 0x80 for x in range(W)]
+            xst.append(next((x for x in range(W) if col[x] != col[0]), W))
+    blobs.append((XST, bytes(xst)))
     blobs.append((RUNT, bytes(b for ax, s, line, a0, a1 in RUNS for b in (ax | (0x80 if s < 0 else 0), line, a0, a1 + 1))))
     vr = bytearray()
     for k in range(16):
@@ -202,40 +233,64 @@ RAX, RLN, RA0, RA1 = 0x61, 0x62, 0x63, 0x64
 XP = S.XP
 
 
+XS, XSG, SG, BLO, BHI, KC2, B0 = 0x0E, 0x0F, 0x1C, 0x1D, 0x08, 0x66, 0x5D
+XST = 0x8140                                         # (k & 3, F) -> the column where the along sign flips
+
+
 def emit_probe(a):
-    """PROBE: x (X0) -> RES = along(x) >= t (mode 0: t = 0, 1: t > 0, 2: t < 0; TH = LOG|t| - la (+1 for
-    mode 2), biased)."""
-    a.label("PROBE")
-    a.ld0(0x38, 0); a.movrr(0x57, KO); a.addrr(0x57, X0); a.movrr0(XK, 0x57)
-    a.movrr(0x78, PBO); a.ld_ro(0x57, XK, 0); a.xorrr(0x57, MSK); a.an(0x57, 0x80)
-    a.jmp("pr_neg", cc="NZ")
-    # sb > 0
-    a.ld(RES, 1)
-    a.movrr0(T, MODE); a.movrr(0x57, T); a.an(0x57, 0xFF); a.jmp("pr_rt", cc="NZ", neg=True)     # mode 0: true
-    a.sb(0x57, 2); a.jmp("pr_rt", cc="NZ", neg=True)                                           # mode 2: true
-    a.cal("pr_ls"); a.jmp("pr_rt", cc="C", neg=True); a.ld(RES, 0); a.rtn()                    # mode 1: LS >= TH
-    a.label("pr_neg")
-    a.ld(RES, 0)
-    a.movrr0(T, MODE); a.movrr(0x57, T); a.sb(0x57, 2); a.jmp("pr_rt", cc="NZ")                # mode 0, 1: false
-    a.cal("pr_ls"); a.jmp("pr_rt", cc="C", neg=True); a.ld(RES, 1)                             # mode 2: LS <= TH
-    a.label("pr_rt"); a.rtn()
-    a.label("pr_ls")
-    a.movrr(0x78, PLSl); a.ld_ro(0x46, XK, 0); a.movrr(0x78, PLSh); a.ld_ro(0x47, XK, 0); a.xr(0x47, 0x80)
+    """CMP: x (X0) -> carry = LS[x] < TH (16-bit, biased; I0 low = KO)."""
+    a.label("CMP")
+    a.movrr(0x78, PLSl); a.ld_ro(0x46, X0, 0); a.movrr(0x78, PLSh); a.ld_ro(0x47, X0, 0); a.xr(0x47, 0x80)
     a.tsbm(0x46, TH0, 2); a.rtn()
+    a.label("BS")                                       # [BLO, BHI) -> SLO = the first flip of CMP, B0 = CMP(BLO)
+    mov8(a, X0, BLO); a.cal("CMP"); a.ld(B0, 0); a.jmp("bs_1", cc="C", neg=True); a.ld(B0, 1)
+    a.label("bs_1"); a.movrr(0x57, BLO); a.sb(0x57, 0xFF); a.movrr0(SLO, 0x57); mov8(a, SHI, BHI)
+    a.label("bs_l")
+    a.movrr(0x57, SLO); a.subrr(0x57, SHI); a.jmp("bs_r", cc="C", neg=True)
+    a.movrr(0x57, SLO); a.addrr(0x57, SHI); a.clc(); a.rod(0x57); a.movrr0(X0, 0x57)
+    a.cal("CMP"); a.jmp("bs_c", cc="C")
+    a.an(B0, 0xFF); a.jmp("bs_h", cc="NZ"); a.jmp("bs_lo")
+    a.label("bs_c"); a.an(B0, 0xFF); a.jmp("bs_h", cc="NZ", neg=True)
+    a.label("bs_lo"); a.movrr(0x57, X0); a.sb(0x57, 0xFF); a.movrr0(SLO, 0x57); a.jmp("bs_l")
+    a.label("bs_h"); mov8(a, SHI, X0); a.jmp("bs_l")
+    a.label("bs_r"); a.rtn()
 
 
 def emit_search(a):
-    """SRCH: [V0, V1) -> SLO = the first x where PROBE differs from PROBE(V0), P0 = PROBE(V0)."""
+    """SRCH: [V0, V1), MODE, TH -> SLO = the first flip of ge(t), P0 = ge(t) at V0 (nrv.edge)."""
     a.label("SRCH")
-    mov8(a, X0, V0); a.cal("PROBE"); a.movrr0(T, RES); a.movrr(P0, T)
-    a.movrr(0x57, V0); a.sb(0x57, 0xFF); a.movrr0(SLO, 0x57); mov8(a, SHI, V1)
-    a.label("se_l")
-    a.movrr(0x57, SLO); a.subrr(0x57, SHI); a.jmp("se_r", cc="C", neg=True)                   # lo >= hi: done
-    a.movrr(0x57, SLO); a.addrr(0x57, SHI); a.clc(); a.rod(0x57); a.movrr0(X0, 0x57)
-    a.cal("PROBE"); a.movrr0(T, P0); a.xorrr(RES, T); a.an(RES, 0xFF); a.jmp("se_h", cc="NZ")
-    a.movrr(0x57, X0); a.sb(0x57, 0xFF); a.movrr0(SLO, 0x57); a.jmp("se_l")
-    a.label("se_h"); mov8(a, SHI, X0); a.jmp("se_l")
-    a.label("se_r"); a.rtn()
+    mov8(a, 0x38, KO)
+    mov8(a, XS, V1)
+    a.movrr(0x57, XSG); a.subrr(0x57, V1); a.jmp("sr_x", cc="C", neg=True)
+    a.movrr(0x57, V0); a.subrr(0x57, XSG); a.jmp("sr_x", cc="C", neg=True)
+    mov8(a, XS, XSG)
+    a.label("sr_x")
+    a.movrr(0x78, PBO); a.ld_ro(0x57, V0, 0); a.xorrr(0x57, MSK); a.an(0x57, 0x80); a.movrr0(SG, 0x57)
+    a.movrr0(T, MODE); a.movrr(0x57, T); a.an(0x57, 0xFF); a.jmp("sr_m0", cc="NZ", neg=True)
+    a.sb(0x57, 1); a.jmp("sr_m1", cc="NZ", neg=True); a.jmp("sr_m2")
+    a.label("sr_m0"); mov8(a, SLO, XS); a.ld(P0, 1)
+    a.movrr(0x57, SG); a.an(0x57, 0xFF); a.jmp("sr_rt", cc="NZ", neg=True); a.ld(P0, 0)
+    a.label("sr_rt"); a.rtn()
+    for m in (1, 2):
+        inv, c = (1, 0) if m == 1 else (0, 1)
+        fx, nb = f"sr_f{m}", f"sr_nb{m}"
+        a.label(f"sr_m{m}")
+        a.movrr(0x57, SG); a.an(0x57, 0xFF)
+        a.jmp(fx, cc="NZ") if m == 1 else a.jmp(fx, cc="NZ", neg=True)
+        # [V0, XS) searched
+        mov8(a, BLO, V0); mov8(a, BHI, XS); a.cal("BS")
+        a.movrr0(T, B0); a.movrr(P0, T)
+        if inv: a.xr(P0, 1)
+        a.movrr(0x57, SLO); a.subrr(0x57, XS); a.jmp("sr_rt", cc="C")
+        a.movrr(0x57, XS); a.xorrr(0x57, V1); a.an(0x57, 0xFF); a.jmp("sr_rt", cc="NZ", neg=True)
+        a.an(P0, 0xFF)
+        a.jmp("sr_rt", cc="NZ") if c == 0 else a.jmp("sr_rt", cc="NZ", neg=True)
+        mov8(a, SLO, V1); a.rtn()
+        # [V0, XS) fixed at c
+        a.label(fx); a.ld(P0, c)
+        mov8(a, SLO, V1); a.movrr(0x57, XS); a.xorrr(0x57, V1); a.an(0x57, 0xFF); a.jmp("sr_rt", cc="NZ", neg=True)
+        mov8(a, SLO, XS); mov8(a, X0, XS); a.cal("CMP"); a.jmp("sr_rt", cc="C", neg=True)
+        mov8(a, BLO, XS); mov8(a, BHI, V1); a.jmp("BS")
 
 
 def emit_vis(a):
@@ -247,6 +302,7 @@ def emit_vis(a):
     a.label("vi_h"); a.ldm(PG, PG + 7, ireg=0, bank1=False); a.ldm(PG + 8, PG + 9, ireg=0, bank1=False)
     a.movrr(0x57, T); a.an(0x57, 1); a.ld0(KO, 0); a.jmp("vi_k", cc="NZ", neg=True); a.ld0(KO, 128)
     a.label("vi_k")
+    a.movrr(KC2, T); a.an(KC2, 3); a.clc(); a.rou(KC2)
     a.movrr(0x57, T)
     for _ in range(3): a.clc(); a.rou(0x57)
     a.movrr0(KV8, 0x57)
@@ -313,6 +369,9 @@ def emit_run(a, axis):
         F = axis ^ sw
         ld_, ls_, bo = (0, 4, 9) if F == 0 else (2, 6, 8)
         for dst, f in ((PLDl, ld_), (PLDh, ld_ + 1), (PLSl, ls_), (PLSh, ls_ + 1), (PBO, bo)): mov8(a, dst, PG + f)
+        a.movrr0(T, KC2)
+        if F: a.ad(T, 1)
+        a.ldw(0, XST); a.ld_ro(0x57, T); a.movrr0(XSG, 0x57)
         a.jmp(pgd)
     a.label(f"vr_pg{axis}")
     mov8(a, MSK, MYB if axis == 0 else MXB)
