@@ -68,9 +68,10 @@ machine code** instead, and the same frame takes about **14 ms** — roughly
 **57,000 times faster**. The walk loop above runs on the emulated fx-7000G
 with no interpreter involved.
 
-The fx-7000G's CPU is a NEC µPD1007 (an "NM-320" core): a 4-bit,
-nibble-oriented calculator chip with no multiply, no divide and no trig in
-its instruction set. Its program ROM is **masked into the processor** and
+The fx-7000G's CPU is a NEC µPD1007 (an "NM-320" core): an 8-bit,
+nibble-oriented calculator chip (byte registers and arithmetic, with
+nibble flags, nibble shifts and a nibble-wide LCD interface) with no
+multiply, no divide and no trig in its instruction set. Its program ROM is **masked into the processor** and
 can't be changed on real hardware — but the separate external ROM *can* be
 (it's an ordinary chip), and the CPU executes code from it. So this is a
 pure **external-ROM** modification: the internal ROM is never touched.
