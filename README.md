@@ -113,13 +113,14 @@ native code without physically replacing the external ROM chip.
 
 ![Walking through the map with the arrow keys, at the calculator's real speed](media/doom-walk.gif)
 
-`doom/` is a native (external-ROM) renderer for a small grid map: textured walls from
-precomputed per-zone face lists, a hexagon-tiled floor and ceiling lines, drawn at about
-1.8–2.3 frames a second on the emulated fx-7000G. Each wall panel is a recess. Straight on, you see its shadowed
-inner side at both ends; at an angle, only the far end's shows, 2 to 4 texels wide, and the
-near end becomes an ordinary interior column. The panel's texel edges are projected per face
-and the columns walk through them in screen order. The GIF above is recorded at the
-calculator's real speed (one frame every 100 ms of emulated time).
+`doom/` is a native (external-ROM) renderer for a small grid map: textured walls, a chequered
+floor and ceiling lines, drawn at about 3 frames a second on the emulated fx-7000G. The walls come
+from a span caster (`doom/nspan.py`): a ray cast in the log domain at the ends of each span of
+columns, then the columns between filled from the face they share, without casting each one.
+Each wall panel is a recess, with its shadowed inner side drawn from pre-built columns. The floor
+is built from shared sprite pieces per view direction (`doom/nfloor8.py`). `doom/ngame.py` puts
+them together into the game. The GIF above is recorded at the calculator's real speed
+(one frame every 100 ms of emulated time).
 
 Controls: **LEFT** and **RIGHT** turn 22.5 degrees a tap, **UP** and **DOWN** walk forward
 and back while held, and **7** and **9** walk forward turning left or right (22.5 degrees a
@@ -129,7 +130,7 @@ collision, and is played back one key byte a frame through the game's key handli
 
 ```bash
 python3 doom/walk.py          # build the game ROM, play the planned route, write media/doom-walk.gif
-python3 doom/native.py floor  # pixel-exact check of the renderer against its Python model
+python3 doom/ngame.py         # single frames: walls and floor checked exactly against their Python models
 ```
 
 ## Pong

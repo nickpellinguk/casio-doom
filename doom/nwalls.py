@@ -81,12 +81,15 @@ def alloc(free, n):
 def data_blobs():
     free = [list(f) for f in FREE]; blobs = []
     alloc(free[4:], 8)                                                # (RBASE)
+    seen = {}                                                          # (identical columns stored once)
     for key, pg in PAGES.items():
         ty, par = key if isinstance(key, tuple) else (key, 0)
         page = bytearray([0xFF] * 244)
         for i in range(116):
-            adr = alloc(free, 8)
-            blobs.append((adr, bytes(type_column(TYPES[ty], M.hrep(i), par))))
+            col = bytes(type_column(TYPES[ty], M.hrep(i), par))
+            if col not in seen:
+                seen[col] = alloc(free, 8); blobs.append((seen[col], col))
+            adr = seen[col]
             page[i], page[128 + i] = adr & 0xFF, adr >> 8
         blobs.append((pg << 8, bytes(page)))
     base = []
