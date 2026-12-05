@@ -3,7 +3,7 @@
 GIF frame per 100 ms of emulated time). The route is tour.py's: the game's own key handling and
 collision, fed one key byte a frame (the forward + turn keys 7 and 9 round the corners).
 
-Keys: LEFT/RIGHT turn 30 degrees a tap, UP/DOWN walk forward/back while held, 7/9 walk forward
+Keys: LEFT/RIGHT turn 22.5 degrees a tap, UP/DOWN walk forward/back while held, 7/9 walk forward
 turning left/right while held."""
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))

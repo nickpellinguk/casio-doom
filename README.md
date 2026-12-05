@@ -121,8 +121,8 @@ near end becomes an ordinary interior column. The panel's texel edges are projec
 and the columns walk through them in screen order. The GIF above is recorded at the
 calculator's real speed (one frame every 100 ms of emulated time).
 
-Controls: **LEFT** and **RIGHT** turn 30 degrees a tap, **UP** and **DOWN** walk forward
-and back while held, and **7** and **9** walk forward turning left or right (30 degrees a
+Controls: **LEFT** and **RIGHT** turn 22.5 degrees a tap, **UP** and **DOWN** walk forward
+and back while held, and **7** and **9** walk forward turning left or right (22.5 degrees a
 frame) while held, for rounding corners. You slide along walls rather than stopping dead.
 The GIF's route is planned by `doom/tour.py`, which simulates the game's own movement and
 collision, and is played back one key byte a frame through the game's key handling.

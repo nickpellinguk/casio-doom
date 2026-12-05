@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native floor for 8 view directions (oct.py's design), replacing nfloor2. Block at native.FLOOR.
+"""Native floor for 16 (or 8) view directions (oct.py's design): the game's floor. Block at native.FLOOR.
 
 Square floor tiles drawn as one-pixel grid lines, rows 40..61 (bands 5..7). In the rotated frame
 (u, v) of the view (a quarter turn per two directions), each band of 8 rows is a function of one
@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 import native as N
 from asm import Asm, CMD
 from mac import *
-import zfix as M, oct as O, nfloor2 as F2
+import zfix as M, oct as O
 
 BANDS = (5, 6, 7)
 Y0, Y1 = 40, 61                                    # rows with lines (y + 1 <= 62 is sampled)
@@ -27,7 +27,7 @@ PATTERN = os.environ.get("FLOOR", "lines")         # "lines" (grid lines, AND) o
 CHQ = PATTERN == "chequer"
 SCALE = 2 if os.environ.get("TILE") == "half" else 1   # tiles per map cell, across
 SH = {1: 4, 2: 3}[SCALE]
-DIRS = int(os.environ.get("DIRS", "8"))           # view directions: 8 or 16
+DIRS = int(os.environ.get("DIRS", N.VIEWS))       # view directions: 16 (the game's) or 8
 NS = DIRS // 4                                    # sub-directions per quarter turn
 SB = NS.bit_length() - 1                          # k >> SB = quarter turn, k & (NS - 1) = sub-direction
 
@@ -35,7 +35,21 @@ SB = NS.bit_length() - 1                          # k >> SB = quarter turn, k & 
 def theta(s): return s * math.pi / 2 / NS                          # phase = (position fraction * SCALE) >> 4
 FB = {5: 0x5A00, 6: 0x5A80, 7: 0x5B00}            # RAM: band buffers, column x at +1 + x
 REV = 0x5B80                                      # RAM: the backward source, reversed
-KV, WMAX = F2.KV, F2.WMAX
+KV, WMAX = N.KVIEW, N.WMAX
+
+
+def natab(b):                                      # band b, wall bottom wb 32..63: rows y < wb, LCD bits
+    return bytes(M.lcd_bits(sum(1 << r for r in range(8) if 8 * b + r < wb)) for wb in range(32, 64))
+
+
+def regions():
+    """Free ROM for the tables in the game build (what the old 12-direction floor used, less the
+    cull masks' overflow into $8F90)."""
+    import zones as Z
+    _, cend = N.cull_slots(sum((z[2] - z[0] + 1) * (z[3] - z[1] + 1) for z in Z.ZONES))
+    return [(cend, 0x9C00), (0xA0A0, 0xAA40), (0x1100, 0x1700), (0x1700, 0x1760), (0x8200, 0x8380),
+            (0xBD20, 0xC000), (0x8D70, 0x8E00), (0xB97C, 0xBA00), (0x8E90, 0x8F00),
+            (0xA000, 0xA070), (0x8380, 0x8400), (0x8100, 0x8108), (0xB0FC, 0xB120)]
 IU, IV, OFF, TMP, CC = 0x13, 0x14, 0x10, 0x08, 0x20  # bank 0
 
 
@@ -70,7 +84,7 @@ def build_tables():
         T["CR", b] = bytes(inv(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
                                    and math.floor((i + 0.5) / PH + O.depth(y)) != math.floor((i + 0.5) / PH + O.depth(y + 1))))
                            for i in range(PH))
-        T["NAT", b] = F2.natab(b)
+        T["NAT", b] = natab(b)
     T["ONES"] = bytes([0xFF] * 95)
     return T
 
@@ -88,7 +102,7 @@ def build_chequer():
         T["CR", b] = bytes(M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
                                           and par((i + 0.5) / PH + SCALE * O.depth(y)))) for i in range(PH))
         T["VR", b] = M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1))
-        T["NAT", b] = F2.natab(b)
+        T["NAT", b] = natab(b)
     T["ONES"] = bytes(95)                           # (the neutral source: zero for XOR)
     return T
 
@@ -135,7 +149,7 @@ def layout():
     if os.environ.get("ROM") == "all":                # standalone tests: the whole freed window
         from extrom import high_free
         free = [list(r) for r in high_free()] + [[0x0000, 0x1800], [0x2000, 0x3000]]
-    else: free = [list(r) for r in F2.REGIONS]       # the old floor's space in the game ROM
+    else: free = [list(r) for r in regions()]
     where = {}
     for key, v in sorted(items, key=lambda kv: -len(kv[1])):
         for f in free:
@@ -210,7 +224,7 @@ def emit_floor(a, where):
             a.xr(0x4C, T_VR[b])
             a.label(nf); a.xr(0x4C, 0xFF)
         a.ld(0x4D, FB[b] & 0xFF); a.ld(0x4E, FB[b] >> 8); a.cal("PASS1")
-    # ---- pass 2: below the walls, into the bitmap (as nfloor2's BLOCK, the floor bytes ready-made)
+    # ---- pass 2: below the walls, into the bitmap (the floor bytes ready-made)
     for b in BANDS:
         base, nat = FB[b] + 1, where["NAT", b] - 32
         a.ld0(0x38, base & 0xFF); a.ld(0x78, base >> 8); a.ld(0x5D, base >> 8)

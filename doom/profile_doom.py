@@ -5,18 +5,18 @@ code, the strip routine and the floor block."""
 import os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import native as N, nfloor2, zfloor as FZ
+import native as N, nfloor8
 
-VIEWS = [(2.0, 3.5, 0), (3.5, 1.6, 1), (8.5, 2.5, 0), (4.5, 6.5, 9), (5.0, 7.5, 0), (13.5, 3.5, 6)]
+VIEWS = [(2.0, 3.5, 0), (3.5, 1.6, 1), (8.5, 2.5, 0), (4.5, 6.5, 12), (5.0, 7.5, 0), (13.5, 3.5, 8)]
 _stash = {}
-_fb = nfloor2.floor_block
+_fb = nfloor8.floor_block
 
 
 def _floor_block():                                   # the floor block, keeping its labels
-    code, blobs = _fb()
-    ad, _ = nfloor2.layout(len(code)); b = nfloor2.Asm(N.FLOOR); nfloor2.emit_floor(b, ad); b.assemble()
+    code, blobs, T = _fb()
+    _, where, _ = nfloor8.layout(); b = nfloor8.Asm(N.FLOOR); nfloor8.emit_floor(b, where); b.assemble()
     _stash["floor"] = dict(b.labels)
-    return code, blobs
+    return code, blobs, T
 
 
 _es = N.emit_strips
@@ -29,7 +29,7 @@ def _emit_strips(labels):                             # the strip routine, keepi
     return code
 
 
-nfloor2.floor_block, N.emit_strips = _floor_block, _emit_strips
+nfloor8.floor_block, N.emit_strips = _floor_block, _emit_strips
 GROUPS = [                                            # (first label, group)
     ("FRAME", "frame setup: trig, corner tables, zone, cull mask"), ("cv_clr", "coverage clear"),
     ("FL", "face loop"), ("FL_done", "column render (walls -> bitmap)"), ("B", "(idle)"),
@@ -41,7 +41,7 @@ GROUPS = [                                            # (first label, group)
 
 def profile(view):
     px, py = round(view[0] * 256), round(view[1] * 256); k = view[2]
-    dst, labels, *_ = N.build([(px, py, FZ.AK[k], k)], floor=True)
+    dst, labels, *_ = N.build([(px, py, N.AK[k], k)], floor=True)
     allabs = dict(labels); allabs.update(_stash["floor"]); allabs["STRIPS"] = N.STRIPS
     named = {n: v for n, v in allabs.items() if not re.match(r"^[a-z_]+\d+(_\d+)?$", n)}
     marks = sorted((v, n) for n, v in named.items())

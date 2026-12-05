@@ -177,6 +177,10 @@ BL = 0x5510                                      # the face's strip list: (page,
 CK, DIRF = 0x6C, 0x6E                            # bank 1: current strip page (+ next column at CK + 1); Xa > Xb
 NC = 0x2E                                        # bank 0: next change column
 FLOOR = 0x3400                                     # floor block (main code: $1800 up to here)
+GREYWT = 0x8108                                    # far floor grey pattern, x & 3 (rows 32..38, LCD bits)
+WMAX = 0x7B                                        # bank 1: the lowest wall bottom of the frame (for the floor)
+VIEWS = 16                                         # view directions, 22.5 degrees apart
+AK = [256 * k // VIEWS for k in range(VIEWS)]     # view -> angle byte
 
 # bank-0 registers. Each corner endpoint's values are laid out so a cache hit is two LDMs:
 # [c z Lz mz] in one 8-register block, [X h] in another. Avoid $1C-$1E (scratch), $38-$3A (index),
@@ -197,6 +201,17 @@ MOD0, MOD1 = 0x70, 0x71
 KVIEW = 0x75
 CNT, MPL, CM = 0x74, 0x76, 0x77                    # face cull mask: bits left in CM, next RAM byte, current byte
 CBLO, CBHI, MSK = 0x8E00, 0x8F00, 0x54F0           # per-cell mask block address (lo, hi pages); RAM copy of the mask
+CULLR = [(0xAA40, 0xB100), (0xB140, 0xB97C), (0x8F90, 0x9C00)]   # mask blocks (5 VIEWS bytes each), in order
+
+
+def cull_slots(n):
+    """The first n mask block addresses, and where the last region's use ends."""
+    m, out = 5 * VIEWS, []
+    for lo, hi in CULLR:
+        for a_ in range(lo, hi - m + 1, m):
+            if len(out) < n: out.append(a_); end = a_ + m
+    assert len(out) == n
+    return out, end
 LCNT, LPLO, LPHI, REM, FIDX, FRAMES, PPLO, PPHI = 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67
 
 
@@ -264,7 +279,7 @@ def poll_keys(a):
 
 
 def emit_input(a, demo=False):
-    """LEFT/RIGHT turn 30 degrees a tap, UP/DOWN step forward/back, 7/9 turn and step forward every
+    """LEFT/RIGHT turn 22.5 degrees a tap, UP/DOWN step forward/back, 7/9 turn and step forward every
     frame while held; sliding along walls. demo: the keys come from the DEMO table, one byte a frame."""
     if demo:                                                           # (the last byte repeats)
         a.movrr0(0x38, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x78, 0x1D); a.ldm(KLATCH, KLATCH, ireg=0, bank1=True)
@@ -282,18 +297,18 @@ def emit_input(a, demo=False):
     def key(bit, no, reg=0x6E):
         a.movrr0(0x1D, reg); a.movrr(0x57, 0x1D); a.an(0x57, bit); a.jmp(no, cc="NZ", neg=True)
     nl, nr = L("kl"), L("kr")
-    key(0x09, nl, 0x6F); a.sb(KVIEW, 1); a.jmp(nl, cc="C", neg=True); a.ld(KVIEW, 11)
+    key(0x09, nl, 0x6F); a.sb(KVIEW, 1); a.jmp(nl, cc="C", neg=True); a.ld(KVIEW, VIEWS - 1)
     a.label(nl)
-    key(0x14, nr, 0x6F); a.sb(KVIEW, 0xFF); a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.xr(0x57, 12)
+    key(0x14, nr, 0x6F); a.sb(KVIEW, 0xFF); a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.xr(0x57, VIEWS)
     a.jmp(nr, cc="NZ"); a.ld(KVIEW, 0)
     a.label(nr)
     a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - (AKT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
     a.ld(0x78, AKT >> 8); a.ldm(ANG, ANG, ireg=0, bank1=False)
-    # step: direction d = view (UP) or view + 6 (DOWN)
+    # step: direction d = view (UP) or view + VIEWS / 2 (DOWN)
     nu, nd, mv, dn = L("ku"), L("kd"), L("km"), L("kn")
     a.movrr0(0x1D, KVIEW); a.movrr(0x56, 0x1D)
     key(0x25, nu); a.jmp(mv)
-    a.label(nu); key(0x40, dn); a.sb(0x56, 256 - 6); a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D); a.sb(0x57, 12)
+    a.label(nu); key(0x40, dn); a.sb(0x56, 256 - VIEWS // 2); a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D); a.sb(0x57, VIEWS)
     a.jmp(mv, cc="C"); a.movrr0(0x1D, 0x57); a.movrr(0x56, 0x1D)
     a.label(mv)
     a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D)
@@ -324,12 +339,13 @@ def emit_chk(a):
 
 
 def game_tables():
-    import math, zfloor as FZ
+    import math
     d = bytearray()
-    for k in range(12):
-        t = 2 * math.pi * FZ.AK[k] / 256
+    for k in range(VIEWS):
+        t = 2 * math.pi * AK[k] / 256
         for v in (round(STEPLEN * math.cos(t)), round(STEPLEN * math.sin(t))): d += bytes([v & 0xFF, (v >> 8) & 0xFF])
-    return [(AKT, bytes(FZ.AK)), (DIRT, bytes(d))]
+    assert DIRT + len(d) <= 0x8640
+    return [(AKT, bytes(AK)), (DIRT, bytes(d))]
 
 
 def cc_addr(a, idr, store):
@@ -449,8 +465,11 @@ def emit_frame(a, nframes, cull=False, game=None, demo=False):
         a.movrr0(0x1D, KVIEW); a.movrr(0x57, 0x1D)
         for _ in range(4): a.addrr(0x57, 0x1D)                         # 5k
         a.movrr(0x56, 0x02); a.movrr0(0x38, 0x56); a.ld(0x78, CBLO >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
-        a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D)                       # (blocks are 64-aligned: no carry)
+        a.ld(0x58, 0); a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D)        # (blocks are packed: carry -> $58)
+        nc_ = L("mc"); a.jmp(nc_, cc="C", neg=True); a.ld(0x58, 1)
+        a.label(nc_)
         a.movrr(0x56, 0x02); a.movrr0(0x38, 0x56); a.ld(0x78, CBHI >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
+        a.movrr0(0x1D, 0x58); a.addrr(0x56, 0x1D)
         a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x56); a.movrr(0x78, 0x1D)
         a.ldm(0x48, 0x4C, ireg=0, bank1=True)
         a.ldw(2, MSK - 1)
@@ -650,8 +669,7 @@ def emit_render(a, floor=False):
     With the floor: also the far floor grey (rows 32..38 under a distant wall) and WMAX, the lowest wall bottom."""
     W = M.W
     if floor:
-        import nfloor2
-        GREYW = nfloor2.layout(0)[0]["GREYW"]; WMAX = nfloor2.WMAX
+        GREYW = GREYWT
         a.ld(WMAX, 0)
     a.ld0(XR, 0); a.ld(0x5E, W)
     a.label("rc_lp")
@@ -730,12 +748,19 @@ def emit_copy(a):
     a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
 
 
+def floor_tables():
+    """{address: bytes}: the wall bottom row per column-table entry, and the far floor grey."""
+    import zfloor as FZ
+    return {WBK: bytes(FZ.wall_bottom(None) if k == 255 else
+                       min(63, max(32, (2 * 32 + (k - 232 if k >= 232 else M.hrep(k % 116))) // 2)) for k in range(256)),
+            GREYWT: bytes(M.lcd_bits(sum(1 << r for r in range(7) if FZ.GREYROW[(32 + r) % 4][x] == 0)) for x in range(4))}
+
+
 def grey_table(ct, floor):
     """The render's grey path done offline for each height h < GREY_BELOW and x & 3 (see emit_render)."""
     out = bytearray(512)
     if floor:
-        import nfloor2
-        T = nfloor2.tables(); WBKT, GREYW = T["WBK"], T["GREYW"]
+        T = floor_tables(); WBKT, GREYW = T[WBK], T[GREYWT]
     for x3 in range(4):
         for h in range(M.GREY_BELOW):
             k = M.hidx(h); e = ct[8 * k: 8 * k + 8]
@@ -791,8 +816,7 @@ def build_data(entries, faces, poses, cull=False, floor=False):
     if cull:
         import cull as CU
         ms = CU.masks(entries)
-        slots = [a_ for lo_, hi_ in ((0xAA40, 0xB100), (0xB140, 0xC000)) for a_ in range(lo_, hi_ - 63, 64)]
-        assert len(slots) >= len(ms)
+        slots, _ = cull_slots(len(ms))
         lo, hi = bytearray(144), bytearray(144)
         for (cx, cy), vs in ms.items():
             adr = slots.pop(0); lo[cy * 16 + cx] = adr & 0xFF; hi[cy * 16 + cx] = adr >> 8
@@ -816,9 +840,8 @@ def build(poses, name="rom-zdoom", floor=False, game=None, demo=None):
     faces = sorted({f for l in lists for f in l})
     assert len(faces) <= 128 and len(poses) <= 255
     a = Asm(CODE)
-    if floor:                                                          # (culling assumes the exact 30-degree views)
-        import zfloor as FZ
-        assert all(len(p) > 3 and p[2] == FZ.AK[p[3]] for p in poses)
+    if floor:                                                          # (culling assumes the exact views AK)
+        assert all(len(p) > 3 and p[2] == AK[p[3]] for p in poses)
     emit_frame(a, len(poses), cull=floor, game=game, demo=demo is not None)
     live = game and demo is None
     if live: poll_keys(a)
@@ -840,29 +863,25 @@ def build(poses, name="rom-zdoom", floor=False, game=None, demo=None):
     scode = emit_strips(a.labels); assert STRIPS + len(scode) <= 0x4000, len(scode)
     extra = []
     if floor:
-        import nfloor2
-        fcode, fblobs = nfloor2.floor_block()
-        extra = fblobs + [(FLOOR, fcode)]
+        import nfloor8
+        fcode, fblobs, _ = nfloor8.floor_block()
+        extra = fblobs + [(FLOOR, fcode)] + list(floor_tables().items())
     dst = make_rom(build_data(entries, faces, poses, cull=floor, floor=floor) + (game_tables() if game else []) + ([(POSES, bytes(demo) + b"\xff")] if demo is not None else []) + log_tables(a.labels) + exp_tables(a.labels) + [(CODE, code), (STRIPS, scode)] + extra, name)
     return dst, a.labels, entries, len(code)
 
 
-def compare(views, floor=False):
+def compare(views):
     import drawkernel as D
     allok = True
     for v in views:
         px, py = round(v[0] * 256), round(v[1] * 256)
-        if floor:
-            import zfloor as FZ, floorsh as FS
-            k = v[2]; ang = FZ.AK[k]
-        else: k, ang = 0, v[2]
-        dst, labels, entries, n = build([(px, py, ang, k)], floor=floor)
+        k, ang = 0, v[2]
+        dst, labels, entries, n = build([(px, py, ang, k)])
         shot = "/tmp/claude-0/zd.pgm"
         cyc, _ = run(dst, labels, shot=shot)
         got = D.read_pgm(shot)
         cols = M.frame_simple(px, py, ang, entries)
         want = M.to_image(cols)
-        if floor: FS.floor_int(want, cols, px, py, k)
         diff = sum(got[y][x] != want[y][x] for y in range(M.H) for x in range(M.W))
         allok &= diff == 0
         print(f"view {v}: {cyc} cycles, pixel diffs {diff}")
@@ -1059,5 +1078,3 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     test_logexp()
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "frame":
     compare([(2.0, 3.5, 0), (3.5, 1.6, 14), (8.5, 2.5, 0), (4.5, 6.5, 192), (5.0, 7.5, 0), (13.5, 3.5, 128)])
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "floor":
-    compare([(2.0, 3.5, 0), (3.5, 1.6, 1), (8.5, 2.5, 0), (4.5, 6.5, 9), (5.0, 7.5, 0), (13.5, 3.5, 6)], floor=True)
