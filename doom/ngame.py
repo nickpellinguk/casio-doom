@@ -100,9 +100,9 @@ def layout():
     blobs += N.game_tables()
     # ceiling lights
     T = CE.tables(); where = {"WMP": SP.WMP}
-    for lo, hi in free:                                                   # masks at $xx80: base + 4 wb, no carry
-        a = (lo + 0x7F) & ~0xFF | 0x80
-        if a < lo: a += 0x100
+    for lo, hi in free:                                                   # masks at $xx20: band b's base + wb, no carry
+        a = (lo + 0xDF) & ~0xFF | 0x20
+        if a - 0x100 >= lo: a -= 0x100
         if a + 128 <= hi: where["MK"] = take(free, a, 128); break
     where["CS"] = alloc(free, len(T["CS"]), page=True)
     for key, v in T.items():
