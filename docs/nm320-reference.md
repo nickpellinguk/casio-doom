@@ -121,6 +121,16 @@ There are no relative branches, no multiply or divide, no same-bank register mov
 
 **Undecoded opcodes.** The emulator's decode table (Piotr Piatek's) leaves `$0EA`, `$1E1`, `$1E9` and `$1EA` unsupported and runs `$0FA` and `$1FA` as NOP. In those rows bit 3 of the opcode makes no difference elsewhere, so `$0EA`/`$1EA` are probably twins of BUP (`$0E2`/`$1E2`) and `$0FA`/`$1FA` twins of BDN (`$0F2`/`$1F2`). `$1E1`/`$1E9` sits where the pattern of the neighbouring rows suggests an 8-byte form of SWP (a nibble swap across a run). This is a guess from symmetry; only real hardware can confirm it.
 
+### Terminology for the multi-register instructions
+
+Many instructions act on a run of up to 8 registers (or bytes of memory) at once. They are not SIMD in the usual sense: one instruction covers the whole run, but the chip works through it a byte at a time, so the cost grows with the length (about 6 + 4n cycles for an n-byte run). Three established terms cover them:
+
+- **Temporal SIMD** ("SIMD in time"): `andm`, `orm`, `xrm`, `nam` and their bank-swapped forms apply one operation to each byte independently, one after another. Classic vector machines (the Cray-1, the CDC STAR-100) worked this way, as against the *spatial* SIMD of packed instruction sets such as SSE or NEON, where the lanes run side by side.
+- **Digit-serial arithmetic**: `addm`, `subm` and the run shifts and rotates (`dium`, `didm`, `rodm` and kin) pass a carry or shifted bits from each byte or nibble to the next, treating the run as one long number. This is how calculator chips traditionally did multi-digit BCD arithmetic; HP's Saturn, which acts on a selected field of nibbles within a 64-bit register, is the best-known example.
+- **Block (string) instructions**: `ldm`, `stm` and `stlem` move a run between registers and memory or the LCD, like the Z80's `LDIR` or the x86's `REP MOVS`.
+
+In this project "SIMD-style" usually means the first group: an 8-byte AND or OR mask over a whole column group in one instruction.
+
 ## The Python assembler
 
 Code is written as Python calls on an `Asm` object, one call per instruction, then assembled into bytes. Every operand encoding is checked against the emulator's own decoders as it is emitted, so an operand the instruction can't encode raises an error in Python instead of producing a wrong byte.
