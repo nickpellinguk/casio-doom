@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, os.pardir, os.pardir, "tools")]
 from asm import Asm, CMD, DAT
 import logkernel as Kn, drawkernel as D, extrom as X
-import vortex as V, trench as T, land as L
+import vortex as V, trench as T, land as L, tvortex as TV
 
 ROOT = Kn.ROOT
 W, NP, SW, SH, SY, XMAX, SX0 = V.W, V.NP, V.SW, V.SH, V.SY, V.XMAX, V.SX0
@@ -91,7 +91,7 @@ def gate_cols(k, p, g=0):
 _frames = {}
 def frames(bg):
     if bg not in _frames:
-        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in [L.frame, T.frame, V.vortex][bg](f)] for f in range(4)]
+        _frames[bg] = [[row[:HW] + row[:HW][::-1] for row in [L.frame, T.frame, TV.frame][bg](f)] for f in range(4)]
 
     return _frames[bg]
 
