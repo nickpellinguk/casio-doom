@@ -50,9 +50,9 @@ def lights(k):
     for j in range(-6, 7):
         for i in range(-6, 7):
             A = GH * ((2 * i + 1) * c + (2 * j + 1) * s); B = GH * (-(2 * i + 1) * s + (2 * j + 1) * c)
-            ok = any(DMIN * 0.9 <= (A - fx * c - fy * s) / 256 <= DMAX * 1.05 and
-                     abs(B + fx * s - fy * c) / 256 <= (A - fx * c - fy * s) / 256 * O.PLANE * 1.5 + 20
-                     for fx in range(0, GS, 22) for fy in range(0, GS, 22))
+            ok = any(DMIN * 0.98 <= (A - fx * c - fy * s) / 256 <= DMAX * 1.01 and          # (a sprite: <= 7 columns
+                     abs(B + fx * s - fy * c) / 256 <= (A - fx * c - fy * s) / 256 * 0.76 + 2   #  beyond the edge)
+                     for fx in range(0, GS + 1, 8) for fy in range(0, GS + 1, 8))   # (other quarter turns: koff)
             if ok: out.append((A, B))
     return out
 
@@ -90,10 +90,17 @@ DHI = next(d for d in range(DLO, 1 << 15) if (llog(d) - LDMIN) >> 4 >= NB)
 def mask(wb, b): return M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if y < 63 - wb))
 
 
+def koff(k):
+    """The view's (NPD, NPL) offset: a quarter turn q rotates the grid fraction out of [0, GS); a whole
+    grid step back (the grid is unchanged) puts it in, so the lists only cover fractions in [0, GS]."""
+    ex, ey = ((0, 0), (0, 1), (1, 1), (1, 0))[k >> 2]; c3, s3 = cs(k & 3)
+    return -GS * (ex * c3 + ey * s3), GS * (ex * s3 - ey * c3)
+
+
 def frame_lights(px, py, k):
     """The native code's lights: [(idx, xc)]."""
     c, s = cs(k); fx, fy = grid_frac(px), grid_frac(py)
-    npd = -(fx * c) - fy * s; npl = fx * s - fy * c; out = []
+    npd = -(fx * c) - fy * s + koff(k)[0]; npl = fx * s - fy * c + koff(k)[1]; out = []
     for A, B in lights(k & 3):
         d = ((A + npd) & 0xFFFFFF) >> 8
         Ld = llog(d); t = Ld - LDMIN
@@ -121,7 +128,8 @@ def spec(px, py, k, wb, screen):
 # ---------------------------------------------------------------- tables
 def tables():
     """{name: bytes}: CS (C8, S8, -S8 per view), the per-view light lists, the sprites, the masks."""
-    T = {"CS": bytes(v & 0xFF for k in range(N.VIEWS) for v in (cs(k)[0], cs(k)[1], -cs(k)[1]))}
+    T = {"KO": b"".join((v & 0xFFFFFF).to_bytes(3, "little") for k in range(N.VIEWS) for v in koff(k)),
+         "CS": bytes(v & 0xFF for k in range(N.VIEWS) for v in (cs(k)[0], cs(k)[1], -cs(k)[1]))}
     for k in range(4):
         l = lights(k); b = bytearray([len(l)])
         for A, B in l: b += bytes([A & 0xFF, (A >> 8) & 0xFF, (A >> 16) & 0xFF, B & 0xFF, (B >> 8) & 0xFF, (B >> 16) & 0xFF])
@@ -160,6 +168,12 @@ def emit_lights(a, where):
         else:
             a.addm(0x50, dst, 3)
             for r in range(3): a.movrr0(dst + r, 0x50 + r)
+    a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.movrr0(0x1D, 0x57); a.addrr(0x57, 0x1D)
+    a.addrr(0x57, 0x1D); a.movrr0(0x11, 0x57)                                      # 6k: the view's offsets
+    for dst, of in ((NPD, 0), (NPL, 3)):
+        for r in range(3): a.ldw(0, where["KO"] + of + r); a.ld_ro(0x50 + r, 0x11)
+        a.addm(0x50, dst, 3)
+        for r in range(3): a.movrr0(dst + r, 0x50 + r)
     # the view's list
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 3); a.movrr0(0x10, 0x57)
     a.ldw(0, where["LLO"]); a.ld_ro(0x58, 0x10); a.ldw(0, where["LHI"]); a.ld_ro(0x59, 0x10)

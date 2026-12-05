@@ -104,9 +104,9 @@ def layout():
         a = (lo + 0xDF) & ~0xFF | 0x20
         if a - 0x100 >= lo: a -= 0x100
         if a + 128 <= hi: where["MK"] = take(free, a, 128); break
-    where["CS"] = alloc(free, len(T["CS"]), page=True)
+    for key in ("CS", "KO"): where[key] = alloc(free, len(T[key]), page=True)
     for key, v in T.items():
-        if key not in ("MK", "CS"): where[key] = alloc(free, len(v))
+        if key not in ("MK", "CS", "KO"): where[key] = alloc(free, len(v))
     adr = lambda ks: bytes(where[k] & 0xFF for k in ks) + bytes(where[k] >> 8 for k in ks)
     lk, sk = [("L", k) for k in range(4)], [("S", i) for i in range(CE.NB)]
     for name, ks in (("LLO", lk), ("SLO", sk)):
@@ -124,14 +124,12 @@ CEIL = {}
 def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=True):
     """game = (px, py, view) with the keyboard, or demo key bytes; pose = (px, py, view): one frame."""
     blobs, free, zm = layout()
-    if demo is not None:
-        N.POSES = alloc(free, len(demo) + 1); blobs.append((N.POSES, bytes(demo) + b"\xff"))
     a = Asm(N.CODE)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)
-    if demo is not None: a.ld(N.PPLO, N.POSES & 0xFF); a.ld(N.PPHI, N.POSES >> 8)
+    if demo is not None: a.label("PPSET"); a.ld(N.PPLO, 0); a.ld(N.PPHI, 0)   # (-> POSES, after the code)
     live = pose is None and demo is None
     a.label("A")
     a.label("FRAME")
@@ -148,7 +146,11 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     N.emit_log(a); N.emit_exp(a); SP.emit_frame(a)
     if pose is None: N.emit_chk(a)
     N.emit_mul(a); CE.emit_lights(a, CEIL)
+    if demo is not None: a.label("POSES"); a.buf += bytes(demo) + b"\xff"   # the demo keys: at the end of the code
     code = a.assemble()
+    if demo is not None:
+        o = a.labels["PPSET"] - N.CODE; p = a.labels["POSES"]; code = bytearray(code)
+        code[o + 2], code[o + 5] = p & 0xFF, p >> 8; code = bytes(code)
     assert N.CODE + len(code) <= N.SPRA, f"main code ends at {N.CODE + len(code):04X}"
     free += [[N.CODE + len(code), N.SPRA], [N.STRIPS, CODE_END]]          # (the floor block ends before STRIPS)
     F.regions = lambda: [tuple(f) for f in free if f[1] - f[0] >= 8]
