@@ -24,6 +24,7 @@ GROUPS = [                                            # (first label, group)
     ("FRAME", "frame start"), ("RENDER", "column render (walls -> bitmap)"), ("COPY", "LCD copy"), ("B", "(idle)"),
     ("LOG", "LOG"), ("EXP", "EXP"), ("CAST", "walls: frame setup, span loop"), ("P2A", "walls: phase 2 (columns)"),
     ("SPANS", "walls: spans"), ("CASTX", "walls: column casts"), ("TEX", "walls: TEX"),
+    ("LIGHTS", "ceiling lights"), ("MUL", "MUL"),
     ("SPRA", "floor pieces"), ("FLOOR", "floor"),
 ]
 

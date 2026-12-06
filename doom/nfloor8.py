@@ -22,7 +22,14 @@ import zfix as M, oct as O
 
 BANDS = (5, 6, 7)
 Y0, Y1 = 40, 61                                    # rows with lines (y + 1 <= 62 is sampled)
-PH = 16
+PH = 16                                            # phase index (native: 4 bits)
+PQ = 8                                             # distinct phases: index i -> centre (i >> 1 + 0.5) / 8; odd i share
+
+
+def rep(i): return i - i % (PH // PQ)              # the phase index holding the shared records
+
+
+def phv(i): return ((i * PQ // PH) + 0.5) / PQ
 PATTERN = os.environ.get("FLOOR", "chequer")       # "chequer" (XOR fills: the game's) or "lines" (grid lines, AND)
 CHQ = PATTERN == "chequer"
 SCALE = 1 if os.environ.get("TILE") == "full" else 2   # tiles per map cell, across (default: half-cell tiles)
@@ -78,13 +85,13 @@ def build_tables():
     S2 = O.S2; T = {}
     for b in BANDS:
         for i in range(PH):
-            ph = (i + 0.5) / PH
+            ph = phv(i)
             for sd in range(1, NS):                 # X(theta): lines x = const, view at theta
                 cs, sn = math.cos(theta(sd)), math.sin(theta(sd))
                 T["X", sd, b, i] = band_bytes(b, lambda y: O.crossings(y, ph + O.depth(y) * cs, -sn, cs))
             if i < 8: T["T0", b, i] = band_bytes(b, lambda y: O.crossings(y, ph, 1.0, 0.0))
         T["CR", b] = bytes(inv(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
-                                   and math.floor((i + 0.5) / PH + O.depth(y)) != math.floor((i + 0.5) / PH + O.depth(y + 1))))
+                                   and math.floor(phv(i) + O.depth(y)) != math.floor(phv(i) + O.depth(y + 1))))
                            for i in range(PH))
         T["NAT", b] = natab(b)
     T["ONES"] = bytes([0xFF] * 95)
@@ -96,13 +103,13 @@ def build_chequer():
     S2 = O.S2; T = {}; C = O.C
     for b in BANDS:
         for i in range(PH):
-            ph = (i + 0.5) / PH
+            ph = phv(i)
             for sd in range(1, NS):
                 cs, sn = math.cos(theta(sd)), math.sin(theta(sd))
                 T["X", sd, b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * (cs - sn * C[x])))
             if i < 8: T["T0", b, i] = fill_bytes(b, lambda y, x: par(ph + SCALE * O.depth(y) * C[x]))
         T["CR", b] = bytes(M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1
-                                          and par((i + 0.5) / PH + SCALE * O.depth(y)))) for i in range(PH))
+                                          and par(phv(i) + SCALE * O.depth(y)))) for i in range(PH))
         T["VR", b] = M.lcd_bits(sum(1 << (y - 8 * b) for y in range(8 * b, 8 * b + 8) if Y0 <= y <= Y1))
         T["NAT", b] = natab(b)
     T["ONES"] = bytes(95)                           # (the neutral source: zero for XOR)
@@ -169,6 +176,7 @@ def layout():
         for sd in range(NS):
             for b in BANDS:
                 for i in (range(8) if sd == 0 else range(PH)):
+                    if rep(i) != i: continue
                     items.append((("RL", sd, b, i), bytes(1 + RECN * len(index[sd, b, i]))))
                 items.append((("LL", sd, b), bytes(48 if CHQ else 32)))     # (placeholders)
         if CHQ:                                     # run fix-up masks per band: 0 x 8, VR x 8, 0 x 8
@@ -200,6 +208,7 @@ def layout():
         T["E2", b] = addr_list([94 + (where["ONES"] if i < 8 else where["T0", b, 15 - i]) for i in range(PH)])
     if SPR:                                         # a phase's record list: count, then (piece lo, hi, column, blocks)
         for (sd, b, i), l in index.items():
+            if rep(i) != i: continue
             r = bytearray([len(l)])
             for p, x0, nt in l:
                 j, o = pcoff[p]; a_ = where["PS", j] + o; r += bytes([a_ & 0xFF, a_ >> 8, x0, len(pieces[p]) // 8] + ([nt] if CHQ else []))
@@ -207,7 +216,7 @@ def layout():
         for sd in range(NS):
             for b in BANDS:                         # (straight on, phases 8..15: 15 - i, mirrored)
                 ph = [i if (sd or i < 8) else 15 - i for i in range(PH)]
-                T["LL", sd, b] = addr_list([where["RL", sd, b, i] for i in ph]) + \
+                T["LL", sd, b] = addr_list([where["RL", sd, b, rep(i)] for i in ph]) + \
                                  (bytes(bases[sd, b, i] for i in ph) if CHQ else b"")
         T.update({k: v for k, v in items if k[0] == "PS"})
     if "MK" in where: assert (where["MK"] & 0xFF) + 72 <= 256, "masks cross a page"
@@ -246,7 +255,8 @@ def spr_data():
     for sd in range(NS):
         for b in BANDS:
             for i in (range(8) if sd == 0 else range(PH)):
-                base, recs = Q.decompose(sd, b, (i + 0.5) / PH); bases[sd, b, i] = base; l = []
+                if rep(i) != i: bases[sd, b, i] = bases[sd, b, rep(i)]; ix[sd, b, i] = ix[sd, b, rep(i)]; continue
+                base, recs = Q.decompose(sd, b, phv(i)); bases[sd, b, i] = base; l = []
                 for x0, pc, k, o in Q.runs(recs):              # tail byte: run blocks | overshoot << 4
                     if pc not in pid: pid[pc] = len(pcs); pcs.append(pc)
                     assert k < 16 and o < 8; l.append((pid[pc], x0, k | o << 4))
