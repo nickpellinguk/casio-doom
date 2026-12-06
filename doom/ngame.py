@@ -120,6 +120,7 @@ def layout():
 
 
 CEIL = {}
+DEMO = 0x4000                                        # RAM: the demo keys (preloaded into ram.bin)
 
 
 def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=True):
@@ -130,7 +131,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)
-    if demo is not None: a.label("PPSET"); a.ld(N.PPLO, 0); a.ld(N.PPHI, 0)   # (-> POSES, after the code)
+    if demo is not None: a.ld(N.PPLO, DEMO & 0xFF); a.ld(N.PPHI, DEMO >> 8)   # (the demo keys: preloaded RAM)
     live = pose is None and demo is None
     a.label("A")
     a.label("FRAME")
@@ -147,17 +148,17 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     N.emit_log(a); N.emit_exp(a); SP.emit_frame(a)
     if pose is None: N.emit_chk(a)
     N.emit_mul(a); CE.emit_lights(a, CEIL)
-    if demo is not None: a.label("POSES"); a.buf += bytes(demo) + b"\xff"   # the demo keys: at the end of the code
     code = a.assemble()
-    if demo is not None:
-        o = a.labels["PPSET"] - N.CODE; p = a.labels["POSES"]; code = bytearray(code)
-        code[o + 2], code[o + 5] = p & 0xFF, p >> 8; code = bytes(code)
     assert N.CODE + len(code) <= N.SPRA, f"main code ends at {N.CODE + len(code):04X}"
     free += [[N.CODE + len(code), N.SPRA], [N.STRIPS, CODE_END]]          # (the floor block ends before STRIPS)
     F.regions = lambda: [tuple(f) for f in free if f[1] - f[0] >= 8]
     fcode, fblobs, _ = F.floor_block()
     blobs += N.log_tables(a.labels) + N.exp_tables(a.labels) + [(N.CODE, code), (N.FLOOR, fcode)] + fblobs
     dst = N.make_rom(blobs, name)
+    if demo is not None:                                                  # the demo keys: in unused RAM ($4000..)
+        assert len(demo) + 1 <= 0x800
+        p = os.path.join(dst, "ram.bin"); ram = bytearray(open(p, "rb").read())
+        ram[DEMO - 0x4000:DEMO - 0x4000 + len(demo) + 1] = bytes(demo) + b"\xff"; open(p, "wb").write(ram)
     lab = dict(a.labels)
     left = sum(hi - lo for lo, hi in free) - sum(len(b) for adr, b in fblobs if not N.CODE <= adr < CODE_END)
     return dst, lab, len(code), zm, left
