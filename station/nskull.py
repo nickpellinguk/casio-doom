@@ -2,10 +2,12 @@
 """The skull, natively: one 1-bit plane (lit = 1) rolled by the exact three-shear rotation every frame
 and drawn straight to the LCD (white skull on black), matching skull.py's model pixel for pixel.
 
-Stored: the 13 views 0..12 (the rest are mirrors) and a quarter-turned copy of each, in layout L:
-band b, column x at 12 + 68 b + x, with 12 zero bytes between bands (the x-shears read up to 11
-columns either side). A roll of A (256 a turn) is a stored image S, a residual angle u (|u| <= 32)
-and a flip at draw time (H: columns reversed, V: rows reversed); spec() is that recipe in numpy.
+Stored: the skull seen from K.NDIR directions spread over the hemisphere x >= 0 (the other half are mirror
+images), lit from the camera, and a quarter-turned copy of each; each band trimmed to its lit columns and
+unpacked into layout L when the image changes: band b, column x at 12 + 68 b + x, 12 zero bytes between bands
+(the x-shears read up to 11 columns either side). Any orientation is the nearest stored direction (frame_view),
+rolled by A (256 a turn): a stored image, a residual angle u (|u| <= 32) and a flip at draw time (H: columns
+reversed, also the mirror; V: rows reversed); spec() is that recipe in numpy.
 
 Per frame (one pass each):
   x-shear 1   S -> X1. Per band, its rows' distinct offsets o_1 > o_2 > ... (n <= 4): 8 columns
@@ -40,14 +42,11 @@ NREC = 10                                  # bytes of a band record
 def lit(v): return (v[1] & (1 - v[0])).astype(np.uint8)
 
 
-def plan(k, A):
-    """View k (0..NV-1) rolled by A (NA a turn) -> (stored j, quarter copy o, residual u, (H, V))."""
-    A %= NA; q = ((A + NA // 8) // (NA // 4)) % 4; tau = -((A + NA // 8) % (NA // 4) - NA // 8)
-    o = q % 2; F = (1, 1) if q >= 2 else (0, 0)
-    j = k
-    if k >= K.NSTORE:                            # a mirrored view: M S_j, or V of S_j's quarter copy
-        j = K.NV - k; F = (F[0] ^ 1, F[1]) if o == 0 else (F[0], F[1] ^ 1)
-    return j, o, (-tau if F[0] ^ F[1] else tau), F
+def plan(j, A, mir=0):
+    """Stored direction j rolled by A (NA a turn), then mirrored if mir -> (j, quarter copy o, residual u, (H, V))."""
+    A %= NA; q = ((A + NA // 8) // (NA // 4)) % 4; u = -((A + NA // 8) % (NA // 4) - NA // 8)
+    F = (1, 1) if q >= 2 else (0, 0)
+    return j, q % 2, u, (F[0] ^ mir, F[1])
 
 
 def offsets(u):
@@ -66,9 +65,9 @@ def spec(stored, j, o, u, F):
 _ST = {}
 def stored_planes():
     if _ST: return _ST
-    st = K.stored_views()
+    st = {j: K.render_dir(v) for j, v in enumerate(K.directions())}
     out = {}
-    for j in range(K.NSTORE):
+    for j in st:
         p = lit(st[j]); out[j, 0] = p; out[j, 1] = np.rot90(p, -1).copy()
     _ST.update(out); return out
 
@@ -141,12 +140,31 @@ def lcd_tables():
     return bytes(~Z.lcd_bits(v) & 0xFF for v in range(256)), bytes(~Z.lcd_bits(rev(v)) & 0xFF for v in range(256))
 
 
+def frame_view(Q):
+    """Skull orientation Q (skull -> world; the camera looks down -z, +y up) -> (j, A, mir): the nearest stored
+    direction (of the mirrored scene when the view is from x < 0) and the roll that brings its image upright."""
+    v, w = Q.T @ np.array([0, 0, 1.0]), Q.T @ np.array([0, 1.0, 0])
+    mir = int(v[0] < 0)
+    if mir: v, w = v * [-1, 1, 1], w * [-1, 1, 1]
+    D = K.directions(); j = max(range(len(D)), key=lambda i: D[i].dot(v))
+    right, up, _ = K.camera(D[j])
+    rho = math.atan2(w.dot(right), w.dot(up))
+    return j, round(rho * NA / (2 * math.pi)) % NA, mir
+
+
+def rot(axis, a):
+    c, s_ = math.cos(a), math.sin(a)
+    return {"x": np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]]), "y": np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]]),
+            "z": np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])}[axis]
+
+
 def demo_frames(n=192):
-    """The model demo's views and rolls: (k, A) per frame."""
+    """A tumble: turning about y twice, nodding, rolling. -> [(j, A, mir)] per frame."""
     out = []
     for i in range(n):
-        ang = 40 * math.sin(2 * math.pi * i / n) + 15 * math.sin(6 * math.pi * i / n)
-        out.append(((i * K.NV // 48) % K.NV, round(ang * NA / 360) % NA))
+        t = i / n
+        Q = rot("z", 0.9 * math.sin(2 * math.pi * t + 1)) @ rot("x", 1.1 * math.sin(4 * math.pi * t)) @ rot("y", 4 * math.pi * t)
+        out.append(frame_view(Q))
     return out
 
 
@@ -259,9 +277,9 @@ def emit_frame(a, mt, t0, t1, stop=None):
     a.movrr(FL, 0x37); a.movrr(0x57, 0x37); a.xr(0x57, 0xFF); a.jmp("fr_go", cc="NZ")
     a.ld(SPTR, a.labels_script & 0xFF); a.ld(SPTR + 1, a.labels_script >> 8); a.jmp("FRAME")
     a.label("fr_go")
-    P = a.labels_idx                                                      # images: lo +0, hi +60; angle records: lo +120, hi +186
-    for off, idx, dst in ((0, 0x35, 0x6C), (60, 0x35, 0x6D), (120, 0x36, ANG), (186, 0x36, ANG + 1)):
-        a.ldw(0, P + off); a.ld_ro(0x57, idx); a.movrr0(0x1D, 0x57); a.movrr(dst, 0x1D)
+    P, P2 = a.labels_idx, a.labels_idx2                                    # lo +0, hi +128: images, angle records
+    for adr, idx, dst in ((P, 0x35, 0x6C), (P + 128, 0x35, 0x6D), (P2, 0x36, ANG), (P2 + 128, 0x36, ANG + 1)):
+        a.ldw(0, adr); a.ld_ro(0x57, idx); a.movrr0(0x1D, 0x57); a.movrr(dst, 0x1D)
     a.movrr0(0x1D, PREV); a.movrr(0x57, 0x35); a.xorrr(0x57, 0x1D); a.jmp("fr_same", cc="NZ", neg=True)
     a.movrr(PREV, 0x35)
     a.movrr0(0x38, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x78, 0x1D); a.cal("UNPACK")
@@ -336,12 +354,12 @@ def build(frames, name="rom-skull", halt=False, stop=None):
     mt = place(8 * len(MASKS), page=True)
     sizes = {key: len(image_blob(st[key], 0)) for key in st}
     imgs = {key: place(sizes[key]) for key in sorted(st)}
-    assert len(imgs) <= 60
+    assert len(imgs) <= 128
     script = place(3 * len(frames) + 3)
-    idx = G.pages(free, 1)
+    idx = G.pages(free, 1); idx2 = G.pages(free, 1)
     # code, twice: the angle records need the y loops' addresses, their places need the records' sizes
     def assemble(var, recs):
-        a = Asm(N.CODE); a.labels_script = script; a.labels_idx = idx
+        a = Asm(N.CODE); a.labels_script = script; a.labels_idx = idx; a.labels_idx2 = idx2
         a.label("START"); emit_init(a)
         a.ld(SPTR, script & 0xFF); a.ld(SPTR + 1, script >> 8)
         a.label("A")
@@ -360,25 +378,26 @@ def build(frames, name="rom-skull", halt=False, stop=None):
         radr[u] = G.alloc(free2, len(recs[u]))
     a2, code2 = assemble(var, recs); assert code2 == code
     keys = sorted(imgs); sb = bytearray()
-    for k, A in frames:
-        j, o, u, F = plan(k, A)
+    for j, A, mir in frames:
+        j, o, u, F = plan(j, A, mir)
         sb += bytes([keys.index((j, o)), u + UMAX, F[0] | 2 * F[1]])
     sb += bytes([0, 0, 0xFF])
     it = bytearray(256)
-    for i, key in enumerate(keys): it[i], it[60 + i] = imgs[key] & 0xFF, imgs[key] >> 8
-    for u in recs: it[120 + u + UMAX], it[186 + u + UMAX] = radr[u] & 0xFF, radr[u] >> 8
+    for i, key in enumerate(keys): it[i], it[128 + i] = imgs[key] & 0xFF, imgs[key] >> 8
+    at = bytearray(256)
+    for u in recs: at[u + UMAX], at[128 + u + UMAX] = radr[u] & 0xFF, radr[u] >> 8
     T0, T1 = lcd_tables()
-    blobs = [(N.CODE, code), (t0, T0), (t1, T1), (mt, bytes(m for m in MASKS for _ in range(8))), (script, bytes(sb)), (idx, bytes(it))]
+    blobs = [(N.CODE, code), (t0, T0), (t1, T1), (mt, bytes(m for m in MASKS for _ in range(8))), (script, bytes(sb)), (idx, bytes(it)), (idx2, bytes(at))]
     blobs += [(imgs[key], image_blob(st[key], imgs[key])) for key in imgs] + [(radr[u], recs[u]) for u in recs]
     dst = N.make_rom(blobs, name)
     left = sum(hi - lo for lo, hi in free2)
     return dst, a.labels, len(code), left, st
 
 
-def expected(stored, k, A):
+def expected(stored, j, A, mir):
     """The 96 x 64 screen (1 = dark): black, the lit plane white at columns SX.., rows 0..55."""
     scr = np.ones((64, 96), np.uint8)
-    R = spec(stored, *plan(k, A))
+    R = spec(stored, *plan(j, A, mir))
     scr[:S, SX:SX + S] = 1 - R
     return scr
 
@@ -386,14 +405,14 @@ def expected(stored, k, A):
 def test(cases):
     import drawkernel as D
     ok = True; cy = []
-    for k, A in cases:
-        dst, lab, n, left, st = build([(k, A)], "rom-skull1", halt=True)
+    for j, A, mir in cases:
+        dst, lab, n, left, st = build([(j, A, mir)], "rom-skull1", halt=True)
         shot = "/tmp/claude-0/skull1.pgm"
         cyc, _ = N.run(dst, lab, shot=shot); cy.append(cyc)
         got = np.array(D.read_pgm(shot), np.uint8)
-        want = expected(st, k, A)[:got.shape[0], :got.shape[1]]
+        want = expected(st, j, A, mir)[:got.shape[0], :got.shape[1]]
         bad = int((got[:, :95] != want[:, :95]).sum())
-        print(f"view {k:2d} roll {A * 360 / NA:6.1f}: {cyc} cycles ({910000 / cyc:.1f} fps), {bad} pixels differ")
+        print(f"direction {j:2d}{' mirrored' if mir else ''} roll {A * 360 / NA:6.1f}: {cyc} cycles ({910000 / cyc:.1f} fps), {bad} pixels differ")
         ok &= bad == 0
     print(f"code {n} bytes, ROM left {left}; all exact: {ok}; mean {sum(cy) / len(cy):.0f} cycles")
     return ok
@@ -419,4 +438,4 @@ def record(out=os.path.join(HERE, "skull-native.gif"), seconds=18):
 
 if __name__ == "__main__":
     if "record" in sys.argv[1:]: record()
-    else: test([(3, 0), (3, 10), (5, 250), (14, 20), (20, 100), (7, 160), (16, 200), (12, 32), (0, 224)])
+    else: test([(3, 0, 0), (3, 10, 1), (5, 250, 0), (14, 20, 1), (20, 100, 0), (7, 160, 1), (16, 200, 0), (30, 32, 1), (40, 224, 0)])

@@ -88,3 +88,34 @@ def demo(out="skull-model.gif", n=192):
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     demo()
+
+
+# ------------------------------------------------------------------ views from a whole hemisphere
+NDIR = 40                                 # directions with x >= 0 (the other half: mirror images)
+
+
+def directions(n=NDIR):
+    """About n view directions (unit vectors from the skull towards the camera, skull coordinates) spread
+    evenly over the hemisphere x >= 0: a Fibonacci sphere of 2n points, the half with x >= 0."""
+    m = 2 * n; g = math.pi * (3 - math.sqrt(5)); out = []
+    for i in range(m):
+        y = 1 - 2 * (i + 0.5) / m; r = math.sqrt(1 - y * y)
+        v = np.array([r * math.cos(g * i), y, r * math.sin(g * i)])
+        if v[0] >= 0: out.append(v)
+    return out
+
+
+def camera(v):
+    """(right, up, fwd) looking along -v, up as close to the skull's +y as possible (-z when looking along y).
+    Mirror-consistent: the camera of the mirrored direction gives the mirror image."""
+    v = np.asarray(v, float); v = v / np.linalg.norm(v)
+    up0 = np.array([0.0, 1, 0]) if abs(v[1]) < 0.9 else np.array([0.0, 0, -1.0 if v[1] > 0 else 1.0])
+    up = up0 - up0.dot(v) * v; up /= np.linalg.norm(up)
+    return np.cross(up, v), up, -v
+
+
+def render_dir(v, up=None):
+    """The view from direction v, lit from the camera (so a rolled image is shaded exactly as rendered)."""
+    right, u, fwd = camera(v)
+    if up is not None: u = np.asarray(up, float); right = np.cross(u, -fwd)
+    return M.render_view(0.0, sdf=skull, scale=27.0, ao=True, light=-fwd, basis=(right, u, fwd))
