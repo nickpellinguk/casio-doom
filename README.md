@@ -37,6 +37,10 @@ This repository has:
   [Casio FX-8000G emulator](https://pisi.com.pl/piotr433/fx8000ee.htm). It
   needs no window, Wine or virtual display. It runs the real ROM in emulated
   time, much faster than real time, and saves screenshots or animation frames.
+- **`web/`**, the same emulator compiled to WebAssembly: a web page (`docs/emulator/`,
+  for GitHub Pages) that loads a directory of ROM images from GitHub named in its address,
+  e.g. `emulator/?rom=owner/repo/out/rom-bounce`, so the demos can be played in a browser
+  (see [`web/README.md`](web/README.md)).
 - **`examples/doom-prog.txt`**, a key script that types the program into
   Prog 0 in WRT mode, checks the memory used, and runs it.
 - **`examples/doom.txt`**, the earlier version: the same scene typed as

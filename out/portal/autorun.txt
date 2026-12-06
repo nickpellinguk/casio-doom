@@ -1,0 +1,33 @@
+# Types the portal chamber into Prog 0, sets the Range and draws it.
+# Played by the web emulator: docs/emulator/?rom=…/out/portal
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press EXE
+program portal.fx
+press AC
+press MODE 2
+wait 300
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+press AC
+type Prog 0
+press EXE
