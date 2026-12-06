@@ -31,7 +31,7 @@ UMAX = NA // 8                             # residual |u| <= 32 (45 degrees)
 S = MO.S                                   # 56
 STRIDE, GAP = 68, 12
 IMG = GAP + STRIDE * 7                     # 488 bytes an image
-X1, YB = 0x5000, 0x5200                    # RAM work images (layout L)
+X1, YB, SB = 0x5000, 0x5200, 0x5400        # RAM work images (layout L); SB: the unpacked source
 SX = 20                                    # screen column of the image's left edge
 NREC = 10                                  # bytes of a band record
 
@@ -41,12 +41,12 @@ def lit(v): return (v[1] & (1 - v[0])).astype(np.uint8)
 
 
 def plan(k, A):
-    """View k (0..23) rolled by A (NA a turn) -> (stored j, quarter copy o, residual u, (H, V))."""
+    """View k (0..NV-1) rolled by A (NA a turn) -> (stored j, quarter copy o, residual u, (H, V))."""
     A %= NA; q = ((A + NA // 8) // (NA // 4)) % 4; tau = -((A + NA // 8) % (NA // 4) - NA // 8)
     o = q % 2; F = (1, 1) if q >= 2 else (0, 0)
     j = k
-    if k > 12:                                   # a mirrored view: M S_j, or V of S_j's quarter copy
-        j = 24 - k; F = (F[0] ^ 1, F[1]) if o == 0 else (F[0], F[1] ^ 1)
+    if k >= K.NSTORE:                            # a mirrored view: M S_j, or V of S_j's quarter copy
+        j = K.NV - k; F = (F[0] ^ 1, F[1]) if o == 0 else (F[0], F[1] ^ 1)
     return j, o, (-tau if F[0] ^ F[1] else tau), F
 
 
@@ -74,6 +74,19 @@ def stored_planes():
 
 
 # ------------------------------------------------------------------ tables
+def image_blob(p, adr):
+    """Stored trimmed: per band [dst - 1 lo hi, last source byte lo hi] then its columns from the first lit one
+    to the last (an empty band: one zero byte), unpacked into SB by BUP."""
+    out = bytearray()
+    for b in range(7):
+        col = [sum(int(p[8 * b + r, x]) << r for r in range(8)) for x in range(S)]
+        nz = [x for x in range(S) if col[x]] or [0]
+        lo, hi = nz[0], nz[-1]
+        dst = SB + GAP + STRIDE * b + lo - 1; end = adr + len(out) + 4 + (hi - lo)
+        out += bytes([dst & 0xFF, dst >> 8, end & 0xFF, end >> 8]) + bytes(col[lo:hi + 1])
+    return bytes(out)
+
+
 def image_bytes(p):
     out = bytearray(IMG)
     for b in range(7):
@@ -133,7 +146,7 @@ def demo_frames(n=192):
     out = []
     for i in range(n):
         ang = 40 * math.sin(2 * math.pi * i / n) + 15 * math.sin(6 * math.pi * i / n)
-        out.append(((i // 2) % 24, round(ang * NA / 360) % NA))
+        out.append(((i * K.NV // 48) % K.NV, round(ang * NA / 360) % NA))
     return out
 
 
@@ -146,6 +159,7 @@ RP = 0x73                                  # $73/$74: the record pointer
 ANG = 0x75                                 # $75/$76: this frame's angle record; $77: flags (H 1, V 2)
 FL = 0x77
 SPTR = 0x44                                # $44/$45: the script pointer
+PREV = 0x43                                # the image now in SB
 SRC = 0x31                                 # bank 0 $31/$32 and $33/$34: the source image (+48 for H)
 
 
@@ -174,8 +188,20 @@ def mov_hi(a, dst1, src1):                 # bank-1 register to bank-1 register 
     a.movrr0(0x1D, src1); a.movrr(dst1, 0x1D)
 
 
+IZV = 0x46                                 # $46/$47: the band's IZ (X1 row - 1, or the LCD table)
+
+
 def band(a, b, mode, mt, iz=None, lcd=None):
-    """Set up band b from its record and run its chunks. iz: IZ for 'st'; lcd: (cmd, row) for the LCD."""
+    """Band b: its IZ value, the LCD cursor (lcd: (cmd, row)), then the shared setup and chunk loops."""
+    a.ld(IZV, iz & 0xFF); a.ld(IZV + 1, iz >> 8)
+    if lcd:
+        a.ld(0x40, lcd[0]); a.ld(0x41, (2 * SX) & 0xFF); a.ld(0x42, lcd[1]); a.stlem(0x40, 0x42, CMD)
+    a.cal("BANDSET"); a.cal("BAND_st" if mode == "st" else "BAND_lcd")
+
+
+def emit_band_subs(a, mt):
+    """BANDSET: band record -> I0, IY (term pointers), O3, O4. BAND_<mode>: masks for n terms, IZ, the chunks."""
+    a.label("BANDSET")
     a.movrr0(0x38, RP); a.movrr0(0x1D, RP + 1); a.movrr(0x78, 0x1D)
     a.ldm(REC, REC + 7, ireg=0); a.ldm(REC + 8, REC + 9, ireg=0)
     a.movrr(RP, 0x38); mov_hi(a, RP + 1, 0x78)
@@ -183,26 +209,24 @@ def band(a, b, mode, mt, iz=None, lcd=None):
     a.movrr0(0x38, REC + 1); a.movrr0(0x1D, REC + 2); a.movrr(0x78, 0x1D)
     a.movrr0(0x39, REC + 3); a.movrr0(0x1D, REC + 4); a.movrr(0x79, 0x1D)
     a.movrr0(O3, REC + 5); a.movrr0(O4, REC + 6)
-    if lcd:
-        a.ld(0x40, lcd[0]); a.ld(0x41, (2 * SX) & 0xFF); a.ld(0x42, lcd[1]); a.stlem(0x40, 0x42, CMD)
     a.ld(CNT, 7)
-    pre = f"b{b}_{mode}_{len(a.buf)}"
-    a.movrr0(0x1D, REC); a.movrr(0x57, 0x1D)
-    for n in (1, 2, 3):
-        a.sb(0x57, 1); a.jmp(f"{pre}_{n}", cc="NZ", neg=True)
-    for n in (4, 3, 2, 1):
-        a.label(f"{pre}_{n}")
-        for k in range(n - 1, 0, -1):                                # masks M(k+1) .. M2
-            a.movrr0(0x3A, REC + 6 + k); a.ld(0x7A, mt >> 8); a.ldm((M2, M3, M4)[k - 1], (M2, M3, M4)[k - 1] + 7, ireg=2, bank1=False)
-        if mode == "st":
-            a.ldw(2, iz); a.cal(f"cl_{n}_st")
-        else:
-            a.ldw(2, iz)
-            a.movrr0(0x30, FL); a.movrr(0x57, 0x30); a.an(0x57, 1); a.jmp(f"{pre}_{n}h", cc="NZ")   # ($1D: M3)
-            a.cal(f"cl_{n}_lcd"); a.jmp(f"{pre}_e")
-            a.label(f"{pre}_{n}h"); a.cal(f"cl_{n}_lcdH")
-        a.jmp(f"{pre}_e")
-    a.label(f"{pre}_e")
+    a.rtn()
+    for mode in ("st", "lcd"):
+        pre = f"BAND_{mode}"; a.label(pre)
+        a.movrr0(0x1D, REC); a.movrr(0x57, 0x1D)
+        for n in (1, 2, 3):
+            a.sb(0x57, 1); a.jmp(f"{pre}_{n}", cc="NZ", neg=True)
+        for n in (4, 3, 2, 1):
+            a.label(f"{pre}_{n}")
+            for k in range(n - 1, 0, -1):                            # masks M(k+1) .. M2
+                g = (M2, M3, M4)[k - 1]
+                a.movrr0(0x3A, REC + 6 + k); a.ld(0x7A, mt >> 8); a.ldm(g, g + 7, ireg=2, bank1=False)
+            a.movrr0(0x3A, IZV); a.movrr0(0x30, IZV + 1); a.movrr(0x7A, 0x30)   # ($1D: M3)
+            if mode == "st":
+                a.jmp(f"cl_{n}_st")                                  # (its rtn returns from here)
+            else:
+                a.movrr0(0x30, FL); a.movrr(0x57, 0x30); a.an(0x57, 1); a.jmp(f"cl_{n}_lcdH", cc="NZ")
+                a.jmp(f"cl_{n}_lcd")
 
 
 def ycol(a, q, r):
@@ -235,13 +259,14 @@ def emit_frame(a, mt, t0, t1, stop=None):
     a.movrr(FL, 0x37); a.movrr(0x57, 0x37); a.xr(0x57, 0xFF); a.jmp("fr_go", cc="NZ")
     a.ld(SPTR, a.labels_script & 0xFF); a.ld(SPTR + 1, a.labels_script >> 8); a.jmp("FRAME")
     a.label("fr_go")
-    P = a.labels_idx                                                      # lo/hi tables of the images and angle records
-    for off, idx, dst in ((0, 0x35, None), (32, 0x35, None), (64, 0x36, ANG), (160, 0x36, ANG + 1)):
-        a.ldw(0, P + off); a.ld_ro(0x57, idx)
-        if dst: a.movrr0(0x1D, 0x57); a.movrr(dst, 0x1D)
-        else:
-            k = 0 if off == 0 else 1
-            a.movrr0(SRC + k, 0x57); a.movrr0(SRC + 2 + k, 0x57)
+    P = a.labels_idx                                                      # images: lo +0, hi +60; angle records: lo +120, hi +186
+    for off, idx, dst in ((0, 0x35, 0x6C), (60, 0x35, 0x6D), (120, 0x36, ANG), (186, 0x36, ANG + 1)):
+        a.ldw(0, P + off); a.ld_ro(0x57, idx); a.movrr0(0x1D, 0x57); a.movrr(dst, 0x1D)
+    a.movrr0(0x1D, PREV); a.movrr(0x57, 0x35); a.xorrr(0x57, 0x1D); a.jmp("fr_same", cc="NZ", neg=True)
+    a.movrr(PREV, 0x35)
+    a.movrr0(0x38, 0x6C); a.movrr0(0x1D, 0x6D); a.movrr(0x78, 0x1D); a.cal("UNPACK")
+    a.label("fr_same")
+    for i, v in enumerate((SB & 0xFF, SB >> 8)): a.ld0(SRC + i, v); a.ld0(SRC + 2 + i, v)
     # x-shear 1: S -> X1
     a.movrr0(0x1D, ANG); a.movrr(RP, 0x1D); a.movrr0(0x1D, ANG + 1); a.movrr(RP + 1, 0x1D)
     for b in range(7): band(a, b, "st", mt, iz=X1 + GAP + STRIDE * b - 1)
@@ -268,7 +293,23 @@ def emit_frame(a, mt, t0, t1, stop=None):
     a.label("fr_end")
 
 
-def emit_kernels(a):
+def emit_unpack(a):
+    """I0: an image blob -> SB (its bands cleared, then each band's stored columns copied in by BUP)."""
+    a.label("UNPACK")
+    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, SB + GAP - 1); a.ld(CNT, 7)
+    a.label("up_clr")
+    for _ in range(7): a.stm(0x48, 0x4F, ireg=2)
+    a.adw(2, STRIDE - S); a.sb(CNT, 1); a.jmp("up_clr", cc="NZ")
+    for b in range(7):
+        a.ldm(0x68, 0x6B, ireg=0)
+        a.movrr0(0x3A, 0x68); a.movrr0(0x1D, 0x69); a.movrr(0x7A, 0x1D)
+        a.movrr0(0x39, 0x6A); a.movrr0(0x1D, 0x6B); a.movrr(0x79, 0x1D)
+        a.sbw(0, 1); a.bup(); a.adw(0, 1)
+    a.rtn()
+
+
+def emit_kernels(a, mt):
+    emit_unpack(a); emit_band_subs(a, mt)
     for n in (1, 2, 3, 4):
         for mode in ("st", "lcd", "lcdH"): chunk_loop(a, n, mode)
     for q in QS:
@@ -281,8 +322,9 @@ def emit_init(a):
     for b in range(8):                                                     # all black
         a.ld(0x40, 0x82 | (b >> 2) << 4); a.ld(0x41, 0); a.ld(0x42, b & 3); a.stlem(0x40, 0x42, CMD)
         for _ in range(12): a.stlem(0x48, 0x4F, DAT)
-    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, X1 - 1); a.ld(CNT, 128)             # X1, Y (and between): zero
+    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, X1 - 1); a.ld(CNT, 192)             # X1, Y, SB (and between): zero
     a.label("clr"); a.stm(0x48, 0x4F, ireg=2); a.sb(CNT, 1); a.jmp("clr", cc="NZ")
+    a.ld(PREV, 0xFF)
 
 
 def build(frames, name="rom-skull", halt=False, stop=None):
@@ -292,7 +334,9 @@ def build(frames, name="rom-skull", halt=False, stop=None):
     def place(n, page=False): return G.alloc(free, n, page)
     t0 = G.pages(free, 1); t1 = G.pages(free, 1)
     mt = place(8 * len(MASKS), page=True)
-    imgs = {key: place(IMG) for key in sorted(st)}
+    sizes = {key: len(image_blob(st[key], 0)) for key in st}
+    imgs = {key: place(sizes[key]) for key in sorted(st)}
+    assert len(imgs) <= 60
     script = place(3 * len(frames) + 3)
     idx = G.pages(free, 1)
     # code, twice: the angle records need the y loops' addresses, their places need the records' sizes
@@ -305,7 +349,7 @@ def build(frames, name="rom-skull", halt=False, stop=None):
         if stop: pass
         elif halt: a.label("B"); a.jmp("B")
         else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
-        emit_kernels(a)
+        emit_kernels(a, mt)
         return a, a.assemble()
     a, code = assemble({(q, r): 0 for q in QS for r in range(8)}, None)
     var = {(q, r): a.labels[f"yv_{q}_{r}"] for q in QS for r in range(8)}
@@ -321,11 +365,11 @@ def build(frames, name="rom-skull", halt=False, stop=None):
         sb += bytes([keys.index((j, o)), u + UMAX, F[0] | 2 * F[1]])
     sb += bytes([0, 0, 0xFF])
     it = bytearray(256)
-    for i, key in enumerate(keys): it[i], it[32 + i] = imgs[key] & 0xFF, imgs[key] >> 8
-    for u in recs: it[64 + u + UMAX], it[160 + u + UMAX] = radr[u] & 0xFF, radr[u] >> 8
+    for i, key in enumerate(keys): it[i], it[60 + i] = imgs[key] & 0xFF, imgs[key] >> 8
+    for u in recs: it[120 + u + UMAX], it[186 + u + UMAX] = radr[u] & 0xFF, radr[u] >> 8
     T0, T1 = lcd_tables()
     blobs = [(N.CODE, code), (t0, T0), (t1, T1), (mt, bytes(m for m in MASKS for _ in range(8))), (script, bytes(sb)), (idx, bytes(it))]
-    blobs += [(imgs[key], image_bytes(st[key])) for key in imgs] + [(radr[u], recs[u]) for u in recs]
+    blobs += [(imgs[key], image_blob(st[key], imgs[key])) for key in imgs] + [(radr[u], recs[u]) for u in recs]
     dst = N.make_rom(blobs, name)
     left = sum(hi - lo for lo, hi in free2)
     return dst, a.labels, len(code), left, st

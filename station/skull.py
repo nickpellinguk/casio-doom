@@ -8,7 +8,7 @@ import numpy as np
 import model as M
 
 LIGHT = (0.0, 0.3, 0.95)                 # central: from the front, a little above (symmetric)
-NV = 24                                  # views over a full turn (15 degrees each)
+NV = 48                                  # views over a full turn (7.5 degrees each)
 
 
 def smin(a, b, k):
@@ -55,7 +55,7 @@ def skull(p, turn):
     return d
 
 
-NSTORE = NV // 2 + 1                     # views 0..12 are stored; 13..23 are mirrors of 11..1
+NSTORE = NV // 2 + 1                     # views 0..NV/2 are stored; the rest are mirrors
 
 
 def stored_views():
@@ -77,7 +77,7 @@ def views(stored=None):
 def demo(out="skull-model.gif", n=192):
     vs = views(); st = M.stars(); frames = []
     for i in range(n):
-        k = (i // 2) % NV                                                     # turning, 2 frames a view
+        k = (i * NV // 48) % NV                                               # turning (a view a frame at 48)
         angle = 40 * math.sin(2 * math.pi * i / n) + 15 * math.sin(6 * math.pi * i / n)
         frames.append(M.to_image(M.scene(vs, k, angle, 48 + round(8 * math.sin(2 * math.pi * i / n + 1)), 31,
                                          st, i * 0.5)).convert("P"))
