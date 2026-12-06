@@ -1,4 +1,4 @@
-"""Reference model of an Amiga-style demo for the FX-8000G's 96x64 screen.
+"""Reference model of an Amiga-style demo for the FX-7000G's 96x64 screen.
 
 There is no sound hardware, so a tracker-style beat sequence stands in for the
 music: every effect reads its intensity from the current beat, so the picture
@@ -70,7 +70,7 @@ def text_bitmap(s, size, h):
 
 SCROLL = text_bitmap("   HELLO FROM 1985 ...  NO SOUND CHIP, SO WATCH THE BEAT ...  "
                      "TWIST AND SHOUT ...  GREETINGS TO EVERY SCENER WITH A CALCULATOR ...  ", 13, 14)
-LOGO = text_bitmap("FX-8000G", 17, 18)
+LOGO = text_bitmap("FX-7000G", 17, 18)
 
 
 # ------------------------------------------------------------------ effects
