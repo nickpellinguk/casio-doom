@@ -259,7 +259,7 @@ NC, WB0 = 0x4F, 0x0F                                  # bank 1: columns left; ba
 
 def emit_lights(a, where):
     """LIGHTS: after the column render (WBA written)."""
-    a.label("LIGHTS")
+    a.label("LIGHTS"); DEP_WHERE[0] = where
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 3); a.movrr0(0x1D, 0x57)
     for _ in range(4): a.clc(); a.rou(0x57)
     a.subrr(0x57, 0x1D); a.movrr0(0x08, 0x57); a.ld0(0x09, 0)                  # 15 (k & 3): the forms
@@ -274,9 +274,9 @@ def emit_lights(a, where):
     a.movrr(0x58, FY); a.movrr0(FX, 0x58); a.movrr0(FY, 0x56); a.sb(0x57, 1); a.jmp(rq)
     a.label(rd)
     for dst in (NPD, NPL):
-        a.cal("LFORM")
+        emit_form(a)
         for r in range(3): a.movrr0(dst + r, 0x50 + r)
-    a.cal("LFORM")                                                              # E in $50..$52
+    emit_form(a)                                                              # E in $50..$52
     # the view's list
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 3); a.movrr0(0x10, 0x57)
     a.ldw(0, where["LLO"]); a.ld_ro(0x58, 0x10); a.ldw(0, where["LHI"]); a.ld_ro(0x59, 0x10)
@@ -285,15 +285,7 @@ def emit_lights(a, where):
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.jmp("lr_go", cc="NZ", neg=True)   # even views: by rows
     for r in range(3): a.movrr0(NPL + r, 0x50 + r)                             # odd views: E replaces Pl
     emit_lines(a, where)
-    emit_rows(a); emit_ldep(a, where)
-    a.label("LFORM")                                                            # $50..$52 = fx a + fy b + K (I1: -a, -b, K)
-    for n, f in enumerate((FX, FY)):
-        a.ldm(0x58, 0x58, ireg=1); a.movrr0(N.KP, 0x58); a.ld0(N.T1 + 1, 0); a.movrr(0x57, f); a.movrr0(N.T1, 0x57); a.cal("MUL")
-        if n: a.addm(0x50, 0x18, 3)
-        for r in range(3): a.movrr0(0x18 + r, 0x50 + r)
-    a.ldm(0x58, 0x5A, ireg=1)
-    for r in range(3): a.movrr0(0x18 + r, 0x58 + r)
-    a.addm(0x50, 0x18, 3); a.rtn()
+    emit_rows(a)
     a.label("LSPR")                                                             # xc in $57, IDX: one sprite
     # the sprite
     a.movrr0(0x1C, 0x57)
@@ -319,23 +311,20 @@ def emit_lights(a, where):
     a.jmp(rc, cc="C"); a.ld(NC, W); a.subrr(NC, 0x1C)                           # x0 + n > 95: n = 95 - x0
     a.label(rc)
     a.movrr(0x57, 0x1C); a.sb(0x57, 0xFF); a.movrr0(X1, 0x57); a.ld0(0x3A, 0)
-    # the bands: b0 at run time (I0 low byte, the bitmap pages); a loop each for nb = 1, 2
-    mk = where["MK"] - 32
-    a.movrr0(0x1D, 0x5A); a.movrr(0x57, 0x1D); a.sb(0x57, (256 - N.BM) & 0xFF); a.movrr0(0x24, 0x57)
-    a.sb(0x57, 0xFF); a.movrr0(0x25, 0x57)                                      # bitmap pages (bank 0)
-    a.movrr(0x57, 0x1D)
-    for _ in range(5): a.clc(); a.rou(0x57)
-    a.sb(0x57, (256 - (mk & 0xFF)) & 0xFF); a.movrr0(0x1D, 0x57); a.movrr(0x5D, 0x1D)
-    a.sb(0x57, 256 - 32); a.movrr0(0x1D, 0x57); a.movrr(0x5E, 0x1D)            # mask bases (I0 low)
-    a.ld0(0x1D, mk >> 8); a.movrr(0x78, 0x1D)
-    v2 = L("p2"); a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, 1); a.jmp(v2, cc="NZ")
-    for nb, lab in ((1, L("p1")), (2, v2)):
+    # by (b0, nb): 2 b0 + nb = 1, 2, 3, 4, 5 -> (0, 1), (0, 2), (1, 1), (1, 2), (2, 1)
+    VAR = [(0, 1), (0, 2), (1, 1), (1, 2), (2, 1)]
+    a.movrr0(0x1D, 0x5A); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.movrr0(0x1D, 0x5B); a.addrr(0x57, 0x1D)
+    vl = [L("pv") for _ in VAR]
+    for lab in vl:
+        a.sb(0x57, 1); a.jmp(lab, cc="NZ", neg=True)
+    a.jmp("lt_rt")
+    for (b0, nb), lab in zip(VAR, vl):
         a.label(lab)
         a.ld(0x7A, N.WBA >> 8); a.ld_ro(0x56, X1, 2); a.movrr0(WB0, 0x56)
-        for b in range(nb):                                                     # bitmap &= ~sprite | ~mask
-            a.movrr0(0x38, 0x5D + b); a.ld_ro(0x4D, WB0, 0); a.ldm(0x4C, 0x4C, ireg=1)
+        for b in range(b0, b0 + nb):                                            # bitmap &= ~sprite | ~mask
+            a.ldw(0, where["MK"] + 32 * b - 32); a.ld_ro(0x4D, WB0, 0); a.ldm(0x4C, 0x4C, ireg=1)
             a.movrr0(0x1D, 0x4D); a.orrr(0x4C, 0x1D)
-            a.movrr(0x7A, 0x24 + b); a.ld_ro(0x4E, X1, 2); a.movrr0(0x1D, 0x4C); a.andrr(0x4E, 0x1D); st_ro(a, 0x4E, X1, 2)
+            a.ld(0x7A, N.BM + b); a.ld_ro(0x4E, X1, 2); a.movrr0(0x1D, 0x4C); a.andrr(0x4E, 0x1D); st_ro(a, 0x4E, X1, 2)
         a.movrr(0x57, X1); a.sb(0x57, 0xFF); a.movrr0(X1, 0x57)
         a.sb(NC, 1); a.jmp(lab, cc="NZ"); a.jmp("lt_rt")
     a.label("lt_rt"); a.rtn()
@@ -380,14 +369,26 @@ def emit_lines(a, where):
 
 
 def emit_depth(a, rej):
-    """d = AR >> 8 (24-bit): rejected unless DLO <= d < DHI; LOG d -> LDS, the bucket -> IDX (LDEP)."""
-    a.cal("LDEP"); a.movrr0(0x1D, IDX); a.movrr(0x57, 0x1D); a.sb(0x57, NB); a.jmp(rej, cc="C", neg=True)
+    """d = AR >> 8 (24-bit): rejected unless DLO <= d < DHI; t = (LOG d - LDMIN) / 2 -> LDS, the bucket -> IDX."""
+    emit_ldep(a, DEP_WHERE[0], rej)
 
 
-def emit_ldep(a, where):
-    """LDEP: d = AR >> 8 in [DLO, DHI): t = (LOG d - LDMIN) / 2 (table) -> LDS, the bucket t >> 3 -> IDX;
-    IDX = $FF if out of range."""
-    a.label("LDEP"); rej = "dp_no"
+def emit_form(a):
+    """$50..$52 = fx a + fy b + K (I1: -a, -b, K; inline)."""
+    for n, f in enumerate((FX, FY)):
+        a.ldm(0x58, 0x58, ireg=1); a.movrr0(N.KP, 0x58); a.ld0(N.T1 + 1, 0); a.movrr(0x57, f); a.movrr0(N.T1, 0x57); a.cal("MUL")
+        if n: a.addm(0x50, 0x18, 3)
+        for r in range(3): a.movrr0(0x18 + r, 0x50 + r)
+    a.ldm(0x58, 0x5A, ireg=1)
+    for r in range(3): a.movrr0(0x18 + r, 0x58 + r)
+    a.addm(0x50, 0x18, 3)
+
+
+DEP_WHERE = [None]
+
+
+def emit_ldep(a, where, rej):
+    """Inline: d = AR >> 8 in [DLO, DHI) (else to rej): t = (LOG d - LDMIN) / 2 (table) -> LDS, t >> 3 -> IDX."""
     a.movrr0(0x1D, AR + 1); a.movrr(0x58, 0x1D); a.movrr0(0x1D, AR + 2); a.movrr(0x59, 0x1D)
     a.movrr0(0x1D, 0x59); a.movrr(0x57, 0x1D); a.an(0x57, 0x80); a.jmp(rej, cc="NZ")
     a.ld0(0x08, DLO & 0xFF); a.ld0(0x09, DLO >> 8); a.subm(0x58, 0x08, 2)
@@ -396,8 +397,6 @@ def emit_ldep(a, where):
     a.movrr0(OFF, 0x58); a.ldw(0, where["DT"]); a.ld_ro(LDS, OFF)
     a.movrr0(0x1D, LDS); a.movrr(IDX, 0x1D)
     for _ in range(3): a.clc(); a.rod(IDX)
-    a.rtn()
-    a.label(rej); a.ld(IDX, 0xFF); a.rtn()
 
 
 def emit_rows(a):

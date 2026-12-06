@@ -98,7 +98,7 @@ def check():
         for b in F.BANDS:
             VR = M.lcd_bits(sum(1 << (y - 8 * b) for y in rows_of(b)))
             for i in (range(8) if sd == 0 else range(F.PH)):
-                base, recs = decompose(sd, b, (i + 0.5) / F.PH)
+                base, recs = decompose(sd, b, F.phv(i))
                 rr = runs(recs)
                 for x0, pc, k, o in rr: pieces[pc] = 1; nrec += 1
                 want = T["T0", b, i] if sd == 0 else T["X", sd, b, i]
