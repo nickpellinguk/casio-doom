@@ -427,9 +427,9 @@ def emit_cast(a):
     a.ld(0x57, 0); a.ldw(0, PFLAG - 1); a.st_inc(0x57, 0)
     # I1 = ANG2 + P ; quadrant = P >> 9 ; a0 & 127 = (P >> 2) & 127
     a.movrr0(0x39, 0x64); a.movrr0(0x1E, 0x65); a.ld(0x79, ANG2 >> 8); a.addrr(0x79, 0x1E)
-    a.movrr0(0x1E, 0x65); a.movrr(0x70, 0x1E); a.clc(); a.rod(0x70); a.an(0x70, 3)
+    a.movrr0(0x1E, 0x65); a.movrr(0x70, 0x1E); a.rod(0x70); a.an(0x70, 3)   # (stale carry: masked off)
     a.movrr0(0x1E, 0x64); a.movrr(0x48, 0x1E); a.movrr0(0x1E, 0x65); a.movrr(0x49, 0x1E)
-    for _ in range(2): a.clc(); a.rod(0x49); a.rod(0x48)
+    for _ in range(2): a.rod(0x49); a.rod(0x48)                              # (stale carry stays in $49)
     a.an(0x48, 0x7F); a.movrr0(0x1E, 0x48); a.ld(0x6C, 128); a.subrr(0x6C, 0x1E)   # columns left in this quadrant
     prof(a, "setup and segment dispatch")
     seg, xdone, keep, fin, nw = L("sg"), L("xd"), L("kp"), L("fn"), L("nw")
@@ -591,7 +591,8 @@ def emit_avatar(a):
     C0 = T["LC"][MID] - T["smin"] + EXPB + PM.KAV
     # j0 (9-bit) -> bank0 $2A,$2B
     a.movrr0(0x26, 0x64); a.movrr0(0x27, 0x65); a.movrr(0x4E, 0x26); a.movrr(0x4F, 0x27)
-    for _ in range(2): a.clc(); a.rod(0x4F); a.rod(0x4E)
+    for _ in range(2): a.rod(0x4F); a.rod(0x4E)
+    a.an(0x4F, 0x01)                                                          # (j0 is 9-bit: the stale carries off)
     a.movrr0(0x2A, 0x4E); a.movrr0(0x2B, 0x4F)
     # p -> $4C,$4D ; q -> $54,$55
     a.ld0(0x2D, 0)
@@ -606,7 +607,7 @@ def emit_avatar(a):
         a.movrr0(0x1E, hi); a.movrr(0x57, 0x1E); a.an(0x57, 0xFF); a.jmp(big, cc="NZ")
         a.movrr0(0x1E, lo); a.movrr(0x57, 0x1E); a.an(0x57, 0x80); a.jmp(big, cc="NZ")
         a.ld(0x56, 0); a.jmp(idx)
-        a.label(big); a.clc(); a.rod(hi); a.rod(lo); a.ld(0x56, 32)
+        a.label(big); a.rod(hi); a.rod(lo); a.ld(0x56, 32)   # (hi unused after: no clc)
         a.label(idx)
         a.movrr0(0x38, lo); a.ld(0x78, LDLO >> 8); a.ldm(0x57, 0x57, ireg=0, bank1=True)
         a.movrr0(0x1E, 0x56); a.addrr(0x57, 0x1E); a.movrr0(out, 0x57)
