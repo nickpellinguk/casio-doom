@@ -119,6 +119,8 @@ Every n-register run (`ldm`, `stm`, the array ALU ops, the shifts) stays inside 
 
 There are no relative branches, no multiply or divide, no same-bank register move, and no OR-immediate. Condition codes for `jmp` and `cal` are `"C"`, `"NZ"`, `"UZ"`, `"LZ"`, `"V"` and `"H"`.
 
+**Descending loads are not a reversed block move.** `ldmd` (LDM with post-decrement, `$B4`) does not load an 8-register run from 8 descending addresses in the emulator: probed with `$50..$57` from `$4407`, it filled only `$50` and `$57` and left the pointer 2 lower. The decrementing STM form (`$96`) is similarly irregular. To reverse bytes, load forwards with `ldm` and store the registers back one at a time with `st_inc` (`demo/nframe.py`, the pump rays).
+
 **Undecoded opcodes.** The emulator's decode table (Piotr Piatek's) leaves `$0EA`, `$1E1`, `$1E9` and `$1EA` unsupported and runs `$0FA` and `$1FA` as NOP. In those rows bit 3 of the opcode makes no difference elsewhere, so `$0EA`/`$1EA` are probably twins of BUP (`$0E2`/`$1E2`) and `$0FA`/`$1FA` twins of BDN (`$0F2`/`$1F2`). `$1E1`/`$1E9` sits where the pattern of the neighbouring rows suggests an 8-byte form of SWP (a nibble swap across a run). This is a guess from symmetry; only real hardware can confirm it.
 
 ### Terminology for the multi-register instructions

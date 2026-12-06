@@ -20,7 +20,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 for p in (HERE, os.path.join(HERE, "..", "doom"), os.path.join(HERE, "..", "tools"), os.path.join(HERE, "..", "frak")):
     sys.path.insert(0, p)
-import euro as E, nbreak as BR
+import euro as E, nbreak as BR, npump as PU
 import native as N, ngame as G
 from asm import Asm, CMD, DAT
 
@@ -37,7 +37,8 @@ SUBC, CUR, ACCF, PAR, SHK, L0, L1, INVF, FR, KB, SB_ = 0x60, 0x61, 0x62, 0x63, 0
 SCN, FRH = 0x6B, 0x6C
 # bank-0 state
 KAGE, SAGE, BEAT, T0, S0, XA, T1, C80, G0, OLD, IDX = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A
-BREAK = SCENES.index("break")
+KINDS = {"break": 1, "pump": 2}
+KIND = [KINDS.get(n, 0) for n in SCENES]
 
 
 # ------------------------------------------------------------------ the tables (shared with twin())
@@ -75,11 +76,15 @@ def static_buffer():
     return buf
 
 
+class Datas:
+    def __init__(self): self.br = BR.Data(); self.pu = PU.Data()
+
+
 # ------------------------------------------------------------------ Python twin of the native loop
 def twin(nframes, start=0, D=None):
     """Screen (64 x 96, 1 = dark) after nframes frames, starting at beat start."""
     flags, scene = song(); strong, weak, kbar, sbar = env_tables()
-    D = D or BR.Data()
+    D = D or Datas()
     buf = static_buffer()
     kage = sage = 254; beat = start; sub = 0; par = 0; cur = 0; scn = 0; old = 255; g = 0
     for f in range(nframes):
@@ -97,8 +102,10 @@ def twin(nframes, start=0, D=None):
         start = 8 + shk if par else 8 - shk
         inv = acc or (cur & BARINV) != 0
         g = (g + 1) & 255
-        if scn == BREAK:
-            BR.twin(buf, D, g, kage, sage)
+        if KIND[scn] == 1:
+            BR.twin(buf, D.br, g, kage, sage)
+        elif KIND[scn] == 2:
+            PU.twin(buf, D.pu, g, kage)
         else:                                           # scenes not built yet: the test meters
             for band, n in ((7, kbar[kage]), (6, sbar[sage])):
                 for c in range(96): buf[128 * band + 8 + c] = 0xFF if c < n else 0
@@ -149,9 +156,10 @@ def emit(a, T, nframes, start=0):
     a.bit_i(CUR, BARINV); a.jmp("nobi", cc="NZ"); a.ld(INVF, 1); a.label("nobi")
     # ---- scene
     a.ad(G0, 1)
-    a.movrr0(T0, SCN); a.movrr(0x5D, T0); a.sb(0x5D, BREAK); a.jmp("notbreak", cc="NZ")
-    a.cal("BREAK"); a.jmp("drawn")
-    a.label("notbreak")                                    # scenes not built yet: kick and snare meters
+    a.ldw(0, T["kind"]); a.movrr0(T0, SCN); a.ld_ro(0x5D, T0, ireg=0)
+    a.sb(0x5D, 1); a.jmp("k1", cc="NZ"); a.cal("BREAK"); a.jmp("drawn")
+    a.label("k1"); a.sb(0x5D, 1); a.jmp("k2", cc="NZ"); a.cal("PUMP"); a.jmp("drawn")
+    a.label("k2")                                          # scenes not built yet: kick and snare meters
     a.ldw(0, T["kbar"]); a.ld_ro(KB, KAGE, ireg=0)
     a.ldw(0, T["sbar"]); a.ld_ro(SB_, SAGE, ireg=0)
     for band, n in ((7, KB), (6, SB_)):
@@ -180,8 +188,8 @@ def emit(a, T, nframes, start=0):
     a.label("m3"); a.an(0x57, 0xFF); a.jmp("m4", cc="NZ", neg=True)
     a.st_inc(0x5E, 2); a.sb(0x57, 1); a.jmp("m3")
     a.label("m4"); a.rtn()
-    emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True)
-    emit_break(a, T)
+    emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True); emit_blit(a, "OBLIT", "or")
+    emit_break(a, T); emit_pump(a, T)
     for name, inv in (("BAND", False), ("BANDI", True)):
         a.label(name)
         for _ in range(12):
@@ -203,7 +211,8 @@ def emit_blit(a, name, xor):
     a.label(name + "_c")
     a.ldm(0x48, 0x4F, ireg=1)
     a.ldm(0x00, 0x07, ireg=0, bank1=False)
-    if xor: a.xrm(0x48, 0x00)
+    if xor == "or": a.orm(0x48, 0x00)
+    elif xor: a.xrm(0x48, 0x00)
     else:
         a.andm(0x48, 0x00); a.ldm(0x00, 0x07, ireg=0, bank1=False); a.orm(0x48, 0x00)
     a.stm(0x48, 0x4F, ireg=2)
@@ -243,6 +252,31 @@ def emit_break(a, T):
     a.rtn()
 
 
+def emit_pump(a, T):
+    a.label("PUMP")
+    # rays: left half from phase k, right half from phase -k read backwards
+    a.ldw(0, T["ph"]); a.ld_ro(0x50, G0, ireg=0); a.movrr0(IDX, 0x50); a.ad(IDX, 64)
+    a.ldw(0, T["sprites"]); a.ld_ro(0x54, IDX, ireg=0); a.ad(IDX, 128); a.ld_ro(0x55, IDX, ireg=0)
+    a.movrr0(0x38, 0x54); a.movrr0(T1, 0x55); a.movrr(0x78, T1)
+    for b in range(8):
+        a.ldw(2, BUF + 128 * b + 7)
+        for _ in range(6): a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
+    a.ldw(0, T["ph"]); a.ld_ro(0x50, G0, ireg=0); a.movrr0(IDX, 0x50)
+    a.ldw(0, T["mirror"]); a.ld_ro(0x54, IDX, ireg=0); a.ad(IDX, 128); a.ld_ro(0x55, IDX, ireg=0)
+    a.movrr0(0x38, 0x54); a.movrr0(T1, 0x55); a.movrr(0x78, T1)            # phase -k, band 0, column 40
+    for b in range(8):
+        a.ldw(2, BUF + 128 * b + 8 + 47)
+        for _ in range(6):                                 # 8 bytes forwards, stored backwards
+            a.ldm(0x48, 0x4F, ireg=0)
+            for r in range(0x4F, 0x47, -1): a.st_inc(r, 2)
+            a.sbw(0, 16)
+        a.adw(0, 96)
+    a.ld0(XA, 0)
+    sprite_ptr(a, T, "bq", KAGE); a.cal("OBLIT")
+    sprite_ptr(a, T, "wi", G0); a.ld0(XA, 0); a.cal("BLIT")
+    a.rtn()
+
+
 def send(a, tag):
     for b in range(8):
         a.ld(0x40, 0x82 | (b >> 2) << 4); a.ld(0x41, 0); a.ld(0x42, b & 3); a.stlem(0x40, 0x42, CMD)
@@ -250,35 +284,46 @@ def send(a, tag):
         a.cal("BANDI" if tag == "SENDI" else "BAND")
 
 
+CODE_END = 0x2800                          # code below, data above (to $4000)
+
+
 def build(nframes, name="rom-euro", start=0, D=None):
-    D = D or BR.Data()
-    free = G.usable()
+    D = D or Datas()
+    free = G.usable() + [[CODE_END, 0x4000]]
     T = {k: G.pages(free, 1) for k in ("flags", "scene", "strong", "weak", "kbar", "sbar", "sprites",
-                                        "pose", "dx", "tx", "w1", "w2", "bk", "tv")}
+                                        "pose", "dx", "tx", "w1", "w2", "bk", "tv", "kind", "ph", "wi", "bq", "mirror")}
     T["static"] = G.pages(free, 4); T["kb"] = G.alloc(free, 256)
     # sprites: dancers 0-12, titles 16-19, key patches 32-59 (address page: lo +0, hi +128)
-    numbered = [(i, s) for i, s in enumerate(D.dancers)] + [(16 + i, s) for i, s in enumerate(D.titles)] + \
-               [(32 + i, s) for i, s in enumerate(D.patches)]
+    br, pu = D.br, D.pu
+    numbered = [(i, s) for i, s in enumerate(br.dancers)] + [(16 + i, s) for i, s in enumerate(br.titles)] + \
+               [(32 + i, s) for i, s in enumerate(br.patches)] + [(64 + i, s) for i, s in enumerate(pu.rays)] + \
+               [(70 + i, s) for i, s in enumerate(pu.boxes)] + [(80 + i, s) for i, s in enumerate(pu.words)]
     adr = bytearray(256); blobs = []
     for i, spr in numbered:
         p = G.alloc(free, len(spr)); adr[i], adr[128 + i] = p & 0xFF, p >> 8; blobs.append((p, spr))
-    t = D.t
-    ref = {"pose": t["pose"], "dx": t["dx"], "tx": t["tx"],
+    t = br.t
+    mirror = bytearray(256)
+    for k in range(PU.NPH):                                # phase -k's last chunk of band 0 (column 40)
+        p = (adr[128 + 64 + (PU.NPH - k) % PU.NPH] << 8 | adr[64 + (PU.NPH - k) % PU.NPH]) + 40
+        mirror[k], mirror[128 + k] = p & 0xFF, p >> 8
+    ref = {"kind": bytes(KIND), "ph": pu.t["ph"], "wi": bytes(v + 80 for v in pu.t["wi"]),
+           "bq": bytes(v + 70 for v in pu.t["bq"]), "mirror": mirror,"pose": t["pose"], "dx": t["dx"], "tx": t["tx"],
            "w1": bytes(v + 32 if v != BR.NOKEY else v for v in t["w1"]),
            "w2": bytes(v + 32 if v != BR.NOKEY else v for v in t["w2"]),
            "bk": bytes(v + 32 for v in t["bk"]), "tv": bytes(v + 16 for v in t["tv"])}
     a = Asm(N.CODE); emit(a, T, nframes, start); code = a.assemble()
     flags, scene = song(); strong, weak, kbar, sbar = env_tables()
+    assert N.CODE + len(code) <= CODE_END
     blobs += [(N.CODE, code), (T["flags"], bytes(flags)), (T["scene"], bytes(scene)), (T["strong"], strong),
               (T["weak"], weak), (T["kbar"], kbar), (T["sbar"], sbar), (T["static"], bytes(static_buffer())),
-              (T["sprites"], bytes(adr)), (T["kb"], bytes(D.kb))] + [(T[k], bytes(v)) for k, v in ref.items()]
+              (T["sprites"], bytes(adr)), (T["kb"], bytes(br.kb))] + [(T[k], bytes(v)) for k, v in ref.items()]
     left = sum(hi - lo for lo, hi in free)
     return N.make_rom(blobs, name), a.labels, len(code), left
 
 
 def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
     import drawkernel as DK
-    D = BR.Data()
+    D = Datas()
     ok = True
     for n in cases:
         dst, lab, size, left = build(n, "rom-euro1", start, D)
@@ -294,5 +339,6 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
 
 
 if __name__ == "__main__":
-    if "break" in sys.argv[1:]: test((1, 2, 5, 6, 7, 20, 33, 61, 96, 150, 192), start=BR.START)
+    if "pump" in sys.argv[1:]: test((1, 2, 6, 13, 19, 40, 96), start=32)
+    elif "break" in sys.argv[1:]: test((1, 2, 5, 6, 7, 20, 33, 61, 96, 150, 192), start=BR.START)
     else: test()
