@@ -118,11 +118,16 @@ native code without physically replacing the external ROM chip.
 ![Walking through the map with the arrow keys, at the calculator's real speed](media/doom-walk.gif)
 
 `doom/` is a native (external-ROM) renderer for a small grid map: textured walls, a chequered
-floor and ceiling lines, drawn at about 3 frames a second on the emulated fx-7000G. The walls come
+floor, ceiling lights, a Doom-style status panel (ammo, health, a face, armour) and an original
+hand and pistol, drawn at about 3.3 frames a second on the emulated fx-7000G. The view is 7 bands
+(56 rows) over the panel. The walls come
 from a span caster (`doom/nspan.py`): a ray cast in the log domain at the ends of each span of
 columns, then the columns between filled from the face they share, without casting each one.
 Each wall panel is a recess, with its shadowed inner side drawn from pre-built columns. The floor
-is built from shared sprite pieces per view direction (`doom/nfloor8.py`). `doom/ngame.py` puts
+is built from shared sprite pieces per view direction (`doom/nfloor8.py`). Most of the speed comes from
+the CPU's 8-register run instructions: 8 columns are rendered at a time into registers and
+transposed into bands, spans are filled with block copies (`BUP`), the light sprites and the gun
+are masked in with 8-byte AND/OR runs, and the one multiply uses a quarter-square table. `doom/ngame.py` puts
 them together into the game. The GIF above is recorded at the calculator's real speed
 (one frame every 100 ms of emulated time).
 
@@ -136,6 +141,22 @@ collision, and is played back one key byte a frame through the game's key handli
 python3 doom/walk.py          # build the game ROM, play the planned route, write media/doom-walk.gif
 python3 doom/ngame.py         # single frames: walls and floor checked exactly against their Python models
 ```
+
+## Racing game models (parked)
+
+![Road racer model](racer/racer-model.gif) ![Pipe racer model](racer/pipe-model.gif) ![Ring-world tube model](racer/ringtube-model.gif)
+
+`racer/` holds three Python models for a racing demo, parked before any native code. They were
+designed around the same tricks as Doom: everything pre-built for fixed screen positions, then
+drawn with 8-column runs.
+
+- **`model.py` and `sim.py`**, a pseudo-3D road racer: one centre and slope per 8-row band,
+  grass, kerbs and dashes from per-row phases, rival cars pre-scaled per depth slot, and the game
+  logic (curves, steering, overtaking, laps).
+- **`pipe.py`**, a pipe racer: per bend shape, each pixel's depth and angle are pre-built, and a
+  frame is a depth stripe XOR an angle stripe, so the rings rush at you and the pipe spins.
+- **`ringtube.py`**, the 3D Wars ring-world trench closed into a full tube of tech panels that
+  climbs away ahead, with a 4-frame forward loop and roll.
 
 ## Pong
 
@@ -420,6 +441,23 @@ in one program and takes about an hour.
 
 `portal.py` and `variants.py` are the Python test renderers used to choose
 the layout, and `model.py` mirrors the calculator program.
+
+### The walkable native version
+
+![Walking through the linked portals, at the calculator's real speed](media/portal-walk.gif)
+
+`tools/portal.py` is the same idea as native code you can walk around: a room with two linked
+elliptical portals, cast in the log domain, with each portal column's far view cast again from
+the eye carried through the portal and composited in with 8-byte AND/OR runs. You can see a
+portal through the other one, and an avatar of yourself through them. It runs at 3 to 11 frames
+a second, depending on how much of the view is portal, and every frame is checked pixel for
+pixel against `tools/portalmodel.py`. The GIF (`tools/portal_walk.py`) walks through portal A
+twice and then looks into A to see A again inside it.
+
+```bash
+python3 tools/portal.py         # 12 poses checked exactly against the model
+python3 tools/portal_walk.py    # record media/portal-walk.gif
+```
 
 ## A glass ball
 
