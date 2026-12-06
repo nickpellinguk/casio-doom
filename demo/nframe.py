@@ -38,7 +38,7 @@ SUBC, CUR, ACCF, PAR, SHK, L0, L1, INVF, FR, KB, SB_ = 0x60, 0x61, 0x62, 0x63, 0
 SCN, FRH = 0x6B, 0x6C
 # bank-0 state
 KAGE, SAGE, BEAT, T0, S0, XA, T1, C80, G0, OLD, IDX = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A
-KINDS = {"break": 1, "pump": 2, "tag": 3, "scratch": 4}
+KINDS = {"break": 1, "invert": 1, "pump": 2, "tag": 3, "scratch": 4}
 KIND = [KINDS.get(n, 0) for n in SCENES]
 
 
@@ -53,7 +53,7 @@ def song():
             if c in "KA": v |= KICK
             if c == "S": v |= SNARE
             if c == "A" and name != "tag": v |= ACCENT
-            if name == "invert" and b % 8 >= 4: v |= BARINV
+            if name == "invert" and b % 8 < 4: v |= BARINV
             if name in ("pump", "invert"): v |= STRONG
             flags[b], scene[b] = v, si
             b += 1
@@ -94,7 +94,7 @@ def twin(nframes, start=0, D=None):
         shk = (strong if cur & STRONG else weak)[kage]
         par ^= 1
         start = 8 + shk if par else 8 - shk
-        inv = acc or (cur & BARINV) != 0
+        inv = bool(acc) ^ ((cur & BARINV) != 0)
         g = (g + 1) & 255
         if KIND[scn] == 1:
             BR.twin(buf, D.br, g, kage, sage)
@@ -153,7 +153,7 @@ def emit(a, T, nframes, start=0):
     a.label("pdone")
     a.movrr0(T0, L0); a.ad(T0, 128); a.movrr(L1, T0)
     a.movrr0(T0, ACCF); a.movrr(INVF, T0)
-    a.bit_i(CUR, BARINV); a.jmp("nobi", cc="NZ"); a.ld(INVF, 1); a.label("nobi")
+    a.bit_i(CUR, BARINV); a.jmp("nobi", cc="NZ"); a.xr(INVF, 1); a.label("nobi")
     # ---- scene
     a.ad(G0, 1)
     a.ldw(0, T["kind"]); a.movrr0(T0, SCN); a.ld_ro(0x5D, T0, ireg=0)
@@ -527,7 +527,7 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
     for n in cases:
         dst, lab, size, left = build(n, "rom-euro1", start, D)
         shot = "/tmp/claude-0/euro1.pgm"
-        cyc, _ = N.run(dst, lab, shot=shot, script=f"wait 2500\npress AC\nwait {1000 + n * 40}\n")
+        cyc, _ = N.run(dst, lab, shot=shot, script=f"wait 2500\npress AC\nwait {1000 + n * 80}\n")
         got = np.array(DK.read_pgm(shot), np.uint8)
         want = twin(n, start, D)[:got.shape[0], :got.shape[1]]
         bad = int((got[:, :95] != want[:, :95]).sum())
@@ -538,7 +538,8 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
 
 
 if __name__ == "__main__":
-    if "scratch" in sys.argv[1:]: test((1, 2, 6, 25, 30, 33, 50, 61, 96), start=80)
+    if "invert" in sys.argv[1:]: test((1, 2, 6, 7, 25, 30, 48, 61, 96, 150, 192), start=96)
+    elif "scratch" in sys.argv[1:]: test((1, 2, 6, 25, 30, 33, 50, 61, 96), start=80)
     elif "tag" in sys.argv[1:]: test((1, 2, 3, 13, 20, 60, 100, 133, 140, 165, 192), start=0)
     elif "pump" in sys.argv[1:]: test((1, 2, 6, 13, 19, 40, 96), start=32)
     elif "break" in sys.argv[1:]: test((1, 2, 5, 6, 7, 20, 33, 61, 96, 150, 192), start=BR.START)
