@@ -9,7 +9,7 @@ All art is drawn procedurally here (original).
 import math, os
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from model import W, H, BAYER, to_image, SCROLL
+from model import W, H, BAYER, to_image, text_bitmap
 
 FPB = 6
 SS = 4                                            # supersampling for polygon art
@@ -17,7 +17,9 @@ BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 KICK = "K.SKK.S.K.SKK.SA"                          # drum pattern (one letter a beat)
 MELODY = [0, 4, 7, 11, 12, 11, 7, 4, 2, 5, 9, 12, 14, 12, 9, 5]   # keyboard notes, one a half-beat
-SONG = [("tag", 32), ("pump", 16), ("break", 32), ("invert", 32), ("pump", 16)]
+SONG = [("tag", 32), ("pump", 16), ("break", 32), ("scratch", 16), ("invert", 32), ("pump", 16)]
+SCROLL = text_bitmap("   SPIN THE DECK ...  CUT IT ... BACK IT UP ... DROP THE NEEDLE ...  "
+                     "HACKED IN 1985 ON A CALCULATOR ...  ", 13, 14)
 NFRAMES = sum(n for _, n in SONG) * FPB
 
 
@@ -264,12 +266,82 @@ def scene_break(f, kick, snare, accent, invert):
     return px
 
 
+# ------------------------------------------------------------------ the record deck
+CUTS = [1, 1, -1, 1, 1, -1, -1, 1]          # scratch direction each half-beat (forward / back)
+
+
+def deck_angle(f):
+    """Record position: steady spin, but on scratch bars a hand drags it back and forth."""
+    a = 0.0
+    for g in range(f):
+        b, sub = divmod(g, FPB)
+        if (b // 4) % 2:                                                 # scratch bar
+            hb = (g * 2) // FPB
+            a += 0.55 * CUTS[hb % 8] * math.sin(math.pi * ((g * 2) % FPB) / FPB) * 1.6
+        else:
+            a += 0.35                                                    # 33 rpm-ish at 12 fps
+    return a
+
+
+def scene_scratch(f, kick, snare):
+    px = np.zeros((H, W), np.uint8)
+    b, sub = divmod(f, FPB)
+    scratching = (b // 4) % 2 == 1
+    a = deck_angle(f)
+    cx, cy, R = 40, 33, 27
+    im, d = canvas()
+    d.rectangle([(cx - 34) * SS, 2 * SS, (cx + 54) * SS, 63 * SS], outline=1, width=SS)      # plinth
+    d.ellipse([(cx - R - 2) * SS, (cy - R - 2) * SS, (cx + R + 2) * SS, (cy + R + 2) * SS], fill=1)   # platter
+    for r in range(R, 9, -3):                                            # grooves
+        d.ellipse([(cx - r) * SS, (cy - r) * SS, (cx + r) * SS, (cy + r) * SS], outline=0, width=SS // 2)
+    for k in range(3):                                                   # light glint across the grooves, turning with the disc
+        g = a + k * 2.1
+        d.line([((cx + 11 * math.cos(g)) * SS, (cy + 11 * math.sin(g)) * SS),
+                ((cx + (R - 1) * math.cos(g)) * SS, (cy + (R - 1) * math.sin(g)) * SS)], fill=0, width=SS)
+    d.ellipse([(cx - 9) * SS, (cy - 9) * SS, (cx + 9) * SS, (cy + 9) * SS], fill=0)          # label
+    d.pieslice([(cx - 9) * SS, (cy - 9) * SS, (cx + 9) * SS, (cy + 9) * SS],
+               math.degrees(a), math.degrees(a) + 90, fill=1)                                  # label marking spins
+    d.ellipse([(cx - 1.5) * SS, (cy - 1.5) * SS, (cx + 1.5) * SS, (cy + 1.5) * SS], fill=1)  # spindle
+    # tone arm from the top right pivot onto the outer grooves
+    piv = (cx + 44, 10)
+    d.ellipse([(piv[0] - 4) * SS, (piv[1] - 4) * SS, (piv[0] + 4) * SS, (piv[1] + 4) * SS], fill=1)
+    hd = (cx + 15, cy + 13)
+    limb(d, piv, (cx + 38, cy + 14), 2); limb(d, (cx + 38, cy + 14), hd, 2)
+    d.rectangle([(hd[0] - 4) * SS, (hd[1] - 2) * SS, (hd[0] + 1) * SS, (hd[1] + 3) * SS], fill=1)
+    # pitch fader
+    fy = 40 + round(6 * math.sin(f * 0.05))
+    d.line([((cx + 46) * SS, 30 * SS), ((cx + 46) * SS, 58 * SS)], fill=1, width=SS)
+    d.rectangle([(cx + 43) * SS, (fy - 1) * SS, (cx + 49) * SS, (fy + 2) * SS], fill=1)
+    deck = down(im)
+    px |= deck
+    if scratching:                                                       # the hand on the record, dragging it
+        hb = (f * 2) // FPB
+        ha = a + 2.4
+        hx, hy = cx + 19 * math.cos(ha), cy + 19 * math.sin(ha)
+        im2, d2 = canvas()
+        limb(d2, (hx, hy), (hx - 30, hy + 40), 6)                        # forearm off the bottom of the screen
+        d2.ellipse([(hx - 5) * SS, (hy - 4) * SS, (hx + 5) * SS, (hy + 5) * SS], fill=1)
+        for k in range(3):                                               # fingers
+            fa = ha + 0.5 * (k - 1)
+            limb(d2, (hx, hy), (hx + 6 * math.cos(fa - 0.6), hy + 6 * math.sin(fa - 0.6)), 2)
+        stamp(px, down(im2), 0, 0, ink=1, border=1)
+        word = ("WIKKA", "WUB", "ZIKK", "WIKKA")[hb % 4]
+        zoom = 1 + 0.6 * (1 - ((f * 2) % FPB) / FPB)
+        t = text(word, round(8 * zoom))
+        stamp(px, t, min(95 - t.shape[1], 70 - t.shape[1] // 2) + (2 if CUTS[hb % 8] < 0 else 0), 1, border=1, shadow=1)
+    else:
+        t = text("SPIN", 9)
+        stamp(px, t, 93 - t.shape[1], 2 - round(2 * kick), border=1)
+    return px
+
+
 # ------------------------------------------------------------------ the show
 def frame(f):
     name, g, kick, snare, accent = env(f)
     if name == "tag": px = scene_tag(g, kick, snare)
     elif name == "pump": px = scene_pump(g, kick, snare)
     elif name == "break": px = scene_break(g, kick, snare, accent, False)
+    elif name == "scratch": px = scene_scratch(g, kick, snare)
     else: px = scene_break(g, kick, snare, accent, True)
     shake = round(2 * kick * (1 if name in ("pump", "invert") else 0.5))
     if shake: px = np.roll(px, shake if f % 2 else -shake, axis=0 if f % 4 < 2 else 1)
