@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native frame loop for the Euro demo (FX-7000G): the beat engine, the screen buffer and the LCD send
-with horizontal shake and whole-screen invert.  A test scene (static stripes + kick and snare meters)
+with horizontal shake and whole-screen invert.  A test scene (kick and snare meters)
 stands in for the real scenes; test() checks the LCD pixel for pixel against twin(), the same logic in
 Python, and reports cycles a frame.
 
@@ -31,6 +31,7 @@ NB = sum(n for _, n in E.SONG)
 
 # song flags (one byte a beat)
 KICK, SNARE, ACCENT, BARINV, STRONG = 1, 2, 4, 8, 16
+AGEMAX = 16                                # every envelope is 0 from age 12; ages stop at 16
 
 # bank-1 state
 SUBC, CUR, ACCF, PAR, SHK, L0, L1, INVF, FR, KB, SB_ = 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A
@@ -60,20 +61,13 @@ def song():
 
 
 def env_tables():
-    kick = [math.exp(-a / 3) if a < 12 else 0.0 for a in range(256)]
-    snare = [math.exp(-a / 2.5) if a < 12 else 0.0 for a in range(256)]
+    kick = [math.exp(-a / 3) if a < 12 else 0.0 for a in range(AGEMAX + 1)]
+    snare = [math.exp(-a / 2.5) if a < 12 else 0.0 for a in range(AGEMAX + 1)]
     strong = bytes(round(2 * k) for k in kick)
     weak = bytes(round(1 * k) for k in kick)
     kbar = bytes(round(96 * k) for k in kick)
     sbar = bytes(round(96 * s) for s in snare)
     return strong, weak, kbar, sbar
-
-
-def static_buffer():
-    buf = bytearray(1024)
-    for b in range(6):
-        for c in range(96): buf[128 * b + 8 + c] = ((c * 7) ^ (b * 29) ^ (c >> 3)) & 0xFF
-    return buf
 
 
 class Datas:
@@ -85,10 +79,10 @@ def twin(nframes, start=0, D=None):
     """Screen (64 x 96, 1 = dark) after nframes frames, starting at beat start."""
     flags, scene = song(); strong, weak, kbar, sbar = env_tables()
     D = D or Datas()
-    buf = static_buffer()
-    kage = sage = 254; beat = start; sub = 0; par = 0; cur = 0; scn = 0; old = 255; g = 0
+    buf = bytearray(1024)
+    kage = sage = AGEMAX; beat = start; sub = 0; par = 0; cur = 0; scn = 0; old = 255; g = 0
     for f in range(nframes):
-        kage = (kage + 1) & 255; sage = (sage + 1) & 255
+        kage = min(kage + 1, AGEMAX); sage = min(sage + 1, AGEMAX)
         acc = 0
         if sub == 0:
             sub = 6; cur = flags[beat]; scn = scene[beat]; beat += 1
@@ -121,16 +115,18 @@ def twin(nframes, start=0, D=None):
 def emit(a, T, nframes, start=0):
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)      # display on
-    # buffer from the static image in ROM (BUP: (+IZ) <- (+IX) until IX == IY)
     for i in range(8): a.ld0(0x08 + i, 0xFF)                                          # invert mask
     a.ldw(2, BUF - 1)
-    a.cal("COPYSTATIC")
-    a.ld0(KAGE, 254); a.ld0(SAGE, 254); a.ld0(BEAT, start); a.ld0(OLD, 255); a.ld0(C80, 0x80); a.ld(SUBC, 0); a.ld(PAR, 0); a.ld(CUR, 0)
+    a.ldm_fill(0x48, 0x4F, 0); a.ld(0x57, 128)                                         # clear the buffer
+    a.label("clr0"); a.stm(0x48, 0x4F, ireg=2); a.sb(0x57, 1); a.jmp("clr0", cc="NZ")
+    a.ld0(KAGE, AGEMAX); a.ld0(SAGE, AGEMAX); a.ld0(BEAT, start); a.ld0(OLD, 255); a.ld0(C80, 0x80); a.ld(SUBC, 0); a.ld(PAR, 0); a.ld(CUR, 0)
     a.ld(FR, nframes & 0xFF); a.ld(FRH, (nframes >> 8) + (1 if nframes & 0xFF else 0))
     a.label("A")
     a.label("FRAME")
     # ---- beat engine
-    a.ad(KAGE, 1); a.ad(SAGE, 1); a.ld(ACCF, 0)
+    for r in (KAGE, SAGE):                                 # ages count up to AGEMAX and stay there
+        a.ad(r, 1); a.movrr(0x5D, r); a.sb(0x5D, AGEMAX + 1); a.jmp(f"age{r}", cc="C"); a.ld0(r, AGEMAX); a.label(f"age{r}")
+    a.ld(ACCF, 0)
     a.an(SUBC, 0xFF); a.jmp("nobeat", cc="NZ")
     a.ld(SUBC, 6)
     a.ldw(0, T["flags"]); a.ld_ro(CUR, BEAT, ireg=0)
@@ -177,10 +173,6 @@ def emit(a, T, nframes, start=0):
     else:
         a.jmp("FRAME"); a.label("B"); a.jmp("B")
     # ---- subroutines
-    a.label("COPYSTATIC")                                  # 1024 bytes, 8 at a time
-    a.ldw(0, T["static"]); a.ld(0x57, 128)
-    a.label("cs"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x57, 1); a.jmp("cs", cc="NZ")
-    a.rtn()
     a.label("METER")                                       # IZ = row - 1, $56 = lit columns, $57 = 96
     a.label("m1"); a.an(0x56, 0xFF); a.jmp("m2", cc="NZ", neg=True)
     a.ld(0x5E, 0xFF); a.st_inc(0x5E, 2); a.sb(0x56, 1); a.sb(0x57, 1); a.jmp("m1")
@@ -290,33 +282,37 @@ CODE_END = 0x2800                          # code below, data above (to $4000)
 def build(nframes, name="rom-euro", start=0, D=None):
     D = D or Datas()
     free = G.usable() + [[CODE_END, 0x4000]]
-    T = {k: G.pages(free, 1) for k in ("flags", "scene", "strong", "weak", "kbar", "sbar", "sprites",
-                                        "pose", "dx", "tx", "w1", "w2", "bk", "tv", "kind", "ph", "wi", "bq", "mirror")}
-    T["static"] = G.pages(free, 4); T["kb"] = G.alloc(free, 256)
-    # sprites: dancers 0-12, titles 16-19, key patches 32-59 (address page: lo +0, hi +128)
     br, pu = D.br, D.pu
+    # sprites: dancers 0-12, titles 16-19, key patches 32-59, rays 64-67, boxes 70-73, words 80-97
+    # (address table: lo at +i, hi at +128+i)
     numbered = [(i, s) for i, s in enumerate(br.dancers)] + [(16 + i, s) for i, s in enumerate(br.titles)] + \
                [(32 + i, s) for i, s in enumerate(br.patches)] + [(64 + i, s) for i, s in enumerate(pu.rays)] + \
                [(70 + i, s) for i, s in enumerate(pu.boxes)] + [(80 + i, s) for i, s in enumerate(pu.words)]
-    adr = bytearray(256); blobs = []
+    top = max(i for i, _ in numbered) + 1
+    adr = bytearray(128 + top); blobs = []
     for i, spr in numbered:
         p = G.alloc(free, len(spr)); adr[i], adr[128 + i] = p & 0xFF, p >> 8; blobs.append((p, spr))
-    t = br.t
-    mirror = bytearray(256)
+    mirror = bytearray(128 + PU.NPH)
     for k in range(PU.NPH):                                # phase -k's last chunk of band 0 (column 40)
-        p = (adr[128 + 64 + (PU.NPH - k) % PU.NPH] << 8 | adr[64 + (PU.NPH - k) % PU.NPH]) + 40
+        m = (PU.NPH - k) % PU.NPH
+        p = (adr[128 + 64 + m] << 8 | adr[64 + m]) + 40
         mirror[k], mirror[128 + k] = p & 0xFF, p >> 8
-    ref = {"kind": bytes(KIND), "ph": pu.t["ph"], "wi": bytes(v + 80 for v in pu.t["wi"]),
-           "bq": bytes(v + 70 for v in pu.t["bq"]), "mirror": mirror,"pose": t["pose"], "dx": t["dx"], "tx": t["tx"],
-           "w1": bytes(v + 32 if v != BR.NOKEY else v for v in t["w1"]),
-           "w2": bytes(v + 32 if v != BR.NOKEY else v for v in t["w2"]),
-           "bk": bytes(v + 32 for v in t["bk"]), "tv": bytes(v + 16 for v in t["tv"])}
-    a = Asm(N.CODE); emit(a, T, nframes, start); code = a.assemble()
+    t, ages = br.t, AGEMAX + 1
     flags, scene = song(); strong, weak, kbar, sbar = env_tables()
+    tables = {"flags": flags[:NB], "scene": scene[:NB], "kind": bytes(KIND), "sprites": adr, "mirror": mirror,
+              "strong": strong, "weak": weak, "kbar": kbar, "sbar": sbar,
+              "tv": bytes(v + 16 for v in t["tv"][:ages]), "bq": bytes(v + 70 for v in pu.t["bq"][:ages]),
+              "pose": t["pose"][:BR.NFR], "dx": t["dx"][:BR.NFR], "tx": t["tx"][:BR.NFR],
+              "w1": bytes(v + 32 if v != BR.NOKEY else v for v in t["w1"][:BR.NFR]),
+              "w2": bytes(v + 32 if v != BR.NOKEY else v for v in t["w2"][:BR.NFR]),
+              "bk": bytes(v + 32 for v in t["bk"][:BR.NFR]),
+              "ph": pu.t["ph"][:PU.NFR], "wi": bytes(v + 80 for v in pu.t["wi"][:PU.NFR]), "kb": br.kb}
+    T = {}
+    for k, v in tables.items():
+        T[k] = G.alloc(free, len(v)); blobs.append((T[k], bytes(v)))
+    a = Asm(N.CODE); emit(a, T, nframes, start); code = a.assemble()
     assert N.CODE + len(code) <= CODE_END
-    blobs += [(N.CODE, code), (T["flags"], bytes(flags)), (T["scene"], bytes(scene)), (T["strong"], strong),
-              (T["weak"], weak), (T["kbar"], kbar), (T["sbar"], sbar), (T["static"], bytes(static_buffer())),
-              (T["sprites"], bytes(adr)), (T["kb"], bytes(br.kb))] + [(T[k], bytes(v)) for k, v in ref.items()]
+    blobs.append((N.CODE, code))
     left = sum(hi - lo for lo, hi in free)
     return N.make_rom(blobs, name), a.labels, len(code), left
 
