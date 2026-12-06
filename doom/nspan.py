@@ -401,8 +401,8 @@ def wbe_table():
 
 
 G8 = {}                                                                  # column j of a block -> its register group:
-_b0, _b1 = [0x00, 0x08, 0x10, 0x20], [0x40, 0x48, 0x60, 0x68]           # bank by the parity of j, so every swap of the
-for _j in range(8): G8[_j] = (_b1 if bin(_j).count("1") & 1 else _b0).pop(0)   # transpose pairs a bank-1 run with a bank-0 run
+_b0, _b1 = [0x00, 0x08, 0x10, 0x20], [0x40, 0x48, 0x60, 0x68]           # 4 groups a bank (16 of the 28 transpose pairs
+for _j in range(8): G8[_j] = (_b1 if bin(_j).count("1") & 1 else _b0).pop(0)   # cross the banks: one XC each)
 
 
 def transpose8(a, t1=0x5D, t0=0x1C):
