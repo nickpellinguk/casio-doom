@@ -19,7 +19,7 @@ KICK = "K.SKK.S.K.SKK.SA"                          # drum pattern (one letter a 
 MELODY = [0, 4, 7, 11, 12, 11, 7, 4, 2, 5, 9, 12, 14, 12, 9, 5]   # keyboard notes, one a half-beat
 SONG = [("tag", 32), ("pump", 16), ("break", 32), ("scratch", 16), ("invert", 32), ("pump", 16)]
 SCROLL = text_bitmap("   SPIN THE DECK ...  CUT IT ... BACK IT UP ... DROP THE NEEDLE ...  "
-                     "HACKED IN 1985 ON A CALCULATOR ...  ", 13, 14)
+                     "HACKED IN 1985 ON A PROPER CASIO ...  ", 13, 14)
 NFRAMES = sum(n for _, n in SONG) * FPB
 
 
