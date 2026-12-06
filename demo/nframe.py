@@ -587,7 +587,10 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
 
 
 if __name__ == "__main__":
-    if "pace" in sys.argv[1:]: pace()
+    if "rom" in sys.argv[1:]:                  # the show, looping forever, in out/demo
+        dst, lab, size, left = build(0, "demo")
+        print(f"{dst}/rom1.bin: code {size} bytes, ROM left {left}")
+    elif "pace" in sys.argv[1:]: pace()
     elif "invert" in sys.argv[1:]: test((1, 2, 6, 7, 25, 30, 48, 61, 96, 150, 192), start=96)
     elif "scratch" in sys.argv[1:]: test((1, 2, 6, 25, 30, 33, 50, 61, 96), start=80)
     elif "tag" in sys.argv[1:]: test((1, 2, 3, 13, 20, 60, 100, 133, 140, 165, 192), start=0)
