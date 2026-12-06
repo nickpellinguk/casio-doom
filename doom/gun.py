@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
 """The player's hand and pistol: original 16-row art drawn every frame into bands 5 and 6 (rows 40..55),
-centred above the panel. '#' dark, 'o' light (the outline that keeps it readable on dark floor),
+just left of centre above the panel. '#' dark, 'o' light: a dark pistol with a lit rim on its top and left edges, held up by a light
+hand with a dark outline that runs off the bottom edge;
 ' ' transparent. In software: per 8-column chunk, bitmap = (bitmap & ~opaque) | dark, with runs."""
 import zfix as M
 
-ART = ["         ooo         ",        # rows 40..55 (bands 5 and 6)
-       "        o###o        ",
-       "        o#o#o        ",
-       "        o###o        ",
-       "       o#####o       ",
-       "       o##o##o       ",
-       "       o##o##o       ",
-       "      o#######o      ",
-       "      o##ooo##o      ",
-       "     o##o###o##o     ",
-       "    o###o###o###o    ",
-       "   o##oo#####oo##o   ",
-       "  o##o#########o##o  ",
-       " o###o#########o###o ",
-       "o####o#########o####o",
-       "#####o#########o#####"]
-X0 = 37                                       # the first column (the view is 95 wide: centred on 47)
-NCH = 3                                       # 8-column chunks per band (24 >= 21 columns)
+ART = ['        ooo      ',
+       '       o###      ',
+       '       o#o#      ',
+       '       o###      ',
+       '      o####      ',
+       '      o#o##      ',
+       '      o####      ',
+       '     oo#####     ',
+       '    #o#o####     ',
+       '   #oo#oo###o#   ',
+       '  #ooo####oo#o#  ',
+       ' #oooo#oo#ooooo# ',
+       ' #ooo#oooooooooo#',
+       '#oooo#oooooooooo#',
+       '#ooooo#ooooooooo#',
+       '#oooooo#oooooooo#']   # pistol: dark, lit rim top and left; hand: light, dark outline
+X0 = 38                                       # the first column (as the overlay: the grid at ~0.4 of the view)
+NCH = 3                                       # 8-column chunks per band (24 >= 17 columns)
 BANDS = (5, 6)
 
 
