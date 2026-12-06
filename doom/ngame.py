@@ -130,6 +130,9 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     import panel as PN
     padr = alloc(free, 96); blobs = blobs + [(padr, PN.panel_bytes())]
     SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
+    N.QSQ = max(((hi - 1024) & ~0xFF for lo, hi in free if ((hi - 1024) & ~0xFF) >= lo), default=None)   # 4 aligned pages, at a region's top
+    assert N.QSQ is not None, "ROM: no 4 free aligned pages for the quarter squares"
+    take(free, N.QSQ, 1024); blobs = blobs + [(N.QSQ, N.qsq_table())]
     a = Asm(N.CODE)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
