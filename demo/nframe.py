@@ -168,6 +168,16 @@ def emit(a, T, nframes, start=0):
         a.ldw(2, BUF + 128 * band + 7); a.ld(0x57, 96); a.movrr0(T0, n); a.movrr(0x56, T0)
         a.cal("METER")
     a.label("drawn")
+    # ---- pacing: burn the cycles this frame's drawing left over (pad[SUBC][BEAT], measured by pace())
+    a.movrr0(T0, SUBC)
+    a.ldw(0, T["padlo"]); a.ld_ro(0x54, T0, ireg=0); a.ldw(0, T["padhi"]); a.ld_ro(0x55, T0, ireg=0)
+    a.movrr0(0x38, 0x54); a.movrr0(T1, 0x55); a.movrr(0x78, T1)
+    a.ld_ro(0x5D, BEAT, ireg=0)
+    a.an(0x5D, 0xFF); a.jmp("padded", cc="NZ", neg=True)
+    a.label("pad_o"); a.ld(0x57, PADK)
+    a.label("pad_i"); a.sb(0x57, 1); a.jmp("pad_i", cc="NZ")
+    a.sb(0x5D, 1); a.jmp("pad_o", cc="NZ")
+    a.label("padded")
     # ---- send
     a.an(INVF, 0xFF); a.jmp("sendinv", cc="NZ")
     send(a, "SEND"); a.jmp("sent")
@@ -460,8 +470,14 @@ def fader_tables(sc):
     return out
 
 
-def build(nframes, name="rom-euro", start=0, D=None):
+PADK = 8                                   # inner delay loop count: one pad unit
+PACE = os.path.join(HERE, "pace.bin")      # pad units per frame, [sub][beat] (written by pace())
+TARGET = 68250                             # 75 ms at 910 kHz
+
+
+def build(nframes, name="rom-euro", start=0, D=None, pad=None):
     D = D or Datas()
+    if pad is None: pad = open(PACE, "rb").read() if os.path.exists(PACE) else bytes(6 * NB)
     free = G.usable()
     br, pu = D.br, D.pu
     # sprites: dancers 0-12, titles 16-19, key patches 32-59, rays 64-67, boxes 70-73, words 80-97
@@ -507,17 +523,50 @@ def build(nframes, name="rom-euro", start=0, D=None):
               "w1": bytes(v + 32 if v != BR.NOKEY else v for v in t["w1"][:BR.NFR]),
               "w2": bytes(v + 32 if v != BR.NOKEY else v for v in t["w2"][:BR.NFR]),
               "bk": bytes(v + 32 for v in t["bk"][:BR.NFR]),
-              "ph": pu.t["ph"][:PU.NFR], "wi": bytes(v + 80 for v in pu.t["wi"][:PU.NFR]), "kb": br.kb}
+              "ph": pu.t["ph"][:PU.NFR], "wi": bytes(v + 80 for v in pu.t["wi"][:PU.NFR]), "kb": br.kb,
+              "pad": pad, "padlo": bytes(6), "padhi": bytes(6)}
     a = Asm(N.CODE); emit(a, {k: 0 for k in tables}, nframes, start); size = len(a.assemble())
     free.append([N.CODE + size, 0x4000])                   # data fills the code area after the code
     T = {}
     for k, v in tables.items():
         T[k] = G.alloc(free, len(v)); blobs.append((T[k], bytes(v)))
+    rows = [T["pad"] + s * NB - 1 for s in range(6)]
+    for k, v in (("padlo", bytes(r & 255 for r in rows)), ("padhi", bytes(r >> 8 for r in rows))):
+        blobs = [(p, v if p == T[k] else b) for p, b in blobs]
     a = Asm(N.CODE); emit(a, T, nframes, start); code = a.assemble()
     assert len(code) == size
     blobs.append((N.CODE, code))
     left = sum(hi - lo for lo, hi in free)
     return N.make_rom(blobs, name), a.labels, len(code), left
+
+
+def measure(pad, start=0, n=None):
+    """Cycles each frame takes (FRAME to FRAME) over the show, with pad table pad."""
+    import subprocess
+    n = n or NB * FPB
+    dst, lab, size, left = build(n, "rom-euro1", start, pad=pad)
+    env = dict(os.environ, BENCH_A=f"{lab['A']:04X}", BENCH_B=f"{lab['B']:04X}", BENCH_M=f"{lab['FRAME']:04X}")
+    sc = "/tmp/claude-0/pace.txt"; open(sc, "w").write(f"wait 2500\npress AC\nwait {n * 80 + 1000}\n")
+    out = subprocess.run([os.path.join(HERE, "..", "build", "fxbench"), "-d", dst, sc], capture_output=True,
+                         text=True, env=env).stderr
+    m = [int(l.split()[1]) for l in out.splitlines() if l.startswith("MARK")]
+    return np.diff(m), left
+
+
+def pace():
+    """Measure every frame with no padding and with one unit everywhere, then write the pad table."""
+    d0, _ = measure(bytes(6 * NB))
+    d1, _ = measure(bytes([1]) * (6 * NB))
+    unit = float(np.median(d1 - d0))
+    pad = bytearray(6 * NB)
+    for f, c in enumerate(d0):
+        b, k = divmod(f, FPB)
+        pad[(5 - k) * NB + b] = max(0, min(255, round((TARGET - c) / unit)))
+    pad[(5 - (NB * FPB - 1) % FPB) * NB + NB - 1] = pad[(5 - (NB * FPB - 2) % FPB) * NB + NB - 1]
+    open(PACE, "wb").write(pad)
+    d, left = measure(bytes(pad))
+    print(f"unpadded {d0.min()}-{d0.max()} cycles, unit {unit:.0f}; paced {d.min()}-{d.max()} "
+          f"(target {TARGET}, {d.min() / 910:.1f}-{d.max() / 910:.1f} ms); ROM left {left}")
 
 
 def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
@@ -538,7 +587,8 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
 
 
 if __name__ == "__main__":
-    if "invert" in sys.argv[1:]: test((1, 2, 6, 7, 25, 30, 48, 61, 96, 150, 192), start=96)
+    if "pace" in sys.argv[1:]: pace()
+    elif "invert" in sys.argv[1:]: test((1, 2, 6, 7, 25, 30, 48, 61, 96, 150, 192), start=96)
     elif "scratch" in sys.argv[1:]: test((1, 2, 6, 25, 30, 33, 50, 61, 96), start=80)
     elif "tag" in sys.argv[1:]: test((1, 2, 3, 13, 20, 60, 100, 133, 140, 165, 192), start=0)
     elif "pump" in sys.argv[1:]: test((1, 2, 6, 13, 19, 40, 96), start=32)
