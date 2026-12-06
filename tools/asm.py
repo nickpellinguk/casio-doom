@@ -409,3 +409,119 @@ def _andrr(self, dst, src): self._xreg(0x04, dst, src, hi7=False)   # dst(b1) &=
 def _orrr(self, dst, src): self._xreg(0x06, dst, src, hi7=False)    # dst(b1) |= src(b0)
 Asm.andrr = _andrr
 Asm.orrr = _orrr
+
+
+# ---------------------------------------------------------------------------------------------------
+# Previously unused opcodes (decoders: src/decode.pas dtab, handlers: src/exec.pas). Each is checked
+# on the emulator by tools/optest.py. Index registers: I0 = IX, I1 = IY, I2 = IZ, I3 = SP.
+
+def _adw(self, ireg, imm):               # ADW I, imm8: I += imm (AdwSbw $48), 2 bytes
+    self.buf += bytes([0x48 | (ireg & 3), imm & 0xFF])
+def _sbw(self, ireg, imm):               # SBW I, imm8: I -= imm (AdwSbw $4C)
+    self.buf += bytes([0x4C | (ireg & 3), imm & 0xFF])
+def _st_imm(self, ireg, imm, mode="inc"):  # ST (I), imm8: mode inc = (+I), "w" = (I), dec = (-I) (StMemoIm8)
+    self.buf += bytes([{"inc": 0xC8, "w": 0xD0, "dec": 0xD8}[mode] | (ireg & 3), imm & 0xFF])
+def _ld_io(self, dst, ireg, off, minus=False):   # dst(bank0) <- (I +/- imm8); I unchanged (LdRegImOffs $1A8/$1AC)
+    self.buf += bytes([(0xAC if minus else 0xA8) | (ireg & 3), _byte1_reg1(dst, True), off & 0xFF])
+def _st_io(self, src, ireg, off, minus=False):   # (I +/- imm8) <- src(bank0) (StImOffsReg $188/$18C)
+    self.buf += bytes([(0x8C if minus else 0x88) | (ireg & 3), _byte1_reg1(src, True), off & 0xFF])
+def _run_io(self, op0, first, last, off):
+    x, y = _xy_for_array(op0, first, last, off, force_high=True)
+    assert reg1(x) == first and rl1(x, y) == last and im6(x, y) == off
+    self.buf += bytes([op0, x, y])
+def _ldm_io(self, first, last, ireg, off, minus=False):  # bank0 run <- (I +/- imm6)..; minus walks regs down
+    _run_io(self, (0xBC if minus else 0xB8) | (ireg & 3), first, last, off)
+def _stm_io(self, first, last, ireg, off, minus=False):  # (I +/- imm6).. <- bank0 run (StmImOffsAry $198/$19C)
+    _run_io(self, (0x9C if minus else 0x98) | (ireg & 3), first, last, off)
+def _aryim(op1):                          # AryIm6 / TAryIm6: run op= imm6 (imm only into the first reg,
+    def f(self, first, last, imm):        # carry chained); bank from first; LDM fill puts imm in every reg
+        op0 = op1 | (0 if first >= 0x40 else 0x08)
+        x, y = _xy_for_array(op0, first, last, imm, force_high=True)
+        self.buf += bytes([op0, x, y])
+    return f
+def _exch(op0):                           # ExchReg: dst(bank1), src(bank0)
+    def f(self, dst, src):
+        self.buf += bytes([op0, _byte1_reg1(src, True), _byte2_reg2(dst)])
+    return f
+def _exchm(op0):                          # ExchAry: bank1 run dst <-> bank0 run src, n regs
+    def f(self, dstf, srcf, n):
+        x1, x2 = _xy_for_aluarr(dstf, srcf, n)
+        self.buf += bytes([op0, x1 | 0x80, x2])
+    return f
+def _bup(self): self.buf += bytes([0xE2])  # BUP: (+IZ) <- (+IX), repeated until IX == IY; 14 cycles/byte
+def _bdn(self): self.buf += bytes([0xF2])  # BDN: (-IZ) <- (-IX), same
+def _search(op1):                         # SUP/SDN reg, I: (+/-I) until = reg or I == IY; 16 cycles/byte
+    def f(self, reg, ireg=0):
+        op0 = op1 | (ireg & 3)                # SUP compares with a bank-1 reg, SDN with a bank-0 reg
+        assert (reg >= 0x40) == (regbank(op0) != 0), "SUP needs a bank-1 reg, SDN a bank-0 reg"
+        self.buf += bytes([op0, _byte1_reg1(reg & 0x3F, True)])
+    return f
+def _unreg(op1, hi7):                     # UnReg one register; bank from the register
+    def f(self, reg):
+        op0 = op1 | (0 if reg >= 0x40 else 0x08)
+        b1 = _byte1_for_reg(op0, reg)
+        self.buf += bytes([op0, (b1 | 0x80) if hi7 else (b1 & 0x7F)])
+    return f
+def _bit_i(self, reg, imm):               # BIT reg, imm8: flags of (~reg & imm), nothing stored ($152/$15A)
+    self._reg_imm(0x52 if reg >= 0x40 else 0x5A, reg, imm)
+
+Asm.adw, Asm.sbw, Asm.st_imm = _adw, _sbw, _st_imm
+Asm.ld_io, Asm.st_io, Asm.ldm_io, Asm.stm_io = _ld_io, _st_io, _ldm_io, _stm_io
+Asm.adbm_i, Asm.sbbm_i, Asm.adm_i, Asm.sbm_i = _aryim(0x10), _aryim(0x11), _aryim(0x12), _aryim(0x13)
+Asm.ldm_fill = _aryim(0x57)
+Asm.tadm_i, Asm.tsbm_i = _aryim(0x32), _aryim(0x33)
+Asm.swp2, Asm.xcls, Asm.xc, Asm.xchs = _exch(0x14), _exch(0x16), _exch(0x1C), _exch(0x1E)
+Asm.swpm, Asm.xclsm, Asm.xcm, Asm.xchsm = _exchm(0x15), _exchm(0x17), _exchm(0x1D), _exchm(0x1F)
+Asm.bup, Asm.bdn = _bup, _bdn
+Asm.sup, Asm.sdn = _search(0x34), _search(0x3C)
+Asm.cmp, Asm.swp = _unreg(0xE0, False), _unreg(0xE0, True)   # CMP = negate; SWP = swap nibbles
+Asm.cmpm = lambda self, first, last: self._unary_run(0xE1, first, last, False)   # multi-byte negate
+Asm.invm = lambda self, first, last: self._unary_run(0xF1, first, last, False)
+Asm.bit_i = _bit_i
+
+
+# --- shifts without clear-carry (clc costs 18 cycles): rotate through the stale carry, then mask once.
+#     4 bits is a nibble swap (swp 4 / dium, didm 14 for 2 bytes). Flags are NOT those of a plain shift:
+#     the closing AND clears C. Bank-1 registers only (an).
+def _rotplan(n, left, width=8):
+    """Shortest SWP/ROU/ROD sequence that leaves x << n (or >> n) under one mask, whatever the stale carry.
+    Found by trying every sequence up to 4 ops on all 256 values and both carries (all ops cost 4)."""
+    import itertools
+    fm = ((1 << width) - 1) if left else (0xFF << (8 - width)) & 0xFF   # the field that matters: low (<<) or high (>>) bits
+    want = (lambda x: ((x & fm) << n) & 255) if left else (lambda x: (x & fm) >> n)
+    mask = (fm << n) & 0xFF if left else fm >> n
+    def step(op, x, c):
+        if op == "swp": return ((x << 4) | (x >> 4)) & 255, c
+        if op == "rou": return ((x << 1) | c) & 255, x >> 7
+        return (x >> 1) | (c << 7), x & 1
+    for L in range(1, 5):
+        for seq in itertools.product(("swp", "rou", "rod"), repeat=L):
+            ok = True
+            for x in range(256):
+                for c in (0, 1):
+                    y, cc = x, c
+                    for op in seq: y, cc = step(op, y, cc)
+                    if y & mask != want(x): ok = False; break
+                if not ok: break
+            if ok: return seq, mask
+    raise ValueError(n)
+_ROT = {}
+def _shift(self, r, n, left, width=8):            # width: only the low (<<) / high (>>) width bits are shifted in
+    assert 1 <= n <= 7 and r >= 0x40
+    if (n, left, width) not in _ROT: _ROT[(n, left, width)] = _rotplan(n, left, width)
+    seq, mask = _ROT[(n, left, width)]
+    for op in seq: getattr(self, op)(r)
+    self.an(r, mask)
+def _shl(self, r, n, width=8): _shift(self, r, n, True, width)     # r <<= n (one byte)
+def _shr(self, r, n, width=8): _shift(self, r, n, False, width)    # r >>= n (one byte, unsigned)
+def _shl16(self, lo, hi, n):             # hi:lo <<= n (n = 1..4)
+    assert 1 <= n <= 4 and lo >= 0x40 and hi == lo + 1
+    if n == 4: self.dium(lo, hi); return
+    for _ in range(n): self.rou(lo); self.rou(hi)
+    self.an(lo, (0xFF << n) & 0xFF)
+def _shr16(self, lo, hi, n):             # hi:lo >>= n (unsigned, n = 1..4)
+    assert 1 <= n <= 4 and lo >= 0x40 and hi == lo + 1
+    if n == 4: self.didm(hi, lo); return
+    for _ in range(n): self.rod(hi); self.rod(lo)
+    self.an(hi, 0xFF >> n)
+Asm.shl, Asm.shr, Asm.shl16, Asm.shr16 = _shl, _shr, _shl16, _shr16

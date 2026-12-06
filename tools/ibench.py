@@ -38,8 +38,28 @@ tests = {
  "byum 8 regs": lambda a: [a.byum(0x48, 0x4F) for _ in range(10)],
  "dium 8 regs": lambda a: [a.dium(0x48, 0x4F) for _ in range(10)],
  "roum 8 regs": lambda a: [a.roum(0x48, 0x4F) for _ in range(10)],
+ "adw": lambda a: [a.adw(2, 1) for _ in range(10)],
+ "st imm (+I)": lambda a: [(a.ldw(2, 0x4fff), a.st_imm(2, 0)) for _ in range(10)],
+ "ldw (to subtract)": lambda a: [a.ldw(2, 0x4fff) for _ in range(10)],
+ "ld io (I+imm8)": lambda a: [a.ld_io(0x10, 0, 5) for _ in range(10)],
+ "st io (I+imm8)": lambda a: [(a.st_io(0x10, 2, 5)) for _ in range(10)],
+ "ldm io 8 regs": lambda a: [a.ldm_io(0x08, 0x0F, 0, 5) for _ in range(10)],
+ "stm io 8 regs": lambda a: [a.stm_io(0x08, 0x0F, 2, 5) for _ in range(10)],
+ "adm imm 2 regs": lambda a: [a.adm_i(0x50, 0x51, 5) for _ in range(10)],
+ "adm imm 8 regs": lambda a: [a.adm_i(0x48, 0x4F, 5) for _ in range(10)],
+ "ldm fill 8 regs": lambda a: [a.ldm_fill(0x48, 0x4F, 5) for _ in range(10)],
+ "tsbm imm 2 regs": lambda a: [a.tsbm_i(0x50, 0x51, 5) for _ in range(10)],
+ "swp": lambda a: [a.swp(0x50) for _ in range(10)],
+ "xcls": lambda a: [a.xcls(0x50, 0x10) for _ in range(10)],
+ "xclsm 8 regs": lambda a: [a.xclsm(0x48, 0x08, 8) for _ in range(10)],
+ "xcm 8 regs": lambda a: [a.xcm(0x48, 0x08, 8) for _ in range(10)],
+ "cmpm 8 regs": lambda a: [a.cmpm(0x48, 0x4F) for _ in range(10)],
+ "bit imm": lambda a: [a.bit_i(0x50, 3) for _ in range(10)],
+ "bup 16 bytes + 3 ldw": lambda a: [(a.ldw(0, 0x4000), a.ldw(1, 0x4010), a.ldw(2, 0x4100), a.bup()) for _ in range(10)],
+ "3 ldw (to subtract)": lambda a: [(a.ldw(0, 0x4000), a.ldw(1, 0x4010), a.ldw(2, 0x4100)) for _ in range(10)],
  "jmp (taken)": lambda a: [(a.jmp(f"j{id(a)}_{k}"), a.label(f"j{id(a)}_{k}")) for k in range(10)],
 }
-print("loop overhead per iteration:", base / 200)
-for k, f in tests.items():
+if __name__ == "__main__": print("loop overhead per iteration:", base / 200)
+if __name__ == "__main__":
+  for k, f in tests.items():
     c = bench(f); print(f"{k:22s} {(c - base) / 2000:5.1f} cycles")

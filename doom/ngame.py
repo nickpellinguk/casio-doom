@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import native as N, nwalls as NW, nspan as SP, nfloor8 as F, rcast as RCS, zfix as M, nceil as CE
 import extrom as E
-from asm import Asm, CMD
+from asm import Asm, CMD, DAT
 from mac import *
 
 CODE_END = 0x4000                                    # $1800..: main code, then the floor's piece routines and block
@@ -86,6 +86,7 @@ def layout():
     take(free, N.ZMAP, 144)
     relocate(free)
     # the caster's columns and records (nwalls' allocator: region 4 is the record base)
+    NW.COLBYTES = 7                                                      # (band 7 is the panel)
     NW.FREE[:] = [[0, 0]] * 4 + [[NW.RBASE, NW.RBASE + 8]] + [list(f) for f in free]
     SP.FREE[:] = NW.FREE
     db, zm = SP.data_blobs()
@@ -126,9 +127,14 @@ DEMO = 0x4000                                        # RAM: the demo keys (prelo
 def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=True):
     """game = (px, py, view) with the keyboard, or demo key bytes; pose = (px, py, view): one frame."""
     blobs, free, zm = layout()
+    import panel as PN
+    padr = alloc(free, 96); blobs = blobs + [(padr, PN.panel_bytes())]
     a = Asm(N.CODE)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    a.ld(0x40, 0x92); a.ld(0x41, 0); a.ld(0x42, 3); a.stlem(0x40, 0x42, CMD)   # the panel: controller 1, row 3 (band 7)
+    a.ld0(0x39, padr & 0xFF); a.ld(0x79, padr >> 8); a.ld(0x47, 12)
+    a.label("pnl"); a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp("pnl", cc="NZ")
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)
     if demo is not None: a.ld(N.PPLO, DEMO & 0xFF); a.ld(N.PPHI, DEMO >> 8)   # (the demo keys: preloaded RAM)
@@ -166,7 +172,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
 
 def test(views):
     """CV against nspan.spec; the screen against the light and floor models applied over the same frame without them."""
-    import drawkernel as D
+    import drawkernel as D, panel as PN
     ok = True; cy = []
     for px, py, k in views:
         dst, lab, n, zm, left = build("rom-game1", pose=(px, py, k))
@@ -177,11 +183,13 @@ def test(views):
         bad = sum(g != w for g, w in zip(got, want))
         d2, l2, *_ = build("rom-game0", pose=(px, py, k), floor=False, lights=False)
         _, wb = N.run(d2, l2, ram=(N.WBA + 1, 96), shot=shot); walls = D.read_pgm(shot)
-        scr = {b: bytearray([0] + [sum(M.lcd_bits(1 << r) for r in range(8) if 8 * b + r < 63 and walls[8 * b + r][x]) for x in range(95)] + [0])
+        scr = {b: bytearray([0] + [sum(M.lcd_bits(1 << r) for r in range(8) if 8 * b + r < 56 and walls[8 * b + r][x]) for x in range(95)] + [0])
                for b in range(8)}
         CE.spec(px, py, k, wb, scr)
         F.spec(F.build_tables(), px, py, k, wb[:95] + [63], scr)              # (column 95 is off screen)
-        exp = [[1 if scr[y // 8][1 + x] & M.lcd_bits(1 << (y % 8)) else 0 for x in range(95)] for y in range(63)]
+        exp = [[1 if scr[y // 8][1 + x] & M.lcd_bits(1 << (y % 8)) else 0 for x in range(95)] for y in range(56)]
+        exp += PN.panel_rows()                                              # rows 56..62: the panel
+        exp = [r[:95] for r in exp]
         pd = sum(got_scr[y][x] != exp[y][x] for y in range(63) for x in range(95))
         print(f"({px / 256:.2f}, {py / 256:.2f}, {22.5 * k:5.1f}): {cyc} cycles, CV differs in {bad} columns, pixels {pd}")
         ok &= bad == 0 and pd == 0

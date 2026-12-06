@@ -81,6 +81,9 @@ def alloc(free, n):
     raise AssertionError("ROM full")
 
 
+COLBYTES = 8                                                          # bytes stored per column image (game: 7, band 7 is the panel)
+
+
 def data_blobs():
     free = [list(f) for f in FREE]; blobs = []
     alloc(free[4:], 8)                                                # (RBASE)
@@ -89,9 +92,9 @@ def data_blobs():
         ty, par = key if isinstance(key, tuple) else (key, 0)
         page = bytearray([0xFF] * 244)
         for i in range(116):
-            col = bytes(type_column(TYPES[ty], M.hrep(i), par))
+            col = bytes(type_column(TYPES[ty], M.hrep(i), par))[:COLBYTES]
             if col not in seen:
-                seen[col] = alloc(free, 8); blobs.append((seen[col], col))
+                seen[col] = alloc(free, COLBYTES); blobs.append((seen[col], col))
             adr = seen[col]
             page[i], page[128 + i] = adr & 0xFF, adr >> 8
         blobs.append((pg << 8, bytes(page)))

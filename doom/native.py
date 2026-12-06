@@ -71,13 +71,14 @@ def emit_exp(a):
     a.ldw(0, EXPM); a.ld_ro(0x58, 0x02); a.ld(0x59, 1)
     a.ldw(0, EJLO); a.ld_ro(0x5B, 0x03)
     a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.clc(); a.ijmp(0x1E, 0x5C)
-    in_page(a, 7 * 4 + 3 + 8 * 9)
+    in_page(a, 7 * 4 + 3 + 8 * 4 + 3)
     a.label("ex_run"); a.buf[pg + 2] = a.labels["ex_run"] >> 8
     for j in range(7):                                                 # ex_l{j}: 7 - j left shifts
         a.label(f"ex_l{j}"); a.rou(0x58); a.rou(0x59)
     a.jmp("ex_o")
     for j in range(8):                                                 # ex_r{j}: 8 - j right shifts
-        a.label(f"ex_r{j}"); a.clc(); a.rod(0x59); a.rod(0x58)
+        a.label(f"ex_r{j}"); a.rod(0x59); a.rod(0x58)                  # no clc: the stale carry entering $59
+    a.ld(0x59, 0)                                                      # reaches bit 0 only after 8 shifts
     a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
     a.label("ex_z"); a.ld(0x58, 0); a.ld(0x59, 0); a.jmp("ex_o")      # (all paths: result in $58,$59 too)
     a.label("ex_big"); a.ld(0x58, 0xFF); a.ld(0x59, 0xFF); a.jmp("ex_o")
@@ -242,7 +243,9 @@ def expsgn(a, flag, dst):
 
 def shr4s(a, r):                                   # dst bank-0 16-bit <- arithmetic >> 4 (via bank 1)
     a.movrr(0x58, r); a.movrr(0x59, r + 1); a.movrr(0x5B, r + 1); a.an(0x5B, 0x80)
-    for _ in range(4): a.pstfl(0x5B); a.rod(0x59); a.rod(0x58)
+    a.didm(0x59, 0x58); p = L("s4")
+    a.an(0x5B, 0xFF); a.jmp(p, cc="NZ", neg=True); a._reg_imm(0x06, 0x59, 0xF0)   # sign fill (OR)
+    a.label(p)
     a.movrr0(r, 0x58); a.movrr0(r + 1, 0x59)
 
 
@@ -256,7 +259,9 @@ def emit_corner(a):
         a.movrr0(0x38, 0x57); a.ld(0x78, base_y >> 8); a.ldm(0x00, 0x02, ireg=0, bank1=False)
         a.addm(0x50, 0x00, 3)
         a.movrr0(0x1D, 0x52); a.movrr(0x5B, 0x1D); a.an(0x5B, 0x80)
-        for _ in range(4): a.pstfl(0x5B); a.rod(0x52); a.rod(0x51); a.rod(0x50)
+        a.didm(0x52, 0x50); p = L("c4")
+        a.an(0x5B, 0xFF); a.jmp(p, cc="NZ", neg=True); a._reg_imm(0x06, 0x52, 0xF0)   # sign fill (OR)
+        a.label(p)
         a.movrr0(dst, 0x50); a.movrr0(dst + 1, 0x51)
     a.rtn()
 
@@ -313,7 +318,7 @@ def emit_input(a, demo=False):
     a.jmp(mv, cc="C"); a.movrr0(0x1D, 0x57); a.movrr(0x56, 0x1D)
     a.label(mv)
     a.movrr0(0x1D, 0x56); a.movrr(0x57, 0x1D)
-    for _ in range(2): a.clc(); a.rou(0x57)                             # 4d
+    a.shl(0x57, 2)                                                     # 4d
     a.sb(0x57, (256 - (DIRT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, DIRT >> 8)
     a.ldm(0x0C, 0x0F, ireg=0, bank1=False)                              # dx, dy
     ok = L("ko"); mov16(a, 0x00, PX); add16(a, 0x00, 0x0C); mov16(a, 0x02, PY); a.cal("CHK")
@@ -332,7 +337,7 @@ def emit_chk(a):
     for yh in (0x09, 0x0B):
         for xh in (0x05, 0x07):
             a.movrr(0x57, yh)
-            for _ in range(4): a.clc(); a.rou(0x57)
+            a.shl(0x57, 4)
             a.addrr(0x57, xh); a.movrr0(0x38, 0x57); a.ld(0x78, ZMAP >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
             a.xr(0x56, 0xFF); a.jmp("ck_b", cc="NZ", neg=True)            # $FF: not in a zone (a wall)
     a.ld(0x56, 0); a.rtn()
@@ -352,7 +357,7 @@ def game_tables():
 def cc_addr(a, idr, store):
     """Record CCACHE + 16 * id + 1 (id in bank-1 idr): IX = record (store=0), IZ = record - 1 (store=1)."""
     a.movrr0(0x1D, idr); a.movrr(0x58, 0x1D); a.ld(0x59, 0)
-    for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59)
+    a.dium(0x58, 0x59)
     if not store: a.sb(0x58, 0xFF)                                    # records start at +1 (no carry: low nibble 0)
     a.sb(0x59, (256 - (CCACHE >> 8)) & 0xFF)
     lo, hi = (0x3A, 0x7A) if store else (0x38, 0x78)
@@ -386,7 +391,7 @@ def emit_mul(a):
     for r in range(3): a.movrr(0x48 + r, r)                           # P += P (bank-1 copy, same low bits)
     a.addm(0x48, 0x00, 3)
     for r in range(3): a.movrr0(r, 0x48 + r)
-    a.clc(); a.rod(0x5C)
+    a.rod(0x5C)                                                        # stale carry reaches bit 0 only after 8
     a.sb(0x5E, 1); a.jmp("mu_lp", cc="NZ")
     q = L("mn"); a.an(0x5D, 0xFF); a.jmp(q, cc="NZ")                     # k < 0: -(p*k) = +p|k|
     for r in range(3): a.movrr0(r, 0x50 + r)
@@ -454,7 +459,7 @@ def emit_frame(a, nframes, cull=False, game=None, demo=False):
         a.addm(0x50, 0x00, 3); a.sb(0x5E, 1); a.jmp(lp, cc="NZ")
     # ---- zone, list
     a.movrr(0x57, PY + 1)
-    for _ in range(4): a.clc(); a.rou(0x57)
+    a.shl(0x57, 4)
     a.movrr0(0x1D, 0x57); a.movrr(0x57, PX + 1); a.addrr(0x57, 0x1D); a.movrr0(0x38, 0x57)
     a.movrr0(0x02, 0x57)                                               # (cell, kept for the cull mask)
     a.ld(0x78, ZMAP >> 8); a.ldm(0x1D, 0x1D, ireg=0, bank1=False)
@@ -520,8 +525,8 @@ def emit_frame(a, nframes, cull=False, game=None, demo=False):
     # quick reject: both corners in front and beyond 0.75 to one side (wider than the screen):
     # z >= 0 and sg*c - W > -1 with W = (z>>1) + (z>>2) + 3, the same 16-bit arithmetic as before
     def wz(z):                                    # bank-0 $00,$01 = W
-        a.movrr(0x58, z); a.movrr(0x59, z + 1); a.clc(); a.rod(0x59); a.rod(0x58)
-        a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.clc(); a.rod(0x59); a.rod(0x58)
+        a.movrr(0x58, z); a.movrr(0x59, z + 1); a.shr16(0x58, 0x59, 1)
+        a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.shr16(0x58, 0x59, 1)
         a.addm(0x58, 0x00, 2); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); add16i(a, 0x00, 3, k=KP)
     def side(c, sg, no):                          # jump to no unless sg*c - W >= 0
         mov16(a, T2, c)
@@ -634,7 +639,7 @@ def emit_frame(a, nframes, cull=False, game=None, demo=False):
     a.label(sd0)
     mov16(a, HC, H0)
     a.movrr(0x58, XLO); a.ld(0x59, 0)
-    for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59)               # xa * 16
+    a.dium(0x58, 0x59)                                                 # xa * 16
     a.subm(0x58, XA, 2); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59)
     isneg(a, 0x00); a.jmp("sl_done", cc="NZ")                           # 16 xa - X0 < 0 (signed)
     sd_ = L("hs"); test8(a, 0x00); a.jmp(sd_, cc="NZ"); test8(a, 0x01); a.jmp("sl_done", cc="NZ", neg=True)
@@ -690,10 +695,10 @@ def emit_render(a, floor=False):
         a.label(mx)
     gn = L("gn"); a.an(0x6B, 0xFF); a.jmp(gn, cc="NZ", neg=True)        # grey: the finished bytes from GTAB
     a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D)
-    for _ in range(3): a.clc(); a.rou(0x57)                             # 8h
-    a.movrr(0x56, XR); a.an(0x56, 1); a.clc(); a.rod(0x56); a.rod(0x56)  # (x & 1) << 7
+    a.shl(0x57, 3)                                                     # 8h
+    a.movrr(0x56, XR); a.rod(0x56); a.rod(0x56); a.an(0x56, 0x80)  # (x & 1) << 7
     a.movrr0(0x1D, 0x56); a.addrr(0x57, 0x1D); a.movrr0(0x38, 0x57)
-    a.movrr(0x56, XR); a.an(0x56, 2); a.clc(); a.rod(0x56); a.sb(0x56, (256 - (GTAB >> 8)) & 0xFF)
+    a.movrr(0x56, XR); a.rod(0x56); a.an(0x56, 1); a.sb(0x56, (256 - (GTAB >> 8)) & 0xFF)
     a.movrr0(0x1D, 0x56); a.movrr(0x78, 0x1D); a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.jmp("rc_st")
     a.label(gn)                                                         # strip page: [lo of entry k] at k, [hi] at k + 128
     em = L("em"); a.an(0x68, 0xFF); a.jmp(em, cc="NZ", neg=True)
@@ -708,7 +713,7 @@ def emit_render(a, floor=False):
     a.movrr0(0x38, 0x56); a.ld(0x78, GREYT >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True); a.movrr0(0x1D, 0x56)
     for b in range(8): a.andrr(0x48 + b, 0x1D); a.inv(0x48 + b)
     for b in range(3): a.an(0x48 + b, PATM)                              # ceiling lines above a distant wall
-    a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 0xFF); a.clc(); a.rod(0x57)   # (h + 1) / 2
+    a.movrr0(0x1D, 0x69); a.movrr(0x57, 0x1D); a.sb(0x57, 0xFF); a.shr(0x57, 1)   # (h + 1) / 2
     a.movrr0(0x1D, 0x57); a.ld(0x56, 8); a.subrr(0x56, 0x1D); c3 = L("c3"); a.jmp(c3, cc="NZ", neg=True)  # top - 24
     a.movrr0(0x38, 0x56); a.ad(0x38, MFROMT & 0xFF); a.ld(0x78, MFROMT >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)
     a.movrr0(0x1D, 0x56); a.ld(0x56, PATM); a.orrr(0x56, 0x1D); a.movrr0(0x1D, 0x56); a.andrr(0x4B, 0x1D); a.jmp(gr)
@@ -746,7 +751,7 @@ def emit_copy(a):
     a.label("grp")
     for _ in range(3): a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, DAT)
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
-    a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
+    a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.xr(0x57, 7); a.jmp("band", cc="NZ")   # bands 0..6 (7: the panel)
 
 
 def floor_tables():
@@ -894,7 +899,7 @@ def compare(views):
 
 
 def shr1(a, dst, src):                             # dst = src >> 1 (unsigned 16-bit, bank 0)
-    a.movrr(0x58, src); a.movrr(0x59, src + 1); a.clc(); a.rod(0x59); a.rod(0x58)
+    a.movrr(0x58, src); a.movrr(0x59, src + 1); a.shr16(0x58, 0x59, 1)
     a.movrr0(dst, 0x58); a.movrr0(dst + 1, 0x59)
 
 
@@ -924,7 +929,7 @@ def emit_strips(labels):
     a.movrr0(0x1D, 0x6C); a.movrr(0x56, 0x1D); a.an(0x56, 3)           # kind
     ns, pd = L("ns"), L("pd")
     a.ld0(T1, 0); a.movrr0(T1 + 1, 0x6D)
-    a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57); a.movrr0(T2 + 1, 0x57)
+    a.movrr0(0x1D, 0x6C); a.movrr(0x57, 0x1D); a.shr(0x57, 2); a.movrr0(T2 + 1, 0x57)
     a.ld0(T2, 128)
     a.movrr(0x57, 0x1D); a.an(0x57, 2); a.jmp(ns, cc="NZ")
     sub16(a, T1, PX); sub16(a, T2, PY); a.jmp(pd)
@@ -987,7 +992,7 @@ def emit_strips(labels):
         sx = L("sx"); a.movrr(0x58, src); a.movrr(0x59, src + 1); a.ld(0x5A, 0)
         test8(a, src + 1, 0x80); a.jmp(sx, cc="NZ", neg=True); a.ld(0x5A, 0xFF)
         a.label(sx)
-        for _ in range(4): a.clc(); a.rou(0x58); a.rou(0x59); a.rou(0x5A)
+        a.dium(0x58, 0x5A)
         for r in range(3): a.movrr0(dst + r, 0x58 + r)
     a.ld(0x48, 0); a.movrr(0x49, C0); a.movrr(0x4A, C0 + 1)
     a.ld(0x50, 0); a.movrr(0x51, Z0); a.movrr(0x52, Z0 + 1)
@@ -1037,8 +1042,7 @@ def emit_strips(labels):
     a.an(FA, 0xFF); a.jmp(ng, cc="NZ")
     a.addm(0x58, 0x00, 2); a.jmp(sh)
     a.label(ng); a.subm(0x58, 0x00, 2); a.jmp(cg, cc="C")               # 767 - v < 0: column 0
-    a.label(sh); a.clc()
-    for _ in range(4): a.rod(0x59); a.rod(0x58)                         # (767 +- v) >> 4 (< 96)
+    a.label(sh); a.didm(0x59, 0x58)                                    # (767 +- v) >> 4 (< 96)
     a.movrr0(NC, 0x58); a.rtn()
     a.label(bh); a.movrr0(NC, 0x6D); a.rtn()
     return a.assemble()

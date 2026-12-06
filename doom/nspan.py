@@ -187,7 +187,7 @@ def wr(a, src1, page, x0):                                           # (page + x
 def emit_frame(a):
     a.label("CAST")
     a.movrr(0x57, N.PY + 1)
-    for _ in range(4): a.clc(); a.rou(0x57)
+    a.shl(0x57, 4)
     a.addrr(0x57, N.PX + 1); a.movrr0(CELL0, 0x57)
     a.movrr0(T, 0x75); a.ldw(0, NQ + 8); a.ld_ro(0x6E, T)               # which signs this view's rays take
     for i, ((ax, sg), base) in enumerate(NW.LAP.items()):
@@ -213,8 +213,7 @@ def emit_frame(a):
     # k & 3 -> the record base; k >> 2 -> the sign masks, the swap
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 3); a.movrr0(T, 0x57)
     a.ldw(0, NW.RBASE); a.ld_ro(0x58, T); a.movrr0(RB, 0x58); a.ldw(0, NW.RBASE + 4); a.ld_ro(0x58, T); a.movrr0(RB + 1, 0x58)
-    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 0x0C)
-    for _ in range(2): a.clc(); a.rod(0x57)
+    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.rod(0x57); a.rod(0x57); a.an(0x57, 3)
     a.movrr0(T, 0x57); a.ldw(0, NQ); a.ld_ro(MX, T); a.ldw(0, NQ + 4); a.ld_ro(MY, T)
     if os.environ.get('STOP0'): a.rtn()
     # phase 1: faces
@@ -285,7 +284,7 @@ def emit_spans(a):
     for i, pg in enumerate((FA, FL, FH)): a.ld(0x7A, pg >> 8); st_ro(a, 0x40 + i, RM, 2)
     a.jmp("ns_sp_f")
     a.label("ns_sp_mid")
-    a.movrr(0x57, RA); a.addrr(0x57, RBX); a.clc(); a.rod(0x57); a.movrr0(RM, 0x57)
+    a.movrr(0x57, RA); a.addrr(0x57, RBX); a.shr(0x57, 1); a.movrr0(RM, 0x57)
     a.movrr(CX, RM); a.cal("CASTX")
     for r in (RA, RM, RM, RBX): a.movrr(0x56, r); a.st_inc(0x56, 1)
     a.jmp("ns_sp")
@@ -295,8 +294,8 @@ def emit_castx(a):
     """CASTX: column CX -> its face (FA, FL, FH) and hit cell (FC)."""
     a.label("CASTX")
     a.movrr0(0x1F, CX); a.movrr(0x44, 0x1F); a.ld(0x45, 0)
-    a.clc(); a.rou(0x44); a.rou(0x45); a.movrr0(0x04, 0x44); a.movrr0(0x05, 0x45)
-    for _ in range(2): a.clc(); a.rou(0x44); a.rou(0x45)
+    a.shl(0x44, 1); a.movrr0(0x04, 0x44); a.movrr0(0x05, 0x45)            # 2x < 256 (x < 96)
+    a.shl16(0x44, 0x45, 2)
     a.addm(0x44, 0x04, 2)
     a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45)                                 # (10 x)
     a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.addm(0x40, RB, 2)              # (RB = $28: low bits 0)
@@ -358,14 +357,13 @@ def emit_phase2(a, sw):
         a.ld(EF, LKB & 0xFF); a.ld(EF + 1, LKB >> 8); a.subm(EF, LD, 2); a.subm(EF, LAB, 2)
         rg, dn = L("hr"), L("hd")
         a.movrr0(T, EF + 1); a.movrr(0x57, T); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
-        a.clc(); a.rod(EF + 1); a.rod(EF); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
+        a.shr16(EF, EF + 1, 1); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
         a.movrr0(0x38, EF); a.movrr0(T, EF + 1); a.movrr(0x78, T); a.ldm(HH, HH, ireg=0); a.jmp(dn)
         a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
         a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")
         fl = L("fl"); a.sb(0x57, EFLAT - EGREY); a.jmp(fl, cc="C", neg=True)
-        a.movrr(HP, BF); a.an(HP, 7)
-        for _ in range(3): a.clc(); a.rou(HP)
+        a.movrr(HP, BF); a.shl(HP, 3, width=3)   # (BF & 7) << 3: swp, rod, an $38
         a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
         a.label(fl)
         a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
@@ -402,37 +400,78 @@ def wbe_table():
     return bytes(wbk[M.hidx(e >> 1)] if e < EGREY else wbk[(e - EGREY) >> 1] if e <= 254 else 0 for e in range(256))
 
 
+G8 = {}                                                                  # column j of a block -> its register group:
+_b0, _b1 = [0x00, 0x08, 0x10, 0x20], [0x40, 0x48, 0x60, 0x68]           # 4 groups a bank (16 of the 28 transpose pairs
+for _j in range(8): G8[_j] = (_b1 if bin(_j).count("1") & 1 else _b0).pop(0)   # cross the banks: one XC each)
+
+
+def transpose8(a, t1=0x5D, t0=0x1C):
+    """Registers G8[j] + b (column j, band b) -> G8[b] + j. XCM only exchanges equal positions within groups,
+    so it's 28 single XC (bank 1 <-> bank 0, any positions): 16 pairs cross the banks, 12 don't and go through a
+    temporary of the other bank (3 XC). Band 7 (the panel) isn't kept, so its 7 pairs are one-way moves."""
+    for j in range(8):
+        for b in range(j + 1, 8):
+            r, q = G8[j] + b, G8[b] + j
+            if b == 7:                                                    # band 7 is not kept: only move column 7's byte
+                if r >= 0x40 and q < 0x40: a.movrr(r, q)
+                elif r < 0x40 and q >= 0x40: a.movrr0(r, q)
+                elif r < 0x40: a.movrr(t1, q); a.movrr0(r, t1)
+                else: a.movrr0(t0, q); a.movrr(r, t0)
+            elif (r >= 0x40) != (q >= 0x40): a.xc(max(r, q), min(r, q))
+            elif r < 0x40: a.xc(t1, r); a.xc(t1, q); a.xc(t1, r)
+            else: a.xc(r, t0); a.xc(q, t0); a.xc(r, t0)
+
+
 def emit_render(a, floor=False):
-    """CV -> bitmap, a column at a time: (page, code) by one load, the column's address from the page
-    at the code, its 8 bytes, stored by page + index. Writes the wall bottoms WBA (by code: WBK) and,
-    with the floor, WMAX and the far floor grey (rows 32..38 under a distant wall)."""
-    XO = 0x1F                                                            # bank 0: x + 1
+    """CV -> bitmap, 8 columns at a time: per column (inline) the page and code, the column image's address,
+    the wall bottom (WBA, WMAX) and the far floor grey mask; then the 8 images by LDM into register groups
+    G8, an 8 x 8 transpose in registers (XC), and each band out by one STM (11 blocks of 8, one of 7)."""
+    X0 = 0x55                                                            # bank 1: the block's first x (STM pre-increments)
     if floor: a.ld(WMAX_, 0)
     a.ld0(0x39, (N.CV + 1) & 0xFF); a.ld(0x79, (N.CV + 1) >> 8)
-    a.ld0(0x3A, 0); a.ld0(XO, 1); a.ld(0x5E, W)
+    a.ld(X0, 0); a.ld(0x5E, (W + 7) // 8)
+    def col(j):                                                          # column j of the block: I0 <- its image
+        a.ldm(0x52, 0x53, ireg=1)                                            # page, code
+        a.movrr0(0x38, 0x53); a.movrr0(0x1D, 0x52); a.movrr(0x78, 0x1D); a.ldm(0x58, 0x59, ireg=0)
+        a.movrr0(0x38, 0x53); a.ld(0x78, N.WBK >> 8); a.ldm(0x56, 0x56, ireg=0)   # wall bottom
+        a.movrr0(0x28 + j, 0x56)                                             # wall bottoms: a run, one STM per block
+        if floor:
+            a.movrr0(0x1D, 0x56)
+            a.movrr0(0x1C, WMAX_); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
+            mx = L("rmx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX_, 0x1D)
+            a.label(mx)
+            a.ld(0x54, 0xFF)
+            ng = L("rng")                                                    # far floor grey: band 4 &= ~(MFROM[wb-32] & GREYW[x&3])
+            a.movrr0(0x1C, 0x53); a.movrr(0x57, 0x1C); a.sb(0x57, EGREY); a.jmp(ng, cc="C")   # (the grey columns have it built in)
+            a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp(ng, cc="C", neg=True)
+            a.sb(0x57, (256 - 7 - (N.MFROMT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, N.MFROMT >> 8)
+            a.ldm(0x5B, 0x5B, ireg=0)
+            a.ld0(0x38, (N.GREYWT + (j & 3)) & 0xFF)                       # x & 3 = j & 3 (blocks start at x = 8n)
+            a.ld(0x78, N.GREYWT >> 8); a.ldm(0x5C, 0x5C, ireg=0)
+            a.movrr0(0x1D, 0x5C); a.andrr(0x5B, 0x1D); a.inv(0x5B); a.movrr0(0x1D, 0x5B); a.movrr(0x54, 0x1D)
+            a.label(ng)
+            a.movrr0(0x1D, 0x54)
+        a.movrr0(0x38, 0x58); a.movrr0(0x1C, 0x59); a.movrr(0x78, 0x1C)     # I0 <- the column image
+
     a.label("rn_lp")
-    a.ldm(0x68, 0x69, ireg=1)                                            # page, code
-    a.movrr0(0x38, 0x69); a.movrr0(0x1D, 0x68); a.movrr(0x78, 0x1D); a.ldm(0x5A, 0x5B, ireg=0)
-    a.movrr0(0x38, 0x5A); a.movrr0(0x1D, 0x5B); a.movrr(0x78, 0x1D); a.ldm(0x48, 0x4F, ireg=0)
-    a.movrr0(0x38, 0x69); a.ld(0x78, N.WBK >> 8); a.ldm(0x56, 0x56, ireg=0)   # wall bottom
-    a.ld(0x7A, N.WBA >> 8); st_ro(a, 0x56, XO, 2)
-    if floor:
-        a.movrr0(0x1D, 0x56)
-        a.movrr0(0x1C, WMAX_); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)   # WMAX = max(WMAX, wb)
-        mx = L("rmx"); a.jmp(mx, cc="C", neg=True); a.movrr(WMAX_, 0x1D)
-        a.label(mx)
-        ng = L("rng")                                                    # far floor grey: band 4 &= ~(MFROM[wb-32] & GREYW[x&3])
-        a.movrr0(0x1C, 0x69); a.movrr(0x57, 0x1C); a.sb(0x57, EGREY); a.jmp(ng, cc="C")   # (the grey columns have it built in)
-        a.movrr(0x57, 0x1D); a.sb(0x57, 39); a.jmp(ng, cc="C", neg=True)
-        a.sb(0x57, (256 - 7 - (N.MFROMT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, N.MFROMT >> 8)
-        a.ldm(0x5B, 0x5B, ireg=0)
-        a.movrr(0x57, XO); a.sb(0x57, 1); a.an(0x57, 3); a.sb(0x57, (256 - (N.GREYWT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
-        a.ld(0x78, N.GREYWT >> 8); a.ldm(0x5C, 0x5C, ireg=0)
-        a.movrr0(0x1D, 0x5C); a.andrr(0x5B, 0x1D); a.inv(0x5B); a.movrr0(0x1D, 0x5B); a.andrr(0x4C, 0x1D)
-        a.label(ng)
-    for b in range(8): a.ld(0x7A, N.BM + b); st_ro(a, 0x48 + b, XO, 2)
-    a.movrr(0x57, XO); a.sb(0x57, 0xFF); a.movrr0(XO, 0x57)
-    a.sb(0x5E, 1); a.jmp("rn_lp", cc="NZ")
+    for j in range(8):
+        if j == 7: a.movrr(0x57, 0x5E); a.sb(0x57, 1); a.jmp("rn_t", cc="NZ", neg=True)   # last block: 7 columns
+        col(j); g = G8[j]
+        a.ldm(g, g + 6, ireg=0, bank1=g >= 0x40)                         # bands 0..6 (7: the panel)
+        if floor:
+            if g >= 0x40: a.andrr(g + 4, 0x1D)
+            else: a.andm0(g + 4, 0x54, 1)
+    a.label("rn_t")
+    transpose8(a)
+    a.movrr(0x57, 0x5E); a.sb(0x57, 1); a.jmp("rn_s7", cc="NZ", neg=True)
+    for n, lab in ((8, None), (7, "rn_s7")):
+        if lab: a.label(lab)
+        a.movrr0(0x3A, X0); a.ld(0x7A, N.WBA >> 8); a.stm(0x28, 0x28 + n - 1, ireg=2, bank1=False)
+        for b in range(7):                                                # (band 7 is the panel)
+            g = G8[b]; a.movrr0(0x3A, X0); a.ld(0x7A, N.BM + b); a.stm(g, g + n - 1, ireg=2, bank1=g >= 0x40)
+        if n == 8: a.sb(X0, 256 - 8); a.sb(0x5E, 1); a.jmp("rn_lp", cc="NZ"); a.jmp("rn_end")
+    a.label("rn_end")
+
 
 
 WMAX_ = N.WMAX
