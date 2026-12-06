@@ -96,8 +96,9 @@ def layout():
             take(free, a, len(b))
     # game tables (AKT, DIRT: no page crossing)
     N.AKT = alloc(free, 16, page=True); N.DIRT = alloc(free, 64, page=True)
+    xl, xh = SP.x10_tables(); SP.X10 = (alloc(free, len(xl), page=True), alloc(free, len(xh), page=True))
     blobs = [(a, b) for a, b in fixed if a not in (N.LJLO, N.LLZ, N.EJLO)] + db
-    blobs += N.game_tables()
+    blobs += N.game_tables() + [(SP.X10[0], xl), (SP.X10[1], xh)]
     # ceiling lights
     T = CE.tables(); where = {"WMP": SP.WMP}
     for lo, hi in free:                                                   # masks at $xx20: band b's base + wb, no carry

@@ -291,47 +291,56 @@ def emit_spans(a):
     a.jmp("ns_sp")
 
 
+X10 = None                                            # ROM: 10 x by column, lo then hi (two page-safe tables; ngame places them)
+
+
+def x10_tables(): return bytes((10 * x) & 0xFF for x in range(W)), bytes((10 * x) >> 8 for x in range(W))
+
+
 def emit_castx(a):
-    """CASTX: column CX -> its face (FA, FL, FH) and hit cell (FC)."""
+    """CASTX: column CX -> its face (FA, FL, FH) and hit cell (FC). Two copies: the second half-turn's
+    views use the record's A and B fields the other way round (no swap per cast)."""
     a.label("CASTX")
-    a.movrr0(0x1F, CX); a.movrr(0x44, 0x1F); a.ld(0x45, 0)
-    a.clc(); a.rou(0x44); a.rou(0x45); a.movrr0(0x04, 0x44); a.movrr0(0x05, 0x45)
-    for _ in range(2): a.clc(); a.rou(0x44); a.rou(0x45)
-    a.addm(0x44, 0x04, 2)
-    a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45)                                 # (10 x)
-    a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.addm(0x40, RB, 2)              # (RB = $28: low bits 0)
+    a.movrr0(0x1F, CX)
+    a.ldw(0, X10[0]); a.ld_ro(0x40, 0x1F); a.ldw(0, X10[1]); a.ld_ro(0x41, 0x1F)   # 10 x (table)
+    a.addm(0x40, RB, 2)                                                         # (RB = $28: low bits 0)
     a.movrr0(0x38, 0x40); a.movrr0(T, 0x41); a.movrr(0x78, T)
     a.ldm(LDA, LDB + 1, ireg=0, bank1=False); a.ldm(LSA, BB, ireg=0, bank1=False)
-    sk = L("nsw")
-    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp(sk, cc="NZ", neg=True)
-    for i in range(4): a.movrr(0x40 + i, LDA + i)
-    for i in range(4): a.movrr0(LDA + i, 0x40 + (i ^ 2))
-    a.movrr(0x40, BA); a.movrr(0x41, BB); a.movrr0(BA, 0x41); a.movrr0(BB, 0x40)
-    a.label(sk)
-    xr0rr(a, BA, MX); xr0rr(a, BB, MY)
+    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("CASTX1", cc="NZ")
+    for sw in (0, 1):
+        if sw: a.label("CASTX1")
+        emit_cast_body(a, sw)
+
+
+def emit_cast_body(a, sw):
+    XA, XB = (BA, BB) if not sw else (BB, BA)            # the x / y axis fields
+    DA, DB = (LDA, LDB) if not sw else (LDB, LDA)
+    xr0rr(a, XA, MX); xr0rr(a, XB, MY)
     # the DDA (nwalls.py's): I0 = the LA page, I2 = the wall map; offsets and the cell in bank 0
-    PX0, PY0, CB0, DX1, DY1 = 0x04, 0x06, 0x16, 0x5E, 0x5F
+    PX0, PY0, CB0, DX1, DY1 = (0x04, 0x06, 0x16, 0x5E, 0x5F) if not sw else (0x06, 0x04, 0x16, 0x5E, 0x5F)
     a.ldw(0, 0x5600); a.ldw(2, WMP)
     a.movrr(0x57, CELL0); a.movrr0(CB0, 0x57)
-    for b, ax, ptr, dreg, step in ((BA, "x", PX0, DX1, 1), (BB, "y", PY0, DY1, 16)):
+    for b, ax, ptr, dreg, step in ((XA, "x", PX0, DX1, 1), (XB, "y", PY0, DY1, 16)):
         ng, dn = L("sn"), L("sd")
         test8(a, b, 0x80); a.jmp(ng, cc="NZ")
         a.ld0(ptr, NW.LAP[ax, 1] & 0xFF); a.ld(dreg, step); a.jmp(dn)
         a.label(ng); a.ld0(ptr, NW.LAP[ax, -1] & 0xFF); a.ld(dreg, (256 - step) & 0xFF)
         a.label(dn)
-    def lx(): a.ldm_ro(LX1, PX0, 2, ireg=0); a.addm(LX1, LDA, 2)
+    AX, AY, Y0 = (LX1, LY1, LY0) if not sw else (LY1, LX1, 0x1E)   # (accumulators pair with DA, DB by low bits)
+    def lx(): a.ldm_ro(AX, PX0, 2, ireg=0); a.addm(AX, DA, 2)
     def ly():
-        a.ldm_ro(LY1, PY0, 2, ireg=0); a.addm(LY1, LDB, 2)
-        a.movrr0(LY0, LY1); a.movrr0(LY0 + 1, LY1 + 1)
+        a.ldm_ro(AY, PY0, 2, ireg=0); a.addm(AY, DB, 2)
+        a.movrr0(Y0, AY); a.movrr0(Y0 + 1, AY + 1)
     def wall(dc, hit):
         addrr0(a, CB0, dc); a.ld_ro(0x57, CB0, ireg=2); a.an(0x57, 0xFF); a.jmp(hit, cc="NZ", neg=True)
+    q = "" if not sw else "1"
     lx(); ly()
-    a.label("ns_dd")
-    a.tsbm(LX1, LY0, 2); a.jmp("ns_dx", cc="C")
-    wall(DY1, "ns_hy"); a.ad(PY0, 2); ly(); a.jmp("ns_dd")
-    a.label("ns_dx")
-    wall(DX1, "ns_hx"); a.ad(PX0, 2); lx(); a.jmp("ns_dd")
-    for lab, ptr, b, axis, la in (("ns_hx", PX0, BA, 0, 0x44), ("ns_hy", PY0, BB, 1, 0x46)):
+    a.label("ns_dd" + q)
+    a.tsbm(AX, Y0, 2); a.jmp("ns_dx" + q, cc="C")
+    wall(DY1, "ns_hy" + q); a.ad(PY0, 2); ly(); a.jmp("ns_dd" + q)
+    a.label("ns_dx" + q)
+    wall(DX1, "ns_hx" + q); a.ad(PX0, 2); lx(); a.jmp("ns_dd" + q)
+    for lab, ptr, b, axis, la in (("ns_hx" + q, PX0, XA, 0, 0x40 | PX0), ("ns_hy" + q, PY0, XB, 1, 0x40 | PY0)):
         a.label(lab)
         a.ldm_ro(la, ptr, 2, ireg=0)
         a.movrr(0x40, b); a.an(0x40, 0x80)
