@@ -86,6 +86,7 @@ def layout():
     take(free, N.ZMAP, 144)
     relocate(free)
     # the caster's columns and records (nwalls' allocator: region 4 is the record base)
+    NW.COLBYTES = 7                                                      # (band 7 is the panel)
     NW.FREE[:] = [[0, 0]] * 4 + [[NW.RBASE, NW.RBASE + 8]] + [list(f) for f in free]
     SP.FREE[:] = NW.FREE
     db, zm = SP.data_blobs()

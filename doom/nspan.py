@@ -408,11 +408,16 @@ for _j in range(8): G8[_j] = (_b1 if bin(_j).count("1") & 1 else _b0).pop(0)   #
 def transpose8(a, t1=0x5D, t0=0x1C):
     """Registers G8[j] + b (column j, band b) -> G8[b] + j. XCM only exchanges equal positions within groups,
     so it's 28 single XC (bank 1 <-> bank 0, any positions): 16 pairs cross the banks, 12 don't and go through a
-    temporary of the other bank (3 XC)."""
+    temporary of the other bank (3 XC). Band 7 (the panel) isn't kept, so its 7 pairs are one-way moves."""
     for j in range(8):
         for b in range(j + 1, 8):
             r, q = G8[j] + b, G8[b] + j
-            if (r >= 0x40) != (q >= 0x40): a.xc(max(r, q), min(r, q))
+            if b == 7:                                                    # band 7 is not kept: only move column 7's byte
+                if r >= 0x40 and q < 0x40: a.movrr(r, q)
+                elif r < 0x40 and q >= 0x40: a.movrr0(r, q)
+                elif r < 0x40: a.movrr(t1, q); a.movrr0(r, t1)
+                else: a.movrr0(t0, q); a.movrr(r, t0)
+            elif (r >= 0x40) != (q >= 0x40): a.xc(max(r, q), min(r, q))
             elif r < 0x40: a.xc(t1, r); a.xc(t1, q); a.xc(t1, r)
             else: a.xc(r, t0); a.xc(q, t0); a.xc(r, t0)
 
@@ -452,7 +457,7 @@ def emit_render(a, floor=False):
     for j in range(8):
         if j == 7: a.movrr(0x57, 0x5E); a.sb(0x57, 1); a.jmp("rn_t", cc="NZ", neg=True)   # last block: 7 columns
         col(j); g = G8[j]
-        a.ldm(g, g + 7, ireg=0, bank1=g >= 0x40)
+        a.ldm(g, g + 6, ireg=0, bank1=g >= 0x40)                         # bands 0..6 (7: the panel)
         if floor:
             if g >= 0x40: a.andrr(g + 4, 0x1D)
             else: a.andm0(g + 4, 0x54, 1)
