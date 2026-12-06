@@ -130,7 +130,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     import panel as PN
     padr = alloc(free, 96); blobs = blobs + [(padr, PN.panel_bytes())]
     import gun as GU
-    gadr = alloc(free, 16 * GU.NCH); blobs = blobs + [(gadr, GU.chunks())]
+    gadr = alloc(free, 16 * GU.NCH * len(GU.BANDS)); blobs = blobs + [(gadr, GU.chunks())]
     SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
     N.QSQ = max(((hi - 1024) & ~0xFF for lo, hi in free if ((hi - 1024) & ~0xFF) >= lo), default=None)   # 4 aligned pages, at a region's top
     assert N.QSQ is not None, "ROM: no 4 free aligned pages for the quarter squares"
@@ -155,7 +155,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     if lights: a.cal("LIGHTS")
     if floor: a.cal(N.FLOOR)
     if live: N.poll_keys(a)
-    a.label("GUN"); GU.emit(a, gadr, (N.BM + 6) << 8)
+    a.label("GUN"); GU.emit(a, gadr)
     a.label("COPY"); N.emit_copy(a)
     if pose is not None: a.label("B0"); a.label("B"); a.jmp("B")
     else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
