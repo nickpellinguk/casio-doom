@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fx-7000G in the browser</title>
+<style>
+/* One column: the calculator's display, a strip of controls, the keypad, then notes. Dark case
+   like the calculator's, a grey-green LCD, keys in the calculator's own colours. */
+:root {
+  --case: #1c1d1f; --panel: #27292c; --line: #3a3d41; --ink: #e9e7e2; --dim: #a3a09a;
+  --accent: #e0a032; --blue: #4f86c6; --red: #c8553d;
+  --lcd: #b7c0a6; --lcd-dark: #1f2619;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body { background: var(--case); color: var(--ink); margin: 0; }
+body { font-family: var(--sans); font-size: 15px; line-height: 1.5; padding: 24px max(16px, env(safe-area-inset-left, 0px)) 40px; }
+main { max-width: 760px; margin: 0 auto; display: grid; gap: 16px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+h1 { font-family: var(--mono); font-size: 1.3rem; margin: 0; }
+h1 span { color: var(--accent); }
+.sub { color: var(--dim); font-family: var(--mono); font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; }
+.bezel { background: #101112; border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+canvas { display: block; width: 100%; aspect-ratio: 3 / 2; background: var(--lcd); border-radius: 3px; image-rendering: pixelated; outline: none; }
+canvas:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.controls label { font-size: .78rem; color: var(--dim); font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em; }
+select, button, input[type=text] { font: inherit; font-family: var(--mono); font-size: .85rem; color: var(--ink); background: var(--case); border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; }
+button, select { cursor: pointer; }
+button:hover, select:hover { border-color: var(--accent); }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button[aria-pressed="true"] { background: var(--accent); color: var(--case); border-color: var(--accent); }
+.spacer { flex: 1; }
+.status { font-family: var(--mono); font-size: .8rem; color: var(--dim); }
+.status.err { color: #f08a72; }
+.keypad { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; user-select: none; -webkit-user-select: none; touch-action: none; }
+.keypad .gap { grid-column: span 6; height: 4px; }
+.k { font-family: var(--mono); font-size: .8rem; padding: 8px 2px; border-radius: 5px; background: #3b3e43; border: 1px solid #4a4e54; border-bottom-width: 3px; color: var(--ink); text-align: center; cursor: pointer; }
+.k.f { background: #2f3236; font-size: .72rem; }
+.k.shift { color: var(--accent); } .k.alpha { color: #e36b6b; }
+.k.ac { background: var(--red); border-color: #a54532; }
+.k.exe { background: var(--blue); border-color: #3d6ea6; }
+.k.num { background: #55595f; }
+.k.down { transform: translateY(2px); border-bottom-width: 1px; filter: brightness(1.2); }
+.loadform { display: grid; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+.loadform div { display: flex; gap: 8px; flex-wrap: wrap; }
+.loadform input { flex: 1; min-width: 220px; }
+h2 { font-family: var(--mono); font-size: .8rem; color: var(--accent); text-transform: uppercase; letter-spacing: .08em; margin: 0 0 6px; }
+p { margin: 0 0 8px; }
+code, kbd { font-family: var(--mono); font-size: .82rem; }
+kbd { background: var(--panel); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; padding: 0 5px; }
+code { color: #d9d2c3; word-break: break-all; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; }
+dt { white-space: nowrap; } dd { margin: 0; color: var(--dim); }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+footer { color: var(--dim); font-size: .8rem; border-top: 1px solid var(--line); padding-top: 12px; }
+a { color: var(--accent); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">fx-7000G <span>emulator</span></h1>
+    <div class="sub">Casio fx-7000G / FX-8000G · NM-320 · WebAssembly</div>
+  </header>
+
+  <div class="bezel"><canvas id="lcd" width="576" height="384" tabindex="0" aria-label="Calculator display. Click it, then use the keyboard."></canvas></div>
+
+  <div class="controls">
+    <button id="reset" type="button">Restart</button>
+    <button id="pause" type="button" aria-pressed="false">Pause</button>
+    <label for="speed">Speed</label>
+    <select id="speed">
+      <option value="1">1× (real)</option><option value="2">2×</option><option value="4">4×</option>
+      <option value="16">16×</option><option value="64">64×</option><option value="max">Max</option>
+    </select>
+    <span class="spacer"></span>
+    <span class="status" id="status" role="status">Starting…</span>
+  </div>
+
+  <form class="loadform" id="loadform" hidden>
+    <label for="romin"><h2 style="margin:0">Load ROM images from GitHub</h2></label>
+    <div><input type="text" id="romin" placeholder="owner/repo/path/to/rom-dir   or a github.com/…/tree/… link" spellcheck="false"><button type="submit">Load</button></div>
+    <span class="status">The directory needs <code>rom0.bin</code> and <code>charset.bin</code>; <code>rom1.bin</code>, <code>ram.bin</code>, <code>register.bin</code> and <code>autorun.txt</code> are optional.</span>
+  </form>
+
+  <div class="keypad" id="keypad" aria-label="Calculator keys"></div>
+
+  <div class="notes">
+    <section>
+      <h2>Loading a program</h2>
+      <p>Everything comes from the page's address. <code>rom</code> names a directory of ROM images, the same files Piotr Piatek's emulator and <code>fxrun -d</code> use:</p>
+      <p><code>?rom=owner/repo/path</code><br><code>?rom=owner/repo@branch/path</code><br><code>?rom=https://github.com/owner/repo/tree/branch/path</code></p>
+      <p>Other parameters: <code>run=file.txt</code> (a key script in that directory, default <code>autorun.txt</code>), <code>script=…</code> (a script in the address itself, lines separated by <code>;</code>), <code>speed=4</code>, <code>title=…</code>. With no script it waits 2.5 s and presses <kbd>AC</kbd>, which starts an external-ROM demo hooked into the idle loop.</p>
+      <p>Scripts are fxrun's: <code>wait MS</code>, <code>press KEY …</code>, <code>hold MS</code>, <code>gap MS</code>, <code>type TEXT</code>, <code>program FILE</code> (a listing in the same directory).</p>
+    </section>
+    <section>
+      <h2>Keys</h2>
+      <dl>
+        <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Cursor keys</dd>
+        <dt><kbd>0</kbd>–<kbd>9</kbd> <kbd>.</kbd> <kbd>+</kbd> <kbd>-</kbd> <kbd>*</kbd> <kbd>/</kbd> <kbd>(</kbd> <kbd>)</kbd> <kbd>^</kbd></dt><dd>The same keys</dd>
+        <dt><kbd>Enter</kbd></dt><dd>EXE</dd>
+        <dt><kbd>Esc</kbd></dt><dd>AC</dd>
+        <dt><kbd>Backspace</kbd> <kbd>Del</kbd></dt><dd>DEL</dd>
+        <dt><kbd>Shift</kbd> / <kbd>Tab</kbd></dt><dd>SHIFT / ALPHA</dd>
+        <dt><kbd>F1</kbd>–<kbd>F4</kbd></dt><dd>MODE, Graph, Range, G↔T</dd>
+        <dt>Letters</dt><dd>ALPHA, then the letter's key</dd>
+      </dl>
+      <p style="margin-top:8px">Click the display first so it gets the keys. Several keys can be held at once.</p>
+    </section>
+  </div>
+
+  <footer>
+    The emulator is a C port, compiled to WebAssembly, of the core of
+    <a href="https://pisi.com.pl/piotr433/fx8000ee.htm" target="_blank" rel="noopener">Piotr Piatek's FX-8000G emulator</a>.
+    No ROM images are included in this page: they're loaded from the address you give.
+    Source: <code>web/</code> in the casio-doom repository.
+  </footer>
+</main>
+
+<script>/*FXJS*/</script>
+<script>
+"use strict";
+// Key codes are keyboard.pas's: 1 SHIFT ... 53 HD.
+const K = { SHIFT:1, ALPHA:2, PROG:3, LEFT:4, RIGHT:5, MODE:6, MDISP:7, GRAPH:8, RANGE:9, UP:10, DOWN:11, GT:12,
+  COLON:13, ENG:14, SQRT:15, X2:16, LOG:17, LN:18, RECIP:19, DMS:20, HYP:21, SIN:22, COS:23, TAN:24, NEG:25,
+  STO:26, LPAR:27, RPAR:28, POW:29, XROOT:30, N7:31, N8:32, N9:33, DEL:34, AC:35, N4:36, N5:37, N6:38, MUL:39,
+  DIV:40, N1:41, N2:42, N3:43, ADD:44, SUB:45, N0:46, DOT:47, EXP:48, ANS:49, EXE:50 };
+
+// The keypad, laid out roughly as on the calculator: [label, code, class]
+const PAD = [
+  [["SHIFT",K.SHIFT,"f shift"],["ALPHA",K.ALPHA,"f alpha"],["MODE",K.MODE,"f"],["Prog",K.PROG,"f"],["◀",K.LEFT,"f"],["▶",K.RIGHT,"f"]],
+  [["M Disp",K.MDISP,"f"],["Graph",K.GRAPH,"f"],["Range",K.RANGE,"f"],["G↔T",K.GT,"f"],["▲",K.UP,"f"],["▼",K.DOWN,"f"]],
+  [[":",K.COLON,"f"],["ENG",K.ENG,"f"],["√",K.SQRT,"f"],["x²",K.X2,"f"],["log",K.LOG,"f"],["ln",K.LN,"f"]],
+  [["x⁻¹",K.RECIP,"f"],["°′″",K.DMS,"f"],["hyp",K.HYP,"f"],["sin",K.SIN,"f"],["cos",K.COS,"f"],["tan",K.TAN,"f"]],
+  [["(−)",K.NEG,"f"],["→",K.STO,"f"],["(",K.LPAR,"f"],[")",K.RPAR,"f"],["xʸ",K.POW,"f"],["ˣ√",K.XROOT,"f"]],
+  "gap",
+  [["7",K.N7,"num"],["8",K.N8,"num"],["9",K.N9,"num"],["DEL",K.DEL,""],["AC",K.AC,"ac"],null],
+  [["4",K.N4,"num"],["5",K.N5,"num"],["6",K.N6,"num"],["×",K.MUL,""],["÷",K.DIV,""],null],
+  [["1",K.N1,"num"],["2",K.N2,"num"],["3",K.N3,"num"],["+",K.ADD,""],["−",K.SUB,""],null],
+  [["0",K.N0,"num"],[".",K.DOT,"num"],["EXP",K.EXP,""],["Ans",K.ANS,""],["EXE",K.EXE,"exe"],null],
+];
+
+const KEYMAP = {
+  ArrowLeft:K.LEFT, ArrowRight:K.RIGHT, ArrowUp:K.UP, ArrowDown:K.DOWN, Enter:K.EXE, NumpadEnter:K.EXE,
+  Escape:K.AC, Backspace:K.DEL, Delete:K.DEL, ShiftLeft:K.SHIFT, ShiftRight:K.SHIFT, Tab:K.ALPHA,
+  F1:K.MODE, F2:K.GRAPH, F3:K.RANGE, F4:K.GT,
+};
+const CHARMAP = { "0":K.N0,"1":K.N1,"2":K.N2,"3":K.N3,"4":K.N4,"5":K.N5,"6":K.N6,"7":K.N7,"8":K.N8,"9":K.N9,
+  ".":K.DOT, "+":K.ADD, "-":K.SUB, "*":K.MUL, "/":K.DIV, "(":K.LPAR, ")":K.RPAR, "^":K.POW, ":":K.COLON };
+// letters, as typed after ALPHA: A..O on keys 19..33, P..Z on 36..46 (Letters in fxrun.pas)
+const LETTERS = "ABCDEFGHIJKLMNOaaPQRSTUVWXYZ[] ";
+
+const $ = id => document.getElementById(id);
+const status = (msg, err) => { $("status").textContent = msg; $("status").classList.toggle("err", !!err); };
+
+const params = new URLSearchParams(location.search);
+let M, api, base = null, files = null, scriptText = null;
+let paused = false, speed = params.get("speed") || "1", last = 0, carry = 0;
+
+// --- where the ROM images are ---------------------------------------------------------------
+function resolve(spec) {
+  spec = spec.trim().replace(/\/+$/, "");
+  let m;
+  if ((m = spec.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:tree|blob)\/([^/]+)(\/.*)?$/)))
+    return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}${m[4] || ""}/`;
+  if ((m = spec.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)$/)))
+    return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/HEAD/`;
+  if (/^https?:\/\//.test(spec) || spec.startsWith("/") || spec.startsWith("./") || spec.startsWith("../"))
+    return new URL(spec + "/", location.href).href;
+  if ((m = spec.match(/^([\w.-]+)\/([\w.-]+?)(?:@([^/]+))?(\/.*)?$/))) {
+    const ref = m[3] || params.get("ref") || "HEAD";
+    return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${ref}${m[4] || ""}/`;
+  }
+  throw new Error(`can't read "${spec}" as a GitHub path`);
+}
+
+async function fetchBin(name, required) {
+  const r = await fetch(base + name, { cache: "no-cache" }).catch(e => { throw new Error(`${name}: ${e.message}`); });
+  if (!r.ok) { if (required) throw new Error(`${name}: ${r.status} ${r.statusText || "not found"} (${base + name})`); return null; }
+  const b = new Uint8Array(await r.arrayBuffer());
+  if (b.length < 200 && new TextDecoder().decode(b).startsWith("version https://git-lfs"))
+    throw new Error(`${name} is a Git LFS pointer: raw.githubusercontent.com doesn't serve LFS files`);
+  return b;
+}
+async function fetchText(name) {
+  const r = await fetch(base + name, { cache: "no-cache" }).catch(() => null);
+  return r && r.ok ? await r.text() : null;
+}
+
+async function loadAll() {
+  status("Loading ROM images…");
+  const [rom0, rom1, charset, ram, regs] = await Promise.all([
+    fetchBin("rom0.bin", true), fetchBin("rom1.bin", false), fetchBin("charset.bin", true),
+    fetchBin("ram.bin", false), fetchBin("register.bin", false)]);
+  if (rom0.length < 0x4800) throw new Error(`rom0.bin is ${rom0.length} bytes, expected ${0x4800}`);
+  files = { rom0, rom1, charset, ram, regs };
+  if (params.has("script")) scriptText = params.get("script").replace(/;/g, "\n");
+  else scriptText = await fetchText(params.get("run") || "autorun.txt");
+  if (scriptText == null) {
+    if (params.has("run")) throw new Error(`${params.get("run")}: not found`);
+    scriptText = "wait 2500\npress AC";
+  }
+  // listings typed by "program FILE" come from the same directory, into the emulator's files
+  for (const line of scriptText.split("\n")) {
+    const m = line.trim().match(/^program\s+(.+)$/i);
+    if (!m) continue;
+    const name = m[1].trim(), text = await fetchText(name);
+    if (text == null) throw new Error(`${name}: not found`);
+    const dir = name.split("/").slice(0, -1).join("/");
+    if (dir) M.FS.mkdirTree(dir);
+    M.FS.writeFile(name, text);
+  }
+}
+
+function put(ptr, bytes, size, fill) {
+  const h = M.HEAPU8;
+  h.fill(fill, ptr, ptr + size);
+  if (bytes) h.set(bytes.subarray(0, size), ptr);
+}
+
+function start() {
+  put(api.rom0(), files.rom0, 0x4800, 0);
+  put(api.rom1(), files.rom1, 0x8000, 0xFF);
+  put(api.charset(), files.charset, 2048, 0);
+  put(api.ram(), files.ram, 0x2000, 0);
+  put(api.regs(), files.regs, 128, 0);
+  api.start();
+  if (!api.script(scriptText)) { status("Script: " + api.scriptError(), true); return; }
+  held.clear(); carry = 0;
+  status(running());
+}
+const running = () => paused ? "Paused" : (api.scriptDone() ? "Running" : "Running the script…");
+
+// --- the display ----------------------------------------------------------------------------
+const ctx = $("lcd").getContext("2d");
+const img = ctx.createImageData(576, 384);
+function draw() {
+  const p = api.screen(), h = M.HEAPU8, d = img.data;
+  const on = [31, 38, 25], off = [183, 192, 166], grid = [172, 181, 156];
+  for (let y = 0; y < 384; y++) {
+    const py = (y / 6) | 0, gy = y % 6 === 5;
+    for (let x = 0; x < 576; x++) {
+      const px = (x / 6) | 0, c = h[p + py * 96 + px] ? on : (gy || x % 6 === 5 ? grid : off), i = (y * 576 + x) * 4;
+      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (!files || !M) return;
+  const dt = Math.min(250, last ? t - last : 16); last = t;
+  if (!paused) {
+    if (speed === "max") {
+      const t0 = performance.now();
+      while (performance.now() - t0 < 14) api.advance(20);
+    } else {
+      carry += dt * Number(speed);
+      const ms = Math.floor(carry); carry -= ms;
+      if (ms > 0) api.advance(ms);
+    }
+    if ($("status").textContent.startsWith("Running")) status(running());
+  }
+  draw();
+}
+
+// --- keys -----------------------------------------------------------------------------------
+const held = new Map();       // source -> key code
+function down(src, code) { if (held.has(src)) return; held.set(src, code); api.key(code, 1); }
+function up(src) { const c = held.get(src); if (c == null) return; held.delete(src); if (![...held.values()].includes(c)) api.key(c, 0); }
+
+const lcd = $("lcd");
+function onKey(e, isDown) {
+  if (!api || e.ctrlKey || e.metaKey || e.altKey) return;
+  let code = KEYMAP[e.code] ?? CHARMAP[e.key];
+  const src = "kb:" + e.code;
+  if (code == null && isDown && /^[a-zA-Z ]$/.test(e.key)) {     // letters: ALPHA, then the key
+    const p = LETTERS.indexOf(e.key.toUpperCase());
+    if (p >= 0 && !e.repeat) { tapSeq([K.ALPHA, p + 19]); e.preventDefault(); }
+    return;
+  }
+  if (code == null) return;
+  e.preventDefault();
+  if (isDown) down(src, code); else up(src);
+}
+function tapSeq(codes) {        // press and release keys in turn, 60 ms each, as fxrun does
+  let t = 0;
+  for (const c of codes) {
+    setTimeout(() => api.key(c, 1), t); t += 70;
+    setTimeout(() => api.key(c, 0), t); t += 70;
+  }
+}
+lcd.addEventListener("keydown", e => onKey(e, true));
+lcd.addEventListener("keyup", e => onKey(e, false));
+lcd.addEventListener("blur", () => { for (const s of [...held.keys()]) if (s.startsWith("kb:")) up(s); });
+lcd.addEventListener("pointerdown", () => lcd.focus());
+
+const pad = $("keypad");
+for (const row of PAD) {
+  if (row === "gap") { pad.appendChild(Object.assign(document.createElement("div"), { className: "gap" })); continue; }
+  for (const k of row) {
+    if (!k) { pad.appendChild(document.createElement("span")); continue; }
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "k " + k[2]; b.textContent = k[0]; b.dataset.code = k[1];
+    b.setAttribute("aria-label", k[0]);
+    pad.appendChild(b);
+  }
+}
+pad.addEventListener("pointerdown", e => {
+  const b = e.target.closest(".k"); if (!b || !api) return;
+  e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("down");
+  down("p:" + e.pointerId, Number(b.dataset.code));
+});
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"])
+  pad.addEventListener(ev, e => { up("p:" + e.pointerId); pad.querySelectorAll(".k.down").forEach(b => b.classList.remove("down")); });
+pad.addEventListener("keydown", e => {   // keyboard users: Enter/Space on a focused key taps it
+  const b = e.target.closest(".k"); if (!b || !api || (e.key !== "Enter" && e.key !== " ")) return;
+  e.preventDefault(); if (!e.repeat) tapSeq([Number(b.dataset.code)]);
+});
+
+// --- controls -------------------------------------------------------------------------------
+$("speed").value = [...$("speed").options].some(o => o.value === speed) ? speed : "1";
+speed = $("speed").value;
+$("speed").addEventListener("change", e => { speed = e.target.value; carry = 0; });
+$("pause").addEventListener("click", e => {
+  paused = !paused; e.target.setAttribute("aria-pressed", paused); e.target.textContent = paused ? "Resume" : "Pause";
+  if (files) status(running());
+});
+$("reset").addEventListener("click", () => { if (files) start(); lcd.focus(); });
+$("loadform").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = $("romin").value.trim(); if (!v) return;
+  const q = new URLSearchParams(location.search); q.set("rom", v);
+  location.search = q.toString();
+});
+if (params.get("title")) { $("title").textContent = params.get("title"); document.title = params.get("title"); }
+
+// --- start ----------------------------------------------------------------------------------
+(async () => {
+  try {
+    M = await FxEmu();
+  } catch (e) {
+    status("This page's host doesn't allow WebAssembly, so the emulator can't start here.", true);
+    return;
+  }
+  api = {
+    rom0: M.cwrap("web_rom0", "number", []), rom1: M.cwrap("web_rom1", "number", []),
+    ram: M.cwrap("web_ram", "number", []), regs: M.cwrap("web_regs", "number", []),
+    charset: M.cwrap("web_charset", "number", []), start: M.cwrap("web_start", null, []),
+    script: M.cwrap("web_script", "number", ["string"]), scriptError: M.cwrap("web_script_error", "string", []),
+    scriptDone: M.cwrap("web_script_done", "number", []), key: M.cwrap("web_key", null, ["number", "number"]),
+    advance: M.cwrap("web_advance", null, ["number"]), screen: M.cwrap("web_screen", "number", []),
+  };
+  requestAnimationFrame(frame);
+  if (!params.get("rom")) {
+    $("loadform").hidden = false;
+    status("No ROM directory given: enter one below, or add ?rom=… to the address.");
+    return;
+  }
+  $("romin").value = params.get("rom");
+  try {
+    base = resolve(params.get("rom"));
+    await loadAll();
+    start();
+    lcd.focus();
+  } catch (e) {
+    $("loadform").hidden = false;
+    status(e.message, true);
+  }
+})();
+</script>
+</body>
+</html>
