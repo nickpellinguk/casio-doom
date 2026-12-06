@@ -20,7 +20,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 for p in (HERE, os.path.join(HERE, "..", "doom"), os.path.join(HERE, "..", "tools"), os.path.join(HERE, "..", "frak")):
     sys.path.insert(0, p)
-import euro as E, nbreak as BR, npump as PU
+import euro as E, nbreak as BR, npump as PU, ntag as TG
 import native as N, ngame as G
 from asm import Asm, CMD, DAT
 
@@ -38,7 +38,7 @@ SUBC, CUR, ACCF, PAR, SHK, L0, L1, INVF, FR, KB, SB_ = 0x60, 0x61, 0x62, 0x63, 0
 SCN, FRH = 0x6B, 0x6C
 # bank-0 state
 KAGE, SAGE, BEAT, T0, S0, XA, T1, C80, G0, OLD, IDX = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A
-KINDS = {"break": 1, "pump": 2}
+KINDS = {"break": 1, "pump": 2, "tag": 3}
 KIND = [KINDS.get(n, 0) for n in SCENES]
 
 
@@ -71,7 +71,7 @@ def env_tables():
 
 
 class Datas:
-    def __init__(self): self.br = BR.Data(); self.pu = PU.Data()
+    def __init__(self): self.br = BR.Data(); self.pu = PU.Data(); self.tg = TG.Data()
 
 
 # ------------------------------------------------------------------ Python twin of the native loop
@@ -79,7 +79,7 @@ def twin(nframes, start=0, D=None):
     """Screen (64 x 96, 1 = dark) after nframes frames, starting at beat start."""
     flags, scene = song(); strong, weak, kbar, sbar = env_tables()
     D = D or Datas()
-    buf = bytearray(1024)
+    buf = bytearray(1024); tst = TG.State()
     kage = sage = AGEMAX; beat = start; sub = 0; par = 0; cur = 0; scn = 0; old = 255; g = 0
     for f in range(nframes):
         kage = min(kage + 1, AGEMAX); sage = min(sage + 1, AGEMAX)
@@ -100,6 +100,8 @@ def twin(nframes, start=0, D=None):
             BR.twin(buf, D.br, g, kage, sage)
         elif KIND[scn] == 2:
             PU.twin(buf, D.pu, g, kage)
+        elif KIND[scn] == 3:
+            TG.twin(buf, D.tg, tst, g, kage)
         else:                                           # scenes not built yet: the test meters
             for band, n in ((7, kbar[kage]), (6, sbar[sage])):
                 for c in range(96): buf[128 * band + 8 + c] = 0xFF if c < n else 0
@@ -155,7 +157,8 @@ def emit(a, T, nframes, start=0):
     a.ldw(0, T["kind"]); a.movrr0(T0, SCN); a.ld_ro(0x5D, T0, ireg=0)
     a.sb(0x5D, 1); a.jmp("k1", cc="NZ"); a.cal("BREAK"); a.jmp("drawn")
     a.label("k1"); a.sb(0x5D, 1); a.jmp("k2", cc="NZ"); a.cal("PUMP"); a.jmp("drawn")
-    a.label("k2")                                          # scenes not built yet: kick and snare meters
+    a.label("k2"); a.sb(0x5D, 1); a.jmp("k3", cc="NZ"); a.cal("TAG"); a.jmp("drawn")
+    a.label("k3")                                          # scenes not built yet: kick and snare meters
     a.ldw(0, T["kbar"]); a.ld_ro(KB, KAGE, ireg=0)
     a.ldw(0, T["sbar"]); a.ld_ro(SB_, SAGE, ireg=0)
     for band, n in ((7, KB), (6, SB_)):
@@ -180,8 +183,8 @@ def emit(a, T, nframes, start=0):
     a.label("m3"); a.an(0x57, 0xFF); a.jmp("m4", cc="NZ", neg=True)
     a.st_inc(0x5E, 2); a.sb(0x57, 1); a.jmp("m3")
     a.label("m4"); a.rtn()
-    emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True); emit_blit(a, "OBLIT", "or")
-    emit_break(a, T); emit_pump(a, T)
+    emit_rblit(a); emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True); emit_blit(a, "OBLIT", "or")
+    emit_break(a, T); emit_pump(a, T); emit_tag(a, T)
     for name, inv in (("BAND", False), ("BANDI", True)):
         a.label(name)
         for _ in range(12):
@@ -215,11 +218,40 @@ def emit_blit(a, name, xor):
     a.label(name + "_x"); a.rtn()
 
 
+def emit_rblit(a):
+    """I0 = run-length sprite [base lo, base hi, nbands] + per band [nruns] + per run [col, n, (keep, ink) x n];
+    XA (bank 0) = anchor column + 32.  dst = dst & keep | ink, a byte at a time (IY reads, IZ writes)."""
+    a.label("RBLIT")
+    a.ldm(0x58, 0x5A, ireg=0)
+    a.movrr(0x5E, XA); a.movrr0(0x10, 0x5E); a.ld0(0x11, 0); a.addm(0x58, 0x10, 2)    # base + anchor
+    a.label("rb_band")
+    a.ldm(0x5B, 0x5B, ireg=0); a.an(0x5B, 0xFF); a.jmp("rb_next", cc="NZ", neg=True)
+    a.label("rb_run")
+    a.ldm(0x10, 0x10, ireg=0, bank1=False); a.ldm(0x5C, 0x5C, ireg=0)
+    a.movrr0(T1, 0x58); a.movrr(0x50, T1); a.movrr0(T1, 0x59); a.movrr(0x51, T1)
+    a.addm(0x50, 0x10, 2)
+    a.movrr0(0x39, 0x50); a.movrr0(0x3A, 0x50); a.movrr0(T1, 0x51); a.movrr(0x79, T1); a.movrr(0x7A, T1); a.sbw(2, 1)
+    a.label("rb_byte")
+    a.ldm(0x00, 0x01, ireg=0, bank1=False); a.ldm(0x5D, 0x5D, ireg=1)
+    a.andrr(0x5D, 0x00); a.orrr(0x5D, 0x01); a.st_inc(0x5D, 2)
+    a.sb(0x5C, 1); a.jmp("rb_byte", cc="NZ")
+    a.sb(0x5B, 1); a.jmp("rb_run", cc="NZ")
+    a.label("rb_next")
+    a.sb(0x5A, 1); a.jmp("rb_x", cc="NZ", neg=True)
+    a.ld0(0x10, 0x80); a.addm(0x58, 0x10, 2); a.jmp("rb_band")             # next band: base + 128
+    a.label("rb_x"); a.rtn()
+
+
 def sprite_ptr(a, T, page, idx_from):
     """I0 <- sprite address number (page[idx] + base) from the address page (lo +0, hi +128)."""
     a.ldw(0, T[page]); a.ld_ro(0x50, idx_from, ireg=0)
     a.movrr0(IDX, 0x50)
-    a.ldw(0, T["sprites"]); a.ld_ro(0x54, IDX, ireg=0); a.ad(IDX, 128); a.ld_ro(0x55, IDX, ireg=0)
+    idx_ptr(a, T)
+
+
+def idx_ptr(a, T):
+    """I0 <- the address of sprite number IDX (bank 0)."""
+    a.ldw(0, T["sprlo"]); a.ld_ro(0x54, IDX, ireg=0); a.ldw(0, T["sprhi"]); a.ld_ro(0x55, IDX, ireg=0)
     a.movrr0(0x38, 0x54); a.movrr0(T1, 0x55); a.movrr(0x78, T1)
 
 
@@ -238,7 +270,7 @@ def emit_break(a, T):
     sprite_ptr(a, T, "bk", G0); a.ld0(XA, 0); a.cal("XBLIT")
     a.label("bk_nb")
     a.ldw(0, T["dx"]); a.ld_ro(0x56, G0, ireg=0)
-    sprite_ptr(a, T, "pose", G0); a.movrr0(XA, 0x56); a.cal("BLIT")
+    sprite_ptr(a, T, "pose", G0); a.movrr0(XA, 0x56); a.ad(XA, 32); a.cal("RBLIT")
     a.ldw(0, T["tx"]); a.ld_ro(0x56, G0, ireg=0)
     sprite_ptr(a, T, "tv", KAGE); a.movrr0(XA, 0x56); a.cal("BLIT")
     a.rtn()
@@ -248,8 +280,7 @@ def emit_pump(a, T):
     a.label("PUMP")
     # rays: left half from phase k, right half from phase -k read backwards
     a.ldw(0, T["ph"]); a.ld_ro(0x50, G0, ireg=0); a.movrr0(IDX, 0x50); a.ad(IDX, 64)
-    a.ldw(0, T["sprites"]); a.ld_ro(0x54, IDX, ireg=0); a.ad(IDX, 128); a.ld_ro(0x55, IDX, ireg=0)
-    a.movrr0(0x38, 0x54); a.movrr0(T1, 0x55); a.movrr(0x78, T1)
+    idx_ptr(a, T)
     for b in range(8):
         a.ldw(2, BUF + 128 * b + 7)
         for _ in range(6): a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
@@ -266,6 +297,80 @@ def emit_pump(a, T):
     a.ld0(XA, 0)
     sprite_ptr(a, T, "bq", KAGE); a.cal("OBLIT")
     sprite_ptr(a, T, "wi", G0); a.ld0(XA, 0); a.cal("BLIT")
+    a.rtn()
+
+
+def emit_tag(a, T):
+    a.label("TAG")
+    a.movrr(0x5D, G0); a.an(0x5D, 0xFF); a.jmp("tg_delta", cc="NZ")
+    # first frame: clear the background, lay the bricks, start the change stream
+    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, TG.BGRAM - 1); a.ld(0x57, 128)
+    a.label("tg_clr"); a.stm(0x48, 0x4F, ireg=2); a.sb(0x57, 1); a.jmp("tg_clr", cc="NZ")
+    for b in range(8):
+        a.ldw(2, TG.BGRAM + 128 * b + 7); a.ld(0x57, 8)
+        a.label(f"tg_br{b}")
+        a.ldw(0, T["bricks"] + 12 * b); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
+        a.ldm(0x48, 0x4B, ireg=0); a.stm(0x48, 0x4B, ireg=2); a.sb(0x57, 1); a.jmp(f"tg_br{b}", cc="NZ")
+    a.ld(0x6D, T["deltas"] & 0xFF); a.ld(0x6E, T["deltas"] >> 8); a.jmp("tg_copy")
+    # later frames: this frame's runs of changes
+    a.label("tg_delta")
+    a.movrr0(0x38, 0x6D); a.movrr0(T1, 0x6E); a.movrr(0x78, T1)
+    a.ldm(0x43, 0x43, ireg=0); a.an(0x43, 0xFF); a.jmp("tg_dd", cc="NZ", neg=True)
+    a.label("tg_run")
+    a.ldm(0x10, 0x11, ireg=0, bank1=False); a.ldm(0x44, 0x44, ireg=0)
+    a.ld(0x50, (TG.BGRAM - 1) & 0xFF); a.ld(0x51, (TG.BGRAM - 1) >> 8); a.addm(0x50, 0x10, 2)
+    a.movrr0(0x3A, 0x50); a.movrr0(T1, 0x51); a.movrr(0x7A, T1)
+    a.label("tg_byte"); a.ldm(0x45, 0x45, ireg=0); a.st_inc(0x45, 2); a.sb(0x44, 1); a.jmp("tg_byte", cc="NZ")
+    a.sb(0x43, 1); a.jmp("tg_run", cc="NZ")
+    a.label("tg_dd")
+    a.movrr(0x6D, 0x38); a.movrr0(T1, 0x78); a.movrr(0x6E, T1)
+    # the wall and piece to the screen buffer
+    a.label("tg_copy")
+    a.ldw(0, TG.BGRAM); a.ldw(2, BUF - 1); a.ld(0x57, 128)
+    a.label("tg_cp"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x57, 1); a.jmp("tg_cp", cc="NZ")
+    # sparkles
+    a.ldw(0, T["spk"]); a.ld_ro(0x42, G0, ireg=0)
+    for j in range(5):
+        a.bit_i(0x42, 1 << j); a.jmp(f"tg_s{j}", cc="NZ")
+        a.ld0(IDX, 130 + j); idx_ptr(a, T); a.ld0(XA, 32); a.cal("RBLIT")
+        a.label(f"tg_s{j}")
+    # the writer: body, then arm
+    a.ldw(0, T["col"]); a.ld_ro(0x43, G0, ireg=0); a.movrr0(T1, 0x43); a.movrr(0x44, T1)
+    a.sb(0x44, TG.NONE); a.jmp("tg_nw", cc="NZ", neg=True)
+    a.movrr0(XA, 0x43)
+    a.ldw(0, T["bh"]); a.ld_ro(0x44, KAGE, ireg=0); a.movrr0(IDX, 0x44); idx_ptr(a, T); a.cal("RBLIT")
+    a.ldw(0, T["bh8"]); a.ld_ro(0x44, KAGE, ireg=0); a.ldw(0, T["aq"]); a.ld_ro(0x45, G0, ireg=0)
+    a.movrr0(T1, 0x45); a.addrr(0x44, T1); a.movrr0(IDX, 0x44); idx_ptr(a, T); a.cal("RBLIT")
+    a.label("tg_nw")
+    # spray mist: 16 points from the hand towards the nozzle
+    a.ldw(0, T["mhx"]); a.ld_ro(0x55, G0, ireg=0); a.movrr0(T1, 0x55); a.movrr(0x44, T1)
+    a.sb(0x44, TG.NONE); a.jmp("tg_nm", cc="NZ", neg=True)
+    a.ldw(0, T["mhy"]); a.ld_ro(0x57, G0, ireg=0); a.ld(0x54, 128); a.ld(0x56, 128)
+    for d, h, src, dst in ((0x52, 0x12, 0x55, 0x14), (0x52, 0x13, 0x57, 0x16)):
+        a.ldw(0, T["mnx" if dst == 0x14 else "mny"]); a.ld_ro(d, G0, ireg=0)
+        a.movrr0(h, src); a.subrr(d, h); a.ld(d + 1, 0)
+        a.bit_i(d, 0x80); a.jmp(f"tg_p{dst}", cc="NZ"); a.ld(d + 1, 0xFF); a.label(f"tg_p{dst}")
+        a.dium(d, d + 1); a.movrr0(dst, d); a.movrr0(dst + 1, d + 1)
+    a.movrr(0x5D, G0); a.movrr0(0x18, 0x5D); a.an0(0x18, 15); a.ld(0x46, 16)
+    a.label("tg_pt")
+    a.addm(0x54, 0x14, 2); a.addm(0x56, 0x16, 2)
+    a.ldw(0, T["nx"]); a.ld_ro(0x47, 0x18, ireg=0); a.movrr0(T1, 0x55); a.addrr(0x47, T1)
+    a.movrr0(T1, 0x47); a.movrr(0x5F, T1); a.sb(0x5F, 96); a.jmp("tg_ps", cc="C", neg=True)
+    a.ldw(0, T["ny"]); a.ld_ro(0x44, 0x18, ireg=0); a.movrr0(T1, 0x57); a.addrr(0x44, T1)
+    a.movrr0(T1, 0x44); a.movrr(0x5F, T1); a.sb(0x5F, 64); a.jmp("tg_ps", cc="C", neg=True)
+    a.movrr0(0x19, 0x44)
+    a.ldw(0, T["rowlo"]); a.ld_ro(0x50, 0x19, ireg=0); a.movrr0(T1, 0x47); a.addrr(0x50, T1)
+    a.ldw(0, T["rowhi"]); a.ld_ro(0x51, 0x19, ireg=0); a.ldw(0, T["rowbit"]); a.ld_ro(0x45, 0x19, ireg=0)
+    a.movrr0(0x1A, 0x45)
+    a.movrr0(0x39, 0x50); a.movrr0(0x3A, 0x50); a.movrr0(T1, 0x51); a.movrr(0x79, T1); a.movrr(0x7A, T1); a.sbw(2, 1)
+    a.ldm(0x5D, 0x5D, ireg=1); a.orrr(0x5D, 0x1A); a.st_inc(0x5D, 2)
+    a.label("tg_ps")
+    a.ad(0x18, 1); a.an0(0x18, 15); a.sb(0x46, 1); a.jmp("tg_pt", cc="NZ")
+    a.label("tg_nm")
+    # 1985, once the piece is done
+    a.movrr(0x5D, G0); a.sb(0x5D, 162); a.jmp("tg_x", cc="C")
+    a.ldw(0, T["yv"]); a.ld_ro(0x44, KAGE, ireg=0); a.movrr0(IDX, 0x44); idx_ptr(a, T); a.ld0(XA, 32); a.cal("RBLIT")
+    a.label("tg_x")
     a.rtn()
 
 
@@ -288,10 +393,14 @@ def build(nframes, name="rom-euro", start=0, D=None):
     numbered = [(i, s) for i, s in enumerate(br.dancers)] + [(16 + i, s) for i, s in enumerate(br.titles)] + \
                [(32 + i, s) for i, s in enumerate(br.patches)] + [(64 + i, s) for i, s in enumerate(pu.rays)] + \
                [(70 + i, s) for i, s in enumerate(pu.boxes)] + [(80 + i, s) for i, s in enumerate(pu.words)]
+    tg = D.tg
+    numbered += [(100 + i, s) for i, s in enumerate(tg.bodies)] + [(104 + i, s) for i, s in enumerate(tg.arms)] + \
+                [(130 + i, s) for i, s in enumerate(tg.sparkles)] + [(136 + i, s) for i, s in enumerate(tg.years)]
     top = max(i for i, _ in numbered) + 1
-    adr = bytearray(128 + top); blobs = []
+    adr = bytearray(128 + 128); sprlo, sprhi = bytearray(top), bytearray(top); blobs = []
     for i, spr in numbered:
-        p = G.alloc(free, len(spr)); adr[i], adr[128 + i] = p & 0xFF, p >> 8; blobs.append((p, spr))
+        p = G.alloc(free, len(spr)); sprlo[i], sprhi[i] = p & 0xFF, p >> 8; blobs.append((p, spr))
+        if i < 128: adr[i], adr[128 + i] = p & 0xFF, p >> 8
     mirror = bytearray(128 + PU.NPH)
     for k in range(PU.NPH):                                # phase -k's last chunk of band 0 (column 40)
         m = (PU.NPH - k) % PU.NPH
@@ -299,7 +408,13 @@ def build(nframes, name="rom-euro", start=0, D=None):
         mirror[k], mirror[128 + k] = p & 0xFF, p >> 8
     t, ages = br.t, AGEMAX + 1
     flags, scene = song(); strong, weak, kbar, sbar = env_tables()
-    tables = {"flags": flags[:NB], "scene": scene[:NB], "kind": bytes(KIND), "sprites": adr, "mirror": mirror,
+    tt = tg.t; rlo, rhi, rbit = tg.rows
+    tables = {"flags": flags[:NB], "scene": scene[:NB], "kind": bytes(KIND), "sprlo": sprlo, "sprhi": sprhi,
+              "mirror": mirror, "bricks": tg.bricks, "deltas": tg.deltas, "col": tt["col"], "aq": tt["aq"],
+              "spk": tt["spk"], "mhx": tt["mhx"], "mhy": tt["mhy"], "mnx": tt["mnx"], "mny": tt["mny"],
+              "bh": bytes(100 + v for v in tt["bh"]), "bh8": bytes(104 + TG.NARM * v for v in tt["bh"]),
+              "yv": bytes(136 + v for v in tt["yv"]), "nx": bytes(v & 255 for v in TG.NX),
+              "ny": bytes(v & 255 for v in TG.NY), "rowlo": rlo, "rowhi": rhi, "rowbit": rbit,
               "strong": strong, "weak": weak, "kbar": kbar, "sbar": sbar,
               "tv": bytes(v + 16 for v in t["tv"][:ages]), "bq": bytes(v + 70 for v in pu.t["bq"][:ages]),
               "pose": t["pose"][:BR.NFR], "dx": t["dx"][:BR.NFR], "tx": t["tx"][:BR.NFR],
@@ -335,6 +450,7 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
 
 
 if __name__ == "__main__":
-    if "pump" in sys.argv[1:]: test((1, 2, 6, 13, 19, 40, 96), start=32)
+    if "tag" in sys.argv[1:]: test((1, 2, 3, 13, 20, 60, 100, 133, 140, 165, 192), start=0)
+    elif "pump" in sys.argv[1:]: test((1, 2, 6, 13, 19, 40, 96), start=32)
     elif "break" in sys.argv[1:]: test((1, 2, 5, 6, 7, 20, 33, 61, 96, 150, 192), start=BR.START)
     else: test()
