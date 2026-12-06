@@ -261,13 +261,13 @@ def emit_lights(a, where):
     """LIGHTS: after the column render (WBA written)."""
     a.label("LIGHTS"); DEP_WHERE[0] = where
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 3); a.movrr0(0x1D, 0x57)
-    for _ in range(4): a.clc(); a.rou(0x57)
+    a.swp(0x57)                                                        # (k & 3) << 4
     a.subrr(0x57, 0x1D); a.movrr0(0x08, 0x57); a.ld0(0x09, 0)                  # 15 (k & 3): the forms
     a.ld(0x58, where["FT"] & 0xFF); a.ld(0x59, where["FT"] >> 8); a.addm(0x58, 0x08, 2)
     a.movrr0(0x39, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x79, 0x1D)
     for p, f in ((N.PX, FX), (N.PY, FY)):                                       # position within the grid square
         a.movrr(0x57, p); a.an(0x57, GS - 1); a.movrr0(f, 0x57)
-    a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.clc(); a.rod(0x57); a.clc(); a.rod(0x57)   # k >> 2 quarter turns
+    a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.shr(0x57, 2)   # k >> 2 quarter turns
     rq = L("rq"); rd = L("rd")
     a.label(rq); a.an(0x57, 0xFF); a.jmp(rd, cc="NZ", neg=True)
     a.ld(0x56, GS); a.subrr(0x56, FX)                    # (x, y) -> (y, GS - x)
@@ -299,7 +299,7 @@ def emit_lights(a, where):
     a.an(NC, 0xFF); a.jmp("lt_rt", cc="NZ", neg=True)
     a.movrr(0x56, 0x1C); a.xr(0x56, 0xFF); a.sb(0x56, 0xFF)                      # skip = -x0 columns: nb bytes each
     one = L("c1"); a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, 1); a.jmp(one, cc="NZ", neg=True)
-    a.clc(); a.rou(0x56)
+    a.shl(0x56, 1)
     a.label(one)
     a.movrr(0x58, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x59, 0x1D)
     a.movrr0(0x08, 0x56); a.ld0(0x09, 0); a.addm(0x58, 0x08, 2)
@@ -396,7 +396,7 @@ def emit_ldep(a, where, rej):
     a.movrr0(0x1D, 0x58); a.movrr(0x57, 0x1D); a.sb(0x57, DHI - DLO); a.jmp(rej, cc="C", neg=True)
     a.movrr0(OFF, 0x58); a.ldw(0, where["DT"]); a.ld_ro(LDS, OFF)
     a.movrr0(0x1D, LDS); a.movrr(IDX, 0x1D)
-    for _ in range(3): a.clc(); a.rod(IDX)
+    a.shr(IDX, 3)
 
 
 def emit_rows(a):

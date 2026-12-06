@@ -478,3 +478,29 @@ Asm.cmp, Asm.swp = _unreg(0xE0, False), _unreg(0xE0, True)   # CMP = negate; SWP
 Asm.cmpm = lambda self, first, last: self._unary_run(0xE1, first, last, False)   # multi-byte negate
 Asm.invm = lambda self, first, last: self._unary_run(0xF1, first, last, False)
 Asm.bit_i = _bit_i
+
+
+# --- shifts without clear-carry (clc costs 18 cycles): rotate through the stale carry, then mask once.
+#     4 bits is a nibble swap (swp 4 / dium, didm 14 for 2 bytes). Flags are NOT those of a plain shift:
+#     the closing AND clears C. Bank-1 registers only (an).
+def _shl(self, r, n):                    # r <<= n (one byte)
+    assert 1 <= n <= 7 and r >= 0x40
+    if n >= 4: self.swp(r)
+    for _ in range(n % 4 if n >= 4 else n): self.rou(r)
+    self.an(r, (0xFF << n) & 0xFF)
+def _shr(self, r, n):                    # r >>= n (one byte, unsigned)
+    assert 1 <= n <= 7 and r >= 0x40
+    if n >= 4: self.swp(r)
+    for _ in range(n % 4 if n >= 4 else n): self.rod(r)
+    self.an(r, 0xFF >> n)
+def _shl16(self, lo, hi, n):             # hi:lo <<= n (n = 1..4)
+    assert 1 <= n <= 4 and lo >= 0x40 and hi == lo + 1
+    if n == 4: self.dium(lo, hi); return
+    for _ in range(n): self.rou(lo); self.rou(hi)
+    self.an(lo, (0xFF << n) & 0xFF)
+def _shr16(self, lo, hi, n):             # hi:lo >>= n (unsigned, n = 1..4)
+    assert 1 <= n <= 4 and lo >= 0x40 and hi == lo + 1
+    if n == 4: self.didm(hi, lo); return
+    for _ in range(n): self.rod(hi); self.rod(lo)
+    self.an(hi, 0xFF >> n)
+Asm.shl, Asm.shr, Asm.shl16, Asm.shr16 = _shl, _shr, _shl16, _shr16

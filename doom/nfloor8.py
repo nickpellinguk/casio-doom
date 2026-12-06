@@ -229,7 +229,9 @@ def layout():
 # ---------------------------------------------------------------- native code
 def idx(a, src, dst):                               # bank-0 dst <- (bank-0 src) >> 4
     a.movrr(0x57, src)
-    for _ in range(SH): a.clc(); a.rod(0x57)
+    if SH == 4: a.swp(0x57)
+    else:
+        for _ in range(SH): a.rod(0x57)
     a.an(0x57, 0x0F); a.movrr0(dst, 0x57)
 
 
@@ -324,8 +326,7 @@ def emit_spr(a, mk=None):
         a.ad(0x39, 256 - 16); a.ad(0x3A, 256 - 16)
         a.sb(0x44, 1); a.jmp(tr, cc="NZ")
         a.label(te)
-        for _ in range(4): a.clc(); a.rod(0x45)                           # o
-        a.an(0x45, 0xFF); a.jmp(tn, cc="NZ", neg=True)
+        a.swp(0x45); a.an(0x45, 0x0F)                                    # o; a.jmp(tn, cc="NZ", neg=True)
         mf, mg = L("sp_mf"), L("sp_mg")
         a.an(0x48, 0xFF); a.jmp(mf, cc="NZ", neg=True)
         a.ad(0x39, 8); a.ad(0x3A, 8)                                     # mirrored: the last block is right of here;

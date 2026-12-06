@@ -59,6 +59,7 @@ tests = {
  "3 ldw (to subtract)": lambda a: [(a.ldw(0, 0x4000), a.ldw(1, 0x4010), a.ldw(2, 0x4100)) for _ in range(10)],
  "jmp (taken)": lambda a: [(a.jmp(f"j{id(a)}_{k}"), a.label(f"j{id(a)}_{k}")) for k in range(10)],
 }
-print("loop overhead per iteration:", base / 200)
-for k, f in tests.items():
+if __name__ == "__main__": print("loop overhead per iteration:", base / 200)
+if __name__ == "__main__":
+  for k, f in tests.items():
     c = bench(f); print(f"{k:22s} {(c - base) / 2000:5.1f} cycles")

@@ -187,7 +187,7 @@ def wr(a, src1, page, x0):                                           # (page + x
 def emit_frame(a):
     a.label("CAST")
     a.movrr(0x57, N.PY + 1)
-    for _ in range(4): a.clc(); a.rou(0x57)
+    a.shl(0x57, 4)
     a.addrr(0x57, N.PX + 1); a.movrr0(CELL0, 0x57)
     a.movrr0(T, 0x75); a.ldw(0, NQ + 8); a.ld_ro(0x6E, T)               # which signs this view's rays take
     for i, ((ax, sg), base) in enumerate(NW.LAP.items()):
@@ -213,8 +213,7 @@ def emit_frame(a):
     # k & 3 -> the record base; k >> 2 -> the sign masks, the swap
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 3); a.movrr0(T, 0x57)
     a.ldw(0, NW.RBASE); a.ld_ro(0x58, T); a.movrr0(RB, 0x58); a.ldw(0, NW.RBASE + 4); a.ld_ro(0x58, T); a.movrr0(RB + 1, 0x58)
-    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 0x0C)
-    for _ in range(2): a.clc(); a.rod(0x57)
+    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.rod(0x57); a.rod(0x57); a.an(0x57, 3)
     a.movrr0(T, 0x57); a.ldw(0, NQ); a.ld_ro(MX, T); a.ldw(0, NQ + 4); a.ld_ro(MY, T)
     if os.environ.get('STOP0'): a.rtn()
     # phase 1: faces
@@ -285,7 +284,7 @@ def emit_spans(a):
     for i, pg in enumerate((FA, FL, FH)): a.ld(0x7A, pg >> 8); st_ro(a, 0x40 + i, RM, 2)
     a.jmp("ns_sp_f")
     a.label("ns_sp_mid")
-    a.movrr(0x57, RA); a.addrr(0x57, RBX); a.clc(); a.rod(0x57); a.movrr0(RM, 0x57)
+    a.movrr(0x57, RA); a.addrr(0x57, RBX); a.shr(0x57, 1); a.movrr0(RM, 0x57)
     a.movrr(CX, RM); a.cal("CASTX")
     for r in (RA, RM, RM, RBX): a.movrr(0x56, r); a.st_inc(0x56, 1)
     a.jmp("ns_sp")
@@ -295,8 +294,8 @@ def emit_castx(a):
     """CASTX: column CX -> its face (FA, FL, FH) and hit cell (FC)."""
     a.label("CASTX")
     a.movrr0(0x1F, CX); a.movrr(0x44, 0x1F); a.ld(0x45, 0)
-    a.clc(); a.rou(0x44); a.rou(0x45); a.movrr0(0x04, 0x44); a.movrr0(0x05, 0x45)
-    for _ in range(2): a.clc(); a.rou(0x44); a.rou(0x45)
+    a.shl(0x44, 1); a.movrr0(0x04, 0x44); a.movrr0(0x05, 0x45)            # 2x < 256 (x < 96)
+    a.shl16(0x44, 0x45, 2)
     a.addm(0x44, 0x04, 2)
     a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45)                                 # (10 x)
     a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.addm(0x40, RB, 2)              # (RB = $28: low bits 0)
@@ -358,14 +357,13 @@ def emit_phase2(a, sw):
         a.ld(EF, LKB & 0xFF); a.ld(EF + 1, LKB >> 8); a.subm(EF, LD, 2); a.subm(EF, LAB, 2)
         rg, dn = L("hr"), L("hd")
         a.movrr0(T, EF + 1); a.movrr(0x57, T); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
-        a.clc(); a.rod(EF + 1); a.rod(EF); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
+        a.shr16(EF, EF + 1, 1); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
         a.movrr0(0x38, EF); a.movrr0(T, EF + 1); a.movrr(0x78, T); a.ldm(HH, HH, ireg=0); a.jmp(dn)
         a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
         a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")
         fl = L("fl"); a.sb(0x57, EFLAT - EGREY); a.jmp(fl, cc="C", neg=True)
-        a.movrr(HP, BF); a.an(HP, 7)
-        for _ in range(3): a.clc(); a.rou(HP)
+        a.movrr(HP, BF); a.rou(HP); a.rou(HP); a.rou(HP); a.an(HP, 0x38)   # (BF & 7) << 3
         a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
         a.label(fl)
         a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
