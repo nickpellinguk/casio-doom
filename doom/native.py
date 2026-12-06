@@ -376,23 +376,50 @@ def load_at(a, page, xreg, dst1):
     a.movrr(0x57, xreg); a.movrr0(0x38, 0x57); a.ld(0x78, page); a.ldm(dst1, dst1, ireg=0, bank1=True)
 
 
+QSQ = None                                          # quarter squares: n*n//4 for n < 512, lo bytes (2 pages) then hi (2)
+
+
+def qsq_table(): return bytes((n * n // 4) & 0xFF for n in range(512)) + bytes((n * n // 4) >> 8 for n in range(512))
+
+
 def emit_mul(a):
-    """MUL: bank-1 acc $50..$52 = -(p * k), p = T1 (unsigned 16-bit), k = KP (signed byte)."""
+    """MUL: bank-1 acc $50..$52 = -(p * k), p = T1 (unsigned 16-bit), k = KP (signed byte, |k| <= 64).
+    With QSQ: two 8 x 8 products by quarter squares, a m = q(a + m) - q(|a - m|), q(n) = n n / 4
+    (the high byte's product skipped when it is 0); else a 7-step shift-and-add loop."""
     a.label("MUL")
     a.ld(0x5D, 0); mov8(a, KP + 1, KP)
     p = L("mk")
     test8(a, KP, 0x80); a.jmp(p, cc="NZ", neg=True); a.ld(0x5D, 1); neg8(a, KP + 1, KP)
     a.label(p); a.movrr(0x5C, KP + 1)
-    mov16(a, 0x00, T1); a.ld0(0x02, 0)
-    a.ld(0x50, 0); a.ld(0x51, 0); a.ld(0x52, 0); a.ld(0x5E, 7)
-    a.label("mu_lp")
-    nb = L("mb"); a.movrr0(0x1D, 0x5C); test8(a, 0x1D, 1); a.jmp(nb, cc="NZ", neg=True); a.addm(0x50, 0x00, 3)
-    a.label(nb)
-    for r in range(3): a.movrr(0x48 + r, r)                           # P += P (bank-1 copy, same low bits)
-    a.addm(0x48, 0x00, 3)
-    for r in range(3): a.movrr0(r, 0x48 + r)
-    a.rod(0x5C)                                                        # stale carry reaches bit 0 only after 8
-    a.sb(0x5E, 1); a.jmp("mu_lp", cc="NZ")
+    if QSQ is not None:
+        QL, QH = QSQ >> 8, (QSQ >> 8) + 2
+        def qs(src, slo, shi, s_b1, dlo, dhi, d_b1):     # q(a + m) -> slo, shi; q(|a - m|) -> dlo, dhi (m: bank 0 $00, $01 = 0)
+            a.movrr(0x48, src); a.ld(0x49, QL); a.addm(0x48, 0x00, 2)       # a + m: (lo, page)
+            a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D); a.ldm(slo, slo, ireg=0, bank1=s_b1)
+            a.movrr0(0x38, 0x48); a.movrr(0x78, 0x1D); a.sb(0x78, 0xFE); a.ldm(shi, shi, ireg=0, bank1=s_b1)
+            ab = L("qa"); a.movrr(0x5E, src); a.subrr(0x5E, 0x00); a.jmp(ab, cc="C", neg=True); a.cmp(0x5E)
+            a.label(ab)
+            a.movrr0(0x38, 0x5E); a.ld(0x78, QL); a.ldm(dlo, dlo, ireg=0, bank1=d_b1)
+            a.movrr0(0x38, 0x5E); a.ld(0x78, QH); a.ldm(dhi, dhi, ireg=0, bank1=d_b1)
+        a.movrr0(0x00, 0x5C); a.ld0(0x01, 0)
+        qs(T1, 0x50, 0x51, True, 0x00, 0x01, False)                    # p lo * m -> $50, $51
+        a.subm(0x50, 0x00, 2); a.ld(0x52, 0)
+        z = L("mz"); a.movrr(0x5E, T1 + 1); a.an(0x5E, 0xFF); a.jmp(z, cc="NZ", neg=True)
+        a.movrr0(0x00, 0x5C); a.ld0(0x01, 0)
+        qs(T1 + 1, 0x01, 0x02, False, 0x49, 0x4A, True)                # p hi * m -> bank 0 $01, $02
+        a.subm0(0x01, 0x49, 2); a.ld0(0x00, 0); a.addm(0x50, 0x00, 3)
+        a.label(z)
+    else:
+        mov16(a, 0x00, T1); a.ld0(0x02, 0)
+        a.ld(0x50, 0); a.ld(0x51, 0); a.ld(0x52, 0); a.ld(0x5E, 7)
+        a.label("mu_lp")
+        nb = L("mb"); a.movrr0(0x1D, 0x5C); test8(a, 0x1D, 1); a.jmp(nb, cc="NZ", neg=True); a.addm(0x50, 0x00, 3)
+        a.label(nb)
+        for r in range(3): a.movrr(0x48 + r, r)                           # P += P (bank-1 copy, same low bits)
+        a.addm(0x48, 0x00, 3)
+        for r in range(3): a.movrr0(r, 0x48 + r)
+        a.rod(0x5C)                                                        # stale carry reaches bit 0 only after 8
+        a.sb(0x5E, 1); a.jmp("mu_lp", cc="NZ")
     q = L("mn"); a.an(0x5D, 0xFF); a.jmp(q, cc="NZ")                     # k < 0: -(p*k) = +p|k|
     for r in range(3): a.movrr0(r, 0x50 + r)
     a.ld(0x50, 0); a.ld(0x51, 0); a.ld(0x52, 0); a.subm(0x50, 0x00, 3)
