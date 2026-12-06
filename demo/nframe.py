@@ -180,7 +180,7 @@ def emit(a, T, nframes, start=0):
     a.label("m3"); a.an(0x57, 0xFF); a.jmp("m4", cc="NZ", neg=True)
     a.st_inc(0x5E, 2); a.sb(0x57, 1); a.jmp("m3")
     a.label("m4"); a.rtn()
-    emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True); emit_blit(a, "OBLIT", "or")
+    emit_rblit(a); emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True); emit_blit(a, "OBLIT", "or")
     emit_break(a, T); emit_pump(a, T)
     for name, inv in (("BAND", False), ("BANDI", True)):
         a.label(name)
@@ -215,6 +215,30 @@ def emit_blit(a, name, xor):
     a.label(name + "_x"); a.rtn()
 
 
+def emit_rblit(a):
+    """I0 = run-length sprite [lo, hi, nbands] + per band [nruns] + per run [col, n, (keep, ink) x n];
+    XA (bank 0) = column.  dst = dst & keep | ink, a byte at a time (IY reads, IZ writes)."""
+    a.label("RBLIT")
+    a.ldm(0x58, 0x5A, ireg=0); a.addrr(0x58, XA); a.ld0(0x11, 0)
+    a.label("rb_band")
+    a.ldm(0x5B, 0x5B, ireg=0); a.an(0x5B, 0xFF); a.jmp("rb_next", cc="NZ", neg=True)
+    a.label("rb_run")
+    a.ldm(0x10, 0x10, ireg=0, bank1=False); a.ldm(0x5C, 0x5C, ireg=0)
+    a.movrr0(T1, 0x58); a.movrr(0x50, T1); a.movrr0(T1, 0x59); a.movrr(0x51, T1)
+    a.addm(0x50, 0x10, 2)
+    a.movrr0(0x39, 0x50); a.movrr0(0x3A, 0x50); a.movrr0(T1, 0x51); a.movrr(0x79, T1); a.movrr(0x7A, T1); a.sbw(2, 1)
+    a.label("rb_byte")
+    a.ldm(0x00, 0x01, ireg=0, bank1=False); a.ldm(0x5D, 0x5D, ireg=1)
+    a.andrr(0x5D, 0x00); a.orrr(0x5D, 0x01); a.st_inc(0x5D, 2)
+    a.sb(0x5C, 1); a.jmp("rb_byte", cc="NZ")
+    a.sb(0x5B, 1); a.jmp("rb_run", cc="NZ")
+    a.label("rb_next")
+    a.sb(0x5A, 1); a.jmp("rb_x", cc="NZ", neg=True)
+    a.addrr(0x58, C80); a.jmp("rb_band", cc="C", neg=True)
+    a.sb(0x59, 0xFF); a.jmp("rb_band")                     # hi + 1
+    a.label("rb_x"); a.rtn()
+
+
 def sprite_ptr(a, T, page, idx_from):
     """I0 <- sprite address number (page[idx] + base) from the address page (lo +0, hi +128)."""
     a.ldw(0, T[page]); a.ld_ro(0x50, idx_from, ireg=0)
@@ -238,7 +262,7 @@ def emit_break(a, T):
     sprite_ptr(a, T, "bk", G0); a.ld0(XA, 0); a.cal("XBLIT")
     a.label("bk_nb")
     a.ldw(0, T["dx"]); a.ld_ro(0x56, G0, ireg=0)
-    sprite_ptr(a, T, "pose", G0); a.movrr0(XA, 0x56); a.cal("BLIT")
+    sprite_ptr(a, T, "pose", G0); a.movrr0(XA, 0x56); a.cal("RBLIT")
     a.ldw(0, T["tx"]); a.ld_ro(0x56, G0, ireg=0)
     sprite_ptr(a, T, "tv", KAGE); a.movrr0(XA, 0x56); a.cal("BLIT")
     a.rtn()

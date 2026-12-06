@@ -149,9 +149,45 @@ def blit(buf, spr, xa, xor=False):
         lo = (lo + 128) & 0xFF
 
 
+def rle(spr, gap=2):
+    """Masked sprite -> run-length form: [lo, hi, nbands] then per band [nruns] and per run
+    [column offset, length, (keep, ink) x length].  Bytes with keep $FF and ink 0 are skipped
+    (gaps of up to `gap` such bytes stay inside a run)."""
+    lo, hi, nb, nch = spr[:4]; p = 4; w = 8 * nch
+    out = bytearray([lo, hi, nb])
+    for b in range(nb):
+        keep, ink = [], []
+        for c in range(nch):
+            keep += spr[p:p + 8]; ink += spr[p + 8:p + 16]; p += 16
+        runs = []
+        for i in range(w):
+            if keep[i] == 0xFF and ink[i] == 0: continue
+            if runs and i - runs[-1][1] <= gap + 1: runs[-1][1] = i
+            else: runs.append([i, i])
+        out.append(len(runs))
+        for s0, e in runs:
+            out += bytes([s0, e - s0 + 1])
+            for i in range(s0, e + 1): out += bytes([keep[i], ink[i]])
+    return bytes(out)
+
+
+def rblit(buf, spr, xa):
+    lo, hi, nb = spr[:3]; p = 3
+    lo = (lo + xa) & 0xFF
+    for _ in range(nb):
+        nr = spr[p]; p += 1
+        for _ in range(nr):
+            col, n = spr[p], spr[p + 1]; p += 2
+            adr = ((hi << 8 | lo) + col) - 0x4000
+            for i in range(n):
+                buf[adr + i] = (buf[adr + i] & spr[p]) | spr[p + 1]; p += 2
+        if lo + 128 > 255: hi = (hi + 1) & 0xFF
+        lo = (lo + 128) & 0xFF
+
+
 class Data:
     def __init__(self):
-        self.dancers = dancer_sprites(); self.titles = title_sprites(); self.patches = patches()
+        self.dancers = [rle(d) for d in dancer_sprites()]; self.titles = title_sprites(); self.patches = patches()
         self.kb = kb_bytes(set()); self.t = frame_tables()
 
 
@@ -162,5 +198,5 @@ def twin(buf, D, g, kage, sage):
     for slot in ("w1", "w2"):
         if t[slot][g] != NOKEY: blit(buf, D.patches[t[slot][g]], 0, xor=True)
     if sage < 2: blit(buf, D.patches[t["bk"][g]], 0, xor=True)
-    blit(buf, D.dancers[t["pose"][g]], t["dx"][g])
+    rblit(buf, D.dancers[t["pose"][g]], t["dx"][g])
     blit(buf, D.titles[t["tv"][kage]], t["tx"][g])

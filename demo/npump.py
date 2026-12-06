@@ -4,7 +4,7 @@ Per frame (g = frame in the scene):
   rays      one of 4 phases (a 22.5-degree turn repeats); only the left half is stored, the right half is
             the mirrored phase copied backwards (LDMD reads down, STM writes up: columns reversed for free)
   boombox   one of 4 kick levels (lower and bigger cones), ORed on so the rays show through
-  word      PUMP / IT / UP! / UP!, one of 6 zoom steps a beat, masked, clipped to the screen
+  word      PUMP / IT / UP! / UP!, one of 3 zoom steps a beat (the model has 6), masked, clipped to the screen
 The spec differs from the model in rounding: 4 ray phases, 4 boombox levels, and the rays mirrored
 about column 47.5.
 """
@@ -16,6 +16,9 @@ FPB = E.FPB
 NPH = 4
 WORDS = ["PUMP", "IT", "UP!"]
 WORD_OF_BEAT = [0, 1, 2, 2]
+ZOOM_SUBS = [0, 2, 5]                      # the 3 stored sizes are the model's at these frames of the beat
+ZOOM_OF_SUB = [0, 1, 1, 2, 2, 2]
+NZ = len(ZOOM_SUBS)
 NFR = 16 * FPB
 
 
@@ -51,7 +54,7 @@ def boxes():
 def words():
     out = []
     for w in WORDS:
-        for sub in range(FPB):
+        for sub in ZOOM_SUBS:
             zoom = 1 + 1.2 * (1 - sub / FPB) ** 2
             bm = E.text(w, round(14 * zoom), slant=0.2)
             h, wd = bm.shape
@@ -66,7 +69,7 @@ def frame_tables():
     for g in range(NFR):
         b, sub = divmod(g, FPB)
         ph[g] = round((g * 0.08 % (math.pi / 8)) / (math.pi / 32)) % NPH
-        wi[g] = WORD_OF_BEAT[b % 4] * FPB + sub
+        wi[g] = WORD_OF_BEAT[b % 4] * NZ + ZOOM_OF_SUB[sub]
     bq = bytearray(256)
     for age in range(256):
         bq[age] = round(3 * (math.exp(-age / 3) if age < 12 else 0.0))
