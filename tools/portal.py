@@ -262,14 +262,19 @@ def emit_near_variant(a, q, xdone):
     emit_run(a, q, second, xdone)
 
 
+def st_x(a, src1, table):
+    """table[x] <- bank-1 src (x: the column, bank0 $2F): I0 = the table, one indexed store (st_ro)."""
+    from asm import _byte1_reg1, _byte2_reg2
+    a.ldw(0, table); a.buf += bytes([0x80, _byte1_reg1(0x2F, True), _byte2_reg2(src1)])
+
+
 def emit_portal_col(a, which):
     """Near pass, column x hits portal `which` at u - PLO ($57), S1 pointer in $4E/$4F, hpos in $5B:
     window height and band mask, flags, no avatar yet, and a far-list entry [x | B, 256 - hpos]."""
     a.movrr0(0x38, 0x57); a.ld(0x78, LET >> 8); a.ldm(0x0E, 0x0E, ireg=0, bank1=False)
     a.xr(0x57, 0x80); a.movrr0(0x38, 0x57); a.ldm(0x0F, 0x0F, ireg=0, bank1=False)
     a.addm(0x4E, 0x0E, 2); emit_lookup16(a, 0x58, 0x4E)                      # hw = EXP[S1 + LE[u]]
-    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81)                                     # x + $7F (stores pre-increment)
-    a.movrr0(0x38, 0x59); a.ld(0x78, OUT2 >> 8); a.st_inc(0x58, 0); a.movrr0(0x2E, 0x58)
+    st_x(a, 0x58, OUT2); a.movrr0(0x2E, 0x58)
     a.ld(0x5A, 1); a.ldw(0, PFLAG - 1); a.st_inc(0x5A, 0)
     a.movrr0(0x1D, 0x5B); a.ld(0x5C, 0); a.subrr(0x5C, 0x1D)                  # o = 256 - hpos
     a.xr(0x56, 0x80)                                                          # flag the column
@@ -284,7 +289,7 @@ def emit_far_col(a, q, which):
     q2 = (q + (1 if which == "A" else -1)) % 4
     f = q2 in (1, 2) if which == "A" else q2 >= 2                          # A varies fz2, B varies fx2
     prof(a, "far: record, LCT")
-    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, NHW >> 8); a.ld(0x57, 0); a.st_inc(0x57, 0)
+    a.ld(0x57, 0); st_x(a, 0x57, NHW)
     a.movrr(0x57, 0x04); a.movrr(0x58, 0x06); a.movrr0(0x04, 0x58); a.movrr0(0x06, 0x57)   # (lsS2, 0, lsC2, 0)
     a.movrr0(0x1E, 0x6D); a.movrr(0x57, 0x1E); a.sb(0x57, 2)                  # LCT[x] ($6D is 2x + 2)
     a.movrr0(0x38, 0x57); a.ld(0x78, LCT >> 8); a.ldm(0x4E, 0x4F, ireg=0, bank1=True)
@@ -327,7 +332,7 @@ def emit_far_col(a, q, which):
     a.label(st); prof(a, "far: seam, store")
     emit_seam(a, 0x56)
     if which == "B": a.xr(0x56, 0x80)
-    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, OUT3 >> 8); a.st_inc(0x56, 0)
+    st_x(a, 0x56, OUT3)
 
 
 def emit_nest(a, which):
@@ -344,7 +349,7 @@ def emit_nest(a, which):
     a.movrr0(0x38, 0x57); a.ld(0x78, LET >> 8); a.ldm(0x0E, 0x0E, ireg=0, bank1=False)
     a.xr(0x57, 0x80); a.movrr0(0x38, 0x57); a.ldm(0x0F, 0x0F, ireg=0, bank1=False)
     a.addm(0x4E, 0x0E, 2); emit_lookup16(a, 0x58, 0x4E)                      # hw2
-    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, NHW >> 8); a.st_inc(0x58, 0)
+    st_x(a, 0x58, NHW)
     a.movrr0(0x37, 0x5B)                                                      # keep u
     a.ld(0x57, 0); a.movrr0(0x1D, 0x5B); a.subrr(0x57, 0x1D); a.movrr0(0x36, 0x57)   # o2 = 256 - u
     a.movrr0(0x1E, 0x6D); a.movrr(0x57, 0x1E); a.sb(0x57, 2)                  # LCT[x]
@@ -375,7 +380,7 @@ def emit_nest(a, which):
         if side == "x": a.jmp(st)
     a.label(st)
     emit_seam(a, 0x58)
-    a.movrr(0x59, 0x2F); a.sb(0x59, 0x81); a.movrr0(0x38, 0x59); a.ld(0x78, NH3 >> 8); a.st_inc(0x58, 0)
+    st_x(a, 0x58, NH3)
     a.movrr(0x5B, 0x37)
     a.label(out)
     a.rtn()
@@ -508,7 +513,7 @@ def emit_comp_col(a):
     Near hs in bank0 $2D, hw in $2E, far hs in $56. Keeps near hs in NEARHS for the avatar pass."""
     prof(a, "comp: inline composite")
     a.movrr(0x59, 0x2D); a.an(0x59, 0x7F); a.movrr0(0x2D, 0x59)               # near hs
-    a.movrr(0x57, 0x2F); a.sb(0x57, 0x81); a.movrr0(0x38, 0x57); a.ld(0x78, NEARHS >> 8); a.st_inc(0x59, 0)
+    st_x(a, 0x59, NEARHS)
     a.an(0x56, 0x7F); a.movrr0(0x2B, 0x56)                                    # far hs
     emit_colptr(a, 0x2D, CPL, CPH); a.ldm(0x48, 0x4F, ireg=0, bank1=True)    # R = near
     emit_colptr(a, 0x2B, CPL, CPH); a.ldm(0x08, 0x0F, ireg=0, bank1=False)   # F = far (bank 0)
