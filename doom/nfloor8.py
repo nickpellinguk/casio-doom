@@ -20,7 +20,7 @@ from asm import Asm, CMD
 from mac import *
 import zfix as M, oct as O
 
-BANDS = (5, 6, 7)
+BANDS = (5, 6)                                     # (band 7 is the panel)
 Y0, Y1 = 40, 61                                    # rows with lines (y + 1 <= 62 is sampled)
 PH = 16                                            # phase index (native: 4 bits)
 PQ = 8                                             # distinct phases: index i -> centre (i >> 1 + 0.5) / 8; odd i share

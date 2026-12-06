@@ -751,7 +751,7 @@ def emit_copy(a):
     a.label("grp")
     for _ in range(3): a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, DAT)
     a.sb(0x47, 1); a.jmp("grp", cc="NZ")
-    a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
+    a.sb(0x5C, 0xFF); a.movrr0(0x1E, 0x5C); a.movrr(0x57, 0x1E); a.xr(0x57, 7); a.jmp("band", cc="NZ")   # bands 0..6 (7: the panel)
 
 
 def floor_tables():

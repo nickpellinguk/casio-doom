@@ -462,7 +462,7 @@ def emit_render(a, floor=False):
     for n, lab in ((8, None), (7, "rn_s7")):
         if lab: a.label(lab)
         a.movrr0(0x3A, X0); a.ld(0x7A, N.WBA >> 8); a.stm(0x28, 0x28 + n - 1, ireg=2, bank1=False)
-        for b in range(8):
+        for b in range(7):                                                # (band 7 is the panel)
             g = G8[b]; a.movrr0(0x3A, X0); a.ld(0x7A, N.BM + b); a.stm(g, g + n - 1, ireg=2, bank1=g >= 0x40)
         if n == 8: a.sb(X0, 256 - 8); a.sb(0x5E, 1); a.jmp("rn_lp", cc="NZ"); a.jmp("rn_end")
     a.label("rn_end")
