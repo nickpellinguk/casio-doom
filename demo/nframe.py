@@ -20,7 +20,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 for p in (HERE, os.path.join(HERE, "..", "doom"), os.path.join(HERE, "..", "tools"), os.path.join(HERE, "..", "frak")):
     sys.path.insert(0, p)
-import euro as E, nbreak as BR, npump as PU, ntag as TG
+import euro as E, nbreak as BR, npump as PU, ntag as TG, nscratch as SC
 import native as N, ngame as G
 from asm import Asm, CMD, DAT
 
@@ -38,7 +38,7 @@ SUBC, CUR, ACCF, PAR, SHK, L0, L1, INVF, FR, KB, SB_ = 0x60, 0x61, 0x62, 0x63, 0
 SCN, FRH = 0x6B, 0x6C
 # bank-0 state
 KAGE, SAGE, BEAT, T0, S0, XA, T1, C80, G0, OLD, IDX = 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A
-KINDS = {"break": 1, "pump": 2, "tag": 3}
+KINDS = {"break": 1, "invert": 1, "pump": 2, "tag": 3, "scratch": 4}
 KIND = [KINDS.get(n, 0) for n in SCENES]
 
 
@@ -53,7 +53,7 @@ def song():
             if c in "KA": v |= KICK
             if c == "S": v |= SNARE
             if c == "A" and name != "tag": v |= ACCENT
-            if name == "invert" and b % 8 >= 4: v |= BARINV
+            if name == "invert" and b % 8 < 4: v |= BARINV
             if name in ("pump", "invert"): v |= STRONG
             flags[b], scene[b] = v, si
             b += 1
@@ -71,7 +71,7 @@ def env_tables():
 
 
 class Datas:
-    def __init__(self): self.br = BR.Data(); self.pu = PU.Data(); self.tg = TG.Data()
+    def __init__(self): self.br = BR.Data(); self.pu = PU.Data(); self.tg = TG.Data(); self.sc = SC.Data()
 
 
 # ------------------------------------------------------------------ Python twin of the native loop
@@ -94,7 +94,7 @@ def twin(nframes, start=0, D=None):
         shk = (strong if cur & STRONG else weak)[kage]
         par ^= 1
         start = 8 + shk if par else 8 - shk
-        inv = acc or (cur & BARINV) != 0
+        inv = bool(acc) ^ ((cur & BARINV) != 0)
         g = (g + 1) & 255
         if KIND[scn] == 1:
             BR.twin(buf, D.br, g, kage, sage)
@@ -102,6 +102,8 @@ def twin(nframes, start=0, D=None):
             PU.twin(buf, D.pu, g, kage)
         elif KIND[scn] == 3:
             TG.twin(buf, D.tg, tst, g, kage)
+        elif KIND[scn] == 4:
+            SC.twin(buf, D.sc, g, kage, D.tg.rows)
         else:                                           # scenes not built yet: the test meters
             for band, n in ((7, kbar[kage]), (6, sbar[sage])):
                 for c in range(96): buf[128 * band + 8 + c] = 0xFF if c < n else 0
@@ -151,14 +153,15 @@ def emit(a, T, nframes, start=0):
     a.label("pdone")
     a.movrr0(T0, L0); a.ad(T0, 128); a.movrr(L1, T0)
     a.movrr0(T0, ACCF); a.movrr(INVF, T0)
-    a.bit_i(CUR, BARINV); a.jmp("nobi", cc="NZ"); a.ld(INVF, 1); a.label("nobi")
+    a.bit_i(CUR, BARINV); a.jmp("nobi", cc="NZ"); a.xr(INVF, 1); a.label("nobi")
     # ---- scene
     a.ad(G0, 1)
     a.ldw(0, T["kind"]); a.movrr0(T0, SCN); a.ld_ro(0x5D, T0, ireg=0)
     a.sb(0x5D, 1); a.jmp("k1", cc="NZ"); a.cal("BREAK"); a.jmp("drawn")
     a.label("k1"); a.sb(0x5D, 1); a.jmp("k2", cc="NZ"); a.cal("PUMP"); a.jmp("drawn")
     a.label("k2"); a.sb(0x5D, 1); a.jmp("k3", cc="NZ"); a.cal("TAG"); a.jmp("drawn")
-    a.label("k3")                                          # scenes not built yet: kick and snare meters
+    a.label("k3"); a.sb(0x5D, 1); a.jmp("k4", cc="NZ"); a.cal("SCRATCH"); a.jmp("drawn")
+    a.label("k4")                                          # scenes not built yet: kick and snare meters
     a.ldw(0, T["kbar"]); a.ld_ro(KB, KAGE, ireg=0)
     a.ldw(0, T["sbar"]); a.ld_ro(SB_, SAGE, ireg=0)
     for band, n in ((7, KB), (6, SB_)):
@@ -184,7 +187,7 @@ def emit(a, T, nframes, start=0):
     a.st_inc(0x5E, 2); a.sb(0x57, 1); a.jmp("m3")
     a.label("m4"); a.rtn()
     emit_rblit(a); emit_blit(a, "BLIT", False); emit_blit(a, "XBLIT", True); emit_blit(a, "OBLIT", "or")
-    emit_break(a, T); emit_pump(a, T); emit_tag(a, T)
+    emit_break(a, T); emit_pump(a, T); emit_tag(a, T); emit_scratch(a, T); emit_glint(a, T)
     for name, inv in (("BAND", False), ("BANDI", True)):
         a.label(name)
         for _ in range(12):
@@ -281,19 +284,19 @@ def emit_pump(a, T):
     # rays: left half from phase k, right half from phase -k read backwards
     a.ldw(0, T["ph"]); a.ld_ro(0x50, G0, ireg=0); a.movrr0(IDX, 0x50); a.ad(IDX, 64)
     idx_ptr(a, T)
-    for b in range(8):
-        a.ldw(2, BUF + 128 * b + 7)
-        for _ in range(6): a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
+    a.ldw(2, BUF + 7); a.ld(0x46, 8)                       # left halves: 8 bands x 48 bytes
+    a.label("pu_l"); a.ld(0x47, 6)
+    a.label("pu_lc"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp("pu_lc", cc="NZ")
+    a.adw(2, 80); a.sb(0x46, 1); a.jmp("pu_l", cc="NZ")
     a.ldw(0, T["ph"]); a.ld_ro(0x50, G0, ireg=0); a.movrr0(IDX, 0x50)
     a.ldw(0, T["mirror"]); a.ld_ro(0x54, IDX, ireg=0); a.ad(IDX, 128); a.ld_ro(0x55, IDX, ireg=0)
     a.movrr0(0x38, 0x54); a.movrr0(T1, 0x55); a.movrr(0x78, T1)            # phase -k, band 0, column 40
-    for b in range(8):
-        a.ldw(2, BUF + 128 * b + 8 + 47)
-        for _ in range(6):                                 # 8 bytes forwards, stored backwards
-            a.ldm(0x48, 0x4F, ireg=0)
-            for r in range(0x4F, 0x47, -1): a.st_inc(r, 2)
-            a.sbw(0, 16)
-        a.adw(0, 96)
+    a.ldw(2, BUF + 8 + 47); a.ld(0x46, 8)                  # right halves: 8 bytes forwards, stored backwards
+    a.label("pu_r"); a.ld(0x47, 6)
+    a.label("pu_rc"); a.ldm(0x48, 0x4F, ireg=0)
+    for r in range(0x4F, 0x47, -1): a.st_inc(r, 2)
+    a.sbw(0, 16); a.sb(0x47, 1); a.jmp("pu_rc", cc="NZ")
+    a.adw(0, 96); a.adw(2, 80); a.sb(0x46, 1); a.jmp("pu_r", cc="NZ")
     a.ld0(XA, 0)
     sprite_ptr(a, T, "bq", KAGE); a.cal("OBLIT")
     sprite_ptr(a, T, "wi", G0); a.ld0(XA, 0); a.cal("BLIT")
@@ -374,6 +377,68 @@ def emit_tag(a, T):
     a.rtn()
 
 
+def emit_scratch(a, T):
+    a.label("SCRATCH")
+    # the static deck, with white guards
+    a.ldm_fill(0x58, 0x5F, 0); a.ldw(0, T["deck"]); a.ldw(2, BUF - 1); a.ld(0x46, 8)
+    a.label("sc_b"); a.stm(0x58, 0x5F, ireg=2); a.ld(0x47, 12)
+    a.label("sc_c"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp("sc_c", cc="NZ")
+    a.stm(0x58, 0x5F, ireg=2); a.stm(0x58, 0x5F, ireg=2); a.stm(0x58, 0x5F, ireg=2)
+    a.sb(0x46, 1); a.jmp("sc_b", cc="NZ")
+    # the label at this angle
+    a.ldw(0, T["ang"]); a.ld_ro(0x43, G0, ireg=0)
+    a.ldw(0, T["lidx"]); a.movrr0(0x1B, 0x43); a.ld_ro(0x44, 0x1B, ireg=0); a.movrr0(IDX, 0x44); idx_ptr(a, T)
+    for j in range(3):
+        a.ldw(2, BUF + 128 * (SC.LY + j) + 8 + SC.LX - 1)
+        a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
+        a.ldm(0x48, 0x4A, ireg=0); a.stm(0x48, 0x4A, ireg=2)
+    # three glints: step out from the centre, clear pixels from radius 11 to 26
+    for k in (0, 21, 42):
+        a.movrr0(0x1B, 0x43); a.ad(0x1B, k); a.an0(0x1B, 63); a.cal("GLINT")
+    # the tone arm back on top, then the fader knob
+    a.ld0(IDX, 189); idx_ptr(a, T); a.ld0(XA, 0); a.cal("OBLIT")
+    a.ldw(0, T["fy"]); a.ld_ro(0x44, G0, ireg=0); a.movrr0(0x1B, 0x44)
+    for lo, hi, v, tag in (("flo", "fhi", "fv0", "a"), ("flo2", "fhi2", "fv1", "b")):
+        a.ldw(0, T[lo]); a.ld_ro(0x50, 0x1B, ireg=0); a.ldw(0, T[hi]); a.ld_ro(0x51, 0x1B, ireg=0)
+        a.ldw(0, T[v]); a.ld_ro(0x45, 0x1B, ireg=0); a.movrr0(0x1A, 0x45)
+        a.movrr0(0x39, 0x50); a.movrr0(0x3A, 0x50); a.movrr0(T1, 0x51); a.movrr(0x79, T1); a.movrr(0x7A, T1); a.sbw(2, 1)
+        a.ld(0x46, 7)
+        a.label(f"sc_f{tag}"); a.ldm(0x5D, 0x5D, ireg=1); a.orrr(0x5D, 0x1A); a.st_inc(0x5D, 2)
+        a.sb(0x46, 1); a.jmp(f"sc_f{tag}", cc="NZ")
+    # scratch bars: hand and cut word; spin bars: SPIN
+    a.ldw(0, T["swi"]); a.ld_ro(0x44, G0, ireg=0); a.movrr0(T1, 0x44); a.movrr(0x45, T1)
+    a.sb(0x45, SC.NONE); a.jmp("sc_spin", cc="NZ", neg=True)
+    a.movrr0(0x1C, 0x44)
+    a.ldw(0, T["hidx"]); a.movrr0(0x1B, 0x43); a.ld_ro(0x45, 0x1B, ireg=0); a.movrr0(IDX, 0x45); idx_ptr(a, T)
+    a.ld0(XA, 32); a.cal("RBLIT")
+    a.movrr(0x45, 0x1C); a.movrr0(0x1B, 0x45)
+    a.ldw(0, T["swc"]); a.ld_ro(0x46, G0, ireg=0); a.movrr0(XA, 0x46)
+    a.ldw(0, T["widx"]); a.ld_ro(0x45, 0x1B, ireg=0); a.movrr0(IDX, 0x45); idx_ptr(a, T); a.cal("RBLIT")
+    a.rtn()
+    a.label("sc_spin")
+    a.ldw(0, T["sh"]); a.ld_ro(0x44, KAGE, ireg=0); a.movrr0(IDX, 0x44); idx_ptr(a, T); a.ld0(XA, 32); a.cal("RBLIT")
+    a.rtn()
+
+
+def emit_glint(a, T):
+    a.label("GLINT")                                       # angle in bank-0 $1B
+    for d0, t0 in ((0x14, "clo"), (0x15, "chi"), (0x16, "slo"), (0x17, "shi")):
+        a.ldw(0, T[t0]); a.ld_ro(0x52, 0x1B, ireg=0); a.movrr0(d0, 0x52)
+    for d1, t1 in ((0x54, "gxlo"), (0x55, "gxhi"), (0x56, "gylo"), (0x57, "gyhi")):
+        a.ldw(0, T[t1]); a.ld_ro(d1, 0x1B, ireg=0)
+    a.ld(0x46, 16)
+    a.label("sc_g")
+    a.addm(0x54, 0x14, 2); a.addm(0x56, 0x16, 2)
+    a.movrr0(0x19, 0x57)
+    a.ldw(0, T["rowlo"]); a.ld_ro(0x50, 0x19, ireg=0); a.movrr0(T1, 0x55); a.addrr(0x50, T1)
+    a.ldw(0, T["rowhi"]); a.ld_ro(0x51, 0x19, ireg=0); a.ldw(0, T["nbit"]); a.ld_ro(0x45, 0x19, ireg=0)
+    a.movrr0(0x1A, 0x45)
+    a.movrr0(0x39, 0x50); a.movrr0(0x3A, 0x50); a.movrr0(T1, 0x51); a.movrr(0x79, T1); a.movrr(0x7A, T1); a.sbw(2, 1)
+    a.ldm(0x5D, 0x5D, ireg=1); a.andrr(0x5D, 0x1A); a.st_inc(0x5D, 2)
+    a.sb(0x46, 1); a.jmp("sc_g", cc="NZ")
+    a.rtn()
+
+
 def send(a, tag):
     for b in range(8):
         a.ld(0x40, 0x82 | (b >> 2) << 4); a.ld(0x41, 0); a.ld(0x42, b & 3); a.stlem(0x40, 0x42, CMD)
@@ -384,9 +449,20 @@ def send(a, tag):
 CODE_END = 0x2800                          # code below, data above (to $4000)
 
 
+def fader_tables(sc):
+    out = {k: bytearray() for k in ("flo", "fhi", "flo2", "fhi2", "fv0", "fv1")}
+    for i in range(13):
+        b, v0, v1 = sc.fader[3 * i:3 * i + 3]
+        for n, bb in (("", b), ("2", b + 1)):
+            p = BUF + 128 * bb + 8 + SC.CX + 43
+            out["flo" + n].append(p & 0xFF); out["fhi" + n].append(p >> 8)
+        out["fv0"].append(v0); out["fv1"].append(v1)
+    return out
+
+
 def build(nframes, name="rom-euro", start=0, D=None):
     D = D or Datas()
-    free = G.usable() + [[CODE_END, 0x4000]]
+    free = G.usable()
     br, pu = D.br, D.pu
     # sprites: dancers 0-12, titles 16-19, key patches 32-59, rays 64-67, boxes 70-73, words 80-97
     # (address table: lo at +i, hi at +128+i)
@@ -396,6 +472,10 @@ def build(nframes, name="rom-euro", start=0, D=None):
     tg = D.tg
     numbered += [(100 + i, s) for i, s in enumerate(tg.bodies)] + [(104 + i, s) for i, s in enumerate(tg.arms)] + \
                 [(130 + i, s) for i, s in enumerate(tg.sparkles)] + [(136 + i, s) for i, s in enumerate(tg.years)]
+    sc = D.sc
+    numbered += [(140 + i, sc.labels[57 * i:57 * i + 57]) for i in range(16)] + \
+                [(160 + i, s) for i, s in enumerate(sc.hands)] + [(176 + i, s) for i, s in enumerate(sc.words)] + \
+                [(186 + i, s) for i, s in enumerate(sc.spins)] + [(189, sc.arm)]
     top = max(i for i, _ in numbered) + 1
     adr = bytearray(128 + 128); sprlo, sprhi = bytearray(top), bytearray(top); blobs = []
     for i, spr in numbered:
@@ -415,6 +495,12 @@ def build(nframes, name="rom-euro", start=0, D=None):
               "bh": bytes(100 + v for v in tt["bh"]), "bh8": bytes(104 + TG.NARM * v for v in tt["bh"]),
               "yv": bytes(136 + v for v in tt["yv"]), "nx": bytes(v & 255 for v in TG.NX),
               "ny": bytes(v & 255 for v in TG.NY), "rowlo": rlo, "rowhi": rhi, "rowbit": rbit,
+              "deck": sc.deck, "ang": sc.t["ang"], "lidx": bytes(140 + (a >> 2) for a in range(SC.NA)),
+              "clo": sc.trig[0], "chi": sc.trig[1], "slo": sc.trig[2], "shi": sc.trig[3],
+              "gxlo": sc.trig[4], "gxhi": sc.trig[5], "gylo": sc.trig[6], "gyhi": sc.trig[7], "nbit": sc.nbit,
+              "fy": sc.t["fy"], "swi": sc.t["wi"], "swc": sc.t["wc"], "widx": bytes(176 + i for i in range(9)),
+              "hidx": bytes(160 + (((a + 24) >> 2) & 15) for a in range(SC.NA)), "sh": bytes(186 + v for v in sc.t["sh"]),
+              **fader_tables(sc),
               "strong": strong, "weak": weak, "kbar": kbar, "sbar": sbar,
               "tv": bytes(v + 16 for v in t["tv"][:ages]), "bq": bytes(v + 70 for v in pu.t["bq"][:ages]),
               "pose": t["pose"][:BR.NFR], "dx": t["dx"][:BR.NFR], "tx": t["tx"][:BR.NFR],
@@ -422,11 +508,13 @@ def build(nframes, name="rom-euro", start=0, D=None):
               "w2": bytes(v + 32 if v != BR.NOKEY else v for v in t["w2"][:BR.NFR]),
               "bk": bytes(v + 32 for v in t["bk"][:BR.NFR]),
               "ph": pu.t["ph"][:PU.NFR], "wi": bytes(v + 80 for v in pu.t["wi"][:PU.NFR]), "kb": br.kb}
+    a = Asm(N.CODE); emit(a, {k: 0 for k in tables}, nframes, start); size = len(a.assemble())
+    free.append([N.CODE + size, 0x4000])                   # data fills the code area after the code
     T = {}
     for k, v in tables.items():
         T[k] = G.alloc(free, len(v)); blobs.append((T[k], bytes(v)))
     a = Asm(N.CODE); emit(a, T, nframes, start); code = a.assemble()
-    assert N.CODE + len(code) <= CODE_END
+    assert len(code) == size
     blobs.append((N.CODE, code))
     left = sum(hi - lo for lo, hi in free)
     return N.make_rom(blobs, name), a.labels, len(code), left
@@ -439,7 +527,7 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
     for n in cases:
         dst, lab, size, left = build(n, "rom-euro1", start, D)
         shot = "/tmp/claude-0/euro1.pgm"
-        cyc, _ = N.run(dst, lab, shot=shot, script=f"wait 2500\npress AC\nwait {1000 + n * 40}\n")
+        cyc, _ = N.run(dst, lab, shot=shot, script=f"wait 2500\npress AC\nwait {1000 + n * 80}\n")
         got = np.array(DK.read_pgm(shot), np.uint8)
         want = twin(n, start, D)[:got.shape[0], :got.shape[1]]
         bad = int((got[:, :95] != want[:, :95]).sum())
@@ -450,7 +538,9 @@ def test(cases=(1, 2, 7, 13, 50, 97, 200, 390, 600, 723), start=0):
 
 
 if __name__ == "__main__":
-    if "tag" in sys.argv[1:]: test((1, 2, 3, 13, 20, 60, 100, 133, 140, 165, 192), start=0)
+    if "invert" in sys.argv[1:]: test((1, 2, 6, 7, 25, 30, 48, 61, 96, 150, 192), start=96)
+    elif "scratch" in sys.argv[1:]: test((1, 2, 6, 25, 30, 33, 50, 61, 96), start=80)
+    elif "tag" in sys.argv[1:]: test((1, 2, 3, 13, 20, 60, 100, 133, 140, 165, 192), start=0)
     elif "pump" in sys.argv[1:]: test((1, 2, 6, 13, 19, 40, 96), start=32)
     elif "break" in sys.argv[1:]: test((1, 2, 5, 6, 7, 20, 33, 61, 96, 150, 192), start=BR.START)
     else: test()

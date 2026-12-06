@@ -342,11 +342,11 @@ def frame(f):
     elif name == "pump": px = scene_pump(g, kick, snare)
     elif name == "break": px = scene_break(g, kick, snare, accent, False)
     elif name == "scratch": px = scene_scratch(g, kick, snare)
-    else: px = scene_break(g, kick, snare, accent, True)
+    else: px = scene_break(g, kick, snare, accent, False)          # the break, photo-negative
     shake = round(2 * kick * (1 if name in ("pump", "invert") else 0.5))
     if shake: px = np.roll(px, shake if f % 2 else -shake, axis=0 if f % 4 < 2 else 1)
     if accent and name != "tag": px ^= 1
-    if name == "invert" and (f // FPB) % 8 >= 4: px ^= 1                # the whole screen inverts on alternate bars
+    if name == "invert" and (f // FPB) % 8 < 4: px ^= 1                 # inverted, flipping back on alternate bars
     return px
 
 
