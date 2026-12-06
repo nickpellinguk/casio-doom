@@ -129,6 +129,8 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     blobs, free, zm = layout()
     import panel as PN
     padr = alloc(free, 96); blobs = blobs + [(padr, PN.panel_bytes())]
+    import gun as GU
+    gadr = alloc(free, 16 * GU.NCH); blobs = blobs + [(gadr, GU.chunks())]
     SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
     N.QSQ = max(((hi - 1024) & ~0xFF for lo, hi in free if ((hi - 1024) & ~0xFF) >= lo), default=None)   # 4 aligned pages, at a region's top
     assert N.QSQ is not None, "ROM: no 4 free aligned pages for the quarter squares"
@@ -153,6 +155,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     if lights: a.cal("LIGHTS")
     if floor: a.cal(N.FLOOR)
     if live: N.poll_keys(a)
+    a.label("GUN"); GU.emit(a, gadr, (N.BM + 6) << 8)
     a.label("COPY"); N.emit_copy(a)
     if pose is not None: a.label("B0"); a.label("B"); a.jmp("B")
     else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
@@ -193,6 +196,7 @@ def test(views):
         CE.spec(px, py, k, wb, scr)
         F.spec(F.build_tables(), px, py, k, wb[:95] + [63], scr)              # (column 95 is off screen)
         exp = [[1 if scr[y // 8][1 + x] & M.lcd_bits(1 << (y % 8)) else 0 for x in range(95)] for y in range(56)]
+        import gun as GU; GU.apply(exp)
         exp += PN.panel_rows()                                              # rows 56..62: the panel
         exp = [r[:95] for r in exp]
         pd = sum(got_scr[y][x] != exp[y][x] for y in range(63) for x in range(95))
