@@ -64,7 +64,7 @@ def relocate(free):
     NW.PAGES = {key: p for key, p in zip(NW.KEYS, tp)}
     NW.TMAP = pages(free, 2)
     SP.WMP = pages(free, 1)
-    SP.HT = pages(free, 4)
+    if not SP.EDGES: SP.HT = pages(free, 4)
     NW.TMAPS[:] = [[NW.page_of(RCS.TYPEMAP[band][t], par) for band in range(len(RCS.TYPEMAP)) for t in range(32)] for par in (0, 1)]
     SP.GPAGE = NW.TMAPS[0][0]
     SP.FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
@@ -92,7 +92,7 @@ def layout():
     global WMPB; WMPB = next(b for a_, b in db if a_ == SP.WMP)
     db = [(a, b) for a, b in db if a != N.ZMAP] + [(N.ZMAP, bytes(zm))]
     for a, b in db:
-        if a not in [p << 8 for p in NW.PAGES.values()] + [NW.TMAP, NW.TMAP + 0x100, SP.WMP, SP.HT, NW.RBASE, SP.NQ, SP.NQ + 8, N.ZMAP]:
+        if a not in [p << 8 for p in NW.PAGES.values()] + [NW.TMAP, NW.TMAP + 0x100, SP.WMP] + ([] if SP.EDGES else [SP.HT]) + [ NW.RBASE, SP.NQ, SP.NQ + 8, N.ZMAP]:
             take(free, a, len(b))
     # game tables (AKT, DIRT: no page crossing)
     N.AKT = alloc(free, 16, page=True); N.DIRT = alloc(free, 64, page=True)
@@ -180,7 +180,7 @@ def test(views):
         shot = "/tmp/claude-0/g1.pgm"
         cyc, ram = N.run(dst, lab, ram=(N.CV + 1, 2 * M.W), shot=shot); cy.append(cyc)
         got_scr = D.read_pgm(shot)
-        want = __import__('nedge').model_cv(px, py, k) if SP.EDGES else SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
+        want = __import__('nedge').model_step(px, py, k) if SP.EDGES else SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
         bad = sum(g != w for g, w in zip(got, want))
         d2, l2, *_ = build("rom-game0", pose=(px, py, k), floor=False, lights=False)
         _, wb = N.run(d2, l2, ram=(N.WBA + 1, 96), shot=shot); walls = D.read_pgm(shot)

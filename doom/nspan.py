@@ -40,8 +40,8 @@ HFLAT = 24                                            # below: far, a texel unde
 FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
 
 
-def column(face, px, py, T, x):
-    """A column on a face (axis, sign, D): nwalls.spec's hit formulas."""
+def column(face, px, py, T, x, hs=None):
+    """A column on a face (axis, sign, D): nwalls.spec's hit formulas (hs: the height, stepped)."""
     axis, s, D = face
     ldx, ldy, lsx, lsy, bx, by, sx, sy = T[x]
     la = (NW.lgi(D) + BIAS) & 0xFFFF
@@ -49,6 +49,7 @@ def column(face, px, py, T, x):
     else: L, ls, sb, p, band = (la + ldy) & 0xFFFF, lsy, sx, px, by
     e = (LKH + BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
     h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp(e & ~1))   # (a table by e >> 1)
+    if hs is not None: h = hs
     if h < M.GREY_BELOW: return grey_page(x), hcode(h)   # grey: the finished columns, by x & 3
     if h < HFLAT: return FLAT[x & 1][band], hcode(h)
     a = (la - BIAS + ls) & 0xFFFF; a -= 0x10000 if a & 0x8000 else 0
@@ -142,7 +143,7 @@ def data_blobs():
     tm = {NW.TMAP, NW.TMAP + 0x100}
     blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else FLAT[p][i >> 3] if (i & 7) == 6 and i >> 3 < 6 else 0 for i in range(256))) for p in (0, 1)]
     blobs.append((WMP, bytes(0 if (c >= 144 or zm[c] == 0xFF) else 1 for c in range(256))))
-    blobs.append((HT, bytes(hcode(min(255, M.iexp(2 * i))) for i in range(1024))))
+    if not EDGES: blobs.append((HT, bytes(hcode(min(255, M.iexp(2 * i))) for i in range(1024))))
     pg = {p << 8 for p in NW.PAGES.values()}
     for i, (adr, b) in enumerate(blobs):                                  # type pages: (lo, hi) at 24 + 2k
         if adr in pg:
@@ -237,12 +238,14 @@ def emit_frame(a):
         a.movrr(0x57, 0x27); a.movrr0(RA, 0x57); a.xr(0x57, W - 1); a.an(0x57, 0xFF); a.jmp("ns_p1", cc="NZ")
     # phase 2: the columns
     if os.environ.get('STOP1'): a.rtn()
-    a.movrr(0x57, RB); a.movrr0(0x39, 0x57); a.movrr(0x79, RB + 1)
-    a.ldw(2, N.CV); a.ld0(XP, 0)
-    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
-    emit_phase2(a, 0); emit_phase2(a, 1)
+    if EDGES: a.jmp("P2E")
+    else:
+        a.movrr(0x57, RB); a.movrr0(0x39, 0x57); a.movrr(0x79, RB + 1)
+        a.ldw(2, N.CV); a.ld0(XP, 0)
+        a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
+        emit_phase2(a, 0); emit_phase2(a, 1)
     if EDGES:
-        import nedge as ED; ED.emit_edges(a); ED.emit_init(a)
+        import nedge as ED; ED.emit_edges(a); ED.emit_init(a); ED.emit_p2e(a)
     else: emit_spans(a); emit_castx(a)
     emit_tex(a)
 
