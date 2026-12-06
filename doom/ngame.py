@@ -64,7 +64,7 @@ def relocate(free):
     NW.PAGES = {key: p for key, p in zip(NW.KEYS, tp)}
     NW.TMAP = pages(free, 2)
     SP.WMP = pages(free, 1)
-    SP.HT = pages(free, 4)
+    SP.HT = pages(free, 8)
     NW.TMAPS[:] = [[NW.page_of(RCS.TYPEMAP[band][t], par) for band in range(len(RCS.TYPEMAP)) for t in range(32)] for par in (0, 1)]
     SP.GPAGE = NW.TMAPS[0][0]
     SP.FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]

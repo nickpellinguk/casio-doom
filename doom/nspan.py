@@ -123,7 +123,7 @@ from mac import *
 
 FREE = [[0x9300, 0x9FD0], [0xA0A0, 0xB120], [0xB140, 0xBA00], [0xBE00, 0xC000], [0x8100, 0x8400]]   # ($8100: RBASE, NQ: 32 bytes)
 WMP = 0x8E00                                       # cell -> 0 wall, 1 open
-HT = 0x8F00                                        # 4 pages: e >> 1 -> height
+HT = 0x8F00                                        # 8 pages: e -> height
 NQ = NW.RBASE + 8                                  # by q: the X sign mask, then (+4) the Y sign mask
 FA, FL, FH, FC = 0x5700, 0x5800, 0x5900, 0x5A00     # per column x (at + x + 1): face axis | sign, la lo, la hi, hit cell
 STK = 0x5B00
@@ -141,7 +141,7 @@ def data_blobs():
     tm = {NW.TMAP, NW.TMAP + 0x100}
     blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else FLAT[p][i >> 3] if (i & 7) == 6 and i >> 3 < 6 else 0 for i in range(256))) for p in (0, 1)]
     blobs.append((WMP, bytes(0 if (c >= 144 or zm[c] == 0xFF) else 1 for c in range(256))))
-    blobs.append((HT, bytes(hcode(min(255, M.iexp(2 * i))) for i in range(1024))))
+    blobs.append((HT, bytes(hcode(min(255, M.iexp(i & ~1))) for i in range(2048))))
     pg = {p << 8 for p in NW.PAGES.values()}
     for i, (adr, b) in enumerate(blobs):                                  # type pages: (lo, hi) at 24 + 2k
         if adr in pg:
@@ -359,29 +359,28 @@ def emit_phase2(a, sw):
         if axis: a.label(f"y2{sw}")
         F = axis ^ sw                                                   # 0: A, 1: B
         LD, LS, BF, BO = (LDA, LSA, BA, BB) if F == 0 else (LDB, LSB, BB, BA)
-        LAD = 0x40 | (LS & 7); LAB = 0x18 | (LD & 7); EF = 0x40 | (LD & 7)
+        LAD = 0x40 | (LD & 7); E = 0x18 | (LD & 7); P = 0x40 | (LS & 7)                    # E (bank 0): e = LKB - (LA + LD)
         rd(a, LAD, FL, XP, 0); rd(a, LAD + 1, FH, XP, 0)
-        a.movrr0(LAB, LAD); a.movrr0(LAB + 1, LAD + 1)
-        a.ld(EF, LKB & 0xFF); a.ld(EF + 1, LKB >> 8); a.subm(EF, LD, 2); a.subm(EF, LAB, 2)
+        a.addm(LAD, LD, 2); a.ld0(E, LKB & 0xFF); a.ld0(E + 1, LKB >> 8); a.subm0(E, LAD, 2)
         rg, dn = L("hr"), L("hd")
-        a.movrr0(T, EF + 1); a.movrr(0x57, T); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
-        a.shr16(EF, EF + 1, 1); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
-        a.movrr0(0x38, EF); a.movrr0(T, EF + 1); a.movrr(0x78, T); a.ldm(HH, HH, ireg=0); a.jmp(dn)
-        a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
+        a.movrr(0x57, E + 1); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
+        a.movrr(0x78, E + 1); a.sb(0x78, (-(HT >> 8)) & 0xFF); a.ld0(0x38, 0); a.ld_ro(HH, E, 0); a.jmp(dn)   # HT[e]
+        a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, E + 1); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
         a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")
         fl = L("fl"); a.sb(0x57, EFLAT - EGREY); a.jmp(fl, cc="C", neg=True)
         a.movrr(HP, BF); a.shl(HP, 3, width=3)   # (BF & 7) << 3: swp, rod, an $38
         a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
         a.label(fl)
-        a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
-        a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1); a.cal("EXP")
+        a.subm(LAD, LD, 2); a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1)     # LA (bank 0), then to P (LS's alignment)
+        a.movrr(P, 0x02); a.movrr(P + 1, 0x03); a.xr(P + 1, 0x80); a.addm(P, LS, 2)
+        a.movrr0(0x02, P); a.movrr0(0x03, P + 1); a.cal("EXP")
         a.movrr(0x57, BO); a.movrr0(T, 0x57); xr0rr(a, T, MY if axis == 0 else MX)
         a.movrr(HS, T); a.movrr(HB, BF); a.movrr(HP, N.PY if axis == 0 else N.PX)
         if sw == 0 and axis == 0: pass
         a.cal("TEX")
         if axis: a.label(f"ns_nx{sw}")
-        a.ad(XP, 1); a.movrr(0x57, XP); a.xr(0x57, W); a.an(0x57, 0xFF); a.jmp(f"c2{sw}", cc="NZ")
+        a.ad(XP, 1); a.movrr(0x57, XP); a.sb(0x57, W); a.jmp(f"c2{sw}", cc="NZ")
         a.rtn()
     a.label(f"ns_gy{sw}"); a.movrr(0x57, XP); a.an(0x57, 3); a.sb(0x57, (-grey_page(0)) & 0xFF); a.st_inc(0x57, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
 
