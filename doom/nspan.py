@@ -47,7 +47,7 @@ def column(face, px, py, T, x):
     if axis == 0: L, ls, sb, p, band = (la + ldx) & 0xFFFF, lsx, sy, py, bx
     else: L, ls, sb, p, band = (la + ldy) & 0xFFFF, lsy, sx, px, by
     e = (LKH + BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
-    h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp((e & ~7) + 2))   # (a 256-byte table by e >> 3)
+    h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp(e & ~1))   # (a table by e >> 1)
     if h < M.GREY_BELOW: return grey_page(x), hcode(h)   # grey: the finished columns, by x & 3
     if h < HFLAT: return FLAT[x & 1][band], hcode(h)
     a = (la - BIAS + ls) & 0xFFFF; a -= 0x10000 if a & 0x8000 else 0
@@ -123,7 +123,7 @@ from mac import *
 
 FREE = [[0x9300, 0x9FD0], [0xA0A0, 0xB120], [0xB140, 0xBA00], [0xBE00, 0xC000], [0x8100, 0x8400]]   # ($8100: RBASE, NQ: 32 bytes)
 WMP = 0x8E00                                       # cell -> 0 wall, 1 open
-HT = 0x8F00                                        # 1 page: e >> 3 -> height code
+HT = 0x8F00                                        # 4 pages: e >> 1 -> height
 NQ = NW.RBASE + 8                                  # by q: the X sign mask, then (+4) the Y sign mask
 FA, FL, FH, FC = 0x5700, 0x5800, 0x5900, 0x5A00     # per column x (at + x + 1): face axis | sign, la lo, la hi, hit cell
 STK = 0x5B00
@@ -141,7 +141,7 @@ def data_blobs():
     tm = {NW.TMAP, NW.TMAP + 0x100}
     blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else FLAT[p][i >> 3] if (i & 7) == 6 and i >> 3 < 6 else 0 for i in range(256))) for p in (0, 1)]
     blobs.append((WMP, bytes(0 if (c >= 144 or zm[c] == 0xFF) else 1 for c in range(256))))
-    blobs.append((HT, bytes(hcode(min(255, M.iexp(8 * i + 2))) for i in range(256))))
+    blobs.append((HT, bytes(hcode(min(255, M.iexp(2 * i))) for i in range(1024))))
     pg = {p << 8 for p in NW.PAGES.values()}
     for i, (adr, b) in enumerate(blobs):                                  # type pages: (lo, hi) at 24 + 2k
         if adr in pg:
@@ -291,56 +291,47 @@ def emit_spans(a):
     a.jmp("ns_sp")
 
 
-X10 = None                                            # ROM: 10 x by column, lo then hi (two page-safe tables; ngame places them)
-
-
-def x10_tables(): return bytes((10 * x) & 0xFF for x in range(W)), bytes((10 * x) >> 8 for x in range(W))
-
-
 def emit_castx(a):
-    """CASTX: column CX -> its face (FA, FL, FH) and hit cell (FC). Two copies: the second half-turn's
-    views use the record's A and B fields the other way round (no swap per cast)."""
+    """CASTX: column CX -> its face (FA, FL, FH) and hit cell (FC)."""
     a.label("CASTX")
-    a.movrr0(0x1F, CX)
-    a.ldw(0, X10[0]); a.ld_ro(0x40, 0x1F); a.ldw(0, X10[1]); a.ld_ro(0x41, 0x1F)   # 10 x (table)
-    a.addm(0x40, RB, 2)                                                         # (RB = $28: low bits 0)
+    a.movrr0(0x1F, CX); a.movrr(0x44, 0x1F); a.ld(0x45, 0)
+    a.clc(); a.rou(0x44); a.rou(0x45); a.movrr0(0x04, 0x44); a.movrr0(0x05, 0x45)
+    for _ in range(2): a.clc(); a.rou(0x44); a.rou(0x45)
+    a.addm(0x44, 0x04, 2)
+    a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45)                                 # (10 x)
+    a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.addm(0x40, RB, 2)              # (RB = $28: low bits 0)
     a.movrr0(0x38, 0x40); a.movrr0(T, 0x41); a.movrr(0x78, T)
     a.ldm(LDA, LDB + 1, ireg=0, bank1=False); a.ldm(LSA, BB, ireg=0, bank1=False)
-    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("CASTX1", cc="NZ")
-    for sw in (0, 1):
-        if sw: a.label("CASTX1")
-        emit_cast_body(a, sw)
-
-
-def emit_cast_body(a, sw):
-    XA, XB = (BA, BB) if not sw else (BB, BA)            # the x / y axis fields
-    DA, DB = (LDA, LDB) if not sw else (LDB, LDA)
-    xr0rr(a, XA, MX); xr0rr(a, XB, MY)
+    sk = L("nsw")
+    a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp(sk, cc="NZ", neg=True)
+    for i in range(4): a.movrr(0x40 + i, LDA + i)
+    for i in range(4): a.movrr0(LDA + i, 0x40 + (i ^ 2))
+    a.movrr(0x40, BA); a.movrr(0x41, BB); a.movrr0(BA, 0x41); a.movrr0(BB, 0x40)
+    a.label(sk)
+    xr0rr(a, BA, MX); xr0rr(a, BB, MY)
     # the DDA (nwalls.py's): I0 = the LA page, I2 = the wall map; offsets and the cell in bank 0
-    PX0, PY0, CB0, DX1, DY1 = (0x04, 0x06, 0x16, 0x5E, 0x5F) if not sw else (0x06, 0x04, 0x16, 0x5E, 0x5F)
+    PX0, PY0, CB0, DX1, DY1 = 0x04, 0x06, 0x16, 0x5E, 0x5F
     a.ldw(0, 0x5600); a.ldw(2, WMP)
     a.movrr(0x57, CELL0); a.movrr0(CB0, 0x57)
-    for b, ax, ptr, dreg, step in ((XA, "x", PX0, DX1, 1), (XB, "y", PY0, DY1, 16)):
+    for b, ax, ptr, dreg, step in ((BA, "x", PX0, DX1, 1), (BB, "y", PY0, DY1, 16)):
         ng, dn = L("sn"), L("sd")
         test8(a, b, 0x80); a.jmp(ng, cc="NZ")
         a.ld0(ptr, NW.LAP[ax, 1] & 0xFF); a.ld(dreg, step); a.jmp(dn)
         a.label(ng); a.ld0(ptr, NW.LAP[ax, -1] & 0xFF); a.ld(dreg, (256 - step) & 0xFF)
         a.label(dn)
-    AX, AY, Y0 = (LX1, LY1, LY0) if not sw else (LY1, LX1, 0x1E)   # (accumulators pair with DA, DB by low bits)
-    def lx(): a.ldm_ro(AX, PX0, 2, ireg=0); a.addm(AX, DA, 2)
+    def lx(): a.ldm_ro(LX1, PX0, 2, ireg=0); a.addm(LX1, LDA, 2)
     def ly():
-        a.ldm_ro(AY, PY0, 2, ireg=0); a.addm(AY, DB, 2)
-        a.movrr0(Y0, AY); a.movrr0(Y0 + 1, AY + 1)
+        a.ldm_ro(LY1, PY0, 2, ireg=0); a.addm(LY1, LDB, 2)
+        a.movrr0(LY0, LY1); a.movrr0(LY0 + 1, LY1 + 1)
     def wall(dc, hit):
         addrr0(a, CB0, dc); a.ld_ro(0x57, CB0, ireg=2); a.an(0x57, 0xFF); a.jmp(hit, cc="NZ", neg=True)
-    q = "" if not sw else "1"
     lx(); ly()
-    a.label("ns_dd" + q)
-    a.tsbm(AX, Y0, 2); a.jmp("ns_dx" + q, cc="C")
-    wall(DY1, "ns_hy" + q); a.ad(PY0, 2); ly(); a.jmp("ns_dd" + q)
-    a.label("ns_dx" + q)
-    wall(DX1, "ns_hx" + q); a.ad(PX0, 2); lx(); a.jmp("ns_dd" + q)
-    for lab, ptr, b, axis, la in (("ns_hx" + q, PX0, XA, 0, 0x40 | PX0), ("ns_hy" + q, PY0, XB, 1, 0x40 | PY0)):
+    a.label("ns_dd")
+    a.tsbm(LX1, LY0, 2); a.jmp("ns_dx", cc="C")
+    wall(DY1, "ns_hy"); a.ad(PY0, 2); ly(); a.jmp("ns_dd")
+    a.label("ns_dx")
+    wall(DX1, "ns_hx"); a.ad(PX0, 2); lx(); a.jmp("ns_dd")
+    for lab, ptr, b, axis, la in (("ns_hx", PX0, BA, 0, 0x44), ("ns_hy", PY0, BB, 1, 0x46)):
         a.label(lab)
         a.ldm_ro(la, ptr, 2, ireg=0)
         a.movrr(0x40, b); a.an(0x40, 0x80)
@@ -367,8 +358,8 @@ def emit_phase2(a, sw):
         a.ld(EF, LKB & 0xFF); a.ld(EF + 1, LKB >> 8); a.subm(EF, LD, 2); a.subm(EF, LAB, 2)
         rg, dn = L("hr"), L("hd")
         a.movrr0(T, EF + 1); a.movrr(0x57, T); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
-        a.dium(EF, EF + 1); a.clc(); a.roum(EF, EF + 1)                # hi byte = e >> 3
-        a.movrr0(0x38, EF + 1); a.ld(0x78, HT >> 8); a.ldm(HH, HH, ireg=0); a.jmp(dn)
+        a.clc(); a.rod(EF + 1); a.rod(EF); a.sb(EF + 1, (-(HT >> 8)) & 0xFF)
+        a.movrr0(0x38, EF); a.movrr0(T, EF + 1); a.movrr(0x78, T); a.ldm(HH, HH, ireg=0); a.jmp(dn)
         a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, T); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
         a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")

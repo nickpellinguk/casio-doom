@@ -64,7 +64,7 @@ def relocate(free):
     NW.PAGES = {key: p for key, p in zip(NW.KEYS, tp)}
     NW.TMAP = pages(free, 2)
     SP.WMP = pages(free, 1)
-    SP.HT = pages(free, 1)
+    SP.HT = pages(free, 4)
     NW.TMAPS[:] = [[NW.page_of(RCS.TYPEMAP[band][t], par) for band in range(len(RCS.TYPEMAP)) for t in range(32)] for par in (0, 1)]
     SP.GPAGE = NW.TMAPS[0][0]
     SP.FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
@@ -96,9 +96,8 @@ def layout():
             take(free, a, len(b))
     # game tables (AKT, DIRT: no page crossing)
     N.AKT = alloc(free, 16, page=True); N.DIRT = alloc(free, 64, page=True)
-    xl, xh = SP.x10_tables(); SP.X10 = (alloc(free, len(xl), page=True), alloc(free, len(xh), page=True))
     blobs = [(a, b) for a, b in fixed if a not in (N.LJLO, N.LLZ, N.EJLO)] + db
-    blobs += N.game_tables() + [(SP.X10[0], xl), (SP.X10[1], xh)]
+    blobs += N.game_tables()
     # ceiling lights
     T = CE.tables(); where = {"WMP": SP.WMP}
     for lo, hi in free:                                                   # masks at $xx20: band b's base + wb, no carry
