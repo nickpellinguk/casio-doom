@@ -75,12 +75,13 @@ LIGHT = np.array([-0.55, 0.65, 0.52]); LIGHT /= np.linalg.norm(LIGHT)
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16
 
 
-def render_view(spin, size=S, scale=24.0):
+def render_view(spin, size=S, scale=24.0, sdf=None, tilt=None, ao=False, light=None):
     """-> (ink, mask) as size x size 0/1 arrays: ink 1 = dark; mask 1 = the station covers it."""
     n = size * SS
     ys, xs = np.mgrid[0:n, 0:n]
     u = (xs + 0.5) / SS - size / 2; v = size / 2 - (ys + 0.5) / SS
-    ct, st = math.cos(TILT), math.sin(TILT)
+    sdf = sdf or station; tilt = TILT if tilt is None else tilt
+    ct, st = math.cos(tilt), math.sin(tilt)
     # orthographic camera, tilted about x
     right = np.array([1.0, 0, 0]); up = np.array([0, ct, -st]); fwd = np.array([0, -st, -ct])
     pos = -fwd * 3.0
@@ -88,7 +89,7 @@ def render_view(spin, size=S, scale=24.0):
     t = np.zeros(o.shape[1]); hit = np.zeros(o.shape[1], bool)
     for _ in range(96):
         p = o + fwd[:, None] * t
-        dd = station(p, spin)
+        dd = sdf(p, spin)
         hit |= dd < 1e-3
         t = np.where(hit, t, t + np.maximum(dd, 1e-3))
     hit &= t < 6
@@ -96,9 +97,13 @@ def render_view(spin, size=S, scale=24.0):
     e = 1e-3; nrm = []
     for i in range(3):
         dp = np.zeros((3, 1)); dp[i] = e
-        nrm.append(station(p + dp, spin) - station(p - dp, spin))
+        nrm.append(sdf(p + dp, spin) - sdf(p - dp, spin))
     nrm = np.stack(nrm); nrm /= np.linalg.norm(nrm, axis=0) + 1e-9
-    lam = np.clip((nrm * LIGHT[:, None]).sum(0), 0, 1)
+    L = LIGHT if light is None else np.asarray(light) / np.linalg.norm(light)
+    lam = np.clip((nrm * L[:, None]).sum(0), 0, 1)
+    if ao:                                                               # cavities darker: open space along the normal
+        occ = sum(np.clip(sdf(p + nrm * h, spin) / h, 0, 1) for h in (0.05, 0.1, 0.2)) / 3
+        lam = np.where(occ < 0.55, 0, lam * occ ** 2)                    # deep cavities: black
     lam = lam.reshape(n, n); hit = hit.reshape(n, n)
     # down to size: coverage and brightness per pixel
     cov = hit.reshape(size, SS, size, SS).mean((1, 3))
