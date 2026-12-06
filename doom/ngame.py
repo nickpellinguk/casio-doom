@@ -129,6 +129,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     blobs, free, zm = layout()
     import panel as PN
     padr = alloc(free, 96); blobs = blobs + [(padr, PN.panel_bytes())]
+    SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
     a = Asm(N.CODE)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
