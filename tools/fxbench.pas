@@ -55,7 +55,8 @@ var
   Scale: integer = 4;
 
 var
-  benchA, benchB: word;
+  benchA, benchB, benchM: word;
+  marklog: boolean;
   prof: array[0..65535] of Int64;
   profon: boolean;
   ca: int64 = -1; cb: int64 = -1; tot: int64 = 0;
@@ -156,6 +157,7 @@ begin
     if profon then Inc (prof[savepc], x);
     if (savepc = benchA) and (ca < 0) then ca := tot;
     if (savepc = benchB) and (ca >= 0) and (cb < 0) then cb := tot;
+    if marklog and (savepc = benchM) then Writeln (StdErr, 'MARK ', tot);
     Dec (acycles, x);
 
     { INT1 interrupt from the LCD controller }
@@ -537,6 +539,8 @@ begin
   benchA := StrToInt('$'+GetEnvironmentVariable('BENCH_A'));
   benchB := StrToInt('$'+GetEnvironmentVariable('BENCH_B'));
   profon := GetEnvironmentVariable('PROF') <> '';
+  marklog := GetEnvironmentVariable('BENCH_M') <> '';
+  if marklog then benchM := StrToInt('$'+GetEnvironmentVariable('BENCH_M'));
   FillChar (prof, SizeOf(prof), 0);
   LcdInit;
   ResetAll;

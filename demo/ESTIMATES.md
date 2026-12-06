@@ -150,3 +150,12 @@ That's tight but fits.
 6. **Invert:** the scroller and bit-reverse.
 
 Benchmark each scene against these numbers as it lands.
+
+## Frame pacing (done)
+
+There is no timer, so every frame is padded to 68,250 cycles (75 ms at 910 kHz) with a delay loop.
+`python3 nframe.py pace` runs the whole show in the emulator twice (no padding, then one pad unit
+everywhere), reads each frame's cost from `fxbench`'s `BENCH_M` marks, and writes `demo/pace.bin`:
+one byte per frame, in pad units of about 190 cycles. Paced frames measure 68,156-68,344 cycles
+(74.9-75.1 ms). The table costs 876 bytes of ROM; 388 bytes are left.
+Re-run `pace` whenever any scene's code or data changes.
