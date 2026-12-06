@@ -277,12 +277,20 @@ def emit_spans(a):
             if sg == 1: a.label(ns)
         if axis == 0: a.label(nx)
     a.label("ns_sp_fill")                                                 # x = a + 1 .. b - 1 <- face (a)
-    for i, pg in enumerate((FA, FL, FH)): rd(a, 0x40 + i, pg, RA)
-    a.movrr(0x57, RA); a.movrr0(RM, 0x57); a.ld0(0x3A, 1)                  # (page + 1 + x)
-    a.label("ns_sp_f")
-    a.ad(RM, 1); a.movrr(0x57, RM); a.xorrr(0x57, RBX); a.an(0x57, 0xFF); a.jmp("ns_sp", cc="NZ", neg=True)
-    for i, pg in enumerate((FA, FL, FH)): a.ld(0x7A, pg >> 8); st_ro(a, 0x40 + i, RM, 2)
-    a.jmp("ns_sp_f")
+    a.movrr(0x57, RA); a.sb(0x57, 0xFF); a.movrr0(RM, 0x57)               # RM = a + 1
+    a.movrr(0x56, RBX); a.subrr(0x56, RA); a.sb(0x56, 2); a.jmp("ns_sp_bup", cc="NZ")   # b - a - 2 > 0: a block copy
+    for pg in (FA, FL, FH):                                               # one column: copy (page + 1 + a) to the next
+        a.ldw(2, pg + 1); a.ld_ro(0x56, RA, 2); st_ro(a, 0x56, RM, 2)
+    a.jmp("ns_sp")
+    a.label("ns_sp_bup")                                                  # BUP: (+IZ) <- (+IX) until IX = IY, per page:
+    a.movrr(0x58, 0x39); a.movrr0(0x1E, 0x79)                             # spreads column a's byte over a + 1 .. b - 1
+    a.movrr(0x56, RBX); a.sb(0x56, 1); a.movrr0(0x39, 0x56)               # IY = offset b - 1 (the last byte read)
+    a.movrr(0x5A, RA)                                                     # IX lo = offset a (pre-increment: reads a + 1, column a)
+    for pg in (FA, FL, FH):                                               # IZ lo = offset a + 1 (writes column a + 1 first)
+        a.movrr0(0x38, 0x5A); a.movrr0(0x3A, 0x57); a.ld(0x78, pg >> 8); a.ld(0x79, pg >> 8); a.ld(0x7A, pg >> 8)
+        a.bup()
+    a.movrr0(0x39, 0x58); a.movrr(0x79, 0x1E)                             # (I1: the span stack)
+    a.jmp("ns_sp")
     a.label("ns_sp_mid")
     a.movrr(0x57, RA); a.addrr(0x57, RBX); a.shr(0x57, 1); a.movrr0(RM, 0x57)
     a.movrr(CX, RM); a.cal("CASTX")
