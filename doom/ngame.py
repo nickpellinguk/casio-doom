@@ -138,6 +138,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld(0x40, 0x92); a.ld(0x41, 0); a.ld(0x42, 3); a.stlem(0x40, 0x42, CMD)   # the panel: controller 1, row 3 (band 7)
     a.ld0(0x39, padr & 0xFF); a.ld(0x79, padr >> 8); a.ld(0x47, 12)
+    a.ldw(2, N.WBA + 96); a.ldm_fill(0x48, 0x4F, 63); a.stm(0x48, 0x4F, ireg=2)   # columns 95..102: wb 63 (lights: no mask)
     a.label("pnl"); a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp("pnl", cc="NZ")
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)

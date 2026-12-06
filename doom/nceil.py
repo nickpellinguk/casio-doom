@@ -238,7 +238,8 @@ def tables():
         for A, B in l: b += bytes([A & 0xFF, (A >> 8) & 0xFF, (A >> 16) & 0xFF, B & 0xFF, (B >> 8) & 0xFF, (B >> 16) & 0xFF])
         T["L", k] = bytes(b)
     for i in range(NB):
-        b0, nb, w, data = sprite(i); assert nb, i; T["S", i] = bytes([b0, nb, w]) + bytes(~v & 0xFF for v in data)   # (inverted)
+        b0, nb, w, data = sprite(i); assert nb, i; n = 2 * w + 1                # (inverted; band-major rows, each padded
+        T["S", i] = bytes([b0, nb, w]) + b"".join(bytes(~data[u * nb + j] & 0xFF for u in range(n)) + b"\xff" * 7 for j in range(nb))   # with 7 "no light" bytes)
     T["MK"] = bytes(~mask(wb, b) & 0xFF for b in range(4) for wb in range(32, 64))   # (complemented: per band, by wb)
     return T
 
@@ -254,7 +255,8 @@ FX, FY = 0x12, 0x13                                   # bank 0: the position wit
 LDS, CNT, IDX, SGN, PLO, PHI = 0x64, 0x66, 0x67, 0x6F, 0x6C, 0x6D
 LQ, NN, SGN, OFF = 0x6E, 0x63, 0x6B, 0x12            # lines: bank 1 LQ, lights left, Q's sign; bank 0 d - DLO
 POS, DX, CPR = 0x68, 0x6A, 0x6E                       # bank 1, rows: x (8.8, biased), its step, the row's CP
-NC, WB0 = 0x4F, 0x0F                                  # bank 1: columns left; bank 0: wb
+NC, WB0 = 0x5D, 0x0F                                  # bank 1: columns left; bank 0: wb
+R0, R1, XS, XL = 0x50, 0x52, 0x54, 0x55              # bank 1: sprite rows 0, 1 (16-bit), x0, x0 + 1
 
 
 def emit_lights(a, where):
@@ -287,30 +289,28 @@ def emit_lights(a, where):
     emit_lines(a, where)
     emit_rows(a)
     a.label("LSPR")                                                             # xc in $57, IDX: one sprite
-    # the sprite
+    # the sprite: header b0, nb, w; then nb rows of 2w + 1 bytes (+ 7 padding), I1 at row 0
     a.movrr0(0x1C, 0x57)
     a.movrr0(0x10, IDX); a.ldw(0, where["SLO"]); a.ld_ro(0x58, 0x10); a.ldw(0, where["SHI"]); a.ld_ro(0x59, 0x10)
     a.movrr0(0x39, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x79, 0x1D)
     a.ldm(0x5A, 0x5C, ireg=1)                                                   # b0, nb, w
+    a.movrr(R0, 0x39); a.movrr0(0x1D, 0x79); a.movrr(R0 + 1, 0x1D)               # R0: row 0's first byte drawn
     a.movrr(0x57, 0x1C); a.movrr0(0x1D, 0x5C); a.subrr(0x57, 0x1D); a.movrr0(0x1C, 0x57)   # x0 = xc - w (-60..127)
     a.movrr(NC, 0x1D); a.addrr(NC, 0x1D); a.sb(NC, 0xFF)                        # n = 2w + 1
+    a.movrr0(0x1D, NC); a.movrr(0x56, 0x1D); a.sb(0x56, 256 - 7); a.movrr0(0x0A, 0x56); a.ld0(0x0B, 0)   # the row stride, 2w + 8 (bank 0)
     ps = L("cp"); a.an(0x57, 0x80); a.jmp(ps, cc="NZ", neg=True)                 # x0 < 0: clip the left
     a.addrr(NC, 0x1C); a.movrr0(0x1D, NC); a.movrr(0x57, 0x1D); a.an(0x57, 0x80); a.jmp("lt_rt", cc="NZ")
     a.an(NC, 0xFF); a.jmp("lt_rt", cc="NZ", neg=True)
-    a.movrr(0x56, 0x1C); a.xr(0x56, 0xFF); a.sb(0x56, 0xFF)                      # skip = -x0 columns: nb bytes each
-    one = L("c1"); a.movrr0(0x1D, 0x5B); a.movrr(0x57, 0x1D); a.sb(0x57, 1); a.jmp(one, cc="NZ", neg=True)
-    a.shl(0x56, 1)
-    a.label(one)
-    a.movrr(0x58, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x59, 0x1D)
-    a.movrr0(0x08, 0x56); a.ld0(0x09, 0); a.addm(0x58, 0x08, 2)
-    a.movrr0(0x39, 0x58); a.movrr0(0x1D, 0x59); a.movrr(0x79, 0x1D)
+    a.movrr(0x56, 0x1C); a.xr(0x56, 0xFF); a.sb(0x56, 0xFF)                      # skip = -x0 columns
+    a.movrr0(0x08, 0x56); a.ld0(0x09, 0); a.addm(R0, 0x08, 2)
     a.ld0(0x1C, 0)
     a.label(ps)
     a.movrr(0x57, 0x1C); a.sb(0x57, W); a.jmp("lt_rt", cc="C", neg=True)          # x0 >= 95: off the right
     a.movrr(0x56, 0x1C); a.movrr0(0x1D, NC); a.addrr(0x56, 0x1D); a.sb(0x56, W + 1); rc = L("cr")
     a.jmp(rc, cc="C"); a.ld(NC, W); a.subrr(NC, 0x1C)                           # x0 + n > 95: n = 95 - x0
     a.label(rc)
-    a.movrr(0x57, 0x1C); a.sb(0x57, 0xFF); a.movrr0(X1, 0x57); a.ld0(0x3A, 0)
+    a.movrr(XS, 0x1C); a.movrr(XL, 0x1C); a.sb(XL, 0xFF)                       # XS = x0 (STM), XL = x0 + 1 (LDM)
+    a.movrr0(0x1D, R0); a.movrr(R1, 0x1D); a.movrr0(0x1D, R0 + 1); a.movrr(R1 + 1, 0x1D); a.addm(R1, 0x0A, 2)   # row 1
     # by (b0, nb): 2 b0 + nb = 1, 2, 3, 4, 5 -> (0, 1), (0, 2), (1, 1), (1, 2), (2, 1)
     VAR = [(0, 1), (0, 2), (1, 1), (1, 2), (2, 1)]
     a.movrr0(0x1D, 0x5A); a.movrr(0x57, 0x1D); a.addrr(0x57, 0x1D); a.movrr0(0x1D, 0x5B); a.addrr(0x57, 0x1D)
@@ -318,15 +318,18 @@ def emit_lights(a, where):
     for lab in vl:
         a.sb(0x57, 1); a.jmp(lab, cc="NZ", neg=True)
     a.jmp("lt_rt")
-    for (b0, nb), lab in zip(VAR, vl):
-        a.label(lab)
-        a.ld(0x7A, N.WBA >> 8); a.ld_ro(0x56, X1, 2); a.movrr0(WB0, 0x56)
-        for b in range(b0, b0 + nb):                                            # bitmap &= ~sprite | ~mask
-            a.ldw(0, where["MK"] + 32 * b - 32); a.ld_ro(0x4D, WB0, 0); a.ldm(0x4C, 0x4C, ireg=1)
-            a.movrr0(0x1D, 0x4D); a.orrr(0x4C, 0x1D)
-            a.ld(0x7A, N.BM + b); a.ld_ro(0x4E, X1, 2); a.movrr0(0x1D, 0x4C); a.andrr(0x4E, 0x1D); st_ro(a, 0x4E, X1, 2)
-        a.movrr(0x57, X1); a.sb(0x57, 0xFF); a.movrr0(X1, 0x57)
-        a.sb(NC, 1); a.jmp(lab, cc="NZ"); a.jmp("lt_rt")
+    for (b0, nb), lab in zip(VAR, vl):                                          # 8 columns a pass:
+        a.label(lab)                                                            # bitmap &= ~sprite | ~mask(wb)
+        for j, b in enumerate(range(b0, b0 + nb)):
+            a.movrr0(0x38, XL); a.ld(0x78, N.WBA >> 8); a.ldm(0x00, 0x07, ireg=0, bank1=False)   # wall bottoms
+            a.ldw(0, where["MK"] + 32 * b - 32)
+            for i in range(8): a.ld_ro(0x48 + i, i, 0)                          # ~mask, per column
+            r = (R0, R1)[j]; a.movrr0(0x39, r); a.movrr0(0x1D, r + 1); a.movrr(0x79, 0x1D)
+            a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.orm(0x48, 0x08, 8)        # ~sprite
+            a.movrr0(0x3A, XL); a.ld(0x7A, N.BM + b); a.ldm(0x00, 0x07, ireg=2, bank1=False)
+            a.andm(0x48, 0x00, 8); a.movrr0(0x3A, XS); a.stm(0x48, 0x4F, ireg=2)
+        a.adm_i(R0, R0 + 1, 8); a.adm_i(R1, R1 + 1, 8); a.sb(XS, 256 - 8); a.sb(XL, 256 - 8)
+        a.sb(NC, 8); a.jmp("lt_rt", cc="C"); a.jmp(lab, cc="NZ"); a.jmp("lt_rt")
     a.label("lt_rt"); a.rtn()
 
 
