@@ -75,8 +75,9 @@ LIGHT = np.array([-0.55, 0.65, 0.52]); LIGHT /= np.linalg.norm(LIGHT)
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16
 
 
-def render_view(spin, size=S, scale=24.0, sdf=None, tilt=None, ao=False, light=None):
-    """-> (ink, mask) as size x size 0/1 arrays: ink 1 = dark; mask 1 = the station covers it."""
+def render_view(spin, size=S, scale=24.0, sdf=None, tilt=None, ao=False, light=None, basis=None):
+    """-> (ink, mask) as size x size 0/1 arrays: ink 1 = dark; mask 1 = the station covers it.
+    basis: (right, up, fwd) of the orthographic camera (default: tilted about x by `tilt`)."""
     n = size * SS
     ys, xs = np.mgrid[0:n, 0:n]
     u = (xs + 0.5) / SS - size / 2; v = size / 2 - (ys + 0.5) / SS
@@ -84,6 +85,7 @@ def render_view(spin, size=S, scale=24.0, sdf=None, tilt=None, ao=False, light=N
     ct, st = math.cos(tilt), math.sin(tilt)
     # orthographic camera, tilted about x
     right = np.array([1.0, 0, 0]); up = np.array([0, ct, -st]); fwd = np.array([0, -st, -ct])
+    if basis is not None: right, up, fwd = (np.asarray(b, float) for b in basis)
     pos = -fwd * 3.0
     o = pos[:, None] + right[:, None] * (u.reshape(-1) / scale) + up[:, None] * (v.reshape(-1) / scale)
     t = np.zeros(o.shape[1]); hit = np.zeros(o.shape[1], bool)
