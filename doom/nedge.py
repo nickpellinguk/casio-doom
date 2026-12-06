@@ -143,42 +143,6 @@ def model_cv(px, py, k):
     return [None if col[x] is None else __import__("nspan").column(face_of(col[x], px, py), px, py, T, x) for x in range(W)]
 
 
-def runs(col):
-    out = []
-    for x in range(W):
-        if x and col[x] == col[x - 1]: out[-1][1] = x + 1
-        else: out.append([x, x + 1, col[x]])
-    return out
-
-
-def h88(face, px, py, T, x):
-    """9.7 height at column x: EXP(e + 7.0), 0 if e < 0."""
-    axis, s, D = face
-    la = (NW.lgi(D) + NW.BIAS) & 0xFFFF
-    L = (la + T[x][axis]) & 0xFFFF
-    e = (RCS.LKH + NW.BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
-    return 0 if e < 0 else M.iexp(e + 1792)                  # (9.7: up to 511, unclamped near the walls)
-
-
-def step_of(h0, h1, n):
-    if n < 2: return 0
-    d = h1 - h0; m = M.iexp(M.ilog(abs(d)) - M.ilog(n - 1))
-    return -m if d < 0 else m
-
-
-def model_step(px, py, k):
-    """Phase 2 by runs: heights stepped linearly (8.8, clamped) between exact ends."""
-    import nspan as SP
-    T = RCS.log_tables(k); col = faces(px, py, k); out = [None] * W
-    for c0, c1, i in runs(col):
-        f = face_of(i, px, py)
-        h0, h1 = h88(f, px, py, T, c0), h88(f, px, py, T, c1 - 1); st = step_of(h0, h1, c1 - c0); h = h0
-        for x in range(c0, c1):
-            out[x] = SP.column(f, px, py, T, x, min(255, h >> 7))
-            h = max(0, min(0xFFFF, h + st))
-    return out
-
-
 def check(views):
     import nspan as SP
     _, ZM = NW.data_blobs(); NW.ZM = ZM
@@ -205,21 +169,9 @@ def random_views(n=300, seed=1):
     return out
 
 
-def check_step(views):
-    import nspan as SP
-    _, ZM = NW.data_blobs(); NW.ZM = ZM
-    hd = cd = 0; hm = 0
-    for px, py, k in views:
-        a, b = model_cv(px, py, k), model_step(px, py, k)
-        for (pa, ca), (pb, cb) in zip(a, b):
-            if (pa, ca) != (pb, cb): cd += 1
-    print(f"stepped vs exact heights: {cd} of {W * len(views)} columns differ")
-
-
 if __name__ == "__main__":
     check(WS.VIEWS)
     check(random_views())
-    check_step(WS.VIEWS); check_step(random_views())
 
 
 # ================================================================ native
@@ -234,8 +186,6 @@ TAGA, OFS = 0x52F0, 0x52F4                          # RAM: the frame tag; LA off
 VT, VX = 0x4600, 0x4700                             # RAM: vertex -> tag, column boundary (or BEHIND)
 LC = 0x4400                                         # RAM: grid line (x: g, y: $20 + g) -> tag, +$40 sign flag, +$80/$C0 log lo/hi
 LAP0 = 0x5600
-RC0, RC1, RE, NRA = 0x5700, 0x5800, 0x5900, 0x52F8   # RAM: runs (first column, end column, edge); the run count
-INR, NR = 0x0F, 0x10                                # bank 0: a run is open; runs so far
 WHERE = {}
 # bank 0
 TG, EID, B0, B1, COL, VI, VB, WI = 0x20, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x21
@@ -262,7 +212,7 @@ def data():
          "EFA": (bytes(fa_of(e) for e in E_), True), "EW": (bytes((fa_of(e) & 1) | ((fa_of(e) >> 6) & 2) for e in E_), True),
          "ELB": (bytes(lb(e) & 0xFF for e in E_), True),
          "VGX": (bytes(v % NV for v in range(170)), True), "VGY": (bytes(v // NV for v in range(170)), True),
-         "ATN": (bytes(ATN), "pages"), "COLB": (bytes(COLB), False), "HC": (bytes(__import__("nspan").hcode(h) for h in range(256)), "pages"),
+         "ATN": (bytes(ATN), "pages"), "COLB": (bytes(COLB), False),
          "OCTL": (bytes(OCT[i >> 2, (i >> 1) & 1, i & 1][0] & 0xFF for i in range(8)), True),
          "OCTH": (bytes(OCT[i >> 2, (i >> 1) & 1, i & 1][0] >> 8 for i in range(8)), True),
          "OCTS": (bytes(int(OCT[i >> 2, (i >> 1) & 1, i & 1][1] < 0) for i in range(8)), True),
@@ -307,11 +257,11 @@ def emit_edges(a):
     a.movrr(0x57, 0x0C); a.st_inc(0x57, 2); a.movrr(0x57, 0x0D); a.st_inc(0x57, 2)
     # the cell's list
     a.ldw(0, w["CLO"]); a.ld_ro(0x58, SP.CELL0); a.movrr0(0x39, 0x58); a.ldw(0, w["CHI"]); a.ld_ro(0x79, SP.CELL0)
-    a.ld(LEFT, W); a.ld0(NR, 0)
+    a.ld(LEFT, W)
     a.label("ed_lp")
     a.ldm(EID, EID, ireg=1, bank1=False)
     a.movrr(0x57, EID); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp("ed_nx", cc="NZ")
-    a.label("ed_end"); a.movrr(0x57, NR); a.ldw(2, NRA - 1); a.st_inc(0x57, 2); a.rtn()
+    a.rtn()
     a.label("ed_nx")
     a.ldw(0, w["EV0"]); a.ld_ro(0x57, EID); a.movrr0(VI, 0x57); a.cal("ed_vx"); a.movrr(0x57, VB); a.movrr0(B0, 0x57)
     a.ldw(0, w["EV1"]); a.ld_ro(0x57, EID); a.movrr0(VI, 0x57); a.cal("ed_vx")
@@ -324,24 +274,22 @@ def emit_edges(a):
     nb0 = L("nb"); a.movrr(0x57, B0); a.xr(0x57, BEHIND); a.an(0x57, 0xFF); a.jmp(nb0, cc="NZ"); a.ld0(B0, 0)
     a.label(nb0)
     a.movrr(0x57, B0); a.subrr(0x57, B1); a.jmp("ed_lp", cc="C", neg=True)                        # b0 >= b1: nothing
-    # fill [b0, b1): runs of columns not yet filled
-    a.movrr(0x57, B0); a.movrr0(COL, 0x57); a.ldw(0, MASK); a.ld0(INR, 0)
+    # the face: FA, LA (from the frame's LA tables)
+    a.ldw(0, w["EFA"]); a.ld_ro(FAE, EID)
+    a.ldw(0, w["EW"]); a.ld_ro(0x57, EID); a.movrr0(WI, 0x57)
+    a.ldw(0, OFS); a.ld_ro(0x58, WI); a.ldw(0, w["ELB"]); a.ld_ro(0x57, EID); a.movrr0(TMP, 0x58); a.addrr(0x57, TMP)
+    a.movrr0(TMP, 0x57); a.ldw(0, LAP0); a.ld_ro(LALO, TMP); a.ad(TMP, 1); a.ld_ro(LAHI, TMP)
+    # fill [b0, b1)
+    a.movrr(0x57, B0); a.movrr0(COL, 0x57); a.ldw(0, MASK)
     a.label("ed_f")
-    sk, fi = L("fs"), L("fi")
-    a.ld_ro(0x57, COL); a.xorrr(0x57, TG); a.an(0x57, 0xFF); a.jmp(fi, cc="NZ")
-    test8(a, INR); a.jmp(sk, cc="NZ", neg=True); a.cal("ed_cl"); a.jmp(sk)
-    a.label(fi)
+    sk = L("fs")
+    a.ld_ro(0x57, COL); a.xorrr(0x57, TG); a.an(0x57, 0xFF); a.jmp(sk, cc="NZ", neg=True)
     SP.st_ro(a, TG1, COL, 0)
-    op = L("op"); test8(a, INR); a.jmp(op, cc="NZ")
-    a.movrr(0x57, COL); a.ldw(2, RC0); SP.st_ro(a, 0x57, NR, 2); a.movrr(0x57, EID); a.ldw(2, RE); SP.st_ro(a, 0x57, NR, 2); a.ld0(INR, 1)
-    a.label(op)
-    a.sb(LEFT, 1); a.jmp(sk, cc="NZ")
-    a.ad(COL, 1); a.cal("ed_cl"); a.jmp("ed_end")
+    for pg, r in ((SP.FA, FAE), (SP.FL, LALO), (SP.FH, LAHI)): a.ldw(2, pg + 1); SP.st_ro(a, r, COL, 2)
+    a.sb(LEFT, 1); a.jmp(sk, cc="NZ"); a.rtn()
     a.label(sk)
     a.ad(COL, 1); a.movrr(0x57, COL); a.xorrr(0x57, B1); a.an(0x57, 0xFF); a.jmp("ed_f", cc="NZ")
-    test8(a, INR); a.jmp("ed_lp", cc="NZ", neg=True); a.cal("ed_cl"); a.jmp("ed_lp")
-    a.label("ed_cl")                                                      # close the run at COL
-    a.movrr(0x57, COL); a.ldw(2, RC1); SP.st_ro(a, 0x57, NR, 2); a.ad(NR, 1); a.ld0(INR, 0); a.rtn()
+    a.jmp("ed_lp")
     emit_vertex(a)
 
 
@@ -403,119 +351,3 @@ def emit_vertex(a):
     a.ldw(0, VT); SP.st_ro(a, TG1, VI, 0)
     a.movrr(0x57, VB); a.ldw(0, VX); SP.st_ro(a, 0x57, VI, 0)
     a.rtn()
-
-
-# phase 2 by runs: bank 0
-RI, RN, RX0, RX1, SGN, HA0 = 0x20, 0x21, 0x2A, 0x2B, 0x2F, 0x2C           # run index, count, first, last column; step sign; height 9.7
-LAK4, LAK6 = 0x24, 0x26                                               # la, twice (for the two fields' subtracts)
-STP, CNT = 0x4C, 0x5D                                                 # bank 1: the step; columns left in the run
-
-
-def emit_rec(a):
-    """p2_rec: bank0 $1B = x -> bank1 $48,$49 = RB + 10 x."""
-    a.label("p2_rec")
-    a.movrr(0x48, 0x1B); a.ld(0x49, 0); a.clc(); a.roum(0x48, 0x49)
-    a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
-    for _ in range(2): a.clc(); a.roum(0x48, 0x49)
-    a.addm(0x48, 0x00, 2); a.addm(0x48, SP.RB, 2)
-    a.rtn()
-
-
-def emit_p2e(a):
-    """P2E: per run: exact 9.7 heights at its two ends, the step between; per column the stepped
-    height's code, then nspan's phase 2 (grey, flat, textured: EXP, TEX) for the column."""
-    w = WHERE; T_ = SP.T
-    a.label("P2E")
-    a.ldw(0, NRA); a.ld0(TMP, 0); a.ld_ro(0x57, TMP); a.movrr0(RN, 0x57); a.ld0(RI, 0)
-    a.label("pe_lp")
-    a.movrr(0x57, RI); a.xorrr(0x57, RN); a.an(0x57, 0xFF); a.jmp("pe_go", cc="NZ"); a.rtn()
-    a.label("pe_go")
-    a.ldw(0, RC0); a.ld_ro(0x57, RI); a.movrr0(RX0, 0x57)
-    a.ldw(0, RC1); a.ld_ro(0x58, RI); a.subrr(0x58, RX0); a.movrr0(TMP, 0x58); a.movrr(CNT, TMP)   # (CNT = c1 - c0)
-    a.ldw(0, RC1); a.ld_ro(0x57, RI); a.sb(0x57, 1); a.movrr0(RX1, 0x57)
-    a.ldw(0, RE); a.ld_ro(0x57, RI); a.movrr0(EID, 0x57)
-    # la (as the edge pass used to)
-    a.ldw(0, w["EW"]); a.ld_ro(0x57, EID); a.movrr0(0x1B, 0x57)
-    a.ldw(0, OFS); a.ld_ro(0x58, 0x1B); a.ldw(0, w["ELB"]); a.ld_ro(0x57, EID); a.movrr0(TMP, 0x58); a.addrr(0x57, TMP)
-    a.movrr0(TMP, 0x57); a.ldw(0, LAP0); a.ld_ro(0x58, TMP); a.ad(TMP, 1); a.ld_ro(0x59, TMP)
-    for d in (LAK4, LAK6): a.movrr0(d, 0x58); a.movrr0(d + 1, 0x59)
-    # dispatch: (swap, axis)
-    a.ldw(0, w["EFA"]); a.ld_ro(0x57, EID); a.an(0x57, 1); a.movrr0(TMP, 0x57)
-    a.movrr0(0x1B, N.KVIEW); a.movrr(0x58, 0x1B); a.an(0x58, 4); a.jmp("pe_s1", cc="NZ")
-    test8(a, TMP); a.jmp("pe_00", cc="NZ", neg=True); a.jmp("pe_01")
-    a.label("pe_s1"); test8(a, TMP); a.jmp("pe_10", cc="NZ", neg=True); a.jmp("pe_11")
-    for sw in (0, 1):
-        for axis in (0, 1): emit_run(a, sw, axis)
-    emit_rec(a)
-
-
-def emit_run(a, sw, axis):
-    LDA, LDB, LSA, LSB, BA, BB, XP, HH, HS, HB, HP, MX, MY = (SP.LDA, SP.LDB, SP.LSA, SP.LSB, SP.BA, SP.BB, SP.XP,
-                                                              SP.HH, SP.HS, SP.HB, SP.HP, SP.MX, SP.MY)
-    T_ = SP.T
-    tag = f"{sw}{axis}"
-    a.label(f"pe_{tag}")
-    F = axis ^ sw
-    LD, LS, BF, BO = (LDA, LSA, BA, BB) if F == 0 else (LDB, LSB, BB, BA)
-    EF, LAK = (0x44, LAK4) if F == 0 else (0x46, LAK6)
-    LAD = 0x40 | (LS & 7)
-    def height(xr):                                                      # bank0 xr = x -> $00,$01 = 9.7 height
-        mov8(a, 0x1B, xr); a.cal("p2_rec")
-        a.movrr0(0x38, 0x48); a.movrr0(TMP, 0x49); a.movrr(0x78, TMP); a.ldm(LDA, LDB + 1, ireg=0, bank1=False)
-        a.ld(EF, SP.LKB & 0xFF); a.ld(EF + 1, SP.LKB >> 8); a.subm(EF, LD, 2); a.subm(EF, LAK, 2)
-        z, dn = L("hz"), L("hd")
-        a.movrr0(TMP, EF + 1); test8(a, TMP, 0x80); a.jmp(z, cc="NZ")
-        a.movrr0(0x02, EF); a.movrr0(0x03, EF + 1); a.ad(0x03, 7); a.cal("EXP"); a.jmp(dn)
-        a.label(z); a.ld0(0x00, 0); a.ld0(0x01, 0)
-        a.label(dn)
-    height(RX1); a.movrr(STP, 0x00); a.movrr(STP + 1, 0x01)                  # h1
-    height(RX0); a.movrr(0x58, 0x00); a.movrr0(HA0, 0x58); a.movrr(0x58, 0x01); a.movrr0(HA0 + 1, 0x58)   # h0
-    a.movrr0(0x39, 0x48); a.movrr0(TMP, 0x49); a.movrr(0x79, TMP)              # I1: the first column's record
-    # step = (h1 - h0) / (n - 1) by logs
-    a.ld0(SGN, 0); a.subm(STP, HA0, 2)
-    sp, one, st = L("sp"), L("one"), L("st")
-    a.movrr(0x57, RX1); a.xorrr(0x57, RX0); a.an(0x57, 0xFF); a.jmp(one, cc="NZ", neg=True)
-    a.movrr0(0x00, STP); a.movrr0(0x01, STP + 1); a.movrr0(TMP, STP + 1); test8(a, TMP, 0x80); a.jmp(sp, cc="NZ", neg=True)
-    a.ld0(SGN, 1); N.neg16(a, 0x00)
-    a.label(sp)
-    a.cal("LOG"); a.movrr(0x42, 0x02); a.movrr(0x43, 0x03)
-    a.movrr(0x57, RX1); a.subrr(0x57, RX0); a.movrr0(0x00, 0x57); a.ld0(0x01, 0); a.cal("LOG")
-    a.subm(0x42, 0x02, 2); a.movrr0(0x02, 0x42); a.movrr0(0x03, 0x43); a.cal("EXP")
-    a.movrr(STP, 0x00); a.movrr(STP + 1, 0x01)
-    test8(a, SGN); a.jmp(st, cc="NZ", neg=True)
-    a.movrr(0x58, 0x00); a.movrr0(0x04, 0x58); a.movrr(0x58, 0x01); a.movrr0(0x05, 0x58)
-    a.ld(STP, 0); a.ld(STP + 1, 0); a.subm(STP, 0x04, 2); a.jmp(st)
-    a.label(one); a.ld(STP, 0); a.ld(STP + 1, 0)
-    a.label(st)
-    # the columns
-    a.movrr(0x57, RX0); a.movrr0(XP, 0x57); a.addrr(0x57, RX0); a.movrr0(0x3A, 0x57); a.ld(0x7A, N.CV >> 8)
-    lp, nx, gy = L("pc"), L("pn"), L("pg")
-    a.label(lp)
-    a.ldm(LDA, LDB + 1, ireg=1, bank1=False); a.ldm(LSA, BB, ireg=1, bank1=False)
-    a.movrr(0x5A, HA0); a.movrr(0x5B, HA0 + 1); a.clc(); a.roum(0x5A, 0x5B)
-    ok = L("hk"); a.jmp(ok, cc="C", neg=True); a.ld(0x5B, 0xFF)
-    a.label(ok)
-    a.movrr0(0x38, 0x5B); a.ld(0x78, WHERE["HC"] >> 8); a.ldm(HH, HH, ireg=0)
-    a.movrr0(T_, HH); a.movrr(0x57, T_); a.sb(0x57, SP.EGREY); a.jmp(gy, cc="C")
-    fl = L("fl"); a.sb(0x57, SP.EFLAT - SP.EGREY); a.jmp(fl, cc="C", neg=True)
-    a.movrr(HP, BF); a.an(HP, 7)
-    for _ in range(3): a.clc(); a.rou(HP)
-    a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(nx)
-    a.label(fl)
-    a.movrr(LAD, LAK); a.movrr(LAD + 1, LAK + 1)
-    a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
-    a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1); a.cal("EXP")
-    a.movrr(0x57, BO); a.movrr0(T_, 0x57); SP.xr0rr(a, T_, MY if axis == 0 else MX)
-    a.movrr(HS, T_); a.movrr(HB, BF); a.movrr(HP, N.PY if axis == 0 else N.PX)
-    a.cal("TEX"); a.jmp(nx)
-    a.label(gy); a.movrr(0x57, XP); a.an(0x57, 3); a.sb(0x57, (-SP.grey_page(0)) & 0xFF); a.st_inc(0x57, 2); a.st_inc(HH, 2)
-    a.label(nx)
-    # next: step (clamped to 0..$FFFF)
-    a.addm0(HA0, STP, 2)
-    cy, dn = L("cy"), L("sd")
-    a.jmp(cy, cc="C")
-    test8(a, SGN); a.jmp(dn, cc="NZ", neg=True); a.ld0(HA0, 0); a.ld0(HA0 + 1, 0); a.jmp(dn)
-    a.label(cy); test8(a, SGN); a.jmp(dn, cc="NZ"); a.ld0(HA0, 0xFF); a.ld0(HA0 + 1, 0xFF)
-    a.label(dn)
-    a.ad(XP, 1); a.sb(CNT, 1); a.jmp(lp, cc="NZ")
-    a.ad(RI, 1); a.jmp("pe_lp")
