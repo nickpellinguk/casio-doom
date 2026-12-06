@@ -10,7 +10,6 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import nwalls as NW, rcast as RCS, zfix as M
 
 STEP = 8
-EDGES = os.environ.get("EDGES") is not None   # walls by edges (nedge.py), not casts and spans (EDGES=1)
 W, BIAS, LKH = NW.W, NW.BIAS, NW.LKH
 
 
@@ -218,33 +217,28 @@ def emit_frame(a):
     for _ in range(2): a.clc(); a.rod(0x57)
     a.movrr0(T, 0x57); a.ldw(0, NQ); a.ld_ro(MX, T); a.ldw(0, NQ + 4); a.ld_ro(MY, T)
     if os.environ.get('STOP0'): a.rtn()
-    if EDGES: a.cal("EDGES")
-    else:
-        # phase 1: faces
-        a.ldw(1, STK); a.ld0(RA, 0); a.movrr(CX, RA); a.cal("CASTX")
-        if os.environ.get("STOPC"): a.rtn()
-        a.label("ns_p1")
-        a.movrr(0x57, RA); a.sb(0x57, 0xF8); a.movrr0(RBX, 0x57)            # b = a + 8, at most 94
-        a.sb(0x57, W - 1); a.jmp("ns_p1b", cc="C")                              # (b < 94: borrow)
-        a.ld0(RBX, W - 1)
-        a.label("ns_p1b")
-        a.movrr(0x57, RBX); a.movrr0(0x27, 0x57); a.movrr(CX, RBX); a.cal("CASTX")
-        if os.environ.get("STOPQ"): a.rtn()
-        a.movrr(0x56, RA); a.st_inc(0x56, 1); a.movrr(0x56, RBX); a.st_inc(0x56, 1)
-        if os.environ.get("STOPP"): a.rtn()
-        a.cal("SPANS")
-        if os.environ.get("STOPS"): a.rtn()
-        a.movrr(0x57, 0x27); a.movrr0(RA, 0x57); a.xr(0x57, W - 1); a.an(0x57, 0xFF); a.jmp("ns_p1", cc="NZ")
+    # phase 1: faces
+    a.ldw(1, STK); a.ld0(RA, 0); a.movrr(CX, RA); a.cal("CASTX")
+    if os.environ.get("STOPC"): a.rtn()
+    a.label("ns_p1")
+    a.movrr(0x57, RA); a.sb(0x57, 0xF8); a.movrr0(RBX, 0x57)            # b = a + 8, at most 94
+    a.sb(0x57, W - 1); a.jmp("ns_p1b", cc="C")                              # (b < 94: borrow)
+    a.ld0(RBX, W - 1)
+    a.label("ns_p1b")
+    a.movrr(0x57, RBX); a.movrr0(0x27, 0x57); a.movrr(CX, RBX); a.cal("CASTX")
+    if os.environ.get("STOPQ"): a.rtn()
+    a.movrr(0x56, RA); a.st_inc(0x56, 1); a.movrr(0x56, RBX); a.st_inc(0x56, 1)
+    if os.environ.get("STOPP"): a.rtn()
+    a.cal("SPANS")
+    if os.environ.get("STOPS"): a.rtn()
+    a.movrr(0x57, 0x27); a.movrr0(RA, 0x57); a.xr(0x57, W - 1); a.an(0x57, 0xFF); a.jmp("ns_p1", cc="NZ")
     # phase 2: the columns
     if os.environ.get('STOP1'): a.rtn()
     a.movrr(0x57, RB); a.movrr0(0x39, 0x57); a.movrr(0x79, RB + 1)
     a.ldw(2, N.CV); a.ld0(XP, 0)
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
     emit_phase2(a, 0); emit_phase2(a, 1)
-    if EDGES:
-        import nedge as ED; ED.emit_edges(a); ED.emit_init(a)
-    else: emit_spans(a); emit_castx(a)
-    emit_tex(a)
+    emit_spans(a); emit_castx(a); emit_tex(a)
 
 
 def emit_spans(a):
