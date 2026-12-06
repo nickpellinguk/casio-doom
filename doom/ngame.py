@@ -116,6 +116,12 @@ def layout():
         blobs += [(where[name], t[:n]), (where[name.replace("LO", "HI")], t[n:])]
     blobs += [(where[k], v) for k, v in T.items()]
     global CEIL; CEIL = where
+    if SP.EDGES:                                                           # walls by edges
+        import nedge as ED
+        d, off, keys = ED.data(); ew = ED.WHERE; ew.clear()
+        for k_, (v, ps) in d.items(): ew[k_] = pages(free, len(v) >> 8) if ps == "pages" else alloc(free, len(v), page=ps)
+        for k_, v in ED.fix_lists(ew, off, keys).items(): ew[k_] = alloc(free, len(v), page=True); d[k_] = (v, True)
+        blobs += [(ew[k_], v) for k_, (v, _) in d.items()]
     return blobs, free, zm
 
 
@@ -132,6 +138,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)
     if demo is not None: a.ld(N.PPLO, DEMO & 0xFF); a.ld(N.PPHI, DEMO >> 8)   # (the demo keys: preloaded RAM)
+    if SP.EDGES: a.cal("EDINIT")
     live = pose is None and demo is None
     a.label("A")
     a.label("FRAME")
@@ -156,7 +163,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     blobs += N.log_tables(a.labels) + N.exp_tables(a.labels) + [(N.CODE, code), (N.FLOOR, fcode)] + fblobs
     dst = N.make_rom(blobs, name)
     if demo is not None:                                                  # the demo keys: in unused RAM ($4000..)
-        assert len(demo) + 1 <= 0x800
+        assert len(demo) + 1 <= 0x600                               # ($4600..: the edge vertex cache)
         p = os.path.join(dst, "ram.bin"); ram = bytearray(open(p, "rb").read())
         ram[DEMO - 0x4000:DEMO - 0x4000 + len(demo) + 1] = bytes(demo) + b"\xff"; open(p, "wb").write(ram)
     lab = dict(a.labels)
@@ -173,7 +180,7 @@ def test(views):
         shot = "/tmp/claude-0/g1.pgm"
         cyc, ram = N.run(dst, lab, ram=(N.CV + 1, 2 * M.W), shot=shot); cy.append(cyc)
         got_scr = D.read_pgm(shot)
-        want = SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
+        want = __import__('nedge').model_cv(px, py, k) if SP.EDGES else SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
         bad = sum(g != w for g, w in zip(got, want))
         d2, l2, *_ = build("rom-game0", pose=(px, py, k), floor=False, lights=False)
         _, wb = N.run(d2, l2, ram=(N.WBA + 1, 96), shot=shot); walls = D.read_pgm(shot)
