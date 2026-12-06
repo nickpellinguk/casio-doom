@@ -64,14 +64,14 @@ def sprite(t, ink, anchor):
     return hdr + data
 
 
-def dancer_sprites():
+def dancer_sprites(fmt=None):
     out = []
     for k in range(NPOSE + 1):
         im, d = E.canvas()
         E.bboy(d, 48, 48, k * 2 * math.pi / NPOSE, k == NPOSE)
         fig = E.down(im)
         t, ink = stamped(fig, 0, 0)
-        out.append(sprite(t, ink, 48))
+        out.append(rle_planes(t, ink, 48))
     return out
 
 
@@ -149,45 +149,50 @@ def blit(buf, spr, xa, xor=False):
         lo = (lo + 128) & 0xFF
 
 
-def rle(spr, gap=2):
-    """Masked sprite -> run-length form: [lo, hi, nbands] then per band [nruns] and per run
-    [column offset, length, (keep, ink) x length].  Bytes with keep $FF and ink 0 are skipped
-    (gaps of up to `gap` such bytes stay inside a run)."""
-    lo, hi, nb, nch = spr[:4]; p = 4; w = 8 * nch
-    out = bytearray([lo, hi, nb])
-    for b in range(nb):
-        keep, ink = [], []
-        for c in range(nch):
-            keep += spr[p:p + 8]; ink += spr[p + 8:p + 16]; p += 16
+RBASE = 8 - 96                              # run-length sprites: band base + 8 - 96 (16-bit), run column + 64,
+RCOL = 64                                  # column argument + 32, so anchors from -32 and lefts from -64 work
+
+
+def rle_planes(t, ink, anchor, gap=2):
+    """Planes (columns offset by 32) -> run-length sprite: [base lo, base hi, nbands] then per band
+    [nruns] and per run [column, length, (keep, ink) x length]; untouched bytes are skipped (gaps of up
+    to `gap` stay inside a run).  Screen address = base + 128 b + (anchor + 32) + column."""
+    rows = np.nonzero(t.any(1))[0]
+    b0, b1 = rows[0] // 8, rows[-1] // 8 + 1
+    base = 0x4000 + 128 * b0 + RBASE
+    out = bytearray([base & 0xFF, base >> 8, b1 - b0])
+    for b in range(b0, b1):
+        keep = 0xFF ^ pack_band(t, b); ink_ = pack_band(ink, b)
+        cols = [c for c in range(t.shape[1]) if keep[c] != 0xFF or ink_[c]]
         runs = []
-        for i in range(w):
-            if keep[i] == 0xFF and ink[i] == 0: continue
-            if runs and i - runs[-1][1] <= gap + 1: runs[-1][1] = i
-            else: runs.append([i, i])
+        for c in cols:
+            if runs and c - runs[-1][1] <= gap + 1: runs[-1][1] = c
+            else: runs.append([c, c])
         out.append(len(runs))
-        for s0, e in runs:
-            out += bytes([s0, e - s0 + 1])
-            for i in range(s0, e + 1): out += bytes([keep[i], ink[i]])
+        for c0, c1 in runs:
+            col = c0 - 32 - anchor + RCOL
+            assert 0 <= col and col + (c1 - c0) < 256, col
+            out += bytes([col, c1 - c0 + 1])
+            for c in range(c0, c1 + 1): out += bytes([keep[c], ink_[c]])
     return bytes(out)
 
 
-def rblit(buf, spr, xa):
-    lo, hi, nb = spr[:3]; p = 3
-    lo = (lo + xa) & 0xFF
+def rblit(buf, spr, anchor):
+    base = (spr[0] | spr[1] << 8) + anchor + 32; nb = spr[2]; p = 3
     for _ in range(nb):
         nr = spr[p]; p += 1
         for _ in range(nr):
             col, n = spr[p], spr[p + 1]; p += 2
-            adr = ((hi << 8 | lo) + col) - 0x4000
+            adr = base + col - 0x4000
             for i in range(n):
-                buf[adr + i] = (buf[adr + i] & spr[p]) | spr[p + 1]; p += 2
-        if lo + 128 > 255: hi = (hi + 1) & 0xFF
-        lo = (lo + 128) & 0xFF
+                if 0 <= adr + i < len(buf): buf[adr + i] = (buf[adr + i] & spr[p]) | spr[p + 1]
+                p += 2
+        base += 128
 
 
 class Data:
     def __init__(self):
-        self.dancers = [rle(d) for d in dancer_sprites()]; self.titles = title_sprites(); self.patches = patches()
+        self.dancers = dancer_sprites(); self.titles = title_sprites(); self.patches = patches()
         self.kb = kb_bytes(set()); self.t = frame_tables()
 
 

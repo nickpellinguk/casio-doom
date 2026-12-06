@@ -98,7 +98,7 @@ def dilate(m, r=1):
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16
 
 
-def piece(t, f=0):
+def piece(t, f=0, sparkles=True):
     """Render the piece at stage t (beats into the painting).  Returns (ink, paint, tip):
     paint marks every pixel the piece covers, ink is black within it.
       0-12 sketch, 12-16 fill fades in from the top, 16-20 3D grows, 20+ highlights and sparkles."""
@@ -133,7 +133,7 @@ def piece(t, f=0):
         if shine:                                                      # highlight: white nick top-left of every stroke
             hl = m & ~shift(m, 1, 1) & shift(m, -1, -1)
             ink[hl & (yy < PH * 0.6)] = False
-    if shine:                                                          # sparkles on the corners, twinkling
+    if shine and sparkles:                                             # sparkles on the corners, twinkling
         rng = np.random.default_rng(7)
         for j in range(5):
             cx, cy = rng.integers(4, PW - 4), rng.integers(2, PH - 6)
