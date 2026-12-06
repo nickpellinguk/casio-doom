@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""The skull, natively: one 1-bit plane (lit = 1) rolled by the exact three-shear rotation every frame
+and drawn straight to the LCD (white skull on black), matching skull.py's model pixel for pixel.
+
+Stored: the 13 views 0..12 (the rest are mirrors) and a quarter-turned copy of each, in layout L:
+band b, column x at 12 + 68 b + x, with 12 zero bytes between bands (the x-shears read up to 11
+columns either side). A roll of A (256 a turn) is a stored image S, a residual angle u (|u| <= 32)
+and a flip at draw time (H: columns reversed, V: rows reversed); spec() is that recipe in numpy.
+
+Per frame (one pass each):
+  x-shear 1   S -> X1. Per band, its rows' distinct offsets o_1 > o_2 > ... (n <= 4): 8 columns
+              of each offset (LDM; LDM_RO for the 3rd and 4th), blended with row masks
+              acc ^= (acc ^ t_k) & M_k (M_k = the rows of terms k..n: a prefix or suffix of the band).
+  y-shear     X1 -> Y, a column at a time: gather its 7 band bytes (LD_IO around band 3), shift the
+              56-bit column down s mod 8 bits (DIUM / ROUM), scatter to bands +s div 8 (ST_IO).
+              Columns come in runs of equal s; each (s div 8, s mod 8) has its own loop.
+  x-shear 2   Y -> LCD: as x-shear 1, but each 8-column result goes through a 256-byte table
+              (linear rows -> LCD bit order, inverted: lit = white; the V table also reverses the
+              rows) straight to the display at columns 20..75 (H: chunks and bytes reversed).
+"""
+import math, os, sys
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "doom")); sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import model as MO, skull as K
+import native as N, ngame as G, zfix as Z
+from asm import Asm, CMD, DAT
+
+NA = 256                                   # roll steps a turn
+UMAX = NA // 8                             # residual |u| <= 32 (45 degrees)
+S = MO.S                                   # 56
+STRIDE, GAP = 68, 12
+IMG = GAP + STRIDE * 7                     # 488 bytes an image
+X1, YB = 0x5000, 0x5200                    # RAM work images (layout L)
+SX = 20                                    # screen column of the image's left edge
+NREC = 10                                  # bytes of a band record
+
+
+# ------------------------------------------------------------------ the recipe (numpy)
+def lit(v): return (v[1] & (1 - v[0])).astype(np.uint8)
+
+
+def plan(k, A):
+    """View k (0..23) rolled by A (NA a turn) -> (stored j, quarter copy o, residual u, (H, V))."""
+    A %= NA; q = ((A + NA // 8) // (NA // 4)) % 4; tau = -((A + NA // 8) % (NA // 4) - NA // 8)
+    o = q % 2; F = (1, 1) if q >= 2 else (0, 0)
+    j = k
+    if k > 12:                                   # a mirrored view: M S_j, or V of S_j's quarter copy
+        j = 24 - k; F = (F[0] ^ 1, F[1]) if o == 0 else (F[0], F[1] ^ 1)
+    return j, o, (-tau if F[0] ^ F[1] else tau), F
+
+
+def offsets(u):
+    t = 2 * math.pi * u / NA
+    return MO.offsets_x(t), MO.offsets_y(t)
+
+
+def spec(stored, j, o, u, F):
+    ox, oy = offsets(u)
+    R = MO.shear_x(MO.shear_y(MO.shear_x(stored[j, o], ox, 0), oy, 0), ox, 0)
+    if F[0]: R = R[:, ::-1]
+    if F[1]: R = R[::-1]
+    return R
+
+
+_ST = {}
+def stored_planes():
+    if _ST: return _ST
+    st = K.stored_views()
+    out = {}
+    for j in range(K.NSTORE):
+        p = lit(st[j]); out[j, 0] = p; out[j, 1] = np.rot90(p, -1).copy()
+    _ST.update(out); return out
+
+
+# ------------------------------------------------------------------ tables
+def image_bytes(p):
+    out = bytearray(IMG)
+    for b in range(7):
+        for x in range(S):
+            out[GAP + STRIDE * b + x] = sum(int(p[8 * b + r, x]) << r for r in range(8))
+    return bytes(out)
+
+
+MASKS = [sum(1 << r for r in range(a, 8)) for a in range(1, 8)] + [sum(1 << r for r in range(0, b + 1)) for b in range(7)]
+
+
+def band_terms(ox, b):
+    """Band b's terms, offset descending: [(o, mask of the rows of this term and the later ones)]."""
+    rows = list(range(8 * b, 8 * b + 8))
+    offs = sorted(set(ox[y] for y in rows), reverse=True)
+    out = []
+    for k, o in enumerate(offs):
+        m = sum(1 << (y - 8 * b) for y in rows if ox[y] in offs[k:])
+        out.append((o, m))
+    return out
+
+
+def y_runs(oy):
+    runs = []
+    for x in range(S):
+        s = oy[x]
+        if runs and runs[-1][1] == s: runs[-1][0] += 1
+        else: runs.append([1, s])
+    return runs
+
+
+def angle_record(u, mt, var):
+    """7 band records [n, d1 lo hi, d2 lo hi, O3, O4, M2, M3, M4] then the y runs [count, entry lo, hi], 0."""
+    ox, oy = offsets(u)
+    rec = bytearray()
+    for b in range(7):
+        T = band_terms(ox, b); n = len(T); assert n <= 4, (u, b, n)
+        o = [t[0] for t in T] + [T[-1][0]] * (4 - n)
+        d1, d2 = GAP + STRIDE * b - o[0], GAP + STRIDE * b - o[1]
+        ms = [mt + 8 * MASKS.index(T[k][1]) if k < n else mt for k in (1, 2, 3)]
+        rec += bytes([n, d1 & 0xFF, d1 >> 8, d2 & 0xFF, d2 >> 8, o[0] - o[2], o[0] - o[3]] + [m & 0xFF for m in ms])
+    for cnt, s in y_runs(oy):
+        q, r = s // 8, s % 8; adr = var[q, r]
+        rec += bytes([cnt, adr & 0xFF, adr >> 8])
+    return bytes(rec + b"\0")
+
+
+def lcd_tables():
+    rev = lambda v: int(f"{v:08b}"[::-1], 2)
+    return bytes(~Z.lcd_bits(v) & 0xFF for v in range(256)), bytes(~Z.lcd_bits(rev(v)) & 0xFF for v in range(256))
+
+
+def demo_frames(n=192):
+    """The model demo's views and rolls: (k, A) per frame."""
+    out = []
+    for i in range(n):
+        ang = 40 * math.sin(2 * math.pi * i / n) + 15 * math.sin(6 * math.pi * i / n)
+        out.append(((i // 2) % 24, round(ang * NA / 360) % NA))
+    return out
+
+
+# ------------------------------------------------------------------ code
+ACC, T2, T3, T4 = 0x28, 0x50, 0x58, 0x60
+O3, O4, M2, M3, M4 = 0x00, 0x08, 0x10, 0x18, 0x20
+REC = 0x68                                 # bank 1 $68..$71: the band record
+CNT = 0x72                                 # chunk counter
+RP = 0x73                                  # $73/$74: the record pointer
+ANG = 0x75                                 # $75/$76: this frame's angle record; $77: flags (H 1, V 2)
+FL = 0x77
+SPTR = 0x44                                # $44/$45: the script pointer
+SRC = 0x31                                 # bank 0 $31/$32 and $33/$34: the source image (+48 for H)
+
+
+def chunk_loop(a, n, mode):
+    """One band's 7 chunks. mode: 'st' (to X1 through IZ), 'lcd', 'lcdH' (IZ = the LCD table)."""
+    lp = f"cl_{n}_{mode}"; a.label(lp)
+    if n >= 3: a.ldm_ro(T3, O3, 8, ireg=0)
+    if n >= 4: a.ldm_ro(T4, O4, 8, ireg=0)
+    a.ldm(ACC, ACC + 7, ireg=0, bank1=False)
+    if n >= 2: a.ldm(T2, T2 + 7, ireg=1)
+    for k, (t, m) in enumerate(((T2, M2), (T3, M3), (T4, M4))):
+        if n >= k + 2: a.xrm(t, ACC); a.andm(t, m); a.xrm0(ACC, t)
+    if mode == "st":
+        a.stm(ACC, ACC + 7, ireg=2, bank1=False)
+    else:
+        for i in range(8): a.ld_ro((0x4F - i) if mode == "lcdH" else (0x48 + i), ACC + i, ireg=2)
+        a.stlem(0x48, 0x4F, DAT)
+        if mode == "lcdH":
+            a.sbw(0, 16)
+            if n >= 2: a.sbw(1, 16)
+    a.sb(CNT, 1); a.jmp(lp, cc="NZ")
+    a.rtn()
+
+
+def mov_hi(a, dst1, src1):                 # bank-1 register to bank-1 register (through bank-0 $1D)
+    a.movrr0(0x1D, src1); a.movrr(dst1, 0x1D)
+
+
+def band(a, b, mode, mt, iz=None, lcd=None):
+    """Set up band b from its record and run its chunks. iz: IZ for 'st'; lcd: (cmd, row) for the LCD."""
+    a.movrr0(0x38, RP); a.movrr0(0x1D, RP + 1); a.movrr(0x78, 0x1D)
+    a.ldm(REC, REC + 7, ireg=0); a.ldm(REC + 8, REC + 9, ireg=0)
+    a.movrr(RP, 0x38); mov_hi(a, RP + 1, 0x78)
+    a.addm(REC + 1, SRC, 2); a.addm(REC + 3, SRC + 2, 2)
+    a.movrr0(0x38, REC + 1); a.movrr0(0x1D, REC + 2); a.movrr(0x78, 0x1D)
+    a.movrr0(0x39, REC + 3); a.movrr0(0x1D, REC + 4); a.movrr(0x79, 0x1D)
+    a.movrr0(O3, REC + 5); a.movrr0(O4, REC + 6)
+    if lcd:
+        a.ld(0x40, lcd[0]); a.ld(0x41, (2 * SX) & 0xFF); a.ld(0x42, lcd[1]); a.stlem(0x40, 0x42, CMD)
+    a.ld(CNT, 7)
+    pre = f"b{b}_{mode}_{len(a.buf)}"
+    a.movrr0(0x1D, REC); a.movrr(0x57, 0x1D)
+    for n in (1, 2, 3):
+        a.sb(0x57, 1); a.jmp(f"{pre}_{n}", cc="NZ", neg=True)
+    for n in (4, 3, 2, 1):
+        a.label(f"{pre}_{n}")
+        for k in range(n - 1, 0, -1):                                # masks M(k+1) .. M2
+            a.movrr0(0x3A, REC + 6 + k); a.ld(0x7A, mt >> 8); a.ldm((M2, M3, M4)[k - 1], (M2, M3, M4)[k - 1] + 7, ireg=2, bank1=False)
+        if mode == "st":
+            a.ldw(2, iz); a.cal(f"cl_{n}_st")
+        else:
+            a.ldw(2, iz)
+            a.movrr0(0x30, FL); a.movrr(0x57, 0x30); a.an(0x57, 1); a.jmp(f"{pre}_{n}h", cc="NZ")   # ($1D: M3)
+            a.cal(f"cl_{n}_lcd"); a.jmp(f"{pre}_e")
+            a.label(f"{pre}_{n}h"); a.cal(f"cl_{n}_lcdH")
+        a.jmp(f"{pre}_e")
+    a.label(f"{pre}_e")
+
+
+def ycol(a, q, r):
+    """The loop for a run of columns shifted by s = 8q + r. I0: X1 band 3, IZ: Y band 3; count in REC."""
+    lp = f"yv_{q}_{r}"; a.label(lp)
+    a.ld0(0x0F, 0)
+    for b in range(7): a.ld_io(0x08 + b, 0, STRIDE * abs(b - 3), minus=b < 3)
+    if r >= 4: a.dium(0x08, 0x0F)
+    if r % 4:
+        a.clc()
+        for _ in range(r % 4): a.roum(0x08, 0x0F)
+    for b in range(7): a.st_io(0x08 + b - q, 2, STRIDE * abs(b - 3), minus=b < 3)
+    a.adw(0, 1); a.adw(2, 1)
+    a.sb(REC, 1); a.jmp(lp, cc="NZ")
+    a.jmp("yruns")
+
+
+QS = range(-3, 3)
+
+
+def emit_frame(a, mt, t0, t1, stop=None):
+    """One frame from the script entry at SPTR: x-shear 1, y-shear, x-shear 2 to the LCD."""
+    a.label("FRAME")
+    a.movrr0(0x38, SPTR); a.movrr0(0x1D, SPTR + 1); a.movrr(0x78, 0x1D)
+    a.ldm(0x35, 0x37, ireg=0, bank1=False)                                # image index, angle index, flags
+    a.movrr(SPTR, 0x38); mov_hi(a, SPTR + 1, 0x78)
+    a.movrr(FL, 0x37); a.movrr(0x57, 0x37); a.xr(0x57, 0xFF); a.jmp("fr_go", cc="NZ")
+    a.ld(SPTR, a.labels_script & 0xFF); a.ld(SPTR + 1, a.labels_script >> 8); a.jmp("FRAME")
+    a.label("fr_go")
+    P = a.labels_idx                                                      # lo/hi tables of the images and angle records
+    for off, idx, dst in ((0, 0x35, None), (32, 0x35, None), (64, 0x36, ANG), (160, 0x36, ANG + 1)):
+        a.ldw(0, P + off); a.ld_ro(0x57, idx)
+        if dst: a.movrr0(0x1D, 0x57); a.movrr(dst, 0x1D)
+        else:
+            k = 0 if off == 0 else 1
+            a.movrr0(SRC + k, 0x57); a.movrr0(SRC + 2 + k, 0x57)
+    # x-shear 1: S -> X1
+    a.movrr0(0x1D, ANG); a.movrr(RP, 0x1D); a.movrr0(0x1D, ANG + 1); a.movrr(RP + 1, 0x1D)
+    for b in range(7): band(a, b, "st", mt, iz=X1 + GAP + STRIDE * b - 1)
+    if stop == "x1": a.label("B"); a.jmp("B")
+    # y-shear: X1 -> Y
+    for z in (0x06, 0x07, 0x10, 0x11): a.ld0(z, 0)
+    a.ldw(0, X1 + GAP + 3 * STRIDE); a.ldw(2, YB + GAP + 3 * STRIDE)
+    a.movrr0(0x39, RP); a.movrr0(0x1D, RP + 1); a.movrr(0x79, 0x1D)
+    a.label("yruns")
+    a.ldm(REC, REC + 2, ireg=1)
+    a.an(REC, 0xFF); a.jmp("ydone", cc="NZ", neg=True)
+    a.movrr0(0x1E, REC + 1); a.ijmp(0x1E, REC + 2)
+    a.label("ydone")
+    if stop == "y": a.label("B"); a.jmp("B")
+    # x-shear 2: Y -> LCD
+    a.movrr0(0x1D, ANG); a.movrr(RP, 0x1D); a.movrr0(0x1D, ANG + 1); a.movrr(RP + 1, 0x1D)
+    for i, v in enumerate(((YB) & 0xFF, YB >> 8)): a.ld0(SRC + i, v); a.ld0(SRC + 2 + i, v)
+    a.movrr0(0x1D, FL); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.jmp("x2_noh", cc="NZ", neg=True)
+    for i, v in enumerate(((YB + 48) & 0xFF, (YB + 48) >> 8)): a.ld0(SRC + i, v); a.ld0(SRC + 2 + i, v)
+    a.label("x2_noh")
+    a.movrr0(0x1D, FL); a.movrr(0x57, 0x1D); a.an(0x57, 2); a.jmp("x2_v", cc="NZ")
+    for b in range(7): band(a, b, "lcd", mt, iz=t0, lcd=(0x82 | (b >> 2) << 4, b & 3))
+    a.jmp("fr_end")
+    a.label("x2_v")
+    for b in range(7): band(a, b, "lcd", mt, iz=t1, lcd=(0x82 | ((6 - b) >> 2) << 4, (6 - b) & 3))
+    a.label("fr_end")
+
+
+def emit_kernels(a):
+    for n in (1, 2, 3, 4):
+        for mode in ("st", "lcd", "lcdH"): chunk_loop(a, n, mode)
+    for q in QS:
+        for r in range(8): ycol(a, q, r)
+
+
+def emit_init(a):
+    a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)   # display on
+    for r in range(8): a.ld(0x48 + r, 0xFF)
+    for b in range(8):                                                     # all black
+        a.ld(0x40, 0x82 | (b >> 2) << 4); a.ld(0x41, 0); a.ld(0x42, b & 3); a.stlem(0x40, 0x42, CMD)
+        for _ in range(12): a.stlem(0x48, 0x4F, DAT)
+    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, X1 - 1); a.ld(CNT, 128)             # X1, Y (and between): zero
+    a.label("clr"); a.stm(0x48, 0x4F, ireg=2); a.sb(CNT, 1); a.jmp("clr", cc="NZ")
+
+
+def build(frames, name="rom-skull", halt=False, stop=None):
+    """frames: [(k, A)]; halt: run the first frame only (A .. B)."""
+    st = stored_planes()
+    free = G.usable()
+    def place(n, page=False): return G.alloc(free, n, page)
+    t0 = G.pages(free, 1); t1 = G.pages(free, 1)
+    mt = place(8 * len(MASKS), page=True)
+    imgs = {key: place(IMG) for key in sorted(st)}
+    script = place(3 * len(frames) + 3)
+    idx = G.pages(free, 1)
+    # code, twice: the angle records need the y loops' addresses, their places need the records' sizes
+    def assemble(var, recs):
+        a = Asm(N.CODE); a.labels_script = script; a.labels_idx = idx
+        a.label("START"); emit_init(a)
+        a.ld(SPTR, script & 0xFF); a.ld(SPTR + 1, script >> 8)
+        a.label("A")
+        emit_frame(a, mt, t0, t1, stop)
+        if stop: pass
+        elif halt: a.label("B"); a.jmp("B")
+        else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
+        emit_kernels(a)
+        return a, a.assemble()
+    a, code = assemble({(q, r): 0 for q in QS for r in range(8)}, None)
+    var = {(q, r): a.labels[f"yv_{q}_{r}"] for q in QS for r in range(8)}
+    recs = {u: angle_record(u, mt, var) for u in range(-UMAX, UMAX + 1)}
+    free2 = [list(f) for f in free] + [[N.CODE + len(code), 0x4000]]
+    radr = {}
+    for u in sorted(recs):
+        radr[u] = G.alloc(free2, len(recs[u]))
+    a2, code2 = assemble(var, recs); assert code2 == code
+    keys = sorted(imgs); sb = bytearray()
+    for k, A in frames:
+        j, o, u, F = plan(k, A)
+        sb += bytes([keys.index((j, o)), u + UMAX, F[0] | 2 * F[1]])
+    sb += bytes([0, 0, 0xFF])
+    it = bytearray(256)
+    for i, key in enumerate(keys): it[i], it[32 + i] = imgs[key] & 0xFF, imgs[key] >> 8
+    for u in recs: it[64 + u + UMAX], it[160 + u + UMAX] = radr[u] & 0xFF, radr[u] >> 8
+    T0, T1 = lcd_tables()
+    blobs = [(N.CODE, code), (t0, T0), (t1, T1), (mt, bytes(m for m in MASKS for _ in range(8))), (script, bytes(sb)), (idx, bytes(it))]
+    blobs += [(imgs[key], image_bytes(st[key])) for key in imgs] + [(radr[u], recs[u]) for u in recs]
+    dst = N.make_rom(blobs, name)
+    left = sum(hi - lo for lo, hi in free2)
+    return dst, a.labels, len(code), left, st
+
+
+def expected(stored, k, A):
+    """The 96 x 64 screen (1 = dark): black, the lit plane white at columns SX.., rows 0..55."""
+    scr = np.ones((64, 96), np.uint8)
+    R = spec(stored, *plan(k, A))
+    scr[:S, SX:SX + S] = 1 - R
+    return scr
+
+
+def test(cases):
+    import drawkernel as D
+    ok = True; cy = []
+    for k, A in cases:
+        dst, lab, n, left, st = build([(k, A)], "rom-skull1", halt=True)
+        shot = "/tmp/claude-0/skull1.pgm"
+        cyc, _ = N.run(dst, lab, shot=shot); cy.append(cyc)
+        got = np.array(D.read_pgm(shot), np.uint8)
+        want = expected(st, k, A)[:got.shape[0], :got.shape[1]]
+        bad = int((got[:, :95] != want[:, :95]).sum())
+        print(f"view {k:2d} roll {A * 360 / NA:6.1f}: {cyc} cycles ({910000 / cyc:.1f} fps), {bad} pixels differ")
+        ok &= bad == 0
+    print(f"code {n} bytes, ROM left {left}; all exact: {ok}; mean {sum(cy) / len(cy):.0f} cycles")
+    return ok
+
+
+
+
+def record(out=os.path.join(HERE, "skull-native.gif"), seconds=18):
+    """The demo on the emulated calculator at its real speed: one GIF frame per 100 ms."""
+    import subprocess
+    from PIL import Image
+    dst, lab, n, left, _ = build(demo_frames())
+    rec = os.path.join(N.ROOT, "out", "skull-frames"); os.makedirs(rec, exist_ok=True)
+    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
+    sc = os.path.join(N.ROOT, "out", "skull.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait 300\nrecord {rec} 100\nwait {seconds * 1000}\nrecord off\n")
+    subprocess.run([os.path.join(N.ROOT, "build", "fxrun"), "-d", dst, sc], check=True, capture_output=True)
+    files = sorted(f for f in os.listdir(rec) if f.endswith(".pgm"))
+    frames = [Image.open(os.path.join(rec, f)).convert("L").resize((96 * 3, 64 * 3), Image.NEAREST).convert("P") for f in files]
+    frames[0].save(out, save_all=True, append_images=frames[1:], duration=100, loop=0, optimize=True)
+    print(f"{len(frames)} frames -> {out}; code {n} bytes, ROM left {left}")
+
+
+if __name__ == "__main__":
+    if "record" in sys.argv[1:]: record()
+    else: test([(3, 0), (3, 10), (5, 250), (14, 20), (20, 100), (7, 160), (16, 200), (12, 32), (0, 224)])
