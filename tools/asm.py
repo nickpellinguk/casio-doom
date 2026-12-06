@@ -483,16 +483,37 @@ Asm.bit_i = _bit_i
 # --- shifts without clear-carry (clc costs 18 cycles): rotate through the stale carry, then mask once.
 #     4 bits is a nibble swap (swp 4 / dium, didm 14 for 2 bytes). Flags are NOT those of a plain shift:
 #     the closing AND clears C. Bank-1 registers only (an).
-def _shl(self, r, n):                    # r <<= n (one byte)
+def _rotplan(n, left, width=8):
+    """Shortest SWP/ROU/ROD sequence that leaves x << n (or >> n) under one mask, whatever the stale carry.
+    Found by trying every sequence up to 4 ops on all 256 values and both carries (all ops cost 4)."""
+    import itertools
+    fm = ((1 << width) - 1) if left else (0xFF << (8 - width)) & 0xFF   # the field that matters: low (<<) or high (>>) bits
+    want = (lambda x: ((x & fm) << n) & 255) if left else (lambda x: (x & fm) >> n)
+    mask = (fm << n) & 0xFF if left else fm >> n
+    def step(op, x, c):
+        if op == "swp": return ((x << 4) | (x >> 4)) & 255, c
+        if op == "rou": return ((x << 1) | c) & 255, x >> 7
+        return (x >> 1) | (c << 7), x & 1
+    for L in range(1, 5):
+        for seq in itertools.product(("swp", "rou", "rod"), repeat=L):
+            ok = True
+            for x in range(256):
+                for c in (0, 1):
+                    y, cc = x, c
+                    for op in seq: y, cc = step(op, y, cc)
+                    if y & mask != want(x): ok = False; break
+                if not ok: break
+            if ok: return seq, mask
+    raise ValueError(n)
+_ROT = {}
+def _shift(self, r, n, left, width=8):            # width: only the low (<<) / high (>>) width bits are shifted in
     assert 1 <= n <= 7 and r >= 0x40
-    if n >= 4: self.swp(r)
-    for _ in range(n % 4 if n >= 4 else n): self.rou(r)
-    self.an(r, (0xFF << n) & 0xFF)
-def _shr(self, r, n):                    # r >>= n (one byte, unsigned)
-    assert 1 <= n <= 7 and r >= 0x40
-    if n >= 4: self.swp(r)
-    for _ in range(n % 4 if n >= 4 else n): self.rod(r)
-    self.an(r, 0xFF >> n)
+    if (n, left, width) not in _ROT: _ROT[(n, left, width)] = _rotplan(n, left, width)
+    seq, mask = _ROT[(n, left, width)]
+    for op in seq: getattr(self, op)(r)
+    self.an(r, mask)
+def _shl(self, r, n, width=8): _shift(self, r, n, True, width)     # r <<= n (one byte)
+def _shr(self, r, n, width=8): _shift(self, r, n, False, width)    # r >>= n (one byte, unsigned)
 def _shl16(self, lo, hi, n):             # hi:lo <<= n (n = 1..4)
     assert 1 <= n <= 4 and lo >= 0x40 and hi == lo + 1
     if n == 4: self.dium(lo, hi); return

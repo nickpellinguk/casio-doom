@@ -363,7 +363,7 @@ def emit_phase2(a, sw):
         a.label(dn)
         a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")
         fl = L("fl"); a.sb(0x57, EFLAT - EGREY); a.jmp(fl, cc="C", neg=True)
-        a.movrr(HP, BF); a.swp(HP); a.rod(HP); a.an(HP, 0x38)   # (BF & 7) << 3: swap to bits 6..4, rotate right to 5..3
+        a.movrr(HP, BF); a.shl(HP, 3, width=3)   # (BF & 7) << 3: swp, rod, an $38
         a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
         a.label(fl)
         a.xr(LAD + 1, 0x80); a.addm(LAD, LS, 2)
