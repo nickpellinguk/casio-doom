@@ -219,7 +219,7 @@ def layout():
                 T["LL", sd, b] = addr_list([where["RL", sd, b, rep(i)] for i in ph]) + \
                                  (bytes(bases[sd, b, i] for i in ph) if CHQ else b"")
         T.update({k: v for k, v in items if k[0] == "PS"})
-    if "MK" in where: assert (where["MK"] & 0xFF) + 72 <= 256, "masks cross a page"
+    if "MK" in where: assert (where["MK"] & 0xFF) + len(T["MK"]) <= 256, "masks cross a page"
     blobs = [(where[key], T[key]) for key in where]
     global T_VR
     T_VR = {b: T.get(("VR", b), 0) for b in BANDS}
