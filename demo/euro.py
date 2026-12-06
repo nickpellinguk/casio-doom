@@ -115,32 +115,39 @@ def bricks(px, dark):
 
 
 def scene_tag(f, kick, snare):
+    """He walks up and paints the piece in stages on the beat: sketch, fill, 3D, shine."""
+    import wildstyle as WS
     px = np.zeros((H, W), np.uint8)
     bricks(px, 0.0)
     beats = f / FPB
-    reveal = min(1.0, beats / 24)                                       # tag finished by beat 24
-    h, w = TAG.shape
-    tx, ty = 28, 6
-    cut = int(reveal * w)
-    part = TAG.copy(); part[:, cut:] = 0
-    stamp(px, part, tx, ty, ink=1, border=1, shadow=2)
-    # nozzle wiggles up and down the letter being sprayed, jumps on the snare
-    ny = ty + h / 2 + (h / 2 - 2) * math.sin(f * 1.3) - 3 * snare
-    nx = tx + cut
+    t = beats - 2
+    PX, PY = 24, 6
+    if t > 0:
+        ink, paint, tip = WS.piece(t, f)
+        if t > 24: PY += -round(2 * kick)                                  # finished: it pumps to the beat
+        ys, xs = np.nonzero(paint)
+        Y, X = ys + PY, xs + PX
+        ok = (Y >= 0) & (Y < H) & (X < W)
+        px[Y[ok], X[ok]] = ink[ys[ok], xs[ok]]
+    else:
+        tip = None
+    painting = 0 < t < 20
+    if tip is None or not painting:                                      # can works across the face while filling
+        tip = (8 + (f * 7) % 60, 6 + 22 * abs(math.sin(f * 0.3)))
+    nx, ny = tip[0] + PX, tip[1] + PY
     im, d = canvas()
-    gx = min(13, -12 + beats * 12) if reveal < 1 else 13 + (beats - 25) * 8
-    reach = max(-0.6, min(1.3, math.atan2(-(ny - 38), max(1, nx - gx - 4))))
-    tip = tagger(d, gx, 24 - round(2 * kick), f, reach)
-    fig = down(im)
-    stamp(px, fig, 0, 0, ink=1, border=1)
-    if reveal < 1:                                                      # spray mist
+    gx = min(12, -12 + beats * 12) if t < 21 else 12 - (beats - 23) * 8
+    reach = max(-0.7, min(1.4, math.atan2(-(ny - 38), max(1, nx - gx - 4))))
+    hand = tagger(d, gx, 24 - round(2 * kick), f, reach if t < 21 else -0.6)
+    stamp(px, down(im), 0, 0, ink=1, border=1)
+    if 0 < t < 21:                                                       # spray mist from the can to the nozzle point
         r = np.random.default_rng(f)
-        for _ in range(14):
-            a = r.uniform(-0.5, 0.5); dd = r.uniform(0, max(1.0, nx - tip[0] + 2))
-            X, Y = int(tip[0] + dd), int(tip[1] + (ny - tip[1]) * dd / max(1, nx - tip[0]) + r.normal(0, 1.5))
+        for _ in range(16):
+            u = r.uniform(0, 1)
+            X = int(hand[0] + (nx - hand[0]) * u + r.normal(0, 1)); Y = int(hand[1] + (ny - hand[1]) * u + r.normal(0, 1.5))
             if 0 <= X < W and 0 <= Y < H: px[Y, X] = 1
-    if reveal >= 1:
-        stamp(px, text("YO!", 10), 70, 48 - round(4 * kick), border=1)
+    if beats >= 27:
+        stamp(px, text("1985", 9), 4, 48 - round(3 * kick), border=1)
     return px
 
 
