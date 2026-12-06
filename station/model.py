@@ -112,7 +112,8 @@ def render_view(spin, size=S, scale=24.0, sdf=None, tilt=None, ao=False, light=N
     # three tones only (black, 50% checker, white), so the art survives rotation
     lvl = np.where(br > 0.6, 2, np.where(br > 0.28, 1, 0))
     yy, xx = np.mgrid[0:size, 0:size]
-    light = np.where(lvl == 2, 1, np.where(lvl == 1, (xx + yy) & 1, 0))
+    xs_ = np.minimum(xx, size - 1 - xx)                                  # (mirror-symmetric checker: a views'
+    light = np.where(lvl == 2, 1, np.where(lvl == 1, (xs_ + yy) & 1, 0))   #  mirror is then exactly another view)
     inner = mask.copy()                                                  # a lit rim round the silhouette, so the
     inner[1:-1, 1:-1] = mask[1:-1, 1:-1] & mask[:-2, 1:-1] & mask[2:, 1:-1] & mask[1:-1, :-2] & mask[1:-1, 2:]
     light = np.where(mask & ~inner.astype(bool), 1, light)             # shadowed side doesn't vanish into space

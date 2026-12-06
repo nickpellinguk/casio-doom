@@ -7,7 +7,7 @@ import math, os
 import numpy as np
 import model as M
 
-LIGHT = (-0.35, 0.35, 0.87)              # mostly from the front, a little above and left
+LIGHT = (0.0, 0.3, 0.95)                 # central: from the front, a little above (symmetric)
 NV = 24                                  # views over a full turn (15 degrees each)
 
 
@@ -55,10 +55,20 @@ def skull(p, turn):
     return d
 
 
-def views():
-    out = {}
+NSTORE = NV // 2 + 1                     # views 0..12 are stored; 13..23 are mirrors of 11..1
+
+
+def stored_views():
+    return {k: M.render_view(2 * math.pi * k / NV, sdf=skull, tilt=math.radians(8), scale=27.0, ao=True, light=LIGHT)
+            for k in range(NSTORE)}
+
+
+def views(stored=None):
+    """All NV views, the second half as mirror images (natively: the 8 x 8 transpose with the column order
+    reversed, so the mirror costs nothing), each also pre-turned by 90 degrees."""
+    stored = stored or stored_views(); out = {}
     for k in range(NV):
-        ink, mask = M.render_view(2 * math.pi * k / NV, sdf=skull, tilt=math.radians(8), scale=27.0, ao=True, light=LIGHT)
+        ink, mask = stored[k] if k < NSTORE else (stored[NV - k][0][:, ::-1].copy(), stored[NV - k][1][:, ::-1].copy())
         out[k, 0] = (ink, mask)
         out[k, 1] = (np.rot90(ink, -1).copy(), np.rot90(mask, -1).copy())
     return out
