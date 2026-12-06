@@ -106,7 +106,8 @@ def y_runs(oy):
 
 
 def angle_record(u, mt, var):
-    """7 band records [n, d1 lo hi, d2 lo hi, O3, O4, M2, M3, M4] then the y runs [count, entry lo, hi], 0."""
+    """7 band records [n, d1 lo hi, d2 lo hi, O3, O4, M2, M3, M4]; the y runs: the first [count, loop lo, hi, up],
+    then only counts (each run shifts one more, or one less), 0."""
     ox, oy = offsets(u)
     rec = bytearray()
     for b in range(7):
@@ -115,9 +116,10 @@ def angle_record(u, mt, var):
         d1, d2 = GAP + STRIDE * b - o[0], GAP + STRIDE * b - o[1]
         ms = [mt + 8 * MASKS.index(T[k][1]) if k < n else mt for k in (1, 2, 3)]
         rec += bytes([n, d1 & 0xFF, d1 >> 8, d2 & 0xFF, d2 >> 8, o[0] - o[2], o[0] - o[3]] + [m & 0xFF for m in ms])
-    for cnt, s in y_runs(oy):
-        q, r = s // 8, s % 8; adr = var[q, r]
-        rec += bytes([cnt, adr & 0xFF, adr >> 8])
+    runs = y_runs(oy); s0 = runs[0][1]; up = len(runs) < 2 or runs[1][1] > s0
+    assert all(b[1] - a_[1] == (1 if up else -1) for a_, b in zip(runs, runs[1:]))
+    adr = var[s0 // 8, s0 % 8]
+    rec += bytes([runs[0][0], adr & 0xFF, adr >> 8, 1 if up else 0] + [c for c, _ in runs[1:]])
     return bytes(rec + b"\0")
 
 
@@ -215,7 +217,10 @@ def ycol(a, q, r):
     for b in range(7): a.st_io(0x08 + b - q, 2, STRIDE * abs(b - 3), minus=b < 3)
     a.adw(0, 1); a.adw(2, 1)
     a.sb(REC, 1); a.jmp(lp, cc="NZ")
-    a.jmp("yruns")
+    a.ldm(REC, REC, ireg=1); a.an(REC, 0xFF); a.jmp("ydone", cc="NZ", neg=True)   # next run: s one up or down
+    up, dn = divmod(8 * q + r + 1, 8), divmod(8 * q + r - 1, 8)
+    lab = lambda qr: f"yv_{qr[0]}_{qr[1]}" if qr[0] in QS else "ydone"
+    a.bit_i(REC + 3, 1); a.jmp(lab(up), cc="NZ", neg=True); a.jmp(lab(dn))
 
 
 QS = range(-3, 3)
@@ -245,9 +250,7 @@ def emit_frame(a, mt, t0, t1, stop=None):
     for z in (0x06, 0x07, 0x10, 0x11): a.ld0(z, 0)
     a.ldw(0, X1 + GAP + 3 * STRIDE); a.ldw(2, YB + GAP + 3 * STRIDE)
     a.movrr0(0x39, RP); a.movrr0(0x1D, RP + 1); a.movrr(0x79, 0x1D)
-    a.label("yruns")
-    a.ldm(REC, REC + 2, ireg=1)
-    a.an(REC, 0xFF); a.jmp("ydone", cc="NZ", neg=True)
+    a.ldm(REC, REC + 3, ireg=1)                                           # first count, its loop, direction
     a.movrr0(0x1E, REC + 1); a.ijmp(0x1E, REC + 2)
     a.label("ydone")
     if stop == "y": a.label("B"); a.jmp("B")
