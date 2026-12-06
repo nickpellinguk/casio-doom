@@ -1,4 +1,4 @@
-"""Raucous Euro-scene take on the beat-driven demo (reference model, 96x64).
+"""Raucous Euro-scene take on the beat-driven demo for the FX-7000G (reference model, 96x64).
 
 A stylised guy in a trench coat sprays a tag on a brick wall in time to the beat,
 "PUMP IT UP" punches in a word a beat over a pumping boombox, a b-boy windmills
