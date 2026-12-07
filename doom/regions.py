@@ -313,7 +313,7 @@ def place(free, alloc, pages, take):
     ft = alloc(free, 6 * len(F), page=True)
     blobs.append((ft, b"".join(face_record(f) for f in F)))
     body = bytearray(); ptr = {}
-    for c, ids in L.items(): ptr[c] = len(body); body += bytes(6 * i for i in ids) + b"\xff"
+    for c, ids in L.items(): ptr[c] = len(body); body += bytes(la_counts(c, ids)) + bytes(6 * i for i in ids) + b"\xff"
     la = alloc(free, len(body)); blobs.append((la, bytes(body)))
     lo, hi = alloc(free, 144), alloc(free, 144)
     adr = [la + ptr.get(c, len(body) - 1) for c in range(144)]
@@ -329,12 +329,27 @@ def place(free, alloc, pages, take):
     return blobs
 
 
+def la_counts(c, ids):
+    """Entries of each LA table (x+, x-, y+, y-) the cell's faces read: the frame builds only these."""
+    T = rt((c % GW) * 256, (c // GW) * 256); n = [0, 0, 0, 0]
+    for i in ids:
+        r = face_record(F[i])
+        for o in (T[v] for v in r[1:]):
+            t = (o & 0xFE) // 0x30; e = ((o & 0xFE) - 0x30 * t) // 2      # tables at $00, $30, $60, $90
+            n[t] = max(n[t], e + 1)
+    return n
+
+
 def ld16_0(a, reg, v): a.ld0(reg, v & 0xFF); a.ld0(reg + 1, (v >> 8) & 0xFF)
 
 
 def emit(a, CELL0, FA, FL, FH):
     """REGIONS: the viewer cell's faces front to back -> FA, FL, FH per column."""
     P = PLACE; LO, HI = 1024 - FW, 1024 + FW
+    a.label("LISTP")                                                      # I1 <- the cell's list; its LA counts -> $2A..$2D
+    a.ldw(0, P["LLO"]); a.ld_ro(0x56, CELL0, 0); a.ldw(0, P["LHI"]); a.ld_ro(0x57, CELL0, 0)
+    a.movrr0(0x39, 0x56); a.movrr0(0x1F, 0x57); a.movrr(0x79, 0x1F)
+    a.ldm(0x2A, 0x2D, ireg=1, bank1=False); a.rtn()
     a.label("REGIONS")
     # RT: the LA offset of each grid line, bit 0: the line is below the player
     for base, src, nl, pos, neg in ((RTP, N.PX + 1, 17, 0x00, 0x31), (RTP + 0x40, N.PY + 1, 10, 0x60, 0x91)):
@@ -355,8 +370,7 @@ def emit(a, CELL0, FA, FL, FH):
     a.ldw(2, RTP + 0x7F); a.ld(0x56, 0); a.st_inc(0x56, 2); a.ld(0x56, PJ.W); a.st_inc(0x56, 2)
     a.ld(0x56, 0xFF); a.st_inc(0x56, 2); a.ld0(0x2E, 0x80)
     # the list
-    a.ldw(0, P["LLO"]); a.ld_ro(0x56, CELL0, 0); a.ldw(0, P["LHI"]); a.ld_ro(0x57, CELL0, 0)
-    a.movrr0(0x39, 0x56); a.movrr0(0x1F, 0x57); a.movrr(0x79, 0x1F)
+    # (I1: the list, past its LA counts: set by LISTP before the LA tables)
     a.label("rg_f")
     a.ldm(0x56, 0x56, ireg=1, bank1=True)
     a.movrr0(0x1F, 0x56); a.movrr(0x57, 0x1F); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp("rg_x", cc="NZ", neg=True)
