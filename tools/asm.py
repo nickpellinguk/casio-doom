@@ -199,8 +199,8 @@ class Asm:
         b1 = _byte1_for_reg(0xF6, reg)
         self.buf += bytes([0xF6, b1])
 
-    def stc(self, scratch=0x5F):        # set carry (flag <- C_bit from a reg)
-        self.ld(scratch, 0x80); self.pstfl(scratch)
+    def stc(self, scratch=0x5F):        # set carry: INV always sets C (4 cycles); scratch is inverted
+        self.inv(scratch)
 
     def inv(self, reg):                 # one's complement reg (UnReg OpInv, $F0)
         b1 = _byte1_for_reg(0xF0, reg)
@@ -210,8 +210,8 @@ class Asm:
         b1 = _byte1_for_reg(0xE6, reg)
         self.buf += bytes([0xE6, b1])
 
-    def clc(self, scratch=0x5F):        # clear carry (flag <- 0 from a zero reg, bank 1)
-        self.ld(scratch, 0x00); self.pstfl(scratch)
+    def clc(self, scratch=0x5F):        # clear carry: AND always clears C (10 cycles); scratch unchanged
+        self.an(scratch, 0xFF)
 
     def gst_ki(self, reg):              # GST reg <- ki  (key input port, idx $151)
         b1 = _byte1_reg1(reg & 0x3F, hi7=True)
@@ -475,12 +475,20 @@ Asm.swpm, Asm.xclsm, Asm.xcm, Asm.xchsm = _exchm(0x15), _exchm(0x17), _exchm(0x1
 Asm.bup, Asm.bdn = _bup, _bdn
 Asm.sup, Asm.sdn = _search(0x34), _search(0x3C)
 Asm.cmp, Asm.swp = _unreg(0xE0, False), _unreg(0xE0, True)   # CMP = negate; SWP = swap nibbles
+# The other 4-cycle single-register ops (2 bytes, no extra cycles; measured in the emulator)
+Asm.biu = _unreg(0xE4, True)     # BIU: shift left 1, 0 in; carry = old bit 7
+Asm.diu = _unreg(0xE5, True)     # DIU: shift left 4; carry cleared
+Asm.did = _unreg(0xF5, True)     # DID: shift right 4; carry cleared
+Asm.byu = _unreg(0xE3, True)     # BYU: byte shift up: register <- 0; carry cleared
+Asm.byd = _unreg(0xF3, True)     # BYD: byte shift down: register <- 0; carry cleared
+Asm.cmpb = _unreg(0xE4, False)   # CMPB: BCD negate (0 - x, decimal); carry set unless x = 0
+Asm.mtb = _unreg(0xE6, True)     # MTB: BCD double (x + x, decimal); carry from the add
 Asm.cmpm = lambda self, first, last: self._unary_run(0xE1, first, last, False)   # multi-byte negate
 Asm.invm = lambda self, first, last: self._unary_run(0xF1, first, last, False)
 Asm.bit_i = _bit_i
 
 
-# --- shifts without clear-carry (clc costs 18 cycles): rotate through the stale carry, then mask once.
+# --- shifts without clear-carry (clc costs 10 cycles): rotate through the stale carry, then mask once.
 #     4 bits is a nibble swap (swp 4 / dium, didm 14 for 2 bytes). Flags are NOT those of a plain shift:
 #     the closing AND clears C. Bank-1 registers only (an).
 def _rotplan(n, left, width=8):

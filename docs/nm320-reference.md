@@ -50,7 +50,7 @@ Because the halves sit in different banks, setting or adjusting a pointer costs 
 
 **Only I0, IY and IZ can index memory.** Every memory instruction (`ldm`, `stm`, `st_inc`, `ld_ro`, `ldm_ro`) takes a 2-bit index field, and the value 3 selects the stack pointer SP (with the memory page forced to 0), not V3 (`Ireg` in the emulator's `exec.pas`). So `ldm(..., ireg=3)` reads from, and moves, the stack pointer: the next `rtn` then jumps somewhere random.
 
-**Flags.** One flag register holds carry (`$80`), H, V, NZ (non-zero, `$10`), UZ (upper nibble zero, `$08`) and LZ (lower nibble zero, `$04`). Conditional jumps and calls test one flag, in either sense. `pstfl` loads the whole flag register from a register, which is how carry is cleared or set.
+**Flags.** One flag register holds carry (`$80`), H, V, NZ (non-zero, `$10`), UZ (upper nibble zero, `$08`) and LZ (lower nibble zero, `$04`). Conditional jumps and calls test one flag, in either sense. Logic ops fix carry whatever it was: AND, XOR, bit-clear and the 4- and 8-bit shifts (`diu`, `did`, `byu`, `byd`) always clear it; OR, NAND and `inv` always set it. That is the cheap way to clear or set carry. `pstfl` loads the whole flag register from a register, for when every flag must be set at once (for example carry from a sign).
 
 **Which bank each instruction uses:**
 
@@ -87,10 +87,17 @@ The instructions below are the subset this project uses; names are the assembler
 | Logic | `andrr`, `orrr`, `xorrr` `(d, s)` | bank-1 `d` op= bank-0 `s` | 3 | 10 |
 | Logic | `an(r, n)`, `xr(r, n)` | bank-1 `r` AND / XOR `n`; sets NZ | 3 | 10 |
 | Logic | `an0(r, n)` | bank-0 `r` AND `n` | 3 | |
-| Logic | `inv(r)` | one's complement | 2 | |
+| Logic | `inv(r)` | one's complement; sets carry | 2 | 4 |
 | Shift | `rou(r)`, `rod(r)` | rotate left / right through carry, one bit | 2 | 4 |
+| Shift | `biu(r)` | shift left one bit, 0 in; carry = old bit 7 | 2 | 4 |
+| Shift | `diu(r)`, `did(r)` | shift left / right 4 bits, 0 in; clears carry | 2 | 4 |
+| Shift | `byu(r)`, `byd(r)` | byte shift of one register: sets it to 0; clears carry | 2 | 4 |
+| Shift | `swp(r)` | swap nibbles; changes no flags | 2 | 4 |
+| Arithmetic | `cmp(r)` | negate (0 − `r`); carry set unless `r` was 0 | 2 | 4 |
+| Arithmetic | `cmpb(r)`, `mtb(r)` | BCD negate / BCD double | 2 | 4 |
 | Flags | `pstfl(r)` | flag register = bank-1 `r` | 2 | |
-| Flags | `clc()`, `stc()` | clear / set carry (2 instructions, use scratch `$5F`) | 5 | |
+| Flags | `clc()` | clear carry: `an $5F,$FF`; `$5F` unchanged | 3 | 10 |
+| Flags | `stc()` | set carry: `inv $5F`; inverts `$5F` | 2 | 4 |
 | Memory | `ldm(a, b, ireg, bank1)` | load registers `a..b` (up to 8) from pointer `ireg`, post-increment | 3 | 18 (1 reg), 46 (8) |
 | Memory | `ld_ro(d, off, ireg)` | bank-1 `d` = byte at pointer `ireg` + bank-0 `off`; the pointer is unchanged | 3 | 18 |
 | Memory | `ldm_ro(d, off, n, ireg)` | bank-1 run `d..` = `n` bytes at pointer + bank-0 `off` (the run `off..off+n-1` only sets the count) | 3 | 46 (n = 8) |
@@ -114,6 +121,27 @@ The instructions below are the subset this project uses; names are the assembler
 | I/O | `gst_ki(r)` | bank-1 `r` = keyboard input | 2 | |
 | LCD | `stlem(a, b, CMD or DAT)` | send registers `a..b` to the LCD, 2 nibbles each | 3 | 70 (8 regs) |
 | LCD | `stlom(a, b, ctrl)` | send the low nibble of each register | 3 | |
+
+### The 4-cycle instructions
+
+In external ROM each instruction byte costs 2 cycles, and most kinds of instruction then add more (`exec.pas`). The only ones that add nothing are the two-byte single-register ops below, so 4 cycles is the floor. Each has a bank-1 and a bank-0 opcode (the bank-0 one is the first byte + 8); the helpers pick it from the register. "Bit 7" means the second opcode table (second byte bit 7 set). Measured from `$5A` with carry set and with it clear:
+
+| Opcode (bank 1 / bank 0) | Helper | Effect | `$5A` becomes | Carry after |
+| --- | --- | --- | --- | --- |
+| `$E6` / `$EE` | `rou` | rotate left through carry | `$B4` (`$B5` if carry was set) | old bit 7 |
+| `$F6` / `$FE` | `rod` | rotate right through carry | `$2D` (`$AD`) | old bit 0 |
+| `$E4` / `$EC`, bit 7 | `biu` | shift left 1, 0 in | `$B4` | old bit 7 |
+| `$E5` / `$ED`, bit 7 | `diu` | shift left 4 | `$A0` | clear |
+| `$F5` / `$FD`, bit 7 | `did` | shift right 4 | `$05` | clear |
+| `$E3` / `$EB`, bit 7 | `byu` | byte shift up: register becomes 0 | `$00` | clear |
+| `$F3` / `$FB`, bit 7 | `byd` | byte shift down: register becomes 0 | `$00` | clear |
+| `$E0` / `$E8`, bit 7 | `swp` | swap nibbles | `$A5` | unchanged (no flags touched) |
+| `$F0` / `$F8` | `inv` | invert every bit | `$A5` | set |
+| `$E0` / `$E8` | `cmp` | negate, 0 − x | `$A6` | set unless x = 0 |
+| `$E4` / `$EC` | `cmpb` | BCD negate | `$40` | set unless x = 0 |
+| `$E6` / `$EE`, bit 7 | `mtb` | BCD double, x + x | `$1A` | from the add |
+
+Uses: `byu r` zeroes a register for 4 cycles (`ld r, 0` is 10) and clears carry; `byu`, `byd`, `diu` or `did` on a spare register clear carry in 4 (`clc()` is 10 but keeps `$5F`); `inv` sets it in 4; `biu` is a true shift left with no stale carry (`clc` + `rou` costs 14); `swp` is the only instruction here that leaves every flag alone.
 
 Every n-register run (`ldm`, `stm`, the array ALU ops, the shifts) stays inside one aligned group of eight registers: stepping from one register to the next wraps the low three bits (`exec.pas` `NextReg`), so a run that would cross a multiple of 8 wraps to the start of its group instead. The array ALU ops also pair `d` and `s` registers with the same low three bits. `tools/optest.py` checks the XOR, NAND, shift and rotate encodings on the emulator.
 
@@ -178,7 +206,7 @@ These patterns recur in all the code in this project; each shows the assembler c
 
 - **Copy within bank 0:** there is no same-bank move, so hop through a bank-1 scratch register: `a.movrr(0x57, src); a.movrr0(dst, 0x57)` (this is `mov8`).
 - **Add a constant to a bank-1 register:** only subtract-immediate exists on bank 1, so add `n` as `a.sb(r, 256 - n)`. Bank 0 has `ad` instead.
-- **Clear or set carry:** `a.ld(0x5F, 0); a.pstfl(0x5F)` clears it (`clc()`); loading `0x80` sets it (`stc()`).
+- **Clear or set carry:** `a.an(r, 0xFF)` clears it without changing `r` (`clc()`, 10 cycles; `xr r,0` works too). `a.inv(r)` on a spare register sets it (`stc()`, 4 cycles); `inv` twice (8 cycles) or `orrr(r, r)` (10) set it and leave `r` unchanged. All of these also rewrite the zero flags. Carry is often already clear after an AND, XOR or shift.
 - **Arithmetic shift right of a signed value:** keep the sign in a bank-1 register as `$80` or `0`, and before each rotate copy it into the flags so carry equals the sign: `a.pstfl(sign); a.rod(hi); a.rod(lo)`.
 - **Multi-byte add:** put the operands in runs whose addresses share their low 3 bits, for example bank-1 `$50–$52` and bank-0 `$00–$02`, then one `a.addm(0x50, 0x00, 3)` adds 24 bits with carry.
 - **Table lookup:** set I0's low byte to the index and its high byte to the table's page, then load one register: `a.movrr0(0x38, idx); a.ld(0x78, TABLE >> 8); a.ldm(0x56, 0x56, ireg=0, bank1=True)`. Page-aligned tables avoid any carry handling. When the index is already in bank 0 and the pointer can stay on the table, `a.ld_ro(0x56, idx)` does the lookup in one 18-cycle instruction instead of 28.
@@ -202,7 +230,7 @@ Each of these caused a real bug in this project, usually a silent one.
 | `addm`/`subm` operands must share their low 3 bits, and stay inside an 8-register block | The assembler refuses; plan register layouts so pairs line up |
 | Not every bank-0 register can be rotated | `rou`/`rod` on some bank-0 registers has no encoding; shift in bank 1 and copy back |
 | Moves and logic can clear carry | Test carry immediately after the instruction that sets it, before any move |
-| `clc()` and `stc()` use `$5F` | Don't keep a counter in `$5F` |
+| `stc()` inverts `$5F` | Don't keep a counter in `$5F` (or pass another spare register) |
 | `ldm` post-increments and carries into the high byte | Reading entry `$FF` of a table moves the pointer to the next page; reset the page before reusing it |
 | `st_inc` pre-increments | Point IZ one byte before the target, and handle the low byte wrapping from `$00` |
 | Subroutines share scratch registers | A routine that uses `$1C–$1E` or `$40–$47` (all the 16-bit macros do) destroys values you kept there across the call |
