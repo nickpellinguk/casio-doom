@@ -274,7 +274,7 @@ def cv_ix(a, xreg):
 AKT, DIRT = 0x8600, 0x8610                         # view -> angle; view -> (dx, dy) step (16-bit each)
 KPREV = 0x7D                                       # arrows held last frame
 KLATCH = 0x7C                                      # arrows seen during the frame (bank 1)
-STEPLEN, RADIUS = 96, 64                           # 3/8 cell a frame; keep the centre 1/4 cell from walls
+STEPLEN, RADIUS = 72, 64                           # 9/32 cell a frame; keep the centre 1/4 cell from walls
 
 
 def poll_keys(a):
