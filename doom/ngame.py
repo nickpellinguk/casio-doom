@@ -153,7 +153,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     if pose is None: N.emit_input(a, demo is not None)
     a.cal("CAST")
     if live: N.poll_keys(a)
-    a.label("RENDER"); SP.emit_render(a, True)
+    a.label("RENDER"); SP.emit_render(a, True, wmax=not REGIONS)
     if lights: a.cal("LIGHTS")
     if floor: a.cal(N.FLOOR)
     if live: N.poll_keys(a)

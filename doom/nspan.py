@@ -246,7 +246,7 @@ def emit_frame(a, regions=None):
     a.ldw(2, N.CV); a.ld0(XP, 0)
     if regions: a.ld0(RR, 0)
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
-    if regions: emit_phase2_runs(a, 0); emit_phase2_runs(a, 1)
+    if regions: emit_phase2_runs(a, 0); emit_phase2_runs(a, 1); emit_wmax(a)
     else: emit_phase2(a, 0); emit_phase2(a, 1)
     if regions: regions(a, CELL0, FA, FL, FH)
     else: emit_spans(a); emit_castx(a)
@@ -403,7 +403,7 @@ def emit_phase2_runs(a, sw):
     a.label(f"r2{sw}")
     mov8(a, 0x38, RR); a.ld(0x78, RUNS >> 8); a.ldm(RUN, RUN + 4, ireg=0, bank1=False); a.ad(RR, 5)
     a.movrr(0x57, RUN); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp(f"r2x{sw}", cc="NZ")
-    a.rtn()
+    a.jmp("WMAXP")
     a.label(f"r2x{sw}")
     mov8(a, XP, RUN)
     a.movrr(0x5A, RUN); a.shl(0x5A, 1); a.ld(0x5B, 0)                     # 2 ol
@@ -438,6 +438,26 @@ def emit_phase2_runs(a, sw):
         a.movrr(0x57, BO); a.movrr0(T, 0x57); xr0rr(a, T, MY if axis == 0 else MX)
         a.movrr(HS, T); a.movrr(HB, BF); a.movrr(HP, N.PY if axis == 0 else N.PX)
         tex_full(a, sw, tail)
+
+
+def emit_wmax(a):
+    """WMAX (the lowest wall bottom) from the runs' end columns: along a face the height is monotonic and the
+    wall bottom rises with the code, so the tallest column of a run is one of its ends."""
+    MC = 0x22
+    a.label("WMAXP")
+    a.ld0(RR, 0); a.ld0(MC, 0); a.ld(0x7A, N.CV >> 8)
+    a.label("wm_l")
+    mov8(a, 0x38, RR); a.ld(0x78, RUNS >> 8); a.ldm(RUN, RUN + 1, ireg=0, bank1=False); a.ad(RR, 5)
+    a.movrr(0x57, RUN); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp("wm_x", cc="NZ", neg=True)
+    for k, off in ((0, 2), (1, 0)):                                        # codes at CV + 2 ol + 2, CV + 2 (oh - 1) + 2
+        s = f"wm_{k}"
+        a.movrr(0x56, RUN + k); a.shl(0x56, 1); a.sb(0x56, (-off) & 0xFF); a.movrr0(0x3A, 0x56)
+        a.ldm(0x56, 0x56, ireg=2); a.movrr0(0x1F, 0x56)
+        a.movrr(0x57, MC); a.subrr(0x57, 0x1F); a.jmp(s, cc="C", neg=True); mov8(a, MC, 0x1F)
+        a.label(s)
+    a.jmp("wm_l")
+    a.label("wm_x")
+    mov8(a, 0x38, MC); a.ld(0x78, N.WBK >> 8); a.ldm(N.WMAX, N.WMAX, ireg=0); a.rtn()
 
 
 def run_tail(a, sw, axis):
@@ -508,7 +528,7 @@ def gm_table():
     return bytes(M.MASKFROM[wbk[c] - 32] if 32 <= wbk[c] < 39 else 0 for c in range(256))
 
 
-def emit_render(a, floor=False):
+def emit_render(a, floor=False, wmax=True):
     """CV -> bitmap, 8 columns a block. Per block: the 8 (page, code) pairs by two LDMs (into the groups of
     columns 4 and 7, whose images load last). Per column: the image's address, the wall bottom straight into
     the WBA run (bank 0 $28..), WMAX (kept in bank 0 $1E meanwhile), the far floor grey mask by one lookup
@@ -517,7 +537,7 @@ def emit_render(a, floor=False):
     X0 = 0x55                                                            # bank 1: the block's first x (STM pre-increments)
     WM = 0x1E                                                            # bank 0: WMAX during the render
     GW = N.floor_tables()[N.GREYWT] if floor else None
-    if floor: a.ld0(WM, 0)
+    if floor and wmax: a.ld0(WM, 0)
     a.ld0(0x39, (N.CV + 1) & 0xFF); a.ld(0x79, (N.CV + 1) >> 8)
     a.ld(X0, 0); a.ld(0x5E, (W + 7) // 8)
 
@@ -525,11 +545,12 @@ def emit_render(a, floor=False):
         cv = (0x60 if j < 4 else 0x68) + 2 * (j & 3); P, C = cv, cv + 1
         a.movrr0(0x38, C); a.movrr0(0x1D, P); a.movrr(0x78, 0x1D); a.ldm(0x58, 0x59, ireg=0)
         a.movrr0(0x38, C); a.ld(0x78, N.WBK >> 8); a.ldm(0x28 + j, 0x28 + j, ireg=0, bank1=False)   # wall bottom
-        if floor:
+        if floor and wmax:
             mx = L("rmx")                                                # WMAX = max(WMAX, wb)
             a.movrr(0x57, WM); a.subrr(0x57, 0x28 + j); a.jmp(mx, cc="C", neg=True)
             a.movrr(0x57, 0x28 + j); a.movrr0(WM, 0x57)
             a.label(mx)
+        if floor:
             a.movrr0(0x38, C); a.ld(0x78, GMT >> 8)                      # far floor grey: ~(GM[code] & GREYW[x & 3])
             if G8[j] >= 0x40: a.ldm(0x1C, 0x1C, ireg=0, bank1=False); a._reg_imm(0x0D, 0x1C, GW[j & 3])
             else: a.ldm(0x54, 0x54, ireg=0); a._reg_imm(0x05, 0x54, GW[j & 3])
@@ -554,7 +575,7 @@ def emit_render(a, floor=False):
             g = G8[b]; a.movrr0(0x3A, X0); a.ld(0x7A, N.BM + b); a.stm(g, g + n - 1, ireg=2, bank1=g >= 0x40)
         if n == 8: a.sb(X0, 256 - 8); a.sb(0x5E, 1); a.jmp("rn_lp", cc="NZ"); a.jmp("rn_end")
     a.label("rn_end")
-    if floor: a.movrr(WMAX_, WM)
+    if floor and wmax: a.movrr(WMAX_, WM)
 
 
 WMAX_ = N.WMAX
