@@ -414,10 +414,10 @@ def emit_phase2_runs(a, sw):
     test8(a, RUN + 2, 1); a.jmp(f"c2{sw}1", cc="NZ")
     for axis in (0, 1):
         a.label(f"c2{sw}{axis}")
-        a.ldm(LDA, LDB + 1, ireg=1, bank1=False); a.ldm(LSA, BB, ireg=1, bank1=False)
         F = axis ^ sw
         LD, LS, BF, BO = (LDA, LSA, BA, BB) if F == 0 else (LDB, LSB, BB, BA)
         LAD = 0x40 | (LD & 7); E = 0x18 | (LD & 7); P = 0x40 | (LS & 7)
+        a.ldm_io(LD, LD + 1, 1, LD - LDA)                                   # (the record at I1: only what's used)
         a.movrr(LAD, RUN + 3); a.movrr(LAD + 1, RUN + 4)
         a.addm(LAD, LD, 2); a.ld0(E, LKB & 0xFF); a.ld0(E + 1, LKB >> 8); a.subm0(E, LAD, 2)
         rg, dn = L("hr"), L("hd")
@@ -428,9 +428,10 @@ def emit_phase2_runs(a, sw):
         a.movrr0(T, HH); a.movrr(0x57, T)
         tail = lambda: run_tail(a, sw, axis)
         fl = L("fl"); a.sb(0x57, EFLAT); a.jmp(fl, cc="C", neg=True)
-        a.movrr(HP, BF); a.shl(HP, 3, width=3)
+        a.ldm_io(BF, BF, 1, BF - LDA); a.movrr(HP, BF); a.shl(HP, 3, width=3)
         a.sb(HP, 0xFA); tex_tail(a); tail()
         a.label(fl)
+        a.ldm_io(LSA, BB, 1, LSA - LDA)
         a.subm(LAD, LD, 2); a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1)
         a.movrr(P, 0x02); a.movrr(P + 1, 0x03); a.xr(P + 1, 0x80); a.addm(P, LS, 2)
         a.movrr0(0x02, P); a.movrr0(0x03, P + 1); a.cal("EXP")
@@ -440,7 +441,7 @@ def emit_phase2_runs(a, sw):
 
 
 def run_tail(a, sw, axis):
-    a.ad(XP, 1); a.movrr(0x57, XP); a.subrr(0x57, RUN + 1); a.jmp(f"c2{sw}{axis}", cc="NZ"); a.jmp(f"r2{sw}")
+    a.adw(1, 10); a.ad(XP, 1); a.movrr(0x57, XP); a.subrr(0x57, RUN + 1); a.jmp(f"c2{sw}{axis}", cc="NZ"); a.jmp(f"r2{sw}")
 
 
 def loop_tail(a, sw):
