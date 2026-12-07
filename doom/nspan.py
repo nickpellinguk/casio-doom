@@ -192,16 +192,19 @@ def emit_frame(a, regions=None):
     a.movrr(0x57, N.PY + 1)
     a.shl(0x57, 4)
     a.addrr(0x57, N.PX + 1); a.movrr0(CELL0, 0x57)
-    if regions: a.ld(0x6E, 0x0F)                                       # (regions: every LA table)
+    if regions: a.cal("LISTP")                                         # (regions: the cell's LA counts)
     else: a.movrr0(T, 0x75); a.ldw(0, NQ + 8); a.ld_ro(0x6E, T)        # which signs this view's rays take
     for i, ((ax, sg), base) in enumerate(NW.LAP.items()):
         f = N.PX if ax == "x" else N.PY
-        skip = L("sk"); a.movrr0(T, 0x6E); a.movrr(0x57, T); a.an(0x57, 1 << i); a.jmp(skip, cc="NZ", neg=True)
+        skip = L("sk")
+        if regions: a.movrr(0x6F, 0x2A + i); a.movrr0(T, 0x6F); a.movrr(0x57, T); a.an(0x57, 0xFF); a.jmp(skip, cc="NZ", neg=True)
+        else: a.movrr0(T, 0x6E); a.movrr(0x57, T); a.an(0x57, 1 << i); a.jmp(skip, cc="NZ", neg=True)
         if sg > 0:
             s = L("v1"); neg8(a, 0x08, f); a.ld0(0x09, 0); test8(a, f); a.jmp(s, cc="NZ"); a.ld0(0x09, 1); a.label(s)
         else:
             mov8(a, 0x08, f); a.ld0(0x09, 0)
-        a.ldw(2, base - 1); a.ld(0x6F, NLX if ax == "x" else NLY)
+        a.ldw(2, base - 1)
+        if not regions: a.ld(0x6F, NLX if ax == "x" else NLY)
         lp, z, st = L("la"), L("lz"), L("ls")
         a.label(lp)
         test8(a, 0x08); a.jmp(z, cc="NZ"); test8(a, 0x09); a.jmp(z, cc="NZ")
