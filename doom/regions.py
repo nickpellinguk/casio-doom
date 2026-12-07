@@ -344,6 +344,7 @@ def ld16_0(a, reg, v): a.ld0(reg, v & 0xFF); a.ld0(reg + 1, (v >> 8) & 0xFF)
 
 
 def emit(a, CELL0, FA, FL, FH):
+    from nspan import RUNS, RR, st_ro
     """REGIONS: the viewer cell's faces front to back -> FA, FL, FH per column."""
     P = PLACE; LO, HI = 1024 - FW, 1024 + FW
     a.label("LISTP")                                                      # I1 <- the cell's list; its LA counts -> $2A..$2D
@@ -368,7 +369,7 @@ def emit(a, CELL0, FA, FL, FH):
     ld16_0(a, 0x2A, 1025); ld16_0(a, 0x2C, LO); ld16_0(a, 0x34, HI)
     # FA: all columns free
     a.ldw(2, RTP + 0x7F); a.ld(0x56, 0); a.st_inc(0x56, 2); a.ld(0x56, PJ.W); a.st_inc(0x56, 2)
-    a.ld(0x56, 0xFF); a.st_inc(0x56, 2); a.ld0(0x2E, 0x80)
+    a.ld(0x56, 0xFF); a.st_inc(0x56, 2); a.ld0(0x2E, 0x80); a.ld0(RR, 0)
     # the list
     # (I1: the list, past its LA counts: set by LISTP before the LA tables)
     a.label("rg_f")
@@ -406,13 +407,13 @@ def emit(a, CELL0, FA, FL, FH):
         a.movrr0(0x38, src); a.sb(src + 1, (-(P["COLTB"] >> 8)) & 0xFF)
         a.movrr0(0x1F, src + 1); a.movrr(0x78, 0x1F); a.ldm(dst, dst, ireg=0, bank1=True)
     a.cal("FILL"); a.cal("ISFULL"); a.jmp("rg_f", cc="NZ")
-    a.label("rg_x"); a.rtn()
+    a.label("rg_x"); a.ldw(2, RUNS); a.ld(0x56, 0xFF); st_ro(a, 0x56, RR, 2); a.rtn()
     a.label("ISFULL")                                                     # NZ: some column still free
     a.ldw(0, RTP); a.ld_ro(0x57, 0x2E, 0); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.rtn()
     # FILL: face columns $56 .. $57 - 1 <- FA $5A, la $44/$45 where still free. The free columns are
     # a list of intervals (lo, hi) in RT (at $80 or $C0, alternately; $FF ends it): each interval is
     # cut by the face, the overlap filled (column ol written, BUP spreads it), the rest copied over.
-    from nspan import st_ro
+    from nspan import st_ro, RUNS, RR
     C0, C1, RA_, WB, CUR = 0x17, 0x18, 0x26, 0x27, 0x2E
     a.label("FILL")
     a.movrr0(C0, 0x56); a.movrr0(C1, 0x57)
@@ -429,16 +430,10 @@ def emit(a, CELL0, FA, FL, FH):
     a.movrr(0x52, 0x12); a.subrr(0x52, 0x13); a.jmp("fl_o", cc="C")
     for r in (0x10, 0x11): a.ldw(2, RTP); a.movrr(0x56, r); st_ro(a, 0x56, WB, 2); a.ad(WB, 1)   # untouched
     a.jmp("fl_l")
-    a.label("fl_o")                                                       # the overlap ol .. oh - 1
-    for pg, src in ((FA, 0x5A), (FL, 0x44), (FH, 0x45)): a.ldw(2, pg + 1); st_ro(a, src, 0x12, 2)
-    a.movrr(0x58, 0x13); a.subrr(0x58, 0x12); a.sb(0x58, 2); a.jmp("fl_p", cc="C")   # one column
-    a.movrr(0x5E, 0x39); a.movrr0(0x1E, 0x79)                             # (I1: the list)
-    a.movrr(0x56, 0x13); a.sb(0x56, 1); a.movrr0(0x39, 0x56)              # IY = oh - 1
-    a.movrr(0x5F, 0x12); a.movrr(0x57, 0x12); a.sb(0x57, 0xFF)            # IX = ol, IZ = ol + 1
-    for pg in (FA, FL, FH):
-        a.movrr0(0x38, 0x5F); a.movrr0(0x3A, 0x57); a.ld(0x78, pg >> 8); a.ld(0x79, pg >> 8); a.ld(0x7A, pg >> 8)
-        a.bup()
-    a.movrr0(0x39, 0x5E); a.movrr(0x79, 0x1E)
+    a.label("fl_o")                                                       # the overlap ol .. oh - 1: a run
+    from nspan import RUNS, RR, st_ro
+    a.ldw(2, RUNS)
+    for src in (0x5C, 0x5D, 0x5A, 0x44, 0x45): st_ro(a, src, RR, 2); a.ad(RR, 1)
     a.label("fl_p")                                                       # what is left: lo .. ol, oh .. hi
     for x, y, lab in ((0x10, 0x12, "fl_3"), (0x13, 0x11, "fl_4")):
         a.movrr(0x58, x); a.subrr(0x58, y); a.jmp(lab, cc="C", neg=True)
