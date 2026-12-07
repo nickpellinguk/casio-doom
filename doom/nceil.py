@@ -321,11 +321,17 @@ def emit_lights(a, where):
     for (b0, nb), lab in zip(VAR, vl):                                          # 8 columns a pass:
         a.label(lab)                                                            # bitmap &= ~sprite | ~mask(wb)
         for j, b in enumerate(range(b0, b0 + nb)):
+            r = (R0, R1)[j]; um, dn = L("um"), L("md")
+            a.movrr0(0x1D, N.WMAX); a.movrr(0x57, 0x1D); a.sb(0x57, 56 - 8 * b); a.jmp(um, cc="C")   # no wall reaches the band
             a.movrr0(0x38, XL); a.ld(0x78, N.WBA >> 8); a.ldm(0x00, 0x07, ireg=0, bank1=False)   # wall bottoms
             a.ldw(0, where["MK"] + 32 * b - 32)
             for i in range(8): a.ld_ro(0x48 + i, i, 0)                          # ~mask, per column
-            r = (R0, R1)[j]; a.movrr0(0x39, r); a.movrr0(0x1D, r + 1); a.movrr(0x79, 0x1D)
+            a.movrr0(0x39, r); a.movrr0(0x1D, r + 1); a.movrr(0x79, 0x1D)
             a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.orm(0x48, 0x08, 8)        # ~sprite
+            a.jmp(dn)
+            a.label(um)                                                         # (mask all ones: ~sprite alone)
+            a.movrr0(0x39, r); a.movrr0(0x1D, r + 1); a.movrr(0x79, 0x1D); a.ldm(0x48, 0x4F, ireg=1)
+            a.label(dn)
             a.movrr0(0x3A, XL); a.ld(0x7A, N.BM + b); a.ldm(0x00, 0x07, ireg=2, bank1=False)
             a.andm(0x48, 0x00, 8); a.movrr0(0x3A, XS); a.stm(0x48, 0x4F, ireg=2)
         a.adm_i(R0, R0 + 1, 8); a.adm_i(R1, R1 + 1, 8); a.sb(XS, 256 - 8); a.sb(XL, 256 - 8)
