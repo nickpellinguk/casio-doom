@@ -197,7 +197,11 @@ def emit_frame(a, regions=None):
     for i, ((ax, sg), base) in enumerate(NW.LAP.items()):
         f = N.PX if ax == "x" else N.PY
         skip = L("sk")
-        if regions: a.movrr(0x6F, 0x2A + i); a.movrr0(T, 0x6F); a.movrr(0x57, T); a.an(0x57, 0xFF); a.jmp(skip, cc="NZ", neg=True)
+        if regions:                                                    # (the counts: a nibble each, low first)
+            a.movrr(0x6F, 0x2A + i // 2)
+            if i % 2: a.shr(0x6F, 4)
+            else: a.an(0x6F, 0x0F)
+            a.movrr0(T, 0x6F); a.movrr(0x57, T); a.an(0x57, 0xFF); a.jmp(skip, cc="NZ", neg=True)
         else: a.movrr0(T, 0x6E); a.movrr(0x57, T); a.an(0x57, 1 << i); a.jmp(skip, cc="NZ", neg=True)
         if sg > 0:
             s = L("v1"); neg8(a, 0x08, f); a.ld0(0x09, 0); test8(a, f); a.jmp(s, cc="NZ"); a.ld0(0x09, 1); a.label(s)

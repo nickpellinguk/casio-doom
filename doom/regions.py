@@ -308,16 +308,22 @@ PLACE = {}
 
 
 def place(free, alloc, pages, take):
-    """ROM tables: face records (one page), cell list pointers, lists, ATAN (2 pages), COLT."""
+    """ROM tables (each cell: its LA counts, a nibble each; its octant masks; its list): face records (one page), cell list pointers, lists, ATAN (2 pages), COLT."""
     L = lists(); blobs = []
     ft = alloc(free, 6 * len(F), page=True)
     blobs.append((ft, b"".join(face_record(f) for f in F)))
     body = bytearray(); ptr = {}
-    for c, ids in L.items(): ptr[c] = len(body); body += bytes(la_counts(c, ids)) + bytes(6 * i for i in ids) + b"\xff"
+    for c, ids in L.items():
+        n = la_counts(c, ids); m = oct_masks(c); ptr[c] = len(body)
+        body += bytes([n[0] | n[1] << 4, n[2] | n[3] << 4]) + bytes((m[2 * q] >> 12) << 4 | m[2 * q + 1] >> 12 for q in range(4))
+        body += bytes(6 * i for i in ids)                                # (no end mark: the faces always fill the screen first)
     la = alloc(free, len(body)); blobs.append((la, bytes(body)))
-    lo, hi = alloc(free, 144), alloc(free, 144)
-    adr = [la + ptr.get(c, len(body) - 1) for c in range(144)]
+    ptr = {c: la + o for c, o in ptr.items()}
+    c0, c1 = min(L), max(L) + 1                                          # (pointers for the open cells' span only)
+    lo, hi = alloc(free, c1 - c0), alloc(free, c1 - c0)
+    adr = [ptr.get(c, ptr[c0]) for c in range(c0, c1)]                     # (wall cells: any record)
     blobs += [(lo, bytes(a & 0xFF for a in adr)), (hi, bytes(a >> 8 for a in adr))]
+    lo -= c0; hi -= c0                                                    # (indexed by the cell number)
     at = pages(free, 2); blobs.append((at, bytes(PJ.ATAN)))
     LO = 1024 - FW
     for f0, f1 in list(free):
@@ -327,6 +333,31 @@ def place(free, alloc, pages, take):
     take(free, c, len(PJ.COLT)); blobs.append((c, bytes(PJ.COLT)))
     PLACE.update(FT=ft, LLO=lo, LHI=hi, ATAN=at, COLT=c, COLTB=c - LO)
     return blobs
+
+
+MARGIN = 8                                          # (angle units: the native angles are within 2 of exact)
+
+
+def face_arc(c, f):
+    """The directions (2048 a turn, unbiased) from anywhere in cell c to anywhere on face f: (lo, hi)."""
+    ax, line, lo, hi, n = f; cx, cy = c % GW, c // GW; U = 1024 / math.pi
+    e = ((line, lo), (line, hi + 1)) if ax == 0 else ((lo, line), (hi + 1, line))
+    ref = math.atan2((e[0][1] + e[1][1]) / 2 - cy - .5, (e[0][0] + e[1][0]) / 2 - cx - .5) * U
+    ds = [(math.atan2(Y - cy - b, X - cx - a) * U - ref + 1024) % 2048 - 1024
+          for X, Y in e for a in (0, 1) for b in (0, 1) if (X - cx - a, Y - cy - b) != (0, 0)]
+    return ref + min(ds), ref + max(ds)
+
+
+def oct_masks(c):
+    """Per octant (views 2o, 2o + 1): bit 15 - j set if list entry j can be on screen from cell c."""
+    out = []
+    for o in range(8):
+        lo, hi = 256 * o - FW - MARGIN, 256 * o + 128 + FW + MARGIN; m = 0
+        for j, i in enumerate(lists()[c]):
+            a0, a1 = face_arc(c, F[i]); s = (a0 - lo + 1024) % 2048 - 1024 + lo; a1 += s - a0
+            if any(s <= h and l <= a1 for l, h in ((lo - 2048, hi - 2048), (lo, hi), (lo + 2048, hi + 2048))): m |= 0x8000 >> j
+        out.append(m)
+    return out
 
 
 def la_counts(c, ids):
@@ -347,10 +378,10 @@ def emit(a, CELL0, FA, FL, FH):
     from nspan import RUNS, RR, st_ro
     """REGIONS: the viewer cell's faces front to back -> FA, FL, FH per column."""
     P = PLACE; LO, HI = 1024 - FW, 1024 + FW
-    a.label("LISTP")                                                      # I1 <- the cell's list; its LA counts -> $2A..$2D
+    a.label("LISTP")                                                      # I1 <- the cell's list; its LA counts -> $2A, $2B
     a.ldw(0, P["LLO"]); a.ld_ro(0x56, CELL0, 0); a.ldw(0, P["LHI"]); a.ld_ro(0x57, CELL0, 0)
     a.movrr0(0x39, 0x56); a.movrr0(0x1F, 0x57); a.movrr(0x79, 0x1F)
-    a.ldm(0x2A, 0x2D, ireg=1, bank1=False); a.rtn()
+    a.ldm(0x2A, 0x2B, ireg=1, bank1=False); a.rtn()                      # (two counts a byte: nspan unpacks them)
     a.label("REGIONS")
     # RT: the LA offset of each grid line, bit 0: the line is below the player
     for base, src, nl, pos, neg in ((RTP, N.PX + 1, 17, 0x00, 0x31), (RTP + 0x40, N.PY + 1, 10, 0x60, 0x91)):
@@ -361,6 +392,12 @@ def emit(a, CELL0, FA, FL, FH):
         a.label(l1); a.st_inc(0x56, 2); a.sb(0x56, 2); a.sb(0x57, 1); a.jmp(l1, cc="NZ")
         a.ld(0x56, pos); a.ld(0x57, nl - 1); a.subrr(0x57, src)
         a.label(l2); a.st_inc(0x56, 2); a.sb(0x56, 0xFE); a.sb(0x57, 1); a.jmp(l2, cc="NZ")
+    # the octant's mask of the list (I1: past the LA counts): bit 7 of $49 = the next entry is worth visiting
+    # (entries 0..3: a nibble per octant, two octants a byte; later entries are always visited)
+    sk = "rg_mk"
+    a.movrr0(0x10, 0x75); a.movrr(0x57, 0x10); a.shr(0x57, 2); a.movrr0(0x11, 0x57)
+    a.ld_ro(0x49, 0x11, 1); a.movrr(0x57, 0x10); a.an(0x57, 2); a.jmp(sk, cc="NZ", neg=True); a.swp(0x49)
+    a.label(sk); a.an(0x49, 0xF0); a.sb(0x49, 0xF1); a.ld(0x48, 0xFF); a.adw(1, 4)   # (low nibble: ones)
     # constants: V16 = 1024 - 128 k, 1025, LO, HI
     a.movrr0(0x10, 0x75); a.movrr(0x5A, 0x10); a.shl(0x5A, 7); a.movrr(0x5B, 0x10); a.shr(0x5B, 1)
     a.movrr0(0x10, 0x5A); a.movrr0(0x11, 0x5B)
@@ -374,7 +411,7 @@ def emit(a, CELL0, FA, FL, FH):
     # (I1: the list, past its LA counts: set by LISTP before the LA tables)
     a.label("rg_f")
     a.ldm(0x56, 0x56, ireg=1, bank1=True)
-    a.movrr0(0x1F, 0x56); a.movrr(0x57, 0x1F); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp("rg_x", cc="NZ", neg=True)
+    a.clc(); a.rou(0x48); a.rou(0x49); a.jmp("rg_f", cc="C", neg=True)      # off screen from this octant: skip
     a.movrr0(0x38, 0x56); a.ld(0x78, P["FT"] >> 8); a.ldm(0x20, 0x25, ireg=0, bank1=False)
     mov8(a, 0x00, 0x21); mov8(a, 0x01, 0x22); a.cal("ENDP"); a.movrr0(0x12, 0x52); a.movrr0(0x13, 0x53)
     mov8(a, 0x00, 0x23); mov8(a, 0x01, 0x24); a.cal("ENDP"); a.movrr0(0x1A, 0x52); a.movrr0(0x1B, 0x53)
