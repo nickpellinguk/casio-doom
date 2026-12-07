@@ -120,6 +120,8 @@ def layout():
 
 
 CEIL = {}
+REGIONS = os.environ.get("WALLS", "regions") == "regions"   # WALLS=cast: the span caster
+import regions as RG
 DEMO = 0x4000                                        # RAM: the demo keys (preloaded into ram.bin)
 
 
@@ -134,6 +136,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     N.QSQ = max(((hi - 1024) & ~0xFF for lo, hi in free if ((hi - 1024) & ~0xFF) >= lo), default=None)   # 4 aligned pages, at a region's top
     assert N.QSQ is not None, "ROM: no 4 free aligned pages for the quarter squares"
     take(free, N.QSQ, 1024); blobs = blobs + [(N.QSQ, N.qsq_table())]
+    if REGIONS: blobs = blobs + RG.place(free, alloc, pages, take)
     a = Asm(N.CODE)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -158,7 +161,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     a.label("COPY"); N.emit_copy(a)
     if pose is not None: a.label("B0"); a.label("B"); a.jmp("B")
     else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
-    N.emit_log(a); N.emit_exp(a); SP.emit_frame(a)
+    N.emit_log(a); N.emit_exp(a); SP.emit_frame(a, regions=RG.emit if REGIONS else None)
     if pose is None: N.emit_chk(a)
     N.emit_mul(a); CE.emit_lights(a, CEIL)
     code = a.assemble()
@@ -186,7 +189,7 @@ def test(views):
         shot = "/tmp/claude-0/g1.pgm"
         cyc, ram = N.run(dst, lab, ram=(N.CV + 1, 2 * M.W), shot=shot); cy.append(cyc)
         got_scr = D.read_pgm(shot)
-        want = SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
+        want = RG.spec(px, py, k) if REGIONS else SP.spec(px, py, k, zm); got = [(ram[2 * x], ram[2 * x + 1]) for x in range(M.W)]
         bad = sum(g != w for g, w in zip(got, want))
         d2, l2, *_ = build("rom-game0", pose=(px, py, k), floor=False, lights=False)
         _, wb = N.run(d2, l2, ram=(N.WBA + 1, 96), shot=shot); walls = D.read_pgm(shot)

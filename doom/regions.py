@@ -206,3 +206,226 @@ if __name__ == "__main__":
         P = Proj(AU, sh, NA); b, c = check_int(lists, P, views)
         print(f"integer projection, {AU} angle units a turn, ATAN {NA} entries: columns differing {b} of {c}; "
               f"COLT {len(P.COLT)} bytes")
+
+
+# ================================================================ the native layout and its exact spec
+# Per frame (RAM page RT): RT[X] (X = 0..16) and RT[$40 + Y] (Y = 0..9): the offset in the LA page
+# ($5600) of lg |X 256 - px| (lg |Y 256 - py|), bit 0 set when X 256 < px. A face record (6 bytes):
+# FA, then its endpoints' RT offsets (X1, Y1, X2, Y2), then the RT offset of its own line (la).
+# Angles: 2048 a turn, biased by 1024 so the view centre is 1024.
+AU, ASH, NA = 2048, 2, 512
+PJ = Proj(AU, ASH, NA)
+FW = PJ.F                                                           # COLT covers biased 1024 - FW .. 1024 + FW
+_LISTS = []
+
+
+def lists():
+    if not _LISTS: _LISTS.append(build())
+    return _LISTS[0]
+
+
+def face_record(f):
+    ax, line, lo, hi, n = f
+    fa = ax | (0x80 if n > 0 else 0)                               # (the ray's sign: -n)
+    if ax == 0: x1, y1, x2, y2, sh = line, 0x40 + lo, line, 0x40 + hi, line
+    else: x1, y1, x2, y2, sh = lo, 0x40 + line, hi, 0x40 + line, 0x40 + line
+    return bytes([fa, x1, y1, x2, y2, sh])
+
+
+def rt(px, py):
+    cx, cy = px >> 8, py >> 8; t = {}
+    for X in range(17): t[X] = 2 * (X - cx - 1) if X > cx else 0x30 + 2 * (cx - X) + 1
+    for Y in range(10): t[0x40 + Y] = 0x60 + 2 * (Y - cy - 1) if Y > cy else 0x90 + 2 * (cy - Y) + 1
+    return t
+
+
+def la_page(px, py):
+    """The LA page as the frame builds it: offset -> biased log (16-bit)."""
+    fx, fy = px & 255, py & 255; pg = {}
+    for (axn, sg), base in NW.LAP.items():
+        f = fx if axn == "x" else fy
+        for n in range(NW.NLA):
+            v = (256 - f + 256 * n) if sg > 0 else (f + 256 * n)
+            pg[(base & 0xFF) + 2 * n] = (NW.lgi(v) + NW.BIAS) & 0xFFFF
+    return pg
+
+
+def end_angle(lx, ly, sx, sy, k):
+    """Biased angle of an endpoint from its two biased logs and signs: as the native code."""
+    if lx >= ly: t = PJ.ATAN[min((lx - ly) >> ASH, NA - 1)]
+    else: t = 512 - PJ.ATAN[min((ly - lx) >> ASH, NA - 1)]
+    if sx: t = 1024 - t
+    if sy: t = -t
+    return (t + 1024 - 128 * k) & 2047
+
+
+def face_cols(r1, r2):
+    sp = (r2 - r1) & 2047
+    if sp > 1024: r1, sp = r2, (r1 - r2) & 2047
+    b = r1 + sp; out = []
+    a, bb = max(r1, 1024 - FW), min(b, 1024 + FW)
+    if a < bb: out.append((PJ.COLT[a - 1024 + FW], PJ.COLT[bb - 1024 + FW]))
+    if b > 3072 - FW: out.append((PJ.COLT[0], PJ.COLT[b - 3072 + FW]))
+    return out
+
+
+def spec_faces(px, py, k):
+    """-> per column (FA, la): the native fill, front to back."""
+    T, pg = rt(px, py), la_page(px, py); W = PJ.W
+    col = [None] * W
+    for i in lists()[(py >> 8) * GW + (px >> 8)]:
+        r = face_record(F[i]); fa = r[0]
+        ends = []
+        for xi, yi in ((r[1], r[2]), (r[3], r[4])):
+            ox, oy = T[xi], T[yi]
+            ends.append(end_angle(pg[ox & 0xFE], pg[oy & 0xFE], ox & 1, oy & 1, k))
+        la = pg[T[r[5]] & 0xFE]
+        for c0, c1 in face_cols(*ends):
+            for x in range(c0, c1):
+                if col[x] is None: col[x] = (fa, la, i)
+    assert None not in col, (px, py, k)
+    return col
+
+
+def spec(px, py, k, ZM_=None):
+    """CV per column (nspan.column on each column's face)."""
+    T = RCS.log_tables(k); out = []
+    for x, (fa, la, i) in enumerate(spec_faces(px, py, k)):
+        ax, line, lo, hi, n = F[i]; p = px if ax == 0 else py
+        out.append(S.column((ax, -n, abs(line * 256 - p)), px, py, T, x))
+    return out
+
+
+# ================================================================ native
+from asm import Asm
+from mac import test8, mov8
+import native as N
+
+RTP = 0x5B00                                        # RAM: the frame's RT (was the span stack)
+LAPG = 0x5600
+FREE = 0x3F                                         # FA of a column not yet taken
+PLACE = {}
+
+
+def place(free, alloc, pages, take):
+    """ROM tables: face records (one page), cell list pointers, lists, ATAN (2 pages), COLT."""
+    L = lists(); blobs = []
+    ft = alloc(free, 6 * len(F), page=True)
+    blobs.append((ft, b"".join(face_record(f) for f in F)))
+    body = bytearray(); ptr = {}
+    for c, ids in L.items(): ptr[c] = len(body); body += bytes(6 * i for i in ids) + b"\xff"
+    la = alloc(free, len(body)); blobs.append((la, bytes(body)))
+    lo, hi = alloc(free, 144), alloc(free, 144)
+    adr = [la + ptr.get(c, len(body) - 1) for c in range(144)]
+    blobs += [(lo, bytes(a & 0xFF for a in adr)), (hi, bytes(a >> 8 for a in adr))]
+    at = pages(free, 2); blobs.append((at, bytes(PJ.ATAN)))
+    LO = 1024 - FW
+    for f0, f1 in list(free):
+        c = ((f0 - (LO & 0xFF) + 0xFF) & ~0xFF) + (LO & 0xFF)
+        if c + len(PJ.COLT) <= f1: break
+    else: raise AssertionError("no room for COLT")
+    take(free, c, len(PJ.COLT)); blobs.append((c, bytes(PJ.COLT)))
+    PLACE.update(FT=ft, LLO=lo, LHI=hi, ATAN=at, COLT=c, COLTB=c - LO)
+    return blobs
+
+
+def ld16_0(a, reg, v): a.ld0(reg, v & 0xFF); a.ld0(reg + 1, (v >> 8) & 0xFF)
+
+
+def emit(a, CELL0, FA, FL, FH):
+    """REGIONS: the viewer cell's faces front to back -> FA, FL, FH per column."""
+    P = PLACE; LO, HI = 1024 - FW, 1024 + FW
+    a.label("REGIONS")
+    # RT: the LA offset of each grid line, bit 0: the line is below the player
+    for base, src, nl, pos, neg in ((RTP, N.PX + 1, 17, 0x00, 0x31), (RTP + 0x40, N.PY + 1, 10, 0x60, 0x91)):
+        l1, l2 = f"rt1_{base:x}", f"rt2_{base:x}"
+        a.ldw(2, base - 1)
+        a.movrr(0x56, src); a.shl(0x56, 1); a.sb(0x56, (-neg) & 0xFF)
+        a.movrr(0x57, src); a.sb(0x57, 0xFF)
+        a.label(l1); a.st_inc(0x56, 2); a.sb(0x56, 2); a.sb(0x57, 1); a.jmp(l1, cc="NZ")
+        a.ld(0x56, pos); a.ld(0x57, nl - 1); a.subrr(0x57, src)
+        a.label(l2); a.st_inc(0x56, 2); a.sb(0x56, 0xFE); a.sb(0x57, 1); a.jmp(l2, cc="NZ")
+    # constants: V16 = 1024 - 128 k, 1025, LO, HI
+    a.movrr0(0x10, 0x75); a.movrr(0x5A, 0x10); a.shl(0x5A, 7); a.movrr(0x5B, 0x10); a.shr(0x5B, 1)
+    a.movrr0(0x10, 0x5A); a.movrr0(0x11, 0x5B)
+    a.ld(0x58, 0); a.ld(0x59, 4); a.subm(0x58, 0x10, 2); a.an(0x59, 7)
+    a.movrr0(0x0A, 0x58); a.movrr0(0x0B, 0x59)
+    ld16_0(a, 0x2A, 1025); ld16_0(a, 0x2C, LO); ld16_0(a, 0x34, HI)
+    # FA: all columns free
+    a.ldw(2, FA); a.ldm_fill(0x48, 0x4F, FREE)
+    for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
+    a.ld(0x5B, PJ.W)
+    # the list
+    a.ldw(0, P["LLO"]); a.ld_ro(0x56, CELL0, 0); a.ldw(0, P["LHI"]); a.ld_ro(0x57, CELL0, 0)
+    a.movrr0(0x39, 0x56); a.movrr0(0x1F, 0x57); a.movrr(0x79, 0x1F)
+    a.label("rg_f")
+    a.ldm(0x56, 0x56, ireg=1, bank1=True)
+    a.movrr0(0x1F, 0x56); a.movrr(0x57, 0x1F); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp("rg_x", cc="NZ", neg=True)
+    a.movrr0(0x38, 0x56); a.ld(0x78, P["FT"] >> 8); a.ldm(0x20, 0x25, ireg=0, bank1=False)
+    mov8(a, 0x00, 0x21); mov8(a, 0x01, 0x22); a.cal("ENDP"); a.movrr0(0x12, 0x52); a.movrr0(0x13, 0x53)
+    mov8(a, 0x00, 0x23); mov8(a, 0x01, 0x24); a.cal("ENDP"); a.movrr0(0x1A, 0x52); a.movrr0(0x1B, 0x53)
+    a.ldw(2, RTP); a.ld_ro(0x56, 0x25, 2); a.movrr0(0x04, 0x56); a.an0(0x04, 0xFE)
+    a.ldw(0, LAPG); a.ldm_ro(0x44, 0x04, 2, ireg=0)                       # la
+    a.movrr(0x5A, 0x20)                                                   # FA
+    # the angular span: sp = R2 - R1; more than half a turn: the other way round
+    a.subm(0x52, 0x12, 2); a.an(0x53, 7)
+    a.tsbm(0x52, 0x2A, 2); a.jmp("rg_s", cc="C")
+    mov8(a, 0x12, 0x1A); mov8(a, 0x13, 0x1B); a.cmpm(0x52, 0x53); a.an(0x53, 7)
+    a.label("rg_s")
+    a.addm(0x52, 0x12, 2); a.movrr0(0x1A, 0x52); a.movrr0(0x1B, 0x53)   # b = R1 + sp
+    # second interval (wrapped behind): [-F, b - 2048]
+    a.movrr(0x54, 0x12); a.movrr(0x55, 0x13)                               # R1
+    ld16_0(a, 0x02, 3072 - FW + 1)
+    a.tsbm(0x52, 0x02, 2); a.jmp("rg_1", cc="C")
+    a.movrr0(0x38, 0x52); a.movrr(0x5D, 0x1B); a.sb(0x5D, (-((P["COLTB"] >> 8) - 8)) & 0xFF)
+    a.movrr0(0x1F, 0x5D); a.movrr(0x78, 0x1F); a.ldm(0x57, 0x57, ireg=0, bank1=True)
+    a.ld(0x56, PJ.COLT[0]); a.cal("FILL")
+    a.movrr0(0x1F, 0x5B); test8(a, 0x1F); a.jmp("rg_x", cc="NZ", neg=True)
+    a.label("rg_1")
+    # first interval: [max(R1, LO), min(b, HI)]
+    a.tsbm(0x54, 0x2C, 2); a.jmp("rg_a", cc="C", neg=True); a.movrr(0x54, 0x2C); a.movrr(0x55, 0x2D)
+    a.label("rg_a")
+    a.movrr(0x5C, 0x1A); a.movrr(0x5D, 0x1B)
+    a.tsbm(0x5C, 0x34, 2); a.jmp("rg_b", cc="C"); a.movrr(0x5C, 0x34); a.movrr(0x5D, 0x35)
+    a.label("rg_b")
+    a.movrr0(0x14, 0x5C); a.movrr0(0x15, 0x5D)
+    a.tsbm(0x54, 0x14, 2); a.jmp("rg_f", cc="C", neg=True)
+    for src, dst in ((0x54, 0x56), (0x5C, 0x57)):
+        a.movrr0(0x38, src); a.sb(src + 1, (-(P["COLTB"] >> 8)) & 0xFF)
+        a.movrr0(0x1F, src + 1); a.movrr(0x78, 0x1F); a.ldm(dst, dst, ireg=0, bank1=True)
+    a.cal("FILL"); a.movrr0(0x1F, 0x5B); test8(a, 0x1F); a.jmp("rg_f", cc="NZ")
+    a.label("rg_x"); a.rtn()
+    # FILL: columns $56 .. $57 - 1 not yet taken <- FA $5A, la $44/$45; all taken: leave REGIONS
+    a.label("FILL")
+    a.movrr0(0x17, 0x56); a.movrr0(0x18, 0x57)
+    a.label("fl_l")
+    a.movrr(0x58, 0x17); a.subrr(0x58, 0x18); a.jmp("fl_x", cc="C", neg=True)
+    a.ldw(2, FA + 1); a.ld_ro(0x59, 0x17, 2); a.xr(0x59, FREE); a.an(0x59, 0xFF); a.jmp("fl_n", cc="NZ")
+    from nspan import st_ro
+    st_ro(a, 0x5A, 0x17, 2); a.ldw(2, FL + 1); st_ro(a, 0x44, 0x17, 2); a.ldw(2, FH + 1); st_ro(a, 0x45, 0x17, 2)
+    a.sb(0x5B, 1); a.jmp("fl_x", cc="NZ", neg=True)
+    a.label("fl_n"); a.ad(0x17, 1); a.jmp("fl_l")
+    a.label("fl_x"); a.rtn()
+    # ENDP: RT offsets $00 (x), $01 (y) -> biased angle $52/$53
+    a.label("ENDP")
+    a.ldw(2, RTP); a.ld_ro(0x50, 0x00, 2); a.ld_ro(0x51, 0x01, 2)
+    a.movrr0(0x02, 0x50); a.movrr0(0x03, 0x51)
+    a.movrr0(0x04, 0x50); a.an0(0x04, 0xFE); a.movrr0(0x06, 0x51); a.an0(0x06, 0xFE)
+    a.ldw(0, LAPG); a.ldm_ro(0x44, 0x04, 2, ireg=0); a.ldm_ro(0x46, 0x06, 2, ireg=0)
+    a.movrr0(0x0C, 0x46); a.movrr0(0x0D, 0x47)
+    a.ld0(0x16, 0); a.subm(0x44, 0x0C, 2); a.jmp("ep_g", cc="C", neg=True)
+    a.cmpm(0x44, 0x45); a.ld0(0x16, 1)
+    a.label("ep_g")
+    a.movrr0(0x1F, 0x45); test8(a, 0x1F, 0xF8); a.jmp("ep_c", cc="NZ")
+    a.shr16(0x44, 0x45, 2); a.jmp("ep_i")
+    a.label("ep_c"); a.ld(0x44, 0xFF); a.ld(0x45, 1)
+    a.label("ep_i")
+    a.movrr0(0x38, 0x44); a.sb(0x45, (-(P["ATAN"] >> 8)) & 0xFF); a.movrr0(0x1F, 0x45); a.movrr(0x78, 0x1F)
+    a.ldm(0x52, 0x52, ireg=0, bank1=True); a.ld(0x53, 0)
+    for flag, bit, add in ((0x16, 1, 0xFE), (0x02, 1, 0xFC), (0x03, 1, None)):
+        s = f"ep_{flag:x}"
+        test8(a, flag, bit); a.jmp(s, cc="NZ", neg=True)
+        a.cmpm(0x52, 0x53)
+        if add is not None: a.sb(0x53, add)
+        a.label(s)
+    a.addm(0x52, 0x0A, 2); a.an(0x53, 7); a.rtn()
