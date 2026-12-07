@@ -48,7 +48,6 @@ def column(face, px, py, T, x):
     else: L, ls, sb, p, band = (la + ldy) & 0xFFFF, lsy, sx, px, by
     e = (LKH + BIAS - L) & 0xFFFF; e -= 0x10000 if e & 0x8000 else 0
     h = 0 if e < 0 else 255 if e >= 2048 else min(255, M.iexp(e & ~1))   # (a table by e >> 1)
-    if h < M.GREY_BELOW: return grey_page(x), hcode(h)   # grey: the finished columns, by x & 3
     if h < HFLAT: return FLAT[x & 1][band], hcode(h)
     a = (la - BIAS + ls) & 0xFFFF; a -= 0x10000 if a & 0x8000 else 0
     al = ((p & 0xFF) + (M.iexp(a) if sb > 0 else -M.iexp(a))) & 0xFF
@@ -57,8 +56,8 @@ def column(face, px, py, T, x):
 
 
 def hcode(h):
-    """CV's second byte: the offset of the column's address in its page (lo, hi): 2h for the grey
-    heights (in the first four type pages, one per x & 3), 24 + 2 hidx(h) above."""
+    """CV's second byte: the offset of the column's address in its page (lo, hi): 2h for the far
+    heights (h < GREY_BELOW, drawn flat in the band's commonest type), 24 + 2 hidx(h) above."""
     return 2 * h if h < M.GREY_BELOW else 2 * M.GREY_BELOW + 2 * M.hidx(h)
 
 
@@ -142,16 +141,20 @@ def data_blobs():
     blobs = [b for b in blobs if b[0] not in tm] + [(NW.TMAP + 0x100 * p, bytes(NW.TMAPS[p][(i & 7) * 32 + (i >> 3)] if (i & 7) < 6 else FLAT[p][i >> 3] if (i & 7) == 6 and i >> 3 < 6 else 0 for i in range(256))) for p in (0, 1)]
     blobs.append((WMP, bytes(0 if (c >= 144 or zm[c] == 0xFF) else 1 for c in range(256))))
     blobs.append((HT, bytes(hcode(min(255, M.iexp(i & ~1))) for i in range(2048))))
-    pg = {p << 8 for p in NW.PAGES.values()}
+    pg = {p << 8 for p in NW.PAGES.values()}; far, extra = {}, []
     for i, (adr, b) in enumerate(blobs):                                  # type pages: (lo, hi) at 24 + 2k
         if adr in pg:
             new = bytearray(256)
             for k in range(116): new[EGREY + 2 * k], new[EGREY + 2 * k + 1] = b[k], b[128 + k]
-            x3 = (adr >> 8) - NW.PAGES[NW.KEYS[0]]
-            if 0 <= x3 < 4:                                               # grey: GTAB + 128 x3 + 8h
-                for h in range(M.GREY_BELOW):
-                    g = N.GTAB + 128 * x3 + 8 * h; new[2 * h], new[2 * h + 1] = g & 0xFF, g >> 8
+            key = NW.KEYS[(adr >> 8) - NW.PAGES[NW.KEYS[0]]]                # far heights: the type's own column
+            ty, par = key if isinstance(key, tuple) else (key, 0)
+            for h in range(M.GREY_BELOW):
+                col = bytes(NW.type_column(NW.TYPES[ty], h, par))[:NW.COLBYTES]
+                g = far.get(col)
+                if g is None: g = far[col] = NW.alloc(NW.FREE, len(col)); extra.append((g, col))
+                new[2 * h], new[2 * h + 1] = g & 0xFF, g >> 8
             blobs[i] = (adr, bytes(new))
+    blobs += extra
     sm = []
     for k in range(16):
         T = RCS.log_tables(k); m = 0
@@ -367,8 +370,8 @@ def emit_phase2(a, sw):
         a.movrr(0x78, E + 1); a.sb(0x78, (-(HT >> 8)) & 0xFF); a.ld0(0x38, 0); a.ld_ro(HH, E, 0); a.jmp(dn)   # HT[e]
         a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, E + 1); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
         a.label(dn)
-        a.movrr0(T, HH); a.movrr(0x57, T); a.sb(0x57, EGREY); a.jmp(f"ns_gy{sw}", cc="C")
-        fl = L("fl"); a.sb(0x57, EFLAT - EGREY); a.jmp(fl, cc="C", neg=True)
+        a.movrr0(T, HH); a.movrr(0x57, T)
+        fl = L("fl"); a.sb(0x57, EFLAT); a.jmp(fl, cc="C", neg=True)              # far: the band's commonest type
         a.movrr(HP, BF); a.shl(HP, 3, width=3)   # (BF & 7) << 3: swp, rod, an $38
         a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
         a.label(fl)
@@ -382,7 +385,6 @@ def emit_phase2(a, sw):
         if axis: a.label(f"ns_nx{sw}")
         a.ad(XP, 1); a.movrr(0x57, XP); a.sb(0x57, W); a.jmp(f"c2{sw}", cc="NZ")
         a.rtn()
-    a.label(f"ns_gy{sw}"); a.movrr(0x57, XP); a.an(0x57, 3); a.sb(0x57, (-grey_page(0)) & 0xFF); a.st_inc(0x57, 2); a.st_inc(HH, 2); a.jmp(f"ns_nx{sw}")
 
 
 def emit_tex(a):
@@ -433,10 +435,10 @@ GMT = None                                                               # page:
 
 
 def gm_table():
-    """Per CV code: MASKFROM[wb - 32] for a grey column (code >= EGREY) whose wall bottom wb < 39, else 0.
+    """Per CV code: MASKFROM[wb - 32] for a column whose wall bottom wb < 39, else 0.
     The render's far floor grey is then band 4 &= ~(GM[code] & GREYW[x & 3]) with no tests."""
     wbk = wbe_table()
-    return bytes(M.MASKFROM[wbk[c] - 32] if c >= EGREY and 32 <= wbk[c] < 39 else 0 for c in range(256))
+    return bytes(M.MASKFROM[wbk[c] - 32] if 32 <= wbk[c] < 39 else 0 for c in range(256))
 
 
 def emit_render(a, floor=False):
