@@ -120,6 +120,7 @@ def layout():
 
 
 CEIL = {}
+RXA = [0, 0]                                         # the face-list routines' block (address, size)
 REGIONS = os.environ.get("WALLS", "regions") == "regions"   # WALLS=cast: the span caster
 import regions as RG
 DEMO = 0x4000                                        # RAM: the demo keys (preloaded into ram.bin)
@@ -161,7 +162,13 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     a.label("COPY"); N.emit_copy(a)
     if pose is not None: a.label("B0"); a.label("B"); a.jmp("B")
     else: a.jmp("FRAME"); a.label("B"); a.jmp("B")
-    N.emit_log(a); N.emit_exp(a); SP.emit_frame(a, regions=RG.emit if REGIONS else None)
+    if REGIONS:                                                           # the face-list routines: in free ROM
+        ra = Asm(0); RG.emit(ra, SP.CELL0, SP.FA, SP.FL, SP.FH); rn = len(ra.assemble())
+        radr = alloc(free, rn); ra = Asm(radr); RG.emit(ra, SP.CELL0, SP.FA, SP.FL, SP.FH)
+        blobs = blobs + [(radr, ra.assemble())]; RXA[:] = [radr, rn]
+        a.labels.update({k: v for k, v in ra.labels.items() if k[0].isupper()})
+        for k in ("REGIONS", "LISTP"): a.labels[k] = ra.labels[k]
+    N.emit_log(a); N.emit_exp(a); SP.emit_frame(a, regions=(lambda *x: None) if REGIONS else None)
     if pose is None: N.emit_chk(a)
     N.emit_mul(a); CE.emit_lights(a, CEIL)
     code = a.assemble()
