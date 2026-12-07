@@ -79,7 +79,6 @@ def layout():
     ft = N.floor_tables()
     fixed = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)),
                           (N.COLTAB + 8 * 255, bytes(ct[8 * 255:])),       # (only the empty column is drawn from here)
-                          (N.GTAB, N.grey_table(ct, True, lines=False)),
                           (N.LJLO, bytes(256)), (N.LLZ, bytes(256)), (N.EJLO, bytes(16))] + [(N.WBK, SP.wbe_table()), (N.GREYWT, ft[N.GREYWT])]
     free = usable()
     for a, b in fixed: take(free, a, len(b))

@@ -108,6 +108,7 @@ def data_blobs():
         for y in range(y0, y1 + 1):
             for x in range(x0, x1 + 1): zm[y * 16 + x] = i
     blobs.append((N.ZMAP, bytes(zm)))
+    FREE[:] = free                                                    # (what is left, for callers that add more)
     return blobs, zm
 
 
