@@ -134,9 +134,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     import gun as GU
     gadr = alloc(free, 16 * GU.NCH * len(GU.BANDS)); blobs = blobs + [(gadr, GU.chunks())]
     SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
-    N.QSQ = max(((hi - 1024) & ~0xFF for lo, hi in free if ((hi - 1024) & ~0xFF) >= lo), default=None)   # 4 aligned pages, at a region's top
-    assert N.QSQ is not None, "ROM: no 4 free aligned pages for the quarter squares"
-    take(free, N.QSQ, 1024); blobs = blobs + [(N.QSQ, N.qsq_table())]
+    N.QSQ = 0x4400                                                       # (RAM, built at start: below the bitmap, above the demo keys)
     if REGIONS: blobs = blobs + RG.place(free, alloc, pages, take)
     a = Asm(N.CODE)
     a.label("START")
@@ -145,6 +143,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     a.ld0(0x39, padr & 0xFF); a.ld(0x79, padr >> 8); a.ld(0x47, 12)
     a.ldw(2, N.WBA + 96); a.ldm_fill(0x48, 0x4F, 63); a.stm(0x48, 0x4F, ireg=2)   # columns 95..102: wb 63 (lights: no mask)
     a.label("pnl"); a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp("pnl", cc="NZ")
+    N.emit_qsq_init(a)
     px, py, k = pose or game
     ld16(a, N.PX, px); ld16(a, N.PY, py); a.ld(N.KVIEW, k); a.ld(N.KLATCH, 0); a.ld(N.KPREV, 0)
     if demo is not None: a.ld(N.PPLO, DEMO & 0xFF); a.ld(N.PPHI, DEMO >> 8)   # (the demo keys: preloaded RAM)
@@ -179,7 +178,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     blobs += N.log_tables(a.labels) + N.exp_tables(a.labels) + [(N.CODE, code), (N.FLOOR, fcode)] + fblobs
     dst = N.make_rom(blobs, name)
     if demo is not None:                                                  # the demo keys: in unused RAM ($4000..)
-        assert len(demo) + 1 <= 0x800
+        assert len(demo) + 1 <= N.QSQ - DEMO
         p = os.path.join(dst, "ram.bin"); ram = bytearray(open(p, "rb").read())
         ram[DEMO - 0x4000:DEMO - 0x4000 + len(demo) + 1] = bytes(demo) + b"\xff"; open(p, "wb").write(ram)
     lab = dict(a.labels)
