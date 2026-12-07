@@ -379,6 +379,16 @@ def load_at(a, page, xreg, dst1):
 QSQ = None                                          # quarter squares: n*n//4 for n < 512, lo bytes (2 pages) then hi (2)
 
 
+def emit_qsq_init(a):
+    """At start: the quarter squares into RAM at QSQ (q(n + 1) = q(n) + d, d growing by 1 after each odd n)."""
+    a.ld(0x50, 0); a.ld(0x51, 0); a.ld0(0x10, 0); a.ld0(0x11, 0); a.ld(0x58, 1); a.ld(0x59, 0)   # q, d, 1
+    a.ld0(0x14, 0); a.ld(0x5D, 2); a.ldw(2, QSQ - 1); a.ldw(1, QSQ + 0x200 - 1)
+    a.label("qs_l"); a.st_inc(0x50, 2); a.st_inc(0x51, 1)
+    a.movrr(0x57, 0x14); a.an(0x57, 1); a.jmp("qs_e", cc="NZ", neg=True); a.addm0(0x10, 0x58, 2)
+    a.label("qs_e"); a.addm(0x50, 0x10, 2); a.ad(0x14, 1)
+    a.movrr(0x57, 0x14); a.an(0x57, 0xFF); a.jmp("qs_l", cc="NZ"); a.sb(0x5D, 1); a.jmp("qs_l", cc="NZ")
+
+
 def qsq_table(): return bytes((n * n // 4) & 0xFF for n in range(512)) + bytes((n * n // 4) >> 8 for n in range(512))
 
 
