@@ -187,12 +187,13 @@ def wr(a, src1, page, x0):                                           # (page + x
     a.movrr(0x57, x0); a.movrr0(0x3A, 0x57); a.ld(0x7A, page >> 8); a.st_inc(src1, 2)
 
 
-def emit_frame(a):
+def emit_frame(a, regions=None):
     a.label("CAST")
     a.movrr(0x57, N.PY + 1)
     a.shl(0x57, 4)
     a.addrr(0x57, N.PX + 1); a.movrr0(CELL0, 0x57)
-    a.movrr0(T, 0x75); a.ldw(0, NQ + 8); a.ld_ro(0x6E, T)               # which signs this view's rays take
+    if regions: a.ld(0x6E, 0x0F)                                       # (regions: every LA table)
+    else: a.movrr0(T, 0x75); a.ldw(0, NQ + 8); a.ld_ro(0x6E, T)        # which signs this view's rays take
     for i, ((ax, sg), base) in enumerate(NW.LAP.items()):
         f = N.PX if ax == "x" else N.PY
         skip = L("sk"); a.movrr0(T, 0x6E); a.movrr(0x57, T); a.an(0x57, 1 << i); a.jmp(skip, cc="NZ", neg=True)
@@ -219,28 +220,31 @@ def emit_frame(a):
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.rod(0x57); a.rod(0x57); a.an(0x57, 3)
     a.movrr0(T, 0x57); a.ldw(0, NQ); a.ld_ro(MX, T); a.ldw(0, NQ + 4); a.ld_ro(MY, T)
     if os.environ.get('STOP0'): a.rtn()
-    # phase 1: faces
-    a.ldw(1, STK); a.ld0(RA, 0); a.movrr(CX, RA); a.cal("CASTX")
-    if os.environ.get("STOPC"): a.rtn()
-    a.label("ns_p1")
-    a.movrr(0x57, RA); a.sb(0x57, 0xF8); a.movrr0(RBX, 0x57)            # b = a + 8, at most 94
-    a.sb(0x57, W - 1); a.jmp("ns_p1b", cc="C")                              # (b < 94: borrow)
-    a.ld0(RBX, W - 1)
-    a.label("ns_p1b")
-    a.movrr(0x57, RBX); a.movrr0(0x27, 0x57); a.movrr(CX, RBX); a.cal("CASTX")
-    if os.environ.get("STOPQ"): a.rtn()
-    a.movrr(0x56, RA); a.st_inc(0x56, 1); a.movrr(0x56, RBX); a.st_inc(0x56, 1)
-    if os.environ.get("STOPP"): a.rtn()
-    a.cal("SPANS")
-    if os.environ.get("STOPS"): a.rtn()
-    a.movrr(0x57, 0x27); a.movrr0(RA, 0x57); a.xr(0x57, W - 1); a.an(0x57, 0xFF); a.jmp("ns_p1", cc="NZ")
+    if regions: a.cal("REGIONS")
+    else:
+        # phase 1: faces
+        a.ldw(1, STK); a.ld0(RA, 0); a.movrr(CX, RA); a.cal("CASTX")
+        if os.environ.get("STOPC"): a.rtn()
+        a.label("ns_p1")
+        a.movrr(0x57, RA); a.sb(0x57, 0xF8); a.movrr0(RBX, 0x57)            # b = a + 8, at most 94
+        a.sb(0x57, W - 1); a.jmp("ns_p1b", cc="C")                              # (b < 94: borrow)
+        a.ld0(RBX, W - 1)
+        a.label("ns_p1b")
+        a.movrr(0x57, RBX); a.movrr0(0x27, 0x57); a.movrr(CX, RBX); a.cal("CASTX")
+        if os.environ.get("STOPQ"): a.rtn()
+        a.movrr(0x56, RA); a.st_inc(0x56, 1); a.movrr(0x56, RBX); a.st_inc(0x56, 1)
+        if os.environ.get("STOPP"): a.rtn()
+        a.cal("SPANS")
+        if os.environ.get("STOPS"): a.rtn()
+        a.movrr(0x57, 0x27); a.movrr0(RA, 0x57); a.xr(0x57, W - 1); a.an(0x57, 0xFF); a.jmp("ns_p1", cc="NZ")
     # phase 2: the columns
     if os.environ.get('STOP1'): a.rtn()
     a.movrr(0x57, RB); a.movrr0(0x39, 0x57); a.movrr(0x79, RB + 1)
     a.ldw(2, N.CV); a.ld0(XP, 0)
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
     emit_phase2(a, 0); emit_phase2(a, 1)
-    emit_spans(a); emit_castx(a)
+    if regions: regions(a, CELL0, FA, FL, FH)
+    else: emit_spans(a); emit_castx(a)
 
 
 def emit_spans(a):

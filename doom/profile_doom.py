@@ -24,6 +24,7 @@ GROUPS = [                                            # (first label, group)
     ("FRAME", "frame start"), ("RENDER", "column render (walls -> bitmap)"), ("COPY", "LCD copy"), ("B", "(idle)"),
     ("LOG", "LOG"), ("EXP", "EXP"), ("CAST", "walls: frame setup, span loop"), ("P2A", "walls: phase 2 (columns)"),
     ("SPANS", "walls: spans"), ("CASTX", "walls: column casts"),
+    ("REGIONS", "walls: face lists"), ("FILL", "walls: face fill"), ("ENDP", "walls: face endpoints"),
     ("LIGHTS", "ceiling lights"), ("MUL", "MUL"),
     ("SPRA", "floor pieces"), ("FLOOR", "floor"),
 ]
@@ -35,7 +36,7 @@ def profile(view):
     allabs = dict(labels); allabs.update(_stash["floor"]); allabs["SPRA"] = N.SPRA
     named = {n: v for n, v in allabs.items() if not re.match(r"^[a-z_]+\d+(_\d+)?$", n)}
     marks = sorted((v, n) for n, v in named.items())
-    gmarks = sorted((allabs[l], g) for l, g in GROUPS)
+    gmarks = sorted((allabs[l], g) for l, g in GROUPS if l in allabs)
     prof = "/tmp/claude-0/dprof.out"; sc = "/tmp/claude-0/dprof.txt"
     open(sc, "w").write("wait 2500\npress AC\nwait 3000\n")
     out = subprocess.run([os.path.join(N.ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True,
