@@ -352,9 +352,8 @@ def emit(a, CELL0, FA, FL, FH):
     a.movrr0(0x0A, 0x58); a.movrr0(0x0B, 0x59)
     ld16_0(a, 0x2A, 1025); ld16_0(a, 0x2C, LO); ld16_0(a, 0x34, HI)
     # FA: all columns free
-    a.ldw(2, FA); a.ldm_fill(0x48, 0x4F, FREE)
-    for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
-    a.ld(0x5B, PJ.W)
+    a.ldw(2, RTP + 0x7F); a.ld(0x56, 0); a.st_inc(0x56, 2); a.ld(0x56, PJ.W); a.st_inc(0x56, 2)
+    a.ld(0x56, 0xFF); a.st_inc(0x56, 2); a.ld0(0x2E, 0x80)
     # the list
     a.ldw(0, P["LLO"]); a.ld_ro(0x56, CELL0, 0); a.ldw(0, P["LHI"]); a.ld_ro(0x57, CELL0, 0)
     a.movrr0(0x39, 0x56); a.movrr0(0x1F, 0x57); a.movrr(0x79, 0x1F)
@@ -379,8 +378,7 @@ def emit(a, CELL0, FA, FL, FH):
     a.tsbm(0x52, 0x02, 2); a.jmp("rg_1", cc="C")
     a.movrr0(0x38, 0x52); a.movrr(0x5D, 0x1B); a.sb(0x5D, (-((P["COLTB"] >> 8) - 8)) & 0xFF)
     a.movrr0(0x1F, 0x5D); a.movrr(0x78, 0x1F); a.ldm(0x57, 0x57, ireg=0, bank1=True)
-    a.ld(0x56, PJ.COLT[0]); a.cal("FILL")
-    a.movrr0(0x1F, 0x5B); test8(a, 0x1F); a.jmp("rg_x", cc="NZ", neg=True)
+    a.ld(0x56, PJ.COLT[0]); a.cal("FILL"); a.cal("ISFULL"); a.jmp("rg_x", cc="NZ", neg=True)
     a.label("rg_1")
     # first interval: [max(R1, LO), min(b, HI)]
     a.tsbm(0x54, 0x2C, 2); a.jmp("rg_a", cc="C", neg=True); a.movrr(0x54, 0x2C); a.movrr(0x55, 0x2D)
@@ -393,19 +391,49 @@ def emit(a, CELL0, FA, FL, FH):
     for src, dst in ((0x54, 0x56), (0x5C, 0x57)):
         a.movrr0(0x38, src); a.sb(src + 1, (-(P["COLTB"] >> 8)) & 0xFF)
         a.movrr0(0x1F, src + 1); a.movrr(0x78, 0x1F); a.ldm(dst, dst, ireg=0, bank1=True)
-    a.cal("FILL"); a.movrr0(0x1F, 0x5B); test8(a, 0x1F); a.jmp("rg_f", cc="NZ")
+    a.cal("FILL"); a.cal("ISFULL"); a.jmp("rg_f", cc="NZ")
     a.label("rg_x"); a.rtn()
-    # FILL: columns $56 .. $57 - 1 not yet taken <- FA $5A, la $44/$45; all taken: leave REGIONS
-    a.label("FILL")
-    a.movrr0(0x17, 0x56); a.movrr0(0x18, 0x57)
-    a.label("fl_l")
-    a.movrr(0x58, 0x17); a.subrr(0x58, 0x18); a.jmp("fl_x", cc="C", neg=True)
-    a.ldw(2, FA + 1); a.ld_ro(0x59, 0x17, 2); a.xr(0x59, FREE); a.an(0x59, 0xFF); a.jmp("fl_n", cc="NZ")
+    a.label("ISFULL")                                                     # NZ: some column still free
+    a.ldw(0, RTP); a.ld_ro(0x57, 0x2E, 0); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.rtn()
+    # FILL: face columns $56 .. $57 - 1 <- FA $5A, la $44/$45 where still free. The free columns are
+    # a list of intervals (lo, hi) in RT (at $80 or $C0, alternately; $FF ends it): each interval is
+    # cut by the face, the overlap filled (column ol written, BUP spreads it), the rest copied over.
     from nspan import st_ro
-    st_ro(a, 0x5A, 0x17, 2); a.ldw(2, FL + 1); st_ro(a, 0x44, 0x17, 2); a.ldw(2, FH + 1); st_ro(a, 0x45, 0x17, 2)
-    a.sb(0x5B, 1); a.jmp("fl_x", cc="NZ", neg=True)
-    a.label("fl_n"); a.ad(0x17, 1); a.jmp("fl_l")
-    a.label("fl_x"); a.rtn()
+    C0, C1, RA_, WB, CUR = 0x17, 0x18, 0x26, 0x27, 0x2E
+    a.label("FILL")
+    a.movrr0(C0, 0x56); a.movrr0(C1, 0x57)
+    mov8(a, RA_, CUR); a.movrr(0x57, CUR); a.xr(0x57, 0x40); a.movrr0(WB, 0x57)
+    a.label("fl_l")
+    a.ldw(0, RTP); a.ld_ro(0x58, RA_, 0); a.ad(RA_, 1); a.ld_ro(0x59, RA_, 0); a.ad(RA_, 1)
+    a.movrr0(0x10, 0x58); a.movrr0(0x11, 0x59)
+    a.movrr(0x57, 0x10); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp("fl_x", cc="NZ", neg=True)
+    a.movrr(0x5C, 0x10); a.subrr(0x5C, C0); a.movrr(0x5C, 0x10); a.jmp("fl_1", cc="C", neg=True); a.movrr(0x5C, C0)   # ol
+    a.label("fl_1")
+    a.movrr(0x5D, 0x11); a.subrr(0x5D, C1); a.movrr(0x5D, 0x11); a.jmp("fl_2", cc="C"); a.movrr(0x5D, C1)     # oh
+    a.label("fl_2")
+    a.movrr0(0x12, 0x5C); a.movrr0(0x13, 0x5D)
+    a.movrr(0x52, 0x12); a.subrr(0x52, 0x13); a.jmp("fl_o", cc="C")
+    for r in (0x10, 0x11): a.ldw(2, RTP); a.movrr(0x56, r); st_ro(a, 0x56, WB, 2); a.ad(WB, 1)   # untouched
+    a.jmp("fl_l")
+    a.label("fl_o")                                                       # the overlap ol .. oh - 1
+    for pg, src in ((FA, 0x5A), (FL, 0x44), (FH, 0x45)): a.ldw(2, pg + 1); st_ro(a, src, 0x12, 2)
+    a.movrr(0x58, 0x13); a.subrr(0x58, 0x12); a.sb(0x58, 2); a.jmp("fl_p", cc="C")   # one column
+    a.movrr(0x5E, 0x39); a.movrr0(0x1E, 0x79)                             # (I1: the list)
+    a.movrr(0x56, 0x13); a.sb(0x56, 1); a.movrr0(0x39, 0x56)              # IY = oh - 1
+    a.movrr(0x5F, 0x12); a.movrr(0x57, 0x12); a.sb(0x57, 0xFF)            # IX = ol, IZ = ol + 1
+    for pg in (FA, FL, FH):
+        a.movrr0(0x38, 0x5F); a.movrr0(0x3A, 0x57); a.ld(0x78, pg >> 8); a.ld(0x79, pg >> 8); a.ld(0x7A, pg >> 8)
+        a.bup()
+    a.movrr0(0x39, 0x5E); a.movrr(0x79, 0x1E)
+    a.label("fl_p")                                                       # what is left: lo .. ol, oh .. hi
+    for x, y, lab in ((0x10, 0x12, "fl_3"), (0x13, 0x11, "fl_4")):
+        a.movrr(0x58, x); a.subrr(0x58, y); a.jmp(lab, cc="C", neg=True)
+        for r in (x, y): a.ldw(2, RTP); a.movrr(0x56, r); st_ro(a, 0x56, WB, 2); a.ad(WB, 1)
+        a.label(lab)
+    a.jmp("fl_l")
+    a.label("fl_x")
+    a.ldw(2, RTP); a.ld(0x56, 0xFF); st_ro(a, 0x56, WB, 2)
+    a.movrr(0x57, CUR); a.xr(0x57, 0x40); a.movrr0(CUR, 0x57); a.rtn()
     # ENDP: RT offsets $00 (x), $01 (y) -> biased angle $52/$53
     a.label("ENDP")
     a.ldw(2, RTP); a.ld_ro(0x50, 0x00, 2); a.ld_ro(0x51, 0x01, 2)
