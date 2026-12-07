@@ -240,7 +240,7 @@ def emit_frame(a):
     a.ldw(2, N.CV); a.ld0(XP, 0)
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
     emit_phase2(a, 0); emit_phase2(a, 1)
-    emit_spans(a); emit_castx(a); emit_tex(a)
+    emit_spans(a); emit_castx(a)
 
 
 def emit_spans(a):
@@ -373,33 +373,38 @@ def emit_phase2(a, sw):
         a.movrr0(T, HH); a.movrr(0x57, T)
         fl = L("fl"); a.sb(0x57, EFLAT); a.jmp(fl, cc="C", neg=True)              # far: the band's commonest type
         a.movrr(HP, BF); a.shl(HP, 3, width=3)   # (BF & 7) << 3: swp, rod, an $38
-        a.sb(HP, 0xFA); a.cal("ns_tx"); a.jmp(f"ns_nx{sw}")
+        a.sb(HP, 0xFA); tex_tail(a); loop_tail(a, sw)
         a.label(fl)
         a.subm(LAD, LD, 2); a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1)     # LA (bank 0), then to P (LS's alignment)
         a.movrr(P, 0x02); a.movrr(P + 1, 0x03); a.xr(P + 1, 0x80); a.addm(P, LS, 2)
         a.movrr0(0x02, P); a.movrr0(0x03, P + 1); a.cal("EXP")
         a.movrr(0x57, BO); a.movrr0(T, 0x57); xr0rr(a, T, MY if axis == 0 else MX)
         a.movrr(HS, T); a.movrr(HB, BF); a.movrr(HP, N.PY if axis == 0 else N.PX)
-        if sw == 0 and axis == 0: pass
-        a.cal("TEX")
-        if axis: a.label(f"ns_nx{sw}")
-        a.ad(XP, 1); a.movrr(0x57, XP); a.sb(0x57, W); a.jmp(f"c2{sw}", cc="NZ")
-        a.rtn()
+        tex_full(a, sw)
 
 
-def emit_tex(a):
-    """TEX: off ($58), along sign (HS bit 7), p (HP), band (HB & 7), x (XP) -> CV: page, height (HH).
-    The texel maps are indexed (texel << 3) | band: (along & $F8) | band, no shifts."""
-    a.label("TEX")
+def loop_tail(a, sw):
+    """Next column (each path ends with its own copy: no jumps back to a shared tail)."""
+    a.ad(XP, 1); a.movrr(0x57, XP); a.sb(0x57, W); a.jmp(f"c2{sw}", cc="NZ")
+    a.rtn()
+
+
+def tex_tail(a):
+    """Texel map entry HP (x & 1 picks the map) -> CV: page, height (HH)."""
+    a.movrr0(0x38, HP); a.movrr(0x78, XP); a.an(0x78, 1); a.sb(0x78, (-(NW.TMAP >> 8)) & 0xFF)
+    a.ldm(0x56, 0x56, ireg=0); a.st_inc(0x56, 2); a.st_inc(HH, 2)
+
+
+def tex_full(a, sw):
+    """Inline TEX: off ($58), along sign (HS bit 7), p (HP), band (HB & 7), x (XP) -> CV: page, height (HH).
+    The texel maps are indexed (texel << 3) | band: (along & $F8) | band, no shifts. Ends with the loop tail."""
+    a.label(L("TEX"))
     a.movrr0(T, 0x58)
     a.an(HB, 7)
     ng = L("an")
     a.an(HS, 0x80); a.jmp(ng, cc="NZ")
-    a.addrr(HP, T); a.an(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); a.jmp("ns_tx")
-    a.label(ng); a.subrr(HP, T); a.an(HP, 0xF8); a.xr(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T)
-    a.label("ns_tx")
-    a.movrr0(0x38, HP); a.movrr(0x78, XP); a.an(0x78, 1); a.sb(0x78, (-(NW.TMAP >> 8)) & 0xFF)
-    a.ldm(0x56, 0x56, ireg=0); a.st_inc(0x56, 2); a.st_inc(HH, 2)
+    a.addrr(HP, T); a.an(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); tex_tail(a); loop_tail(a, sw)
+    a.label(ng); a.subrr(HP, T); a.an(HP, 0xF8); a.xr(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); tex_tail(a); loop_tail(a, sw)
     a.rtn()
 
 
