@@ -244,8 +244,10 @@ def emit_frame(a, regions=None):
     if os.environ.get('STOP1'): a.rtn()
     a.movrr(0x57, RB); a.movrr0(0x39, 0x57); a.movrr(0x79, RB + 1)
     a.ldw(2, N.CV); a.ld0(XP, 0)
+    if regions: a.ld0(RR, 0)
     a.movrr0(0x1F, 0x75); a.movrr(0x57, 0x1F); a.an(0x57, 4); a.jmp("P2B", cc="NZ")
-    emit_phase2(a, 0); emit_phase2(a, 1)
+    if regions: emit_phase2_runs(a, 0); emit_phase2_runs(a, 1)
+    else: emit_phase2(a, 0); emit_phase2(a, 1)
     if regions: regions(a, CELL0, FA, FL, FH)
     else: emit_spans(a); emit_castx(a)
 
@@ -390,6 +392,57 @@ def emit_phase2(a, sw):
         tex_full(a, sw)
 
 
+RUNS = FA                                          # regions: the face runs (ol, oh, FA, la lo, la hi), $FF ends
+RR, RUN = 0x2F, 0x20                               # bank 0: the run list offset; the run ($20..$24)
+
+
+def emit_phase2_runs(a, sw):
+    """Phase 2 by face runs: per run the axis, la and the column range are known once."""
+    assert N.CV & 0xFF == 0
+    a.label(f"P2{'AB'[sw]}")
+    a.label(f"r2{sw}")
+    mov8(a, 0x38, RR); a.ld(0x78, RUNS >> 8); a.ldm(RUN, RUN + 4, ireg=0, bank1=False); a.ad(RR, 5)
+    a.movrr(0x57, RUN); a.xr(0x57, 0xFF); a.an(0x57, 0xFF); a.jmp(f"r2x{sw}", cc="NZ")
+    a.rtn()
+    a.label(f"r2x{sw}")
+    mov8(a, XP, RUN)
+    a.movrr(0x5A, RUN); a.shl(0x5A, 1); a.ld(0x5B, 0)                     # 2 ol
+    a.movrr0(0x3A, 0x5A); a.ld(0x7A, N.CV >> 8)                           # I2 = CV + 2 ol
+    a.movrr0(0x2A, 0x5A); a.movrr0(0x2B, 0x5B); a.shl16(0x5A, 0x5B, 2); a.addm(0x5A, 0x2A, 2)   # 10 ol
+    mov8(a, 0x1A, RB); mov8(a, 0x1B, RB + 1); a.addm(0x5A, 0x1A, 2)
+    a.movrr0(0x39, 0x5A); a.movrr0(0x1F, 0x5B); a.movrr(0x79, 0x1F)       # I1 = RB + 10 ol
+    test8(a, RUN + 2, 1); a.jmp(f"c2{sw}1", cc="NZ")
+    for axis in (0, 1):
+        a.label(f"c2{sw}{axis}")
+        a.ldm(LDA, LDB + 1, ireg=1, bank1=False); a.ldm(LSA, BB, ireg=1, bank1=False)
+        F = axis ^ sw
+        LD, LS, BF, BO = (LDA, LSA, BA, BB) if F == 0 else (LDB, LSB, BB, BA)
+        LAD = 0x40 | (LD & 7); E = 0x18 | (LD & 7); P = 0x40 | (LS & 7)
+        a.movrr(LAD, RUN + 3); a.movrr(LAD + 1, RUN + 4)
+        a.addm(LAD, LD, 2); a.ld0(E, LKB & 0xFF); a.ld0(E + 1, LKB >> 8); a.subm0(E, LAD, 2)
+        rg, dn = L("hr"), L("hd")
+        a.movrr(0x57, E + 1); a.an(0x57, 0xF8); a.jmp(rg, cc="NZ")
+        a.movrr(0x78, E + 1); a.sb(0x78, (-(HT >> 8)) & 0xFF); a.ld0(0x38, 0); a.ld_ro(HH, E, 0); a.jmp(dn)
+        a.label(rg); a.ld(HH, hcode(255)); a.movrr(0x57, E + 1); a.an(0x57, 0x80); a.jmp(dn, cc="NZ", neg=True); a.ld(HH, 0)
+        a.label(dn)
+        a.movrr0(T, HH); a.movrr(0x57, T)
+        tail = lambda: run_tail(a, sw, axis)
+        fl = L("fl"); a.sb(0x57, EFLAT); a.jmp(fl, cc="C", neg=True)
+        a.movrr(HP, BF); a.shl(HP, 3, width=3)
+        a.sb(HP, 0xFA); tex_tail(a); tail()
+        a.label(fl)
+        a.subm(LAD, LD, 2); a.movrr0(0x02, LAD); a.movrr0(0x03, LAD + 1)
+        a.movrr(P, 0x02); a.movrr(P + 1, 0x03); a.xr(P + 1, 0x80); a.addm(P, LS, 2)
+        a.movrr0(0x02, P); a.movrr0(0x03, P + 1); a.cal("EXP")
+        a.movrr(0x57, BO); a.movrr0(T, 0x57); xr0rr(a, T, MY if axis == 0 else MX)
+        a.movrr(HS, T); a.movrr(HB, BF); a.movrr(HP, N.PY if axis == 0 else N.PX)
+        tex_full(a, sw, tail)
+
+
+def run_tail(a, sw, axis):
+    a.ad(XP, 1); a.movrr(0x57, XP); a.subrr(0x57, RUN + 1); a.jmp(f"c2{sw}{axis}", cc="NZ"); a.jmp(f"r2{sw}")
+
+
 def loop_tail(a, sw):
     """Next column (each path ends with its own copy: no jumps back to a shared tail)."""
     a.ad(XP, 1); a.movrr(0x57, XP); a.sb(0x57, W); a.jmp(f"c2{sw}", cc="NZ")
@@ -402,7 +455,7 @@ def tex_tail(a):
     a.ldm(0x56, 0x56, ireg=0); a.st_inc(0x56, 2); a.st_inc(HH, 2)
 
 
-def tex_full(a, sw):
+def tex_full(a, sw, tail=None):
     """Inline TEX: off ($58), along sign (HS bit 7), p (HP), band (HB & 7), x (XP) -> CV: page, height (HH).
     The texel maps are indexed (texel << 3) | band: (along & $F8) | band, no shifts. Ends with the loop tail."""
     a.label(L("TEX"))
@@ -410,8 +463,9 @@ def tex_full(a, sw):
     a.an(HB, 7)
     ng = L("an")
     a.an(HS, 0x80); a.jmp(ng, cc="NZ")
-    a.addrr(HP, T); a.an(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); tex_tail(a); loop_tail(a, sw)
-    a.label(ng); a.subrr(HP, T); a.an(HP, 0xF8); a.xr(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); tex_tail(a); loop_tail(a, sw)
+    tail = tail or (lambda: loop_tail(a, sw))
+    a.addrr(HP, T); a.an(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); tex_tail(a); tail()
+    a.label(ng); a.subrr(HP, T); a.an(HP, 0xF8); a.xr(HP, 0xF8); a.movrr0(T, HB); a.orrr(HP, T); tex_tail(a); tail()
     a.rtn()
 
 
