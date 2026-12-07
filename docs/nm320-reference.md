@@ -87,8 +87,14 @@ The instructions below are the subset this project uses; names are the assembler
 | Logic | `andrr`, `orrr`, `xorrr` `(d, s)` | bank-1 `d` op= bank-0 `s` | 3 | 10 |
 | Logic | `an(r, n)`, `xr(r, n)` | bank-1 `r` AND / XOR `n`; sets NZ | 3 | 10 |
 | Logic | `an0(r, n)` | bank-0 `r` AND `n` | 3 | |
-| Logic | `inv(r)` | one's complement | 2 | |
+| Logic | `inv(r)` | one's complement; sets carry | 2 | 4 |
 | Shift | `rou(r)`, `rod(r)` | rotate left / right through carry, one bit | 2 | 4 |
+| Shift | `biu(r)` | shift left one bit, 0 in; carry = old bit 7 | 2 | 4 |
+| Shift | `diu(r)`, `did(r)` | shift left / right 4 bits, 0 in; clears carry | 2 | 4 |
+| Shift | `byu(r)`, `byd(r)` | byte shift of one register: sets it to 0; clears carry | 2 | 4 |
+| Shift | `swp(r)` | swap nibbles; changes no flags | 2 | 4 |
+| Arithmetic | `cmp(r)` | negate (0 − `r`); carry set unless `r` was 0 | 2 | 4 |
+| Arithmetic | `cmpb(r)`, `mtb(r)` | BCD negate / BCD double | 2 | 4 |
 | Flags | `pstfl(r)` | flag register = bank-1 `r` | 2 | |
 | Flags | `clc()` | clear carry: `an $5F,$FF`; `$5F` unchanged | 3 | 10 |
 | Flags | `stc()` | set carry: `inv $5F`; inverts `$5F` | 2 | 4 |
@@ -115,6 +121,27 @@ The instructions below are the subset this project uses; names are the assembler
 | I/O | `gst_ki(r)` | bank-1 `r` = keyboard input | 2 | |
 | LCD | `stlem(a, b, CMD or DAT)` | send registers `a..b` to the LCD, 2 nibbles each | 3 | 70 (8 regs) |
 | LCD | `stlom(a, b, ctrl)` | send the low nibble of each register | 3 | |
+
+### The 4-cycle instructions
+
+In external ROM each instruction byte costs 2 cycles, and most kinds of instruction then add more (`exec.pas`). The only ones that add nothing are the two-byte single-register ops below, so 4 cycles is the floor. Each has a bank-1 and a bank-0 opcode (the bank-0 one is the first byte + 8); the helpers pick it from the register. "Bit 7" means the second opcode table (second byte bit 7 set). Measured from `$5A` with carry set and with it clear:
+
+| Opcode (bank 1 / bank 0) | Helper | Effect | `$5A` becomes | Carry after |
+| --- | --- | --- | --- | --- |
+| `$E6` / `$EE` | `rou` | rotate left through carry | `$B4` (`$B5` if carry was set) | old bit 7 |
+| `$F6` / `$FE` | `rod` | rotate right through carry | `$2D` (`$AD`) | old bit 0 |
+| `$E4` / `$EC`, bit 7 | `biu` | shift left 1, 0 in | `$B4` | old bit 7 |
+| `$E5` / `$ED`, bit 7 | `diu` | shift left 4 | `$A0` | clear |
+| `$F5` / `$FD`, bit 7 | `did` | shift right 4 | `$05` | clear |
+| `$E3` / `$EB`, bit 7 | `byu` | byte shift up: register becomes 0 | `$00` | clear |
+| `$F3` / `$FB`, bit 7 | `byd` | byte shift down: register becomes 0 | `$00` | clear |
+| `$E0` / `$E8`, bit 7 | `swp` | swap nibbles | `$A5` | unchanged (no flags touched) |
+| `$F0` / `$F8` | `inv` | invert every bit | `$A5` | set |
+| `$E0` / `$E8` | `cmp` | negate, 0 − x | `$A6` | set unless x = 0 |
+| `$E4` / `$EC` | `cmpb` | BCD negate | `$40` | set unless x = 0 |
+| `$E6` / `$EE`, bit 7 | `mtb` | BCD double, x + x | `$1A` | from the add |
+
+Uses: `byu r` zeroes a register for 4 cycles (`ld r, 0` is 10) and clears carry; `byu`, `byd`, `diu` or `did` on a spare register clear carry in 4 (`clc()` is 10 but keeps `$5F`); `inv` sets it in 4; `biu` is a true shift left with no stale carry (`clc` + `rou` costs 14); `swp` is the only instruction here that leaves every flag alone.
 
 Every n-register run (`ldm`, `stm`, the array ALU ops, the shifts) stays inside one aligned group of eight registers: stepping from one register to the next wraps the low three bits (`exec.pas` `NextReg`), so a run that would cross a multiple of 8 wraps to the start of its group instead. The array ALU ops also pair `d` and `s` registers with the same low three bits. `tools/optest.py` checks the XOR, NAND, shift and rotate encodings on the emulator.
 

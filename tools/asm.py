@@ -475,6 +475,14 @@ Asm.swpm, Asm.xclsm, Asm.xcm, Asm.xchsm = _exchm(0x15), _exchm(0x17), _exchm(0x1
 Asm.bup, Asm.bdn = _bup, _bdn
 Asm.sup, Asm.sdn = _search(0x34), _search(0x3C)
 Asm.cmp, Asm.swp = _unreg(0xE0, False), _unreg(0xE0, True)   # CMP = negate; SWP = swap nibbles
+# The other 4-cycle single-register ops (2 bytes, no extra cycles; measured in the emulator)
+Asm.biu = _unreg(0xE4, True)     # BIU: shift left 1, 0 in; carry = old bit 7
+Asm.diu = _unreg(0xE5, True)     # DIU: shift left 4; carry cleared
+Asm.did = _unreg(0xF5, True)     # DID: shift right 4; carry cleared
+Asm.byu = _unreg(0xE3, True)     # BYU: byte shift up: register <- 0; carry cleared
+Asm.byd = _unreg(0xF3, True)     # BYD: byte shift down: register <- 0; carry cleared
+Asm.cmpb = _unreg(0xE4, False)   # CMPB: BCD negate (0 - x, decimal); carry set unless x = 0
+Asm.mtb = _unreg(0xE6, True)     # MTB: BCD double (x + x, decimal); carry from the add
 Asm.cmpm = lambda self, first, last: self._unary_run(0xE1, first, last, False)   # multi-byte negate
 Asm.invm = lambda self, first, last: self._unary_run(0xF1, first, last, False)
 Asm.bit_i = _bit_i
