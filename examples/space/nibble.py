@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """General-purpose SIMD multiply on the NM-320: four 16-bit lanes times any 8-bit m,
-dispatched by nibble through jump tables.
+dispatched by nibble.
 
 Lanes as one big integer
     A run of 8 registers holds four 16-bit lanes, and the array instructions treat it as
@@ -13,12 +13,14 @@ Lanes as one big integer
 
 The multiply, acc = m * X
     X is kept in five forms in bank 0: X, 2X, 4X, 8X, 16X (built once per multiplicand
-    and reused for every m it meets). m is split into nibbles. A jump table gives the
-    routine for the high nibble H, which sets acc = H*X with the fewest adds and
-    subtracts of those five forms, then shifts acc up a nibble (one DIUM). It ends by
-    jumping, through the second table, to the routine for the low nibble L, which adds
-    L*X the same way and returns. Every routine is the shortest such sequence, found by
-    search. Two high tables: m signed (H = -8..7) or unsigned (H = 0..15).
+    and reused for every m it meets). m is split into nibbles. The routines sit 16 bytes
+    apart, a page per group, so the routine for the high nibble H starts at
+    page + (m & $F0) and the one for the low nibble L at page + 16L: no tables. The high
+    routine sets acc = H*X with the fewest adds and subtracts of those five forms, shifts
+    acc up a nibble (one DIUM) and jumps to the low routine, which adds L*X the same way
+    and returns. Every routine is the shortest such sequence, found by search. Two high
+    pages: m signed (H = -8..7) or unsigned (H = 0..15); the two unsigned routines that
+    need three terms finish in a small spill area.
 
     python3 examples/space/nibble.py
 """
@@ -30,7 +32,7 @@ from asm import Asm
 import extrom as XR
 
 HOOK, CODE = 0x7138, 0x1800
-TBL = 0x8000                   # one page: high (signed) lo-bytes, high (unsigned), low
+SPILL = 0x8000                 # tails of the high routines that don't fit 16 bytes
 PHS, PHU, PLO = 0x8100, 0x8200, 0x8300   # the routines, one page per group
 TESTS, OUT, SCR = 0x8400, 0x4100, 0x4600
 
@@ -38,7 +40,6 @@ ACC = 0x48                     # bank1 $48-$4F
 XS = (0x10, 0x18, 0x20, 0x28, 0x30)     # bank0 runs: X, 2X, 4X, 8X, 16X
 LOH, LOL, MREG = 0x00, 0x01, 0x02       # bank0: the two jump targets' low bytes; m
 PAGEH, PAGEL, T = 0x5D, 0x5E, 0x5C      # bank1: the routines' pages; scratch
-I0LO, I0HI = 0x38, 0x78
 
 
 def shortest(v):
@@ -56,31 +57,45 @@ def emit_terms(a, terms):
 
 
 def routines():
-    """(bytes, lo-byte table) for each of the three groups."""
-    groups = []
-    for org, values, high in ((PHS, [h if h < 8 else h - 16 for h in range(16)], True),
-                              (PHU, list(range(16)), True),
-                              (PLO, list(range(16)), False)):
-        a = Asm(org); lo = []
+    """Each group is one page of 16 routines at a 16-byte stride, so the routine for nibble n
+    starts at page + 16n: the jump address comes straight from m's nibbles, no table.
+    A high routine too long for 16 bytes (unsigned 11 and 13: three terms) jumps to a tail
+    in the spill area. Returns [(org, bytes)] including the spill area."""
+    groups = ((PHS, [h if h < 8 else h - 16 for h in range(16)], True),
+              (PHU, list(range(16)), True),
+              (PLO, list(range(16)), False))
+    spill = Asm(SPILL); tails = {}
+    for org, values, high in groups:                   # the tails first, so their addresses are known
         for n, v in enumerate(values):
-            lo.append(a._here() & 0xFF)
+            terms = shortest(v)
+            if high and len(terms) > 2:
+                tails[org, n] = spill._here()
+                emit_terms(spill, terms[2:]); spill.dium(ACC, ACC + 7); spill.ijmp(LOL, PAGEL)
+    out = []
+    for org, values, high in groups:
+        a = Asm(org)
+        for n, v in enumerate(values):
+            while a._here() < org + 16 * n: a.raw(0xFF)
+            terms = shortest(v)
             if high:
                 a.ldm_fill(ACC, ACC + 7, 0)
-                emit_terms(a, shortest(v))
-                if v: a.dium(ACC, ACC + 7)            # x16
-                a.ijmp(LOL, PAGEL)                    # on to the low nibble's routine
+                if (org, n) in tails:
+                    emit_terms(a, terms[:2]); a.jmp(tails[org, n])
+                else:
+                    emit_terms(a, terms)
+                    if v: a.dium(ACC, ACC + 7)        # x16
+                    a.ijmp(LOL, PAGEL)                # on to the low nibble's routine
             else:
-                emit_terms(a, shortest(v))
+                emit_terms(a, terms)
                 a.rtn()
-        code = a.assemble()
-        assert len(code) <= 256 and (org & 0xFF) == 0, (hex(org), len(code))
-        groups.append((code, lo))
-    return groups
+            assert a._here() <= org + 16 * (n + 1), (hex(org), n)
+        out.append((org, a.assemble()))
+    out.append((SPILL, spill.assemble()))
+    return out
 
 
 def emit_mul_init(a, signed=True):
-    """Once (and again after anything else uses I0): the table page, the routine pages."""
-    a.ld(I0HI, TBL >> 8)
+    """Once: the pages of the high (signed or unsigned) and low routines."""
     a.ld(PAGEH, (PHS if signed else PHU) >> 8); a.ld(PAGEL, PLO >> 8)
 
 
@@ -88,10 +103,8 @@ def emit_mul(a, signed=True, m=None):
     """acc = m * X, m in a bank-1 register (T by default). The caller has X's five forms
     in XS and has run emit_mul_init."""
     m = T if m is None else m
-    a.movrr0(I0LO, m); a.an0(I0LO, 0x0F)                     # I0 = TBL + L
-    a.ld_io(LOL, 0, 32)
-    a.movrr0(I0LO, m); a.did(I0LO)                           # I0 = TBL + H
-    a.ld_io(LOH, 0, 0 if signed else 16)
+    a.movrr0(LOH, m); a.an0(LOH, 0xF0)                       # high routine at page + (m & $F0)
+    a.movrr0(LOL, m); a.swp(LOL); a.an0(LOL, 0xF0)           # low routine at page + 16 * (m & $0F)
     a.cal("go")
 
 
@@ -169,9 +182,7 @@ def run(cases, stage, signed=True):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     XR.wipe(rom1)
-    (hs, los), (hu, lou), (lo, lol) = routines()
-    XR.place(rom1, [(TBL, bytes(los + lou + lol)), (PHS, hs), (PHU, hu), (PLO, lo),
-                    (TESTS, data), (CODE, code)])
+    XR.place(rom1, routines() + [(TESTS, data), (CODE, code)])
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     nout = 8 * sum(len(ms) for _, ms in cases)
@@ -188,9 +199,8 @@ def run(cases, stage, signed=True):
 
 if __name__ == "__main__":
     rnd = random.Random(7)
-    groups = routines()
-    for name, (code, lo) in zip(("high, signed", "high, unsigned", "low"), groups):
-        print(f"{name:15s} routines: {len(code)} bytes in one page")
+    for name, (org, code) in zip(("high, signed", "high, unsigned", "low", "spill"), routines()):
+        print(f"{name:15s} routines: {len(code)} bytes at ${org:04X}")
     ok = True
     for signed in (True, False):
         mr = (-128, 127) if signed else (0, 255)

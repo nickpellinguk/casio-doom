@@ -158,7 +158,7 @@ The generated pass is at most 100 bytes of RAM per row.
 Generating a row costs about the same as the time it saves in 1.7 passes. So it wins
 from two batches (8 vertices) up, and the bigger the ship, the bigger the win.
 
-## General-purpose SIMD multiply by nibble jump tables
+## General-purpose SIMD multiply by nibble
 
 **This is the maths starting point for the engine.** `nibble.py` multiplies a run of
 four 16-bit lanes by any 8-bit m, signed or unsigned. The lanes may be signed, and
@@ -170,37 +170,38 @@ A run of 8 registers is one 64-bit number, N = x₀ + x₁·2¹⁶ + x₂·2³²
 
 - **Exact arithmetic.** ADM, SBM, ROUM and DIUM on the run are exact arithmetic on N,
   modulo 2⁶⁴. So any sequence of them computes m·N exactly.
-- **Each lane comes out right** whenever its own result fits in 16 bits, signed or
-  unsigned.
+- **Each lane comes out right** whenever its own result fits in 16 bits.
 - **Crossings cancel.** A carry or borrow that crosses a lane boundary part-way through
   is undone by the arithmetic that follows.
-- **Reading lanes out.** Only when the lanes are read out separately is a fix-up needed:
-  each negative lane hands its borrow back by adding 1 to the lane above. `unpack` does
-  this in ~107 cycles, and only when lanes are needed one at a time. Packed results can
-  go straight into the next SIMD operation.
+- **Reading lanes out.** Only when the lanes are read out separately does each negative
+  lane hand its borrow back (add 1 to the lane above). `unpack` does this in ~107
+  cycles. Packed results can go straight into the next SIMD operation.
 
 ### The multiply: acc = m·X
 
 1. **Five forms of X.** X is kept in bank 0 as X, 2X, 4X, 8X and 16X. They are built
    once per multiplicand (~900 cycles including the load) and reused for every m it
    meets.
-2. **Split m into nibbles.** The two nibbles index jump tables, both in one page
-   (48 bytes).
-3. **The high-nibble routine** sets acc = H·X with the fewest ADM/SBMs of the five
-   forms, shifts the whole run up a nibble with one DIUM, then jumps through the table
-   to the low-nibble routine.
-4. **The low-nibble routine** adds L·X the same way and returns.
+2. **The high-nibble routine** sets acc = H·X with the fewest ADM/SBMs of the five
+   forms, shifts the run up a nibble (one DIUM), and jumps to the low-nibble routine.
+3. **The low-nibble routine** adds L·X the same way and returns.
+4. **Each routine is the shortest possible**, found by exhaustive search: at most 2
+   terms for a signed high nibble, 3 for the others.
 
-Every routine is the shortest signed sum of the five forms, found by exhaustive search:
-at most 2 terms for a signed high nibble, at most 3 for the others. There are two
-high-nibble tables, one for signed m (H = −8…7) and one for unsigned (H = 0…15). Each
-routine group fits in one page:
+### Layout: a 16-byte stride, so no tables
 
-| Group | Size |
-|---|---|
-| High nibble, signed | 210 bytes |
-| High nibble, unsigned | 225 bytes |
-| Low nibble | 100 bytes |
+Each group of 16 routines fills one page, 16 bytes apart. So the routine for a nibble
+is found directly from m:
+
+- the high routine starts at page + (m & $F0);
+- the low routine starts at page + 16·(m & $0F), which is a nibble swap and an AND.
+
+There are two high pages, one for signed m (H = −8…7) and one for unsigned (H = 0…15).
+The two unsigned routines that need three terms (11 and 13) don't fit in 16 bytes, so
+they finish in an 18-byte spill area at the cost of one extra jump.
+
+The dispatch, per multiply, is two moves, two ANDs, a 4-cycle nibble swap and a CAL to
+a trampoline that makes the indirect jump.
 
 ```bash
 python3 examples/space/nibble.py
@@ -208,30 +209,16 @@ python3 examples/space/nibble.py
 
 | m | 4-lane multiplies | Exact (packed and unpacked) | Cycles | Per lane |
 |---|---|---|---|---|
-| signed −128…127, lanes ±255 | 99 | yes | 315 | 79 |
-| unsigned 0…255, lanes ±128 | 99 | yes | 317 | 79 |
+| signed −128…127, lanes ±255 | 99 | yes | **289** | **72** |
+| unsigned 0…255, lanes ±128 | 99 | yes | 292 | 73 |
 
-Of the 315 cycles, about 211 are in the nibble routines: clear, terms, DIUM, the jump
-between them and the return. About 104 are the caller's dispatch.
+How the cost of a 4-lane multiply came down:
 
-The dispatch was trimmed from about 154 cycles:
-
-- **Constants set once.** The table page in I0's high byte and both routine pages are
-  set once, not per multiply. `emit_mul_init` sets them again after anything else uses
-  I0.
-- **m arrives in a bank-1 register.** Each nibble is then made directly in I0's low
-  byte: one move plus an AND for L, or a 4-cycle DID for H. No scratch copy is needed.
-
-What is left, per multiply:
-
-| Instruction | Cycles |
+| Version | Cycles |
 |---|---|
-| 2 moves | 20 |
-| AND | 10 |
-| DID | 4 |
-| 2 table reads (`LD (I0+imm)`) | 36 |
-| CAL to the trampoline | 16 |
-| 2 indirect jumps | ~20 |
+| First version, with jump tables | 365 |
+| Pages set once, nibbles built straight into I0 | 315 |
+| 16-byte stride, no tables | **289** |
 
 ## Unrolled into ROM: the model's coordinates baked into code
 
