@@ -259,6 +259,60 @@ Why it doesn't pay for a single multiply: any deeper CAL overwrites the chain sl
 all six chain bytes have to be rewritten every time, about 85 cycles. Worth revisiting
 for dot products.
 
+## Dot products, chained through the return stack
+
+`dot.py` computes acc = m₀·X₀ + m₁·X₁ + m₂·X₂ for four 16-bit lanes, with the mⱼ signed
+bytes. The nibble routines are chained through the return stack: each routine ends in
+RTN, which pops the next routine.
+
+- **Expanded vectors.** Each Xⱼ is kept as its seven forms X, 2X … 64X, 56 bytes. For a
+  ship's vertices these are model constants and sit in ROM.
+- **The chain.** Bank 0 holds one vector's forms at a time, so the chain is:
+
+  LOAD, H(m₀), L(m₀), LOAD, H(m₁), L(m₁), LOAD, H(m₂), L(m₂), EXIT
+
+  - LOAD pulls the next seven runs through a post-incrementing pointer.
+  - H adds 16H·X straight from 16X/32X/64X.
+  - L adds L·X from X…16X.
+  - Every routine is the fewest terms, then RTN.
+- **No clear or shift inside the chain.** The accumulator is cleared once per dot
+  product, and nothing in the chain shifts it.
+- **The chain buffer.** It is 20 bytes of RAM. Its constant bytes (pages, LOAD, EXIT)
+  are written once. Per dot product only the six routine low bytes are written, straight
+  from the nibbles (16-byte stride).
+- **Entry and exit.** The entry saves SP, points SP at the buffer and RTNs into it. EXIT
+  restores SP, and its RTN returns to the caller.
+
+```bash
+python3 examples/space/dot.py
+```
+
+| | |
+|---|---|
+| Dot products (3 terms × 4 lanes) | 30, all exact |
+| Cycles per dot product | **1833** (611 per 4-lane multiply-add, 153 per lane) |
+| ROM | two 16-routine pages (244 and 247 bytes), plus 42 bytes of entry/LOAD/EXIT |
+| RAM | the 20-byte chain buffer |
+
+Where the cycles go, per dot product:
+
+| Part | Cycles |
+|---|---|
+| Loading the forms (3 × 7 runs of 8 bytes) | ~1000 |
+| The nibble routines' adds, subtracts and RTNs | ~465 |
+| Writing the chain's six low bytes, and the CAL | ~250 |
+| Entry (clear, save SP) and exit | ~110 |
+
+The arithmetic is now cheap: about 155 cycles per term for both nibbles. Loading the
+forms is over half the time, because bank 0 holds one vector's forms at a time.
+
+**Next: a matrix times four vectors**, loading each Xⱼ's forms once for all three rows.
+
+- Three accumulators, one per row, in bank 1.
+- Two routine pages per accumulator.
+- The chain becomes LOAD₀ then the row routines for column 0, LOAD₁ and so on.
+- Forms are then loaded 3 times per matrix product instead of 9.
+
 ## Unrolled into ROM: the model's coordinates baked into code
 
 (A specialised alternative, kept for comparison.)
