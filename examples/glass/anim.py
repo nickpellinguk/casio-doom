@@ -28,6 +28,7 @@ BG, FTAB = 0x0000, 0x0300
 CODEMAX = 0x200                          # room kept for the code at $8000
 FB = 0x4000
 N = 120                                  # frames round the loop
+CHECKS = (0, 3, 7, 12, 19, 20, 33)            # frames compared with the model
 GAP = 3                                  # unchanged bytes allowed inside a run
 FPS = float(os.environ.get("FPS", "20"))
 PERIOD = 910000 / FPS                    # cycles per frame; each frame's padding is in the frame table
@@ -235,7 +236,7 @@ def run_until(n, shot):
     return cyc, cs, ds, frimgs
 
 
-if __name__ == "__main__":
+def main():
     import argparse, glob
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--gif", help="record the emulator's screen to this GIF")
@@ -243,7 +244,7 @@ if __name__ == "__main__":
     ok = True
     dur = durations()
     print(f"unpadded frames: {dur.min()}..{dur.max()} cycles; {(dur > PERIOD).sum()} of {N} over {PERIOD:.0f}")
-    for n in (0, 3, 7, 12, 19, 20, 33):
+    for n in CHECKS:
         shot = os.path.join(ROOT, "out", f"{MATERIAL}{n}.pgm")
         cyc, cs, ds, frimgs = run_until(n, shot)
         diff = int((np.array(D.read_pgm(shot)) != frimgs[n % N]).sum())
@@ -269,3 +270,7 @@ if __name__ == "__main__":
                .resize((3 * 95, 3 * 63), Image.NEAREST) for x in loop]
         ims[0].save(o.gif, save_all=True, append_images=ims[1:], duration=ms, loop=0)
         print(f"recorded {len(ims)} frames -> {o.gif}")
+
+
+if __name__ == "__main__":
+    main()
