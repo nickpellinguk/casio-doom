@@ -3,3 +3,4 @@ preview*.gif
 frames*
 cyc.npy
 preview*.png
+*.npy
