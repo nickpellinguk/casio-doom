@@ -24,13 +24,14 @@ import glass as G
 
 ROOT = Kn.ROOT
 HOOK, CODE = 0x7138, 0x8000
-BG, FTAB, DATA = 0x0000, 0x0300, 0x0500
+BG, FTAB, DATA = 0x0000, 0x0300, 0x0600
 FB = 0x4000
-N = 40                                   # frames round the loop
+N = 80                                   # frames round the loop
 GAP = 3                                  # unchanged bytes allowed inside a run
-DELAY = int(os.environ.get("DELAY", "12"))   # padding per frame, x 5140 cycles
+FPS = float(os.environ.get("FPS", "20"))
+PERIOD = 910000 / FPS                    # cycles per frame; each frame's padding is in the frame table
 
-VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45, XOFF=.225)
+VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45, XOFF=.225, RAD=1.25)
 VIEW.pop('C')
 L = (0.0, 1.0, 0.55); n = math.sqrt(sum(v * v for v in L))
 VIEW['SHADOW'] = tuple(v / n for v in L)         # light above and behind: the shadow falls towards us
@@ -39,7 +40,7 @@ VIEW['DITHER'] = lambda i, j: (min(i, 95 - i) + j) % 2     # mirror-symmetric 50
 
 def centre(k):
     a = 2 * math.pi * k / N
-    return (1.6 * math.cos(a), 1.0, 1.2 + 0.9 * math.sin(a))
+    return (1.6 * math.cos(a), VIEW['RAD'], 1.2 + 0.9 * math.sin(a))
 
 
 def picture(c):
@@ -89,7 +90,7 @@ def encode(bg, frames):
     return blobs
 
 
-def emit(ftab, stop_after=None):
+def emit(ftab, stop_after=None, bench=False):
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -103,17 +104,21 @@ def emit(ftab, stop_after=None):
     a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stm(0x48, 0x4F, ireg=2, bank1=True)
     a.sb(0x57, 1); a.jmp("bg", cc="NZ")
     a.movrr0(0x38, 0x5C); a.movrr0(0x11, 0x5D); a.movrr(0x78, 0x11)   # I0 = table entry
-    a.ldm(0x50, 0x56, ireg=0, bank1=True)                     # runs ptr, mirror flag (0x56)
+    a.ldm(0x50, 0x56, ireg=0, bank1=True)                     # runs ptr, delay hi/lo, -, -, mirror flag (0x56)
+    a.movrr0(0x11, 0x52); a.movrr(0x5A, 0x11); a.movrr0(0x11, 0x53); a.movrr(0x5B, 0x11)
     a.movrr(0x5C, 0x38); a.movrr0(0x11, 0x78); a.movrr(0x5D, 0x11)
-    a.movrr0(0x39, 0x50); a.movrr0(0x11, 0x51); a.movrr(0x79, 0x11)   # I1 = this frame's runs
+    a.movrr0(0x38, 0x50); a.movrr0(0x11, 0x51); a.movrr(0x78, 0x11)   # I0 = this frame's runs
+    a.ld0(0x19, 0)
     a.label("run")
-    a.ldm(0x52, 0x54, ireg=1, bank1=True)                     # n, dest hi, dest lo
+    a.ldm(0x52, 0x54, ireg=0, bank1=True)                     # n, dest hi, dest lo
     a.an(0x52, 0xFF); a.jmp("send", cc="NZ", neg=True)
-    a.movrr0(0x3A, 0x54); a.movrr0(0x11, 0x53); a.movrr(0x7A, 0x11)
-    a.label("cp")
-    a.ldm(0x55, 0x55, ireg=1, bank1=True); a.st_inc(0x55, 2)
-    a.sb(0x52, 1); a.jmp("cp", cc="NZ")
-    a.jmp("run")
+    a.movrr0(0x3A, 0x54); a.movrr0(0x11, 0x53); a.movrr(0x7A, 0x11)   # IZ = dest - 1
+    a.sbw(0, 1)                                               # IX = first byte - 1
+    a.movrr(0x50, 0x38); a.movrr0(0x11, 0x78); a.movrr(0x51, 0x11)
+    a.movrr0(0x18, 0x52); a.addm(0x50, 0x18, 2)               # IY = last byte
+    a.movrr0(0x39, 0x50); a.movrr0(0x11, 0x51); a.movrr(0x79, 0x11)
+    a.bup()                                                   # (+IZ) <- (+IX) until IX = IY
+    a.adw(0, 1); a.jmp("run")
     a.label("send")
     a.an(0x56, 0xFF); a.jmp("mirror", cc="NZ")
     for bank in (0, 1):
@@ -122,7 +127,7 @@ def emit(ftab, stop_after=None):
         lp = Kn.L("lcd"); a.label(lp)
         a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stlem(0x48, 0x4F, DAT)
         a.sb(0x57, 1); a.jmp(lp, cc="NZ")
-    a.ld(0x5F, DELAY); a.jmp("B")
+    a.jmp("B")
     a.label("mirror")                                       # each band read from its right end
     for bank in (0, 1):
         D.gfx_cmd(a, bank)
@@ -133,13 +138,9 @@ def emit(ftab, stop_after=None):
         a.stlem(0x48, 0x4F, DAT)
         a.sb(0x57, 1); a.jmp(lp, cc="NZ")
         a.adw(0, 192); a.sb(0x58, 1); a.jmp(bl, cc="NZ")
-    a.ld(0x5F, max(0, DELAY - 2))                           # reading back to front is ~10k cycles slower
     a.label("B")
-    if DELAY:
-        a.movrr0(0x11, 0x5F); a.movrr(0x58, 0x11); a.an(0x58, 0xFF); a.jmp("nod", cc="NZ", neg=True)
-        a.label("dl"); a.ld(0x59, 0); a.label("di")
-        a.sb(0x59, 1); a.jmp("di", cc="NZ"); a.sb(0x58, 1); a.jmp("dl", cc="NZ")
-        a.label("nod")
+    a.label("dl"); a.sb(0x5B, 1); a.jmp("dl", cc="C", neg=True)    # (257 hi + lo + 1) x 20 cycles
+    a.sb(0x5A, 1); a.jmp("dl", cc="C", neg=True)
     if stop_after is not None:
         a.sb(0x6E, 1); a.jmp("go", cc="C", neg=True); a.sb(0x6D, 1); a.jmp("halt", cc="C")
         a.label("go")
@@ -163,7 +164,7 @@ def pictures():
     return _cache['bg'], _cache['fr']
 
 
-def build(stop_after=None):
+def build(stop_after=None, delays=None):
     bgimg, frimgs = pictures()
     bg = pack(bgimg)
     stored = sorted({source(k)[0] for k in range(N)})
@@ -174,7 +175,8 @@ def build(stop_after=None):
     ftab = b""
     for k in range(N):
         s, m = source(k); q = ptrs[stored.index(s)]
-        ftab += bytes([q & 0xFF, q >> 8, 0, 0, 0, 0, m])
+        hi, lo = delays[k] if delays else (0, 0)
+        ftab += bytes([q & 0xFF, q >> 8, hi, lo, 0, 0, m])
     code = emit(ftab, stop_after).assemble()
     a = emit(ftab, stop_after)
     dst = os.path.join(ROOT, "out", "rom-glass"); os.makedirs(dst, exist_ok=True)
@@ -189,8 +191,31 @@ def build(stop_after=None):
     return a.labels, dst, len(code), p - DATA, frimgs
 
 
+def durations():
+    """Unpadded cycles of each frame of the loop (emulator)."""
+    labels, dst, *_ = build(stop_after=N + 1)
+    env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}",
+               BENCH_M=f"{labels['A']:04X}")
+    sc = os.path.join(ROOT, "out", "glass.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait {1000 + N * 100}\n")
+    err = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc],
+                         capture_output=True, text=True, env=env).stderr
+    m = [int(l.split()[1]) for l in err.splitlines() if l.startswith("MARK ")]
+    return np.diff(m)[:N]
+
+
+_delays = []
+def delays():
+    """Per frame (hi, lo): pad each frame to PERIOD (frames already over it get none)."""
+    if not _delays:
+        for d in durations():
+            n = max(0, round((PERIOD - d) / 20) - 1)
+            hi, lo = divmod(n, 257); _delays.append((hi, min(lo, 255)))
+    return _delays
+
+
 def run_until(n, shot):
-    labels, dst, cs, ds, frimgs = build(stop_after=n)
+    labels, dst, cs, ds, frimgs = build(stop_after=n, delays=delays())
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
     sc = os.path.join(ROOT, "out", "glass.txt")
     open(sc, "w").write(f"wait 2500\npress AC\nwait {500 + n * 150}\nscale 1\nshot {shot}\n")
@@ -206,6 +231,8 @@ if __name__ == "__main__":
     ap.add_argument("--gif", help="record the emulator's screen to this GIF")
     o = ap.parse_args()
     ok = True
+    dur = durations()
+    print(f"unpadded frames: {dur.min()}..{dur.max()} cycles; {(dur > PERIOD).sum()} of {N} over {PERIOD:.0f}")
     for n in (0, 3, 7, 12, 19, 20, 33):
         shot = os.path.join(ROOT, "out", f"glass{n}.pgm")
         cyc, cs, ds, frimgs = run_until(n, shot)
@@ -215,10 +242,10 @@ if __name__ == "__main__":
     print(f"code {cs} bytes, board 768 + {len({source(k)[0] for k in range(N)})} stored frames {ds} bytes; all exact: {ok}")
     if o.gif:
         from PIL import Image
-        labels, dst, *_ = build()
+        labels, dst, *_ = build(delays=delays())
         rec = os.path.join(ROOT, "out", "glass-rec"); os.makedirs(rec, exist_ok=True)
         for f in glob.glob(os.path.join(rec, "*.pgm")): os.remove(f)
-        ms = round((cyc + max(0, DELAY - 2) * 5140) / 910)     # cyc is frame 0, a mirrored one
+        ms = round(PERIOD / 910)
         sc = os.path.join(ROOT, "out", "glass-rec.txt")
         open(sc, "w").write(f"wait 2500\npress AC\nscale 1\nrecord {rec} {ms} {labels['B']:04X}\n"
                             f"wait {3 * N * ms + 500}\nrecord off\n")
