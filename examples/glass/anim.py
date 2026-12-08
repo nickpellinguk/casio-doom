@@ -28,7 +28,7 @@ BG, FTAB, DATA = 0x0000, 0x0300, 0x0500
 FB = 0x4000
 N = 40                                   # frames round the loop
 GAP = 3                                  # unchanged bytes allowed inside a run
-DELAY = int(os.environ.get("DELAY", "1"))   # padding per frame, x 5140 cycles
+DELAY = int(os.environ.get("DELAY", "12"))   # padding per frame, x 5140 cycles
 
 VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45, XOFF=.225)
 VIEW.pop('C')
