@@ -2,8 +2,8 @@
 """1-bit video player for the FX-8000G, in machine code from the external ROM.
 
 The stream (codec.py) codes each frame as 95 columns of transition lists.  The
-player keeps every column's list in RAM (two halves per column slot, flipped
-when the column changes).  The two Huffman trees are compiled into code: each
+player keeps the lists in two packed arrays in the 2 KB of RAM: last frame's,
+read column by column, and this frame's, written as it goes (they swap each frame).  The two Huffman trees are compiled into code: each
 node shifts one bit out and branches, and each leaf jumps to its symbol's
 handler.  A changed column starts from its reference column's bytes and XORs a
 "black from row y down" mask for each transition that moves, appears or goes.
@@ -11,7 +11,8 @@ Columns are kept twice, as 8 contiguous bytes and in the band-major frame
 buffer that streams straight to the LCD.  A per-frame delay table pads every
 frame to the same cycle count, so playback runs at a steady rate.
 
-Transition rows are stored as 4y, so a mask address is SUF + 2*(4y).
+Transition rows are stored as 4y+3 (so the $FF ending the list before is row -1),
+and a mask address is SUF + 2*(4y+3).
 
     python3 examples/video/player.py VIDEO [--gif out.gif]    build out/rom-video
     python3 examples/video/check.py VIDEO [frames...]         check frames against the model
@@ -32,7 +33,11 @@ HOOK = 0x7138
 SUF, DTAB = 0x0000, 0x0400
 CODE = 0x8000                       # code must be at $1800+ (below is internal ROM)
 import extrom as XR
-LISTS, CM = 0x4000, 0x4C00              # 96 column slots x 32 bytes; 96 columns x 8 bytes
+# RAM is 2 KB at $4000-$47FF (the stack is at its top): column bytes, then two packed
+# list arrays (old frame / new frame, swapped each frame), each after a $FF byte
+CM = 0x4000                             # 96 columns x 8 bytes
+AR = (0x4301, 0x4502)                   # 512 bytes each; the stack has $4702-$47FF
+ARSIZE = 512
 DELAY = int(os.environ.get("DELAY", "0"))
 
 
@@ -94,7 +99,7 @@ def suf_table():
     for y in range(64):
         col = [1 if y <= r < C.H else 0 for r in range(64)]
         m = [lcdbyte(col[8 * b:8 * b + 8]) for b in range(8)]
-        o = 8 * y
+        o = 8 * y + 6                                   # transitions are stored as 4y + 3
         out[o:o + 4] = bytes(m[0:4] if y < 32 else m[4:8])
     return bytes(out)
 
@@ -108,9 +113,10 @@ def model_screen(lists):
 
 # bank 1
 BIT, CNT, PLO, PHI, V, X, SLO, SHI = 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57
-T1, T2, LAST, FLO, FHI, T4, NLO, NHI = 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F
+T1, T2, LSL, FLO, FHI, T4, NLO, NHI = 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F
 T3, DLO, DHI, CLO, CHI = 0x51, 0x60, 0x61, 0x62, 0x63
 RCL, RCH, RN = 0x64, 0x65, 0x66
+LSH, PG = 0x67, 0x77                             # LS: this frame's list of column x-1; PG: which array is old
 K8 = 0x1A                                        # K8/K8+1 = 8, 0
 # bank 0
 O, W0, B0, B1, K32 = 0x00, 0x10, 0x11, 0x12, 0x16     # K32/K32+1 = 32, 0
@@ -139,12 +145,10 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     for k, v in enumerate(tail): a.ld(0x44 + k, v)                  # bands 4-7 below any row < 32
     if stop_after is not None: a.ld(0x76, stop_after & 0xFF); a.ld(0x75, stop_after >> 8)
     a.label("restart")
-    # lists: sentinel in both halves, which (+15) = 0; frame buffer = 0
-    a.ldw(2, LISTS - 1); a.ld(T1, 96)
-    a.label("clr")
-    a.st_imm(2, 0xFC, "inc"); a.st_imm(2, 0xFF, "inc"); a.adw(2, 13); a.st_imm(2, 0, "inc")
-    a.st_imm(2, 0xFC, "inc"); a.st_imm(2, 0xFF, "inc"); a.adw(2, 14)
-    a.sb(T1, 1); a.jmp("clr", cc="NZ")
+    # old array: 95 empty lists; the byte before each array is $FF (the -1 row mark)
+    a.ldw(2, AR[0] - 2); a.ld(T1, 96)
+    a.label("clr"); a.st_imm(2, 0xFF, "inc"); a.sb(T1, 1); a.jmp("clr", cc="NZ")
+    a.ldw(2, AR[1] - 2); a.st_imm(2, 0xFF, "inc"); a.ld(PG, 0)
     a.ldw(2, CM - 1); a.ld(T1, 0); a.ld(T2, 3)
     a.label("clf"); a.st_imm(2, 0, "inc"); a.sb(T1, 1); a.jmp("clf", cc="NZ")
     a.sb(T2, 1); a.jmp("clf", cc="NZ")
@@ -157,8 +161,14 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
 
     a.label("frame")
     a.label("A")
-    a.ld(X, 0); a.ld(SLO, LISTS & 0xFF); a.ld(SHI, LISTS >> 8)
+    a.ld(X, 0)
     a.ld(CLO, CM & 0xFF); a.ld(CHI, CM >> 8)
+    a.xr(PG, 1); a.an(PG, 0xFF); a.jmp("f1", cc="NZ", neg=True)
+    for lab, o, n in ((None, 0, 1), ("f1", 1, 0)):            # S: next old byte, N: last new byte
+        if lab: a.label(lab)
+        a.ld(SLO, AR[o] & 0xFF); a.ld(SHI, AR[o] >> 8)
+        a.ld(NLO, (AR[n] - 1) & 0xFF); a.ld(NHI, (AR[n] - 1) >> 8)
+        if not lab: a.jmp("col")
 
     a.label("col")
     def lleaf(a, s):
@@ -166,63 +176,38 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
         elif s[0] == 'A': a.ld(V, s[1]); a.jmp("arun")
         else: v = lsym(s); a.ld(V, v); a.ld(T1, v - 64); a.jmp("coded")
     emit_tree(a, lL, lleaf, "lt")
-    # T run of V columns: x += V, slot += 32 V
-    a.label("trun")
+
+    def newlist():                                          # LS <- I2 + 1 (the list about to be written)
+        a.adw(2, 1); i_to(a, 2, LSL, LSH); a.sbw(2, 1)
+
+    a.label("trun")                                         # V unchanged columns: copy their old lists
     a.movrr0(B0, V); a.addrr(X, B0)
-    mov11(a, T1, V)
+    mov11(a, T2, V)
+    i_from(a, 1, SLO, SHI); i_from(a, 2, NLO, NHI)
     a.label("tr")
-    a.addm(SLO, K32, 2); a.addm(CLO, K8, 2)
-    a.sb(T1, 1); a.jmp("tr", cc="NZ")
+    newlist(); a.cal("copy"); a.addm(CLO, K8, 2)
+    a.sb(T2, 1); a.jmp("tr", cc="NZ")
+    i_to(a, 1, SLO, SHI); i_to(a, 2, NLO, NHI)
     a.jmp("next")
 
     a.label("arun")                                         # V columns, each a copy of its left
     i_from(a, 0, CLO, CHI); a.sbw(0, 8); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
-    i_from(a, 2, SLO, SHI); i_from(a, 1, SLO, SHI); a.sbw(1, 31)
-    a.ld_io(B0, 2, 17, minus=True)                          # which(x-1)
-    a.an0(B0, 0xFF); a.jmp("arl", cc="NZ", neg=True)
-    a.adw(1, 16)
     a.label("arl")
-    i_from(a, 2, SLO, SHI)
-    a.ld_io(W0, 2, 15)
-    a.ld(T2, 16); a.subrr(T2, W0); a.movrr0(B1, T2)
-    a.st_io(B1, 2, 15)
-    a.an0(B1, 0xFF); a.jmp("ar0", cc="NZ", neg=True)
-    a.adw(2, 16)
-    a.label("ar0")
-    i_to(a, 2, NLO, NHI)                                    # the half's start mark; the list follows
-    a.label("acp")
-    a.ldm(0x68, 0x6F, ireg=1, bank1=True); a.ldm(0x70, 0x74, ireg=1, bank1=True)   # whole list, 13 bytes
-    a.stm(0x68, 0x6F, ireg=2, bank1=True); a.stm(0x70, 0x74, ireg=2, bank1=True)
-    i_from(a, 1, NLO, NHI); a.adw(1, 1)                     # this list is the next one's left
+    i_from(a, 1, SLO, SHI); a.cal("skip"); i_to(a, 1, SLO, SHI)
+    i_from(a, 1, LSL, LSH); i_from(a, 2, NLO, NHI)
+    newlist(); a.cal("copy"); i_to(a, 2, NLO, NHI)
     i_from(a, 0, CLO, CHI); a.sbw(0, 1); a.stm(0x08, 0x0F, ireg=0, bank1=False)
-    a.addm(SLO, K32, 2); a.addm(CLO, K8, 2)
+    a.addm(CLO, K8, 2)
     a.sb(X, 0xFF)
     a.sb(V, 1); a.jmp("arl", cc="NZ")
     a.jmp("next")
 
     a.label("coded")                                        # T1 = 1 't', 2 'a'
-    i_from(a, 2, SLO, SHI)
-    a.ld_io(W0, 2, 15)                                      # which half holds the old list
-    a.ld(T2, 16); a.subrr(T2, W0); a.movrr0(B1, T2)        # B1 = new half
-    a.st_io(B1, 2, 15)
     i_from(a, 1, SLO, SHI)                                  # reference list -> I1
-    a.sb(T1, 1); a.jmp("rleft", cc="NZ")                    # 'a'
-    a.adw(1, 1)
-    a.an0(W0, 0xFF); a.jmp("rt", cc="NZ", neg=True)        # 't': slot + which + 1
-    a.adw(1, 16)
-    a.label("rt")
-    a.jmp("rdone")
-    a.label("rleft")                                        # slot - 32 + which(x-1)
-    a.ld_io(B0, 2, 17, minus=True)
-    a.sbw(1, 31)
-    a.an0(B0, 0xFF); a.jmp("rl1", cc="NZ", neg=True)
-    a.adw(1, 16)
-    a.label("rl1")
+    a.sb(T1, 1); a.jmp("rdone", cc="NZ", neg=True)
+    i_from(a, 1, LSL, LSH)
     a.label("rdone")
-    # output -> I2 (pre-increment)
-    a.an0(B1, 0xFF); a.jmp("o0", cc="NZ", neg=True)
-    a.adw(2, 16)
-    a.label("o0")
+    i_from(a, 2, NLO, NHI); newlist()                       # output -> I2 (pre-increment)
     i_from(a, 0, CLO, CHI)                                  # start from the reference column's bytes
     mov11(a, T1, V); a.sb(T1, 65); a.jmp("cm", cc="NZ", neg=True)
     a.sbw(0, 8)
@@ -230,11 +215,11 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.ldm(0x08, 0x0F, ireg=0, bank1=False)
 
     def xmask(r):
-        """column bytes ^= mask of transition r (4y, bank 1; clobbered); keeps I1, I2.
+        """column bytes ^= mask of transition r (4y+3, bank 1; clobbered); keeps I1, I2.
         Rows 32+ touch only bands 4-7; rows < 32 change bands 4-7 by a constant (in $44-$47)."""
         lo = L("xl"); dn = L("xd")
         a.label(L("xg"))
-        a.biu(r); a.movrr0(0x38, r)                          # 8y mod 256; C = (y >= 32)
+        a.biu(r); a.movrr0(0x38, r)                          # 8y+6 mod 256; C = (y >= 32)
         a.jmp(lo, cc="C", neg=True)
         a.ld(0x78, (SUF >> 8) + 1)
         a.ldm(0x4C, 0x4F, ireg=0, bank1=True); a.xrm0(0x0C, 0x4C, 4)
@@ -248,7 +233,7 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.label("ed")
     def dleaf(a, s):
         if s[0] == 'end': a.jmp("dend")
-        elif s[0] == 'skip': a.jmp("skip")
+        elif s[0] == 'skip': a.jmp("skip_")
         elif s[0] == 'd' and s[1] == 0: a.jmp("d0")
         elif s[0] == 'd': a.ld(T2, (4 * s[1]) & 0xFF); a.jmp("dnz")
         else: a.ld(T2, 4 * s[1] + 4); a.jmp("isn")
@@ -259,7 +244,7 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.ldm(T1, T1, ireg=1, bank1=True)
     a.bit_i(T1, 0xFF); a.jmp("store", cc="NZ", neg=True)
     xmask(T1); a.jmp("rest")
-    a.label("skip")
+    a.label("skip_")
     a.ldm(T1, T1, ireg=1, bank1=True); xmask(T1); a.jmp("ed")
     a.label("d0")                                           # same place: nothing to draw
     a.ldm(T1, T1, ireg=1, bank1=True)
@@ -270,7 +255,7 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.movrr0(B0, T2); a.addrr(T1, B0)
     a.st_inc(T1, 2)
     xmask(T1); a.jmp("ed")
-    a.label("isn")                                          # new: last output (or the 0xFC mark) + T2
+    a.label("isn")                                          # new: last output (or the $FF before the list) + T2
     a.ld_io(B0, 2, 0); a.movrr(T1, B0)
     a.movrr0(B0, T2); a.addrr(T1, B0)
     a.st_inc(T1, 2)
@@ -278,7 +263,13 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
 
     a.label("store")
     i_from(a, 0, CLO, CHI); a.sbw(0, 1); a.stm(0x08, 0x0F, ireg=0, bank1=False)
-    a.addm(SLO, K32, 2); a.addm(CLO, K8, 2)
+    i_to(a, 2, NLO, NHI)
+    mov11(a, T1, V); a.sb(T1, 65); a.jmp("sk", cc="NZ")
+    i_to(a, 1, SLO, SHI); a.jmp("adv")                     # 't' read the old list through
+    a.label("sk")                                           # 'a': step over the old list
+    i_from(a, 1, SLO, SHI); a.cal("skip"); i_to(a, 1, SLO, SHI)
+    a.label("adv")
+    a.addm(CLO, K8, 2)
     a.sb(X, 0xFF)                                           # x += 1
     a.label("next")
     mov11(a, T1, X); a.sb(T1, C.W)
@@ -309,6 +300,13 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.jmp("frame", cc="NZ")
     a.jmp("restart")
     a.label("halt"); a.jmp("halt")
+
+    a.label("copy")                                         # list (I1)+ -> (+I2), through its $FF
+    a.ldm(T1, T1, ireg=1, bank1=True); a.st_inc(T1, 2)
+    a.bit_i(T1, 0xFF); a.jmp("copy", cc="NZ"); a.rtn()
+    a.label("skip")                                         # I1 past its list's $FF
+    a.ldm(T1, T1, ireg=1, bank1=True)
+    a.bit_i(T1, 0xFF); a.jmp("skip", cc="NZ"); a.rtn()
 
     a.label("refill")                                       # next stream byte -> BIT
     i_from(a, 0, PLO, PHI)
@@ -344,7 +342,8 @@ def build(frames, tol=2, stop_after=None, enc=None, delays=None):
     """delays: per frame (hi, lo) padding loop counts, or None for none."""
     nfr = len(frames)
     syms, dec, lL, lD = enc or C.encode(frames, tol)
-    assert max(len(c) for d in dec for c in d) <= 12, "a column list must fit 13 bytes with its end mark"
+    packed = max(sum(len(c) + 1 for c in d) for d in dec)
+    assert packed <= ARSIZE, f"a frame's lists take {packed} bytes, over {ARSIZE}"
     bits = C.bitstream(syms, lL, lD)
     bits += [0] * (-len(bits) % 8)
     stream = bytes(int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8))
