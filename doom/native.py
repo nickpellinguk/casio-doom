@@ -59,33 +59,53 @@ def log_tables(labels):
     return [(LJLO, bytes(x & 0xFF for x in adr)), (LLZ, bytes((15 - lz[b]) & 0xFF for b in range(256)))]
 
 
-EJLO = 0xBD00                                       # EXP: per integer part i (0..15), jump into the shifts
+EJLO = 0xBD00                                       # EXP: per integer part i (0..15), its ending's address (low byte; one page)
 
 
-def emit_exp(a):
+def _exp_ends(a):
+    """EXP's 16 endings, one per integer part i: M = $59:$58 = 256 + m shifted by i - 8, each its own
+    straight sequence: a nibble shift (14 cycles) for 4 of the bits, then single-bit steps (8 a bit)."""
+    for i in range(16):
+        a.label(f"ex_i{i}")
+        if i == 0: a.ld(0x58, 1); a.byu(0x59)                            # M >> 8 = 1 (byu: 0 in 4 cycles)
+        elif i < 8:                                                      # right n (the high byte ends 0)
+            n = 8 - i
+            if n >= 4: a.didm(0x59, 0x58); n -= 4
+            for _ in range(n): a.rod(0x59); a.rod(0x58)                  # (a stale carry only reaches $59)
+            a.byu(0x59)
+        elif i > 8:                                                      # left n
+            n = i - 8
+            if n >= 4: a.dium(0x58, 0x59); n -= 4
+            for _ in range(n): a.biu(0x58); a.rou(0x59)
+        a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
+
+
+def emit_exp_ends(a):
+    """EXP's endings and exits, for a page start (ngame puts them first in the main code: no padding)."""
+    a.label("ex_run"); _exp_ends(a)
+    a.label("ex_z"); a.ld(0x58, 0); a.ld(0x59, 0); a.jmp("ex_o")      # (all paths: result in $58,$59 too)
+    a.label("ex_big"); a.ld(0x58, 0xFF); a.ld(0x59, 0xFF)
+    a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
+
+
+def emit_exp(a, ends=True):
     """EXP: bank0 $02 frac, $03 int (signed) -> $00,$01 = 2^(L/256) (0 if L < 0, $FFFF if >= 16.0).
-    (256 + EXPM[frac]) shifted left i - 8 or right 8 - i, by a jump into unrolled runs (one page)."""
+    256 + EXPM[frac] shifted by int - 8: a jump (by a table, one page) to that shift's own ending.
+    ends=False: emit_exp_ends was emitted already."""
     a.label("EXP")
     test8(a, 0x03, 0x80); a.jmp("ex_z", cc="NZ")
     a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp("ex_big", cc="C", neg=True)
     a.ldw(0, EXPM); a.ld_ro(0x58, 0x02); a.ld(0x59, 1)
     a.ldw(0, EJLO); a.ld_ro(0x5B, 0x03)
-    a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.clc(); a.ijmp(0x1E, 0x5C)
-    in_page(a, 7 * 4 + 3 + 8 * 4 + 3)
-    a.label("ex_run"); a.buf[pg + 2] = a.labels["ex_run"] >> 8
-    for j in range(7):                                                 # ex_l{j}: 7 - j left shifts
-        a.label(f"ex_l{j}"); a.rou(0x58); a.rou(0x59)
-    a.jmp("ex_o")
-    for j in range(8):                                                 # ex_r{j}: 8 - j right shifts
-        a.label(f"ex_r{j}"); a.rod(0x59); a.rod(0x58)                  # no clc: the stale carry entering $59
-    a.ld(0x59, 0)                                                      # reaches bit 0 only after 8 shifts
-    a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
-    a.label("ex_z"); a.ld(0x58, 0); a.ld(0x59, 0); a.jmp("ex_o")      # (all paths: result in $58,$59 too)
-    a.label("ex_big"); a.ld(0x58, 0xFF); a.ld(0x59, 0xFF); a.jmp("ex_o")
+    a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.ijmp(0x1E, 0x5C)
+    if ends:
+        t = Asm(0); _exp_ends(t); in_page(a, len(t.assemble()))
+        emit_exp_ends(a)
+    a.buf[pg + 2] = a.labels["ex_run"] >> 8
 
 
 def exp_tables(labels):
-    adr = [labels[f"ex_l{7 - (i - 8)}"] if i > 8 else labels["ex_o"] if i == 8 else labels[f"ex_r{i}"] for i in range(16)]
+    adr = [labels[f"ex_i{i}"] for i in range(16)]
     assert len({x >> 8 for x in adr}) == 1
     return [(EJLO, bytes(x & 0xFF for x in adr))]
 
