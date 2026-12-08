@@ -133,7 +133,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     padr = alloc(free, 96); blobs = blobs + [(padr, PN.panel_bytes())]
     import gun as GU
     gadr = alloc(free, 16 * GU.NCH * len(GU.BANDS)); blobs = blobs + [(gadr, GU.chunks())]
-    SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
+    if SP.HATCH: SP.GMT = alloc(free, 256, page=True); blobs = blobs + [(SP.GMT, SP.gm_table())]
     N.QSQ = 0x4400                                                       # (RAM, built at start: below the bitmap, above the demo keys)
     if REGIONS: blobs = blobs + RG.place(free, alloc, pages, take)
     a = Asm(N.CODE)

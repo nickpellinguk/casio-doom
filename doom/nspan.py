@@ -518,6 +518,7 @@ def transpose8(a, t1=0x5D, t0=0x1C):
             else: a.xc(r, t0); a.xc(q, t0); a.xc(r, t0)
 
 
+HATCH = os.environ.get("HATCH") == "1"                                     # far floor under walls: 0 = black (the game's), 1 = grey hatch
 GMT = None                                                               # page: CV code -> far floor grey base (set by ngame)
 
 
@@ -550,7 +551,7 @@ def emit_render(a, floor=False, wmax=True):
             a.movrr(0x57, WM); a.subrr(0x57, 0x28 + j); a.jmp(mx, cc="C", neg=True)
             a.movrr(0x57, 0x28 + j); a.movrr0(WM, 0x57)
             a.label(mx)
-        if floor:
+        if floor and HATCH:
             a.movrr0(0x38, C); a.ld(0x78, GMT >> 8)                      # far floor grey: ~(GM[code] & GREYW[x & 3])
             if G8[j] >= 0x40: a.ldm(0x1C, 0x1C, ireg=0, bank1=False); a._reg_imm(0x0D, 0x1C, GW[j & 3])
             else: a.ldm(0x54, 0x54, ireg=0); a._reg_imm(0x05, 0x54, GW[j & 3])
@@ -562,7 +563,7 @@ def emit_render(a, floor=False, wmax=True):
         if j == 7: a.movrr(0x57, 0x5E); a.sb(0x57, 1); a.jmp("rn_t", cc="NZ", neg=True)   # last block: 7 columns
         col(j); g = G8[j]
         a.ldm(g, g + 6, ireg=0, bank1=g >= 0x40)                         # bands 0..6 (7: the panel)
-        if floor:
+        if floor and HATCH:
             if g >= 0x40: a.andm(g + 4, 0x1C, 1)
             else: a.andm0(g + 4, 0x54, 1)
     a.label("rn_t")
