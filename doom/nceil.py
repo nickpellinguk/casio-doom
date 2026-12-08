@@ -220,6 +220,35 @@ def spec(px, py, k, wb, screen):
 
 
 # ---------------------------------------------------------------- tables
+def line_keeps(k):
+    """Odd views: per sub-square of the grid fraction ((FX >> 5) * 5 + FY >> 5) and line, the candidates
+    (j) that can be drawn from some position in it, checked at every position: -> [[set]] (25 x lines)."""
+    dA, dB, r, lines, alpha = line_class(k); hx, hy = ek(k); c, s = cs(k)
+    T = [[set() for _ in lines] for _ in range(25)]
+    for fx in range(GS + 1):
+        for fy in range(GS + 1):
+            npd = -(fx * c) - fy * s; E = fx * hx + fy * hy; row = T[(fx >> 5) * 5 + (fy >> 5)]
+            for i, (A0, Q0, n) in enumerate(lines):
+                A = (A0 + npd) & 0xFFFFFF; Q = (Q0 + E) & 0xFFFFFF; q = (Q >> 8) & 0xFFFF; neg = Q & 0x800000
+                if neg: q = (-q) & 0xFFFF
+                LQ = (llog(q) + LOG73 + 2048 + 256 - LDMIN) & 0xFFFF
+                for j in range(n):
+                    d = A >> 8; A = (A + dA) & 0xFFFFFF
+                    if not DLO <= d < DHI: continue
+                    off = lexp((LQ - 2 * dt(d)) & 0xFFFF)
+                    if off >> 8 >= 100: continue
+                    if 56 <= ((alpha - off if neg else alpha + off) & 0xFFFF) >> 8 < 168: row[i].add(j)
+    return T
+
+
+def skip_table(k):
+    """Per sub-square: a byte per line, last line first (indexed by the lines-left count): skip << 4 | count."""
+    out = bytearray()
+    for row in line_keeps(k):
+        out += bytes((min(js) << 4 | (max(js) - min(js) + 1)) if js else 0 for js in reversed(row))
+    return bytes(out)
+
+
 def tables():
     """{name: bytes}: CS (C8, S8, -S8 per view), the per-view light lists, the sprites, the masks."""
     T = {"FT": b"".join(form(k) for k in range(4)), "DT": bytes(dt(d) for d in range(DLO, DHI))}
@@ -232,7 +261,7 @@ def tables():
         dA, dB, r, lines, alpha = line_class(k); b = bytearray([len(lines)])
         for A0, Q0, n in lines:
             for v, m in ((A0, 3), (Q0, 3), (n, 1), (dA, 3), (alpha, 2)): b += (v & ((1 << 8 * m) - 1)).to_bytes(m, "little")
-        T["L", k] = bytes(b)
+        T["L", k] = bytes(b); T["SK", k] = skip_table(k)
     for k in ():
         l = lights(k); b = bytearray([len(l)])
         for A, B in l: b += bytes([A & 0xFF, (A >> 8) & 0xFF, (A >> 16) & 0xFF, B & 0xFF, (B >> 8) & 0xFF, (B >> 16) & 0xFF])
@@ -286,6 +315,15 @@ def emit_lights(a, where):
     a.ldm(CNT, CNT, ireg=1)
     a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 1); a.jmp("lr_go", cc="NZ", neg=True)   # even views: by rows
     for r in range(3): a.movrr0(NPL + r, 0x50 + r)                             # odd views: E replaces Pl
+    # the sub-square's row of the skip table: SK[k] - 1 + 7 ((FX >> 5) * 5 + (FY >> 5)) -> bank 0 $24/$25
+    a.movrr(0x56, FX); a.shr(0x56, 5); a.movrr0(0x24, 0x56); a.shl(0x56, 2); a.addrr(0x56, 0x24)
+    a.movrr(0x57, FY); a.shr(0x57, 5); a.movrr0(0x24, 0x57); a.addrr(0x56, 0x24)
+    a.movrr0(0x24, 0x56); a.shl(0x56, 3); a.subrr(0x56, 0x24); a.movrr0(0x24, 0x56); a.ld0(0x25, 0)
+    s3 = L("s3"); sd = L("sd")
+    a.movrr0(0x1D, N.KVIEW); a.movrr(0x57, 0x1D); a.an(0x57, 2); a.jmp(s3, cc="NZ")
+    a.ld(0x5C, (where["SK", 1] - 1) & 0xFF); a.ld(0x5D, (where["SK", 1] - 1) >> 8); a.jmp(sd)
+    a.label(s3); a.ld(0x5C, (where["SK", 3] - 1) & 0xFF); a.ld(0x5D, (where["SK", 3] - 1) >> 8)
+    a.label(sd); a.addm(0x5C, 0x24, 2); a.movrr0(0x24, 0x5C); a.movrr0(0x25, 0x5D)
     emit_lines(a, where)
     emit_rows(a)
     a.label("LSPR")                                                             # xc in $57, IDX: one sprite
@@ -348,6 +386,13 @@ def emit_lines(a, where):
     for r in range(3): a.movrr0(0x18 + r, 0x58 + r)                             # dA (bank 0)
     a.movrr0(0x14, 0x5B); a.movrr0(0x15, 0x5C)                                  # alpha (bank 0)
     a.addm(AR, NPD, 3); a.addm(BR, NPL, 3)
+    # the candidates worth trying from this sub-square: skip << 4 | count (0: none)
+    a.movrr(0x57, 0x24); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x25); a.movrr0(0x1E, CNT); a.ld_ro(0x56, 0x1E, 0)
+    a.movrr0(0x1E, 0x56); a.movrr(NN, 0x1E); a.an(NN, 0x0F); a.jmp("ll_end", cc="NZ", neg=True)
+    sk, skd = L("sk"), L("skd")
+    a.movrr(0x57, 0x1E); a.shr(0x57, 4); a.jmp(skd, cc="NZ", neg=True)
+    a.label(sk); a.addm(AR, 0x18, 3); a.sb(0x57, 1); a.jmp(sk, cc="NZ")
+    a.label(skd)
     a.movrr0(0x00, BR + 1); a.movrr0(0x01, BR + 2); a.ld(SGN, 0)
     a.movrr0(0x1D, BR + 2); a.movrr(0x57, 0x1D); a.an(0x57, 0x80); ps = L("qp"); a.jmp(ps, cc="NZ", neg=True)
     a.ld(SGN, 1); N.neg16(a, 0x00)
@@ -372,6 +417,7 @@ def emit_lines(a, where):
     a.cal("LSPR")
     a.label("ll_nx")
     a.addm(AR, 0x18, 3); a.sb(NN, 1); a.jmp("ll_l", cc="NZ")
+    a.label("ll_end")
     a.movrr0(0x39, PLO); a.movrr0(0x1D, PHI); a.movrr(0x79, 0x1D)
     a.sb(CNT, 1); a.jmp("ll_lp", cc="NZ")
     a.rtn()
