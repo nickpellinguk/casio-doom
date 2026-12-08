@@ -184,8 +184,8 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.label("ar0")
     i_to(a, 2, NLO, NHI); a.sbw(2, 1)
     a.label("acp")
-    a.ldm(0x68, 0x6F, ireg=1, bank1=True); a.ldm(0x70, 0x73, ireg=1, bank1=True)   # whole list, 12 bytes
-    a.stm(0x68, 0x6F, ireg=2, bank1=True); a.stm(0x70, 0x73, ireg=2, bank1=True)
+    a.ldm(0x68, 0x6F, ireg=1, bank1=True); a.ldm(0x70, 0x74, ireg=1, bank1=True)   # whole list, 13 bytes
+    a.stm(0x68, 0x6F, ireg=2, bank1=True); a.stm(0x70, 0x74, ireg=2, bank1=True)
     i_from(a, 1, NLO, NHI)                                  # this list is the next one's left
     colio(a.st_io, X)
     i_from(a, 0, CLO, CHI); a.sbw(0, 1); a.stm(0x08, 0x0F, ireg=0, bank1=False)
@@ -326,13 +326,17 @@ def build(frames, tol=2, stop_after=None, enc=None, delays=None):
     """delays: per frame (hi, lo) padding loop counts, or None for none."""
     nfr = len(frames)
     syms, dec, lL, lD = enc or C.encode(frames, tol)
-    assert max(len(c) for d in dec for c in d) <= 11, "a column list must fit 12 bytes with its end mark"
+    assert max(len(c) for d in dec for c in d) <= 12, "a column list must fit 13 bytes with its end mark"
     bits = C.bitstream(syms, lL, lD)
     bits += [0] * (-len(bits) % 8)
     stream = bytes(int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8))
     dtab = bytes(v for d in delays for v in d) if delays else b""
     s0 = DTAB + len(dtab)
-    n0 = len(emit(nfr, layout(0, len(stream), s0), lL, lD, stop_after, delays).assemble())    # size pass
+    n0 = 0
+    while True:                                            # the code size and the stream's regions settle
+        n1 = len(emit(nfr, layout(n0, len(stream), s0), lL, lD, stop_after, delays).assemble())
+        if n1 == n0: break
+        n0 = n1
     regions = layout(n0, len(stream), s0)
     a = emit(nfr, regions, lL, lD, stop_after, delays)
     code = a.assemble(); assert len(code) == n0
