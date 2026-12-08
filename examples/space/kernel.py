@@ -151,7 +151,7 @@ def run(kind, cases):
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     env = dict(os.environ, BENCH_A=f"{a.labels['A']:04X}", BENCH_B=f"{a.labels['B']:04X}",
-               BENCH_RAM=f"{OUT:04X},{n * len(cases)}")
+               BENCH_RAM=f"{OUT:04X},{n * len(cases):X}")
     sc = os.path.join(ROOT, "out", "space.txt")
     open(sc, "w").write("wait 2500\npress AC\nwait 3000\n")
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc],

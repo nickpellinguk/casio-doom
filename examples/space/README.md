@@ -57,6 +57,63 @@ The plan's budget of ~175 multiplies per ship would take about 45 ms per ship. T
 would allow roughly 15–20 fps for one ship with nothing else, and too little for several
 ships. So milestone 2 has to multiply less, not faster.
 
+## SIMD multiplies: four lanes in one register run
+
+The NM-320's array instructions work through a run of up to 8 registers in one
+instruction, at 6 + 4n cycles. A run of 8 registers holds **four 16-bit lanes**, so one
+ROUM doubles four numbers and one ADM adds four. `simd.py` builds multiplies on that:
+
+- **Shared multiplier.** Each lane holds a different value, and all four are multiplied
+  by the same m, top bit first (Horner): acc = 2·acc + (lanes if this bit of m is set).
+  The vertex transform always has this shape: one matrix entry times the same
+  coordinate of four vertices.
+- **A whole matrix row in one pass.** The three terms of a row share each shift:
+  acc = 2·acc + Σⱼ (lane j if bit b of |mⱼ| is set). One pass gives x·m₀ + y·m₁ + z·m₂
+  for four vertices.
+- **No lane crosses into its neighbour.** Coordinates are stored as x+128 (0…255). A
+  negative mⱼ flips lane j to its complement with one XRM, because
+  m·x = |m|·(255−x′) − 127|m|. So lanes only ever grow, and stay below 32 768 before
+  each shift (|m| ≤ 64 is a unit vector).
+- **The constant left over** (128m or 127|m| per term) depends only on the row. It is
+  worked out once per row per frame and subtracted at the end.
+
+```bash
+python3 examples/space/simd.py
+```
+
+| Pass | Multiplies | Cases | Exact | Cycles | Per multiply |
+|---|---|---|---|---|---|
+| `mul4`: one m × four values | 4 | 63 | yes | 654 | 164 |
+| `row4`: one matrix row · four vertices | 12 | 63 | yes | 1295 | **108** |
+| scalar quarter-square multiply (above) | 1 | 120 | yes | ~235 | 235 |
+
+The row setup (|mⱼ|, signs, the constant) is done once per row per frame, not per
+vertex, so its cost is spread across every vertex of every ship.
+
+A 12-vertex ship needs 3 passes for each of the 3 rows, about 11.7 k cycles, against
+25 k with the scalar multiply.
+
+### Where the remaining time goes, and what comes next
+
+In a `row4` pass:
+
+| Part | Cycles |
+|---|---|
+| Testing 21 bits (BIT plus a jump) | ~420 |
+| Adds (ADM, about half the bits) | ~380 |
+| Shifts (ROUM) | ~230 |
+| Clearing, the constant, flips | the rest |
+
+Two ways to cut the bit tests:
+
+- **Eight vertices per test.** Two accumulators of four lanes each share every bit
+  test. That needs 48 bank-0 registers for lanes. Estimate: about 80 cycles per
+  multiply.
+- **Code generated per row.** NM-320 code can run from RAM. Once per row per frame,
+  write out the straight-line ROUM/ADM sequence for that row's bits, with no tests and
+  no jumps. Then call it once per batch. About 80 bytes of RAM per row. Estimate:
+  about 60 cycles per multiply.
+
 ### Speed-up for milestone 2: product palettes
 
 A ship model uses only a handful of distinct coordinate values, for example ±8, ±16,
