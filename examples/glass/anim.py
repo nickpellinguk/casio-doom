@@ -24,9 +24,10 @@ import glass as G
 
 ROOT = Kn.ROOT
 HOOK, CODE = 0x7138, 0x8000
-BG, FTAB, DATA = 0x0000, 0x0300, 0x0600
+BG, FTAB = 0x0000, 0x0300
+CODEMAX = 0x200                          # room kept for the code at $8000
 FB = 0x4000
-N = 80                                   # frames round the loop
+N = 120                                  # frames round the loop
 GAP = 3                                  # unchanged bytes allowed inside a run
 FPS = float(os.environ.get("FPS", "20"))
 PERIOD = 910000 / FPS                    # cycles per frame; each frame's padding is in the frame table
@@ -169,15 +170,20 @@ def build(stop_after=None, delays=None):
     bg = pack(bgimg)
     stored = sorted({source(k)[0] for k in range(N)})
     blobs = encode(bg, [pack(frimgs[k]) for k in stored])
-    ptrs, p = [], DATA
-    for b in blobs: ptrs.append(p); p += len(b)
-    assert p <= 0x4000, "frame data does not fit below $4000"
+    regions = [[FTAB + 7 * N, 0x4000], [CODE + CODEMAX, XR.high_free()[0][1]]] + [list(r) for r in XR.high_free()[1:]]
+    ptrs = []
+    for b in blobs:                                          # first fit
+        r = next((r for r in regions if r[1] - r[0] >= len(b)), None)
+        assert r, "frame data does not fit in the ROM"
+        ptrs.append(r[0]); r[0] += len(b)
+    p = sum(map(len, blobs)); DATA = 0
     ftab = b""
     for k in range(N):
         s, m = source(k); q = ptrs[stored.index(s)]
         hi, lo = delays[k] if delays else (0, 0)
         ftab += bytes([q & 0xFF, q >> 8, hi, lo, 0, 0, m])
     code = emit(ftab, stop_after).assemble()
+    assert len(code) <= CODEMAX
     a = emit(ftab, stop_after)
     dst = os.path.join(ROOT, "out", "rom-glass"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
@@ -250,7 +256,12 @@ if __name__ == "__main__":
         open(sc, "w").write(f"wait 2500\npress AC\nscale 1\nrecord {rec} {ms} {labels['B']:04X}\n"
                             f"wait {3 * N * ms + 500}\nrecord off\n")
         subprocess.run([os.path.join(ROOT, "build/fxrun"), "-d", dst, sc], check=True)
-        ims = [Image.open(f).convert("L").point(lambda v: 40 if v < 128 else 200)
-               .resize((3 * 96, 3 * 64), Image.NEAREST) for f in sorted(glob.glob(os.path.join(rec, "*.pgm")))]
+        shots = [np.array(D.read_pgm(f)) for f in sorted(glob.glob(os.path.join(rec, "*.pgm")))]
+        same = lambda x, k: (x != frimgs[k]).sum() == 0
+        s0 = next(i for i, x in enumerate(shots) if same(x, 0) and i + N <= len(shots))
+        loop = shots[s0:s0 + N]                              # exactly one lap, frame 0 first
+        assert all(same(x, k) for k, x in enumerate(loop)), "recording missed or repeated a frame"
+        ims = [Image.fromarray(np.where(x[:63, :95], 40, 200).astype(np.uint8))
+               .resize((3 * 95, 3 * 63), Image.NEAREST) for x in loop]
         ims[0].save(o.gif, save_all=True, append_images=ims[1:], duration=ms, loop=0)
         print(f"recorded {len(ims)} frames -> {o.gif}")
