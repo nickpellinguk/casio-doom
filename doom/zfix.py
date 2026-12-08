@@ -32,7 +32,7 @@ LS = round(256 * math.log2(16 * 47.5 / PLANE))                        # screen s
 LK = round(256 * math.log2(K * 65536 * 4))                            # h88 = K * 65536 * 4 / z
 LM = round(256 * math.log2(2 * PLANE))                                # side clip: |c| <= 2 PLANE z
 L075, L125, L175 = (round(256 * math.log2(v)) for v in (0.75, 1.25, 1.75))
-GREY_BELOW = 10
+GREY_BELOW = 8
 NH, N0 = 128 - GREY_BELOW, 64 - GREY_BELOW            # table heights (116 at 12); those below 64
 
 # strips: flips (texel rows), the unique t values, rows per (t, h)
