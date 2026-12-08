@@ -137,6 +137,8 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
     N.QSQ = 0x4400                                                       # (RAM, built at start: below the bitmap, above the demo keys)
     if REGIONS: blobs = blobs + RG.place(free, alloc, pages, take)
     a = Asm(N.CODE)
+    assert N.CODE & 0xFF == 0
+    a.jmp("START"); N.emit_exp_ends(a); N.emit_log(a)                   # (EXP's endings: one page, unpadded; LOG's run after)
     a.label("START")
     a.pst("IE", 0); a.pst("IF", 0x01); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld(0x40, 0x92); a.ld(0x41, 0); a.ld(0x42, 3); a.stlem(0x40, 0x42, CMD)   # the panel: controller 1, row 3 (band 7)
@@ -167,7 +169,7 @@ def build(name="rom-game", game=None, demo=None, pose=None, floor=True, lights=T
         blobs = blobs + [(radr, ra.assemble())]; RXA[:] = [radr, rn]
         a.labels.update({k: v for k, v in ra.labels.items() if k[0].isupper()})
         for k in ("REGIONS", "LISTP"): a.labels[k] = ra.labels[k]
-    N.emit_log(a); N.emit_exp(a); SP.emit_frame(a, regions=(lambda *x: None) if REGIONS else None)
+    N.emit_exp(a, ends=False); SP.emit_frame(a, regions=(lambda *x: None) if REGIONS else None)
     if pose is None: N.emit_chk(a)
     N.emit_mul(a); CE.emit_lights(a, CEIL)
     code = a.assemble()
