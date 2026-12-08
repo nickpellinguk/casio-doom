@@ -158,6 +158,58 @@ The generated pass is at most 100 bytes of RAM per row.
 Generating a row costs about the same as the time it saves in 1.7 passes. So it wins
 from two batches (8 vertices) up, and the bigger the ship, the bigger the win.
 
+## Unrolled into ROM: the model's coordinates baked into code
+
+**This is the starting point for the engine.**
+
+A ship's vertex coordinates never change; only its rotation matrix does. `unroll.py`
+turns the SIMD around:
+
+- **Lanes hold a matrix column.** The four lanes of a run hold column j of the matrix
+  (m₀ⱼ, m₁ⱼ, m₂ⱼ) and a spare.
+- **Each vertex is a ROM routine.** It is straight-line code computing
+  x·col₀ + y·col₁ + z·col₂, with the bits of x, y and z fixed in the code: one ROUM per
+  bit, one ADM per set bit. That gives all three output coordinates at once, with no
+  bit tests and nothing generated per frame.
+- **Signs are fixed in the code too.** Columns are kept in RAM in two forms, m+64 and
+  64−m (both 0…128). The routine for a negative coordinate adds the second form. Either
+  way the leftover is K = 64(|x|+|y|+|z|), a constant of the vertex.
+- **The constant costs nothing.** The lanes start at (B−K)/2ˢ, loaded from ROM, where
+  S is the vertex's shift count. So every result comes out as its true value plus one
+  fixed bias B. B is chosen per model: a multiple of 64 and at least the model's largest
+  K. A single LDM therefore replaces the clear and all the constant subtractions.
+- **Per ship per frame**, the columns are loaded with six LDMs (~230 cycles). The engine
+  keeps each ship's matrix in RAM in that form.
+
+```bash
+python3 examples/space/unroll.py
+```
+
+| Coordinates | Vertices | Exact | Per vertex | Per multiply |
+|---|---|---|---|---|
+| Random, −127…127 | 43 | yes | 704 | 78 |
+| Designed: 0, 8, 16, 24 … 96 | 40 | yes | 456 | 51 |
+| The same model stored at 1/8 scale: 0, 1, 2 … 12 | 42 | yes | **335** | **37** |
+
+The model's 1/8 scale goes back in for free at the perspective step.
+
+### All the approaches so far, for a 12-vertex ship
+
+| Approach | Cycles per frame |
+|---|---|
+| Scalar quarter-square multiply | ~25 k |
+| SIMD, bit tests at run time | ~11.7 k |
+| SIMD, pass generated into RAM each frame | ~9.3 k |
+| **Unrolled in ROM, designed model at 1/8 scale** | **~4.3 k** (including loading the columns) |
+
+ROM cost: about 3 bytes × (ROUMs + ADMs) + 5 bytes of code, plus 8 bytes of starting
+lanes, per vertex. That is about 40 bytes per vertex.
+
+The same trick fits everything that multiplies by a model constant:
+
+- **Face normals for back-face culling.** A constant normal · a variable view vector.
+- **Ship-to-ship geometry** taken from model data.
+
 ### Speed-up for milestone 2: product palettes
 
 A ship model uses only a handful of distinct coordinate values, for example ±8, ±16,
