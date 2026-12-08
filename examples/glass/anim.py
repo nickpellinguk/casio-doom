@@ -174,7 +174,9 @@ def build(stop_after=None, delays=None):
     bgimg, frimgs = pictures()
     bg = pack(bgimg)
     stored = sorted({source(k)[0] for k in range(N)})
-    blobs = encode(bg, [pack(frimgs[k]) for k in stored])
+    first = {}                                               # a frame showing each stored picture unmirrored
+    for k in range(N): first.setdefault(source(k), k)
+    blobs = encode(bg, [pack(frimgs[first[(s, 0)]]) for s in stored])
     regions = [[FTAB + 7 * N, 0x4000], [CODE + CODEMAX, XR.high_free()[0][1]]] + [list(r) for r in XR.high_free()[1:]]
     ptrs = []
     for b in blobs:                                          # first fit
