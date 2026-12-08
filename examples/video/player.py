@@ -32,7 +32,7 @@ HOOK = 0x7138
 SUF, DTAB = 0x0000, 0x0400
 CODE = 0x8000                       # code must be at $1800+ (below is internal ROM)
 import extrom as XR
-LISTS, FB, CM = 0x4000, 0x4C00, 0x5000   # 96 column slots x 32 bytes; 8 bands x 96 bytes; 96 columns x 8 bytes
+LISTS, CM = 0x4000, 0x4C00              # 96 column slots x 32 bytes; 96 columns x 8 bytes
 DELAY = int(os.environ.get("DELAY", "0"))
 
 
@@ -43,6 +43,11 @@ def lsym(s):
 def rou0(a, reg):                                # bank-0 rotate left through carry
     assert reg < 0x40
     a.buf += bytes([0xEE, ASM._byte1_for_reg(0xEE, reg) & 0x7F])
+
+
+def stlem0(a, first, last, ctrl):                  # STLEM from bank-0 registers ($DE)
+    x, y = ASM._xy_for_array(0xDE, first, last, ctrl)
+    a.buf += bytes([0xDE, x, y])
 
 
 def code_tree(lengths):
@@ -83,10 +88,14 @@ def lcdbyte(bits8):
 
 
 def suf_table():
-    out = bytearray()
+    """Masks of "black from row y down": page 0 holds bands 0-3 for y < 32 (8-byte
+    stride), page 1 bands 4-7 for y >= 32."""
+    out = bytearray(512)
     for y in range(64):
         col = [1 if y <= r < C.H else 0 for r in range(64)]
-        out += bytes(lcdbyte(col[8 * b:8 * b + 8]) for b in range(8))
+        m = [lcdbyte(col[8 * b:8 * b + 8]) for b in range(8)]
+        o = 8 * y
+        out[o:o + 4] = bytes(m[0:4] if y < 32 else m[4:8])
     return bytes(out)
 
 
@@ -101,6 +110,7 @@ def model_screen(lists):
 BIT, CNT, PLO, PHI, V, X, SLO, SHI = 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57
 T1, T2, LAST, FLO, FHI, T4, NLO, NHI = 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F
 T3, DLO, DHI, CLO, CHI = 0x51, 0x60, 0x61, 0x62, 0x63
+RCL, RCH, RN = 0x64, 0x65, 0x66
 K8 = 0x1A                                        # K8/K8+1 = 8, 0
 # bank 0
 O, W0, B0, B1, K32 = 0x00, 0x10, 0x11, 0x12, 0x16     # K32/K32+1 = 32, 0
@@ -125,19 +135,23 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld0(K32, 32); a.ld0(K32 + 1, 0); a.ld0(K8, 8); a.ld0(K8 + 1, 0)
+    tail = [lcdbyte([1 if 32 + 8 * b + w < C.H else 0 for w in range(8)]) for b in range(4)]
+    for k, v in enumerate(tail): a.ld(0x44 + k, v)                  # bands 4-7 below any row < 32
     if stop_after is not None: a.ld(0x76, stop_after & 0xFF); a.ld(0x75, stop_after >> 8)
     a.label("restart")
     # lists: sentinel in both halves, which (+15) = 0; frame buffer = 0
     a.ldw(2, LISTS - 1); a.ld(T1, 96)
     a.label("clr")
-    a.st_imm(2, 0xFF, "inc"); a.adw(2, 15); a.st_imm(2, 0, "w")
-    a.st_imm(2, 0xFF, "inc"); a.adw(2, 15)
+    a.st_imm(2, 0xFC, "inc"); a.st_imm(2, 0xFF, "inc"); a.adw(2, 13); a.st_imm(2, 0, "inc")
+    a.st_imm(2, 0xFC, "inc"); a.st_imm(2, 0xFF, "inc"); a.adw(2, 14)
     a.sb(T1, 1); a.jmp("clr", cc="NZ")
-    a.ldw(2, FB - 1); a.ld(T1, 0); a.ld(T2, 7)
+    a.ldw(2, CM - 1); a.ld(T1, 0); a.ld(T2, 3)
     a.label("clf"); a.st_imm(2, 0, "inc"); a.sb(T1, 1); a.jmp("clf", cc="NZ")
     a.sb(T2, 1); a.jmp("clf", cc="NZ")
     s0 = regions[0][0]
     a.ld(PLO, s0 & 0xFF); a.ld(PHI, s0 >> 8); a.ld(BIT, 0)
+    n0 = regions[0][1] - s0 - 1
+    a.ld(RCL, n0 & 0xFF); a.ld(RCH, n0 >> 8); a.ld(RN, 0)
     a.ld(FLO, nfr & 0xFF); a.ld(FHI, nfr >> 8)
     if delays: a.ld(DLO, DTAB & 0xFF); a.ld(DHI, DTAB >> 8)
 
@@ -145,13 +159,6 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.label("A")
     a.ld(X, 0); a.ld(SLO, LISTS & 0xFF); a.ld(SHI, LISTS >> 8)
     a.ld(CLO, CM & 0xFF); a.ld(CHI, CM >> 8)
-
-    def colio(op, xreg):
-        """Column bytes $08-$0F <-> frame buffer column (I2 = FB + xreg)."""
-        a.movrr0(0x3A, xreg); a.ld(0x7A, FB >> 8)
-        for k in range(8):
-            if k in (3, 6): a.adw(2, 144); a.adw(2, 144)
-            op(0x08 + k, 2, [0, 96, 192][k % 3] if k < 6 else [0, 96][k - 6])
 
     a.label("col")
     def lleaf(a, s):
@@ -170,7 +177,7 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
 
     a.label("arun")                                         # V columns, each a copy of its left
     i_from(a, 0, CLO, CHI); a.sbw(0, 8); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
-    i_from(a, 2, SLO, SHI); i_from(a, 1, SLO, SHI); a.sbw(1, 32)
+    i_from(a, 2, SLO, SHI); i_from(a, 1, SLO, SHI); a.sbw(1, 31)
     a.ld_io(B0, 2, 17, minus=True)                          # which(x-1)
     a.an0(B0, 0xFF); a.jmp("arl", cc="NZ", neg=True)
     a.adw(1, 16)
@@ -182,12 +189,11 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.an0(B1, 0xFF); a.jmp("ar0", cc="NZ", neg=True)
     a.adw(2, 16)
     a.label("ar0")
-    i_to(a, 2, NLO, NHI); a.sbw(2, 1)
+    i_to(a, 2, NLO, NHI)                                    # the half's start mark; the list follows
     a.label("acp")
     a.ldm(0x68, 0x6F, ireg=1, bank1=True); a.ldm(0x70, 0x74, ireg=1, bank1=True)   # whole list, 13 bytes
     a.stm(0x68, 0x6F, ireg=2, bank1=True); a.stm(0x70, 0x74, ireg=2, bank1=True)
-    i_from(a, 1, NLO, NHI)                                  # this list is the next one's left
-    colio(a.st_io, X)
+    i_from(a, 1, NLO, NHI); a.adw(1, 1)                     # this list is the next one's left
     i_from(a, 0, CLO, CHI); a.sbw(0, 1); a.stm(0x08, 0x0F, ireg=0, bank1=False)
     a.addm(SLO, K32, 2); a.addm(CLO, K8, 2)
     a.sb(X, 0xFF)
@@ -201,13 +207,14 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.st_io(B1, 2, 15)
     i_from(a, 1, SLO, SHI)                                  # reference list -> I1
     a.sb(T1, 1); a.jmp("rleft", cc="NZ")                    # 'a'
-    a.an0(W0, 0xFF); a.jmp("rt", cc="NZ", neg=True)        # 't': slot + which
+    a.adw(1, 1)
+    a.an0(W0, 0xFF); a.jmp("rt", cc="NZ", neg=True)        # 't': slot + which + 1
     a.adw(1, 16)
     a.label("rt")
     a.jmp("rdone")
     a.label("rleft")                                        # slot - 32 + which(x-1)
     a.ld_io(B0, 2, 17, minus=True)
-    a.sbw(1, 32)
+    a.sbw(1, 31)
     a.an0(B0, 0xFF); a.jmp("rl1", cc="NZ", neg=True)
     a.adw(1, 16)
     a.label("rl1")
@@ -216,7 +223,6 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.an0(B1, 0xFF); a.jmp("o0", cc="NZ", neg=True)
     a.adw(2, 16)
     a.label("o0")
-    a.sbw(2, 1)
     i_from(a, 0, CLO, CHI)                                  # start from the reference column's bytes
     mov11(a, T1, V); a.sb(T1, 65); a.jmp("cm", cc="NZ", neg=True)
     a.sbw(0, 8)
@@ -224,17 +230,21 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.ldm(0x08, 0x0F, ireg=0, bank1=False)
 
     def xmask(r):
-        """column bytes ^= mask of transition r (4y, bank 1; clobbered); keeps I1, I2."""
-        hi, go = L("xh"), L("xg")
-        a.biu(r); a.jmp(hi, cc="C")
-        a.ld(0x78, SUF >> 8); a.jmp(go)
-        a.label(hi); a.ld(0x78, (SUF >> 8) + 1)
-        a.label(go); a.movrr0(0x38, r)
-        a.ldm(0x48, 0x4F, ireg=0, bank1=True)
-        a.xrm0(0x08, 0x48, 8)
+        """column bytes ^= mask of transition r (4y, bank 1; clobbered); keeps I1, I2.
+        Rows 32+ touch only bands 4-7; rows < 32 change bands 4-7 by a constant (in $44-$47)."""
+        lo = L("xl"); dn = L("xd")
+        a.label(L("xg"))
+        a.biu(r); a.movrr0(0x38, r)                          # 8y mod 256; C = (y >= 32)
+        a.jmp(lo, cc="C", neg=True)
+        a.ld(0x78, (SUF >> 8) + 1)
+        a.ldm(0x4C, 0x4F, ireg=0, bank1=True); a.xrm0(0x0C, 0x4C, 4)
+        a.jmp(dn)
+        a.label(lo)
+        a.ld(0x78, SUF >> 8)
+        a.ldm(0x48, 0x4B, ireg=0, bank1=True); a.xrm0(0x08, 0x48, 4); a.xrm0(0x0C, 0x44, 4)
+        a.label(dn)
 
     a.label("edit")
-    a.ld(LAST, 0xFC)
     a.label("ed")
     def dleaf(a, s):
         if s[0] == 'end': a.jmp("dend")
@@ -253,21 +263,20 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     a.ldm(T1, T1, ireg=1, bank1=True); xmask(T1); a.jmp("ed")
     a.label("d0")                                           # same place: nothing to draw
     a.ldm(T1, T1, ireg=1, bank1=True)
-    mov11(a, LAST, T1); a.st_inc(T1, 2); a.jmp("ed")
+    a.st_inc(T1, 2); a.jmp("ed")
     a.label("dnz")                                          # moved by T2
     a.ldm(T1, T1, ireg=1, bank1=True)
     mov11(a, T3, T1); xmask(T3)
     a.movrr0(B0, T2); a.addrr(T1, B0)
-    mov11(a, LAST, T1); a.st_inc(T1, 2)
+    a.st_inc(T1, 2)
     xmask(T1); a.jmp("ed")
-    a.label("isn")                                          # new: LAST + T2
-    mov11(a, T1, LAST)
+    a.label("isn")                                          # new: last output (or the 0xFC mark) + T2
+    a.ld_io(B0, 2, 0); a.movrr(T1, B0)
     a.movrr0(B0, T2); a.addrr(T1, B0)
-    mov11(a, LAST, T1); a.st_inc(T1, 2)
+    a.st_inc(T1, 2)
     xmask(T1); a.jmp("ed")
 
     a.label("store")
-    colio(a.st_io, X)
     i_from(a, 0, CLO, CHI); a.sbw(0, 1); a.stm(0x08, 0x0F, ireg=0, bank1=False)
     a.addm(SLO, K32, 2); a.addm(CLO, K8, 2)
     a.sb(X, 0xFF)                                           # x += 1
@@ -275,12 +284,17 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     mov11(a, T1, X); a.sb(T1, C.W)
     a.jmp("col", cc="C")
 
-    a.ldw(0, FB)                                            # frame buffer -> LCD
+    # columns -> LCD, gathered: band b of columns x..x+7 is CM + 8x + b + 0, 8, .., 56
     for bank in (0, 1):
         D.gfx_cmd(a, bank)
-        for _ in range(48):                                 # unrolled: ROM is plentiful, cycles are not
-            a.ldm(0x48, 0x4F, ireg=0, bank1=True)
-            a.stlem(0x48, 0x4F, DAT)
+        for band in range(4):
+            b = 4 * bank + band
+            a.ldw(0, CM + b); a.ld(T1, 12)
+            lp = L("lcd"); a.label(lp)
+            for k in range(8): a.ld_io(0x08 + k, 0, 8 * k)
+            stlem0(a, 0x08, 0x0F, DAT)
+            a.adw(0, 64)
+            a.sb(T1, 1); a.jmp(lp, cc="NZ")
     a.label("B")
     if delays:                                              # this frame's padding: n x 256 + m loop turns
         i_from(a, 0, DLO, DHI); a.ldm(T1, T2, ireg=0, bank1=True); i_to(a, 0, DLO, DHI)
@@ -300,12 +314,16 @@ def emit(nfr, regions, lL, lD, stop_after=None, delays=None):
     i_from(a, 0, PLO, PHI)
     a.ldm(BIT, BIT, ireg=0, bank1=True)
     i_to(a, 0, PLO, PHI)
-    for (e, s) in [(regions[i][1], regions[i + 1][0]) for i in range(len(regions) - 1)]:
+    a.sb(RCL, 1); a.jmp("rf1", cc="C", neg=True)           # bytes left in this region
+    a.sb(RCH, 1); a.jmp("rf1", cc="C", neg=True)
+    for i, (s, e) in enumerate(regions[1:], 1):            # region i - 1 used up: on to region i
         sk = L("hop")
-        mov11(a, T4, PLO); a.sb(T4, e & 0xFF); a.jmp(sk, cc="NZ")
-        mov11(a, T4, PHI); a.sb(T4, e >> 8); a.jmp(sk, cc="NZ")
+        mov11(a, T4, RN); a.sb(T4, i - 1); a.jmp(sk, cc="NZ")
         a.ld(PLO, s & 0xFF); a.ld(PHI, s >> 8)
+        a.ld(RCL, (e - s - 1) & 0xFF); a.ld(RCH, (e - s - 1) >> 8); a.ld(RN, i)
+        a.jmp("rf1")
         a.label(sk)
+    a.label("rf1")
     a.stc(T4); a.rou(BIT)
     a.rtn()
     return a
