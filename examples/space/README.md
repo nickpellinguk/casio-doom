@@ -196,29 +196,68 @@ is found directly from m:
 - the high routine starts at page + (m & $F0);
 - the low routine starts at page + 16·(m & $0F), which is a nibble swap and an AND.
 
-There are two high pages, one for signed m (H = −8…7) and one for unsigned (H = 0…15).
-The two unsigned routines that need three terms (11 and 13) don't fit in 16 bytes, so
-they finish in an 18-byte spill area at the cost of one extra jump.
-
 The dispatch, per multiply, is two moves, two ANDs, a 4-cycle nibble swap and a CAL to
 a trampoline that makes the indirect jump.
+
+### Signed m: no nibble shift
+
+For a signed m, X is kept in seven forms instead of five: X, 2X, 4X … 64X. These fill all
+56 general bank-0 registers, so the two jump bytes live in the low bytes of the unused
+V1/V2 index registers.
+
+- **The high routine builds 16H·X directly** from 16X, 32X and 64X, so it needs no
+  DIUM. For example −8 = −64−64 and 7 = 64+32+16, at most 3 terms.
+- **The saving.** Across all 16 values that is only 2 more terms than before, and it
+  drops a 38-cycle DIUM from 15 of them.
+
+### Unsigned m: as before
+
+The unsigned high page keeps clear, terms (from X…16X), then DIUM, because 15·16 can't be
+made cheaply from 16X, 32X and 64X. The two unsigned routines that need three terms
+(11 and 13) finish in an 18-byte spill area.
+
+### Building the forms
+
+The forms are built through a RAM copy of X: one LDM per form, then shifts.
+
+- **DIUM** multiplies by 16 and leaves carry clear.
+- **ROUM** multiplies by 2. It adds through the carry, so it needs a 10-cycle carry
+  clear first, unless a DIUM has just cleared it.
 
 ```bash
 python3 examples/space/nibble.py
 ```
 
-| m | 4-lane multiplies | Exact (packed and unpacked) | Cycles | Per lane |
-|---|---|---|---|---|
-| signed −128…127, lanes ±255 | 99 | yes | **289** | **72** |
-| unsigned 0…255, lanes ±128 | 99 | yes | 292 | 73 |
+| m | Forms | 4-lane multiplies | Exact (packed and unpacked) | Cycles | Per lane | Building the forms (incl. test loads) |
+|---|---|---|---|---|---|---|
+| signed −128…127, lanes ±255 | 7 | 99 | yes | **260** | **65** | ~1240 per X |
+| unsigned 0…255, lanes ±128 | 5 | 99 | yes | 292 | 73 | ~930 per X |
 
-How the cost of a 4-lane multiply came down:
+The two extra forms cost about 310 cycles per multiplicand and save about 29 per signed
+multiply. A caller that applies only a few multipliers to each X can build just the five
+forms (`emit_forms(a, 5)`) and use the unsigned page with sign handling.
+
+How the cost of a 4-lane signed multiply came down:
 
 | Version | Cycles |
 |---|---|
 | First version, with jump tables | 365 |
 | Pages set once, nibbles built straight into I0 | 315 |
-| 16-byte stride, no tables | **289** |
+| 16-byte stride, no tables | 289 |
+| High routine from 16X/32X/64X, no DIUM | **260** |
+
+### Tried and set aside: chaining the routines through the return stack
+
+The idea:
+
+- Each routine is just its terms plus RTN.
+- The caller pushes the chain of routine addresses below its own return address, so each
+  RTN pops the next routine.
+- One clear and one DIUM would serve a whole dot product.
+
+Why it doesn't pay for a single multiply: any deeper CAL overwrites the chain slots, so
+all six chain bytes have to be rewritten every time, about 85 cycles. Worth revisiting
+for dot products.
 
 ## Unrolled into ROM: the model's coordinates baked into code
 

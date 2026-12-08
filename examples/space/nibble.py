@@ -37,15 +37,16 @@ PHS, PHU, PLO = 0x8100, 0x8200, 0x8300   # the routines, one page per group
 TESTS, OUT, SCR = 0x8400, 0x4100, 0x4600
 
 ACC = 0x48                     # bank1 $48-$4F
-XS = (0x10, 0x18, 0x20, 0x28, 0x30)     # bank0 runs: X, 2X, 4X, 8X, 16X
-LOH, LOL, MREG = 0x00, 0x01, 0x02       # bank0: the two jump targets' low bytes; m
+XS = (0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30)   # bank0 runs: X, 2X, 4X .. 64X
+LOH, LOL = 0x3C, 0x3D          # bank0: the two jump targets' low bytes (the V2/V1 index
+                               # registers' low bytes; the general bank-0 registers are all forms)
 PAGEH, PAGEL, T = 0x5D, 0x5E, 0x5C      # bank1: the routines' pages; scratch
 
 
-def shortest(v):
-    """Fewest signed terms from 1, 2, 4, 8, 16 summing to v: [(sign, k)] with 2^k."""
-    for n in range(0, 5):
-        for terms in itertools.product([(s, k) for s in (1, -1) for k in range(5)], repeat=n):
+def shortest(v, ks=range(5)):
+    """Fewest signed terms 2^k (k in ks) summing to v: [(sign, k)]."""
+    for n in range(0, 6):
+        for terms in itertools.product([(s, k) for s in (1, -1) for k in ks], repeat=n):
             if sum(s << k for s, k in terms) == v:
                 return sorted(terms, key=lambda t: -t[0])
     raise ValueError(v)
@@ -67,8 +68,8 @@ def routines():
     spill = Asm(SPILL); tails = {}
     for org, values, high in groups:                   # the tails first, so their addresses are known
         for n, v in enumerate(values):
-            terms = shortest(v)
-            if high and len(terms) > 2:
+            terms = shortest(16 * v, (4, 5, 6)) if org == PHS else shortest(v)
+            if high and org != PHS and len(terms) > 2:
                 tails[org, n] = spill._here()
                 emit_terms(spill, terms[2:]); spill.dium(ACC, ACC + 7); spill.ijmp(LOL, PAGEL)
     out = []
@@ -76,6 +77,12 @@ def routines():
         a = Asm(org)
         for n, v in enumerate(values):
             while a._here() < org + 16 * n: a.raw(0xFF)
+            if org == PHS:                            # signed: 16H*X straight from 16X, 32X, 64X
+                a.ldm_fill(ACC, ACC + 7, 0)
+                emit_terms(a, shortest(16 * v, (4, 5, 6)))
+                a.ijmp(LOL, PAGEL)
+                assert a._here() <= org + 16 * (n + 1), (hex(org), n)
+                continue
             terms = shortest(v)
             if high:
                 a.ldm_fill(ACC, ACC + 7, 0)
@@ -112,15 +119,19 @@ def emit_go(a):
     a.label("go"); a.ijmp(LOH, PAGEH)
 
 
-def emit_forms(a):
-    """X (in XS[0]) -> 2X, 4X, 8X, 16X. Via a RAM copy: one STM, four LDMs, shifts."""
+def emit_forms(a, n=7):
+    """X (in XS[0]) -> 2X, 4X .. up to 64X (n forms in all). Via a RAM copy: one STM, an LDM
+    per form, then shifts: DIUM for x16 (it leaves carry clear), ROUM for x2 (after a carry
+    clear unless the DIUM just cleared it). n=5 (X..16X) is all the unsigned and low
+    routines need; the signed high routines need n=7."""
     a.ldw(0, SCR - 1); a.stm(XS[0], XS[0] + 3, ireg=0, bank1=False); a.stm(XS[0] + 4, XS[0] + 7, ireg=0, bank1=False)
-    for k in range(1, 5):
+    for k in range(1, n):
         a.ldw(0, SCR); a.ldm(XS[k], XS[k] + 7, ireg=0, bank1=False)
-    for k in (1, 2, 3):
-        for _ in range(k):
-            a.clc(); a.roum(XS[k], XS[k] + 7)
-    a.dium(XS[4], XS[4] + 7)
+    for k in range(1, n):
+        if k >= 4: a.dium(XS[k], XS[k] + 7)
+        for i in range(k % 4 if k >= 4 else k):
+            if not (k >= 4 and i == 0): a.clc()
+            a.roum(XS[k], XS[k] + 7)
 
 
 def emit_unpack(a):
@@ -158,7 +169,7 @@ def harness(cases, stage, signed):
     a.label("A")
     for xs, ms in cases:
         a.ldm(XS[0], XS[0] + 7, ireg=1, bank1=False)
-        emit_forms(a)
+        emit_forms(a, 7 if signed else 5)
         emit_mul_init(a, signed)
         for _ in ms:
             a.ldm(T, T, ireg=1)
