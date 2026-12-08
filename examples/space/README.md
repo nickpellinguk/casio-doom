@@ -208,17 +208,30 @@ python3 examples/space/nibble.py
 
 | m | 4-lane multiplies | Exact (packed and unpacked) | Cycles | Per lane |
 |---|---|---|---|---|
-| signed −128…127, lanes ±255 | 99 | yes | 365 | 91 |
-| unsigned 0…255, lanes ±128 | 99 | yes | 367 | 92 |
+| signed −128…127, lanes ±255 | 99 | yes | 315 | 79 |
+| unsigned 0…255, lanes ±128 | 99 | yes | 317 | 79 |
 
-Of the 365 cycles:
+Of the 315 cycles, about 211 are in the nibble routines: clear, terms, DIUM, the jump
+between them and the return. About 104 are the caller's dispatch.
 
-- about **211** are in the nibble routines: clear, terms, DIUM, the jump between them
-  and the return;
-- about **154** are the caller's dispatch: splitting m, two table reads, the pages and
-  the CAL.
+The dispatch was trimmed from about 154 cycles:
 
-The dispatch is the obvious place to cut next.
+- **Constants set once.** The table page in I0's high byte and both routine pages are
+  set once, not per multiply. `emit_mul_init` sets them again after anything else uses
+  I0.
+- **m arrives in a bank-1 register.** Each nibble is then made directly in I0's low
+  byte: one move plus an AND for L, or a 4-cycle DID for H. No scratch copy is needed.
+
+What is left, per multiply:
+
+| Instruction | Cycles |
+|---|---|
+| 2 moves | 20 |
+| AND | 10 |
+| DID | 4 |
+| 2 table reads (`LD (I0+imm)`) | 36 |
+| CAL to the trampoline | 16 |
+| 2 indirect jumps | ~20 |
 
 ## Unrolled into ROM: the model's coordinates baked into code
 

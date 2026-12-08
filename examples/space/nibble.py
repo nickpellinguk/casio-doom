@@ -78,14 +78,20 @@ def routines():
     return groups
 
 
-def emit_mul(a, signed=True):
-    """acc = m * X, m in bank0 MREG. The caller has X's five forms in XS."""
+def emit_mul_init(a, signed=True):
+    """Once (and again after anything else uses I0): the table page, the routine pages."""
     a.ld(I0HI, TBL >> 8)
-    a.movrr(T, MREG); a.did(T); a.movrr0(I0LO, T)              # I0 = TBL + H
-    a.ld_io(LOH, 0, 0 if signed else 16)
-    a.movrr(T, MREG); a.an(T, 0x0F); a.movrr0(I0LO, T)         # I0 = TBL + L
-    a.ld_io(LOL, 0, 32)
     a.ld(PAGEH, (PHS if signed else PHU) >> 8); a.ld(PAGEL, PLO >> 8)
+
+
+def emit_mul(a, signed=True, m=None):
+    """acc = m * X, m in a bank-1 register (T by default). The caller has X's five forms
+    in XS and has run emit_mul_init."""
+    m = T if m is None else m
+    a.movrr0(I0LO, m); a.an0(I0LO, 0x0F)                     # I0 = TBL + L
+    a.ld_io(LOL, 0, 32)
+    a.movrr0(I0LO, m); a.did(I0LO)                           # I0 = TBL + H
+    a.ld_io(LOH, 0, 0 if signed else 16)
     a.cal("go")
 
 
@@ -140,8 +146,9 @@ def harness(cases, stage, signed):
     for xs, ms in cases:
         a.ldm(XS[0], XS[0] + 7, ireg=1, bank1=False)
         emit_forms(a)
+        emit_mul_init(a, signed)
         for _ in ms:
-            a.ldm(MREG, MREG, ireg=1, bank1=False)
+            a.ldm(T, T, ireg=1)
             if stage >= 1: emit_mul(a, signed)
             if stage >= 2: a.cal("unpack")
             a.stm(ACC, ACC + 3); a.stm(ACC + 4, ACC + 7)
