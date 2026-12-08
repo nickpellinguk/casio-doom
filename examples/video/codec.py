@@ -165,7 +165,8 @@ def encode_frame(f, prev, tol, model, hold=()):
             if x and cur == out[x - 1]: cand.append((ca, 'A', None, cur))
             for tag, ref in (('t', prev[x]), ('a', out[x - 1] if x else None)):
                 if ref is None: continue
-                r = align(ref, cur, tol, model.D)
+                tt = tol if isinstance(tol, int) else tol[tag == 'a']      # (temporal, spatial)
+                r = align(ref, cur, tt, model.D)
                 if r is None: r = align(ref, cur, 0, model.D)
                 c, s, o = r
                 if o == prev[x]: cand.append((0, 'T', None, o))
