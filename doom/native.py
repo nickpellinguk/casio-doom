@@ -28,8 +28,8 @@ def in_page(a, n):                                  # (after a jump) pad so the 
 
 def emit_log(a):
     """LOG: bank0 $00,$01 (unsigned 16-bit, 0 counts as 1) -> $02 frac, $03 int (8.8 log2).
-    Normalising: shift left until the leading 1 falls out (lz + 1 shifts), by a jump into an unrolled run
-    (in one page: the jump's high byte is a constant). LLZ[b] = 15 - lz(b); LJLO[b] = the run's entry."""
+    Normalising: shift left until the leading 1 falls out (lz + 1 shifts), by a jump to that shift's own
+    ending (all in one page: the jump's high byte is a constant). LLZ[b] = 15 - lz(b); LJLO[b] = the ending."""
     a.label("LOG")
     a.ld0(0x38, 0); a.ld(0x78, LLZ >> 8)
     a.movrr(0x59, 0x01); test8(a, 0x01); a.jmp("lg_hi", cc="NZ")
@@ -43,13 +43,24 @@ def emit_log(a):
     a.ld(0x78, LJLO >> 8); a.ld_ro(0x5B, 0x01)
     a.label("lg_go")
     a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.ijmp(0x1E, 0x5C)
-    in_page(a, 8 * 4)
-    a.label("lg_run"); a.buf[pg + 2] = a.labels["lg_run"] >> 8              # (the run's page)
-    for j in range(8):                                                 # lg_s{j}: 8 - j shifts
-        a.label(f"lg_s{j}"); a.rou(0x58); a.rou(0x59)
-    a.label("lg_dn")
-    a.movrr0(0x38, 0x59); a.ld(0x78, LOGM >> 8); a.ldm(0x02, 0x02, ireg=0, bank1=False)
-    a.movrr0(0x03, 0x5A); a.rtn()
+    t = Asm(0); _log_ends(t); t.assemble(); in_page(a, t.labels["lg_s7"] + 1)       # (only the entries need the page)
+    a.label("lg_run"); a.buf[pg + 2] = a.labels["lg_run"] >> 8              # (the endings' page)
+    _log_ends(a)
+
+
+def _log_ends(a):
+    """LOG's 8 endings, lg_s{8 - n} for n = lz + 1 shifts of $59:$58: each its own straight sequence
+    (a nibble shift for 4 bits, BIU/ROU pairs for the rest, n = 8 just the low byte), then the
+    mantissa's top byte -> LOGM -> $02."""
+    for n in range(8, 0, -1):
+        a.label(f"lg_s{8 - n}")
+        if n == 8: a.movrr0(0x38, 0x58)
+        else:
+            k = n
+            if k >= 4: a.dium(0x58, 0x59); k -= 4
+            for _ in range(k): a.biu(0x58); a.rou(0x59)
+            a.movrr0(0x38, 0x59)
+        a.ld(0x78, LOGM >> 8); a.ldm(0x02, 0x02, ireg=0, bank1=False); a.movrr0(0x03, 0x5A); a.rtn()
 
 
 def log_tables(labels):
@@ -99,7 +110,7 @@ def emit_exp(a, ends=True):
     a.ldw(0, EJLO); a.ld_ro(0x5B, 0x03)
     a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.ijmp(0x1E, 0x5C)
     if ends:
-        t = Asm(0); _exp_ends(t); in_page(a, len(t.assemble()))
+        t = Asm(0); _exp_ends(t); t.assemble(); in_page(a, t.labels["ex_i15"] + 1)
         emit_exp_ends(a)
     a.buf[pg + 2] = a.labels["ex_run"] >> 8
 

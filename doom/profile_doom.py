@@ -45,8 +45,8 @@ def profile(view):
     per, fine = {}, {}
     for line in open(prof):
         adr, c = line.split(); adr, c = int(adr, 16), int(c)
-        rx, rn = G.RXA
-        if adr < labels["A"] or (adr >= 0x4000 and not rx <= adr < rx + rn): continue
+        rx, rn = G.RXA; lx, ln = G.LXA
+        if adr < labels["A"] or (adr >= 0x4000 and not rx <= adr < rx + rn and not lx <= adr < lx + ln): continue
         g = next((g for m, g in reversed(gmarks) if m <= adr), None)
         if g is None or g == "(idle)": continue
         n = next((n for m, n in reversed(marks) if m <= adr), "?")
