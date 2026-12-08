@@ -1,0 +1,49 @@
+# Types the Utah teapot into Prog 0, 1 and 2, sets it up, and draws it.
+# The web emulator: emulator/?rom=nickpellinguk/casio-doom/examples/teapot&run=web.txt&speed=max
+
+wait 1500
+press AC
+press MODE 2
+wait 300
+press RIGHT
+press EXE
+program trace.fx
+press AC
+press MODE 2
+wait 300
+press RIGHT
+press EXE
+program tube.fx
+press AC
+press MODE 2
+wait 300
+press RIGHT*8
+press EXE
+program screen.fx
+press AC
+press MODE 2
+wait 300
+
+# set up in RUN mode: the Range, then the view constants
+press MODE 1
+wait 300
+press AC
+press RANGE
+wait 300
+type 1
+press EXE
+type 95
+press EXE
+type 0
+press EXE
+type 1
+press EXE
+type 63
+press EXE
+type 0
+press EXE
+wait 300
+press AC
+type Prog 0
+press EXE
+wait 1080000000
