@@ -348,10 +348,9 @@ NM-320. Each frame:
    4 KB table, P[z][x] = x·F/(D+z), indexed by the lanes' high bytes.
 4. **Faces**, four normals per CAL through the depth-row chain. A face is visible when its
    view depth is below a per-face threshold, so the test is correct under perspective.
-5. **Edges** are drawn if either face is visible. A Bresenham line is drawn into a RAM
-   frame buffer in natural bit order (bit 7 at the top of each band).
-6. **LCD.** The buffer streams out 8 bytes at a time with an unrolled `swp` per byte, and
-   is cleared behind.
+5. **Edges** are drawn if either face is visible, by `lines.py` (next section).
+6. **LCD.** The buffer streams out 8 bytes at a time and is cleared behind. The line cells
+   already write the LCD's bit order, so nothing is reordered.
 
 The Python model takes the same integer steps. Its frames match the emulator's LCD
 pixel for pixel.
@@ -362,32 +361,75 @@ python3 examples/space/ship.py
 
 Add `gif` to also record the GIF.
 
-| Frame | Cycles | fps (at 910 k cycles/s) |
-|---|---|---|
-| 0 | 60,488 | 15.0 |
-| 7 | 74,574 | 12.2 |
-| 40 | 64,586 | 14.1 |
-| 111 | 64,700 | 14.1 |
-| 250 | 59,572 | 15.3 |
-| 399 | 71,038 | 12.8 |
+| Frame | Cycles | fps (at 910 k cycles/s) | First version |
+|---|---|---|---|
+| 0 | 50,486 | 18.0 | 60,488 |
+| 7 | 61,340 | 14.8 | 74,574 |
+| 40 | 53,592 | 17.0 | 64,586 |
+| 111 | 53,706 | 16.9 | 64,700 |
+| 250 | 49,604 | 18.3 | 59,572 |
+| 399 | 58,764 | 15.5 | 71,038 |
 
-Where a frame's ~65 k cycles go:
+Where frame 40's cycles go:
+
+| Part | Cycles | First version |
+|---|---|---|
+| Sending to the LCD, with the clear | 17,832 | 22,248 |
+| Line drawing | 13,712 | 20,310 |
+| Matrix chains (3 vertex batches, 4 normal batches) | ~13,800 | ~13,800 |
+| Unpacking and projecting the vertices | 3,040 | 3,040 |
+| Turning the axes and writing the chains | 2,224 | 2,224 |
+| Edge selection | 1,570 | 1,570 |
+| Face tests | 1,426 | 1,426 |
+
+### Line drawing: walks through precompiled cells
+
+The first line routine was an ordinary Bresenham loop. It did a read, OR and write of RAM
+for every pixel, plus a loop count and a branch: 96 cycles a pixel. `lines.py` replaces
+it.
+
+- **The block.** A line works on an 8-byte block of the frame buffer held in registers
+  $00–$07. Memory is read with one LDM and written with one STM per block.
+- **The cells.** There is one precompiled cell per (register j, row k of the band). Where
+  the code is running *is* the pixel position. A cell is three instructions:
+  `OR R_j,bit_k`, the Bresenham subtract, and a conditional jump. It falls through to
+  the next cell along the major axis, so **every pixel costs 30 cycles**.
+- **No cost for a minor step.** The step's `ERR += major` is deferred into a second grid
+  of cells. Those cells add (major − minor) instead, and there a carry means "no step".
+  So a step costs no extra instructions.
+  - The first grid is laid out along the major axis.
+  - The second is laid out along the diagonal.
+  - Each grid's usual successor is its fall-through.
+- **No end test per pixel.**
+  - Mostly-horizontal lines enter their first block part-way in (Duff's device), so the
+    line ends exactly at a block end. The block count is the only test.
+  - Mostly-vertical lines are counted in bands. The last band is walked to its bottom,
+    then the rows past the end are masked off.
+- **Setup is one path per quadrant.** Each path is fixed for a quadrant and major axis,
+  so it has no direction tests.
+  - The entry cell comes from two table reads. Row k of each x-major grid starts its own
+    page, with cell j at byte 9j.
+  - The rest of those pages holds the diagonal chains and the stubs.
+- **The LCD's bit order is free.** Each cell's OR immediate is its row's bit in the LCD's
+  own order (3,2,1,0,7,6,5,4). The buffer goes to the LCD as it is, which saves the
+  3,000 cycles of nibble swaps per frame.
+
+Frame 40, lines: 13,712 cycles for 11 lines and 154 pixels (it was 20,310):
 
 | Part | Cycles |
 |---|---|
-| Sending to the LCD (with the swaps and the clear) | 22,250 |
-| Line drawing | 17,000–20,000 |
-| Matrix chains (3 vertex batches, 4 normal batches) | 12,500–13,900 |
-| Unpacking and projecting the vertices | 3,050 |
-| Turning the axes and writing the chains | 2,200 |
-| Edge selection | 1,600 |
-| Face tests | 1,400 |
+| Cells (30 a pixel, incl. a few rows walked past the ends) | 4,990 |
+| Setup (~450 a line) | 4,938 |
+| Block and band changes | 3,076 |
+| Masking the last band of mostly-vertical lines | 708 |
 
-The maths is now about a fifth of the frame. The LCD transfer is a third: it is a fixed
-cost, and only partial updates would cut it. Line drawing is the next largest; its
-inner loop is about 60 cycles a pixel.
+Across 18 sampled frames, line drawing averages 17,776 cycles, down from 26,208 (−32%).
+The pixels themselves now cost a third of what they did. This ship's lines are short,
+about 15 pixels, so per-line costs are now the larger share.
 
-: the model's coordinates baked into code
+The code is 7.2 KB, in the free CPU $1800–$3BFF window, plus 0.8 KB of tables.
+
+## Unrolled into ROM: the model's coordinates baked into code
 
 (A specialised alternative, kept for comparison.)
 

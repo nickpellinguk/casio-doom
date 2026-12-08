@@ -14,11 +14,10 @@ Per frame, all on the calculator:
 4. Faces. Each batch of four face normals goes through the depth-row chain only. A face is
    visible when its normal's depth is below a per-face threshold (from the plane's distance
    and the viewing distance), so perspective is right, not just the normal's sign.
-5. Edges. An edge is drawn when either of its faces is visible: Bresenham lines (x-major or
-   y-major, normalised to step +x or +y) into a RAM frame buffer in natural bit order, bit 7
-   at the top of each 8-row band.
-6. The LCD. The buffer streams to the LCD 8 bytes at a time with an unrolled nibble swap
-   per byte (the LCD wants rows 3,2,1,0,7,6,5,4), and is cleared behind.
+5. Edges. An edge is drawn when either of its faces is visible, by lines.py: a walk through
+   precompiled cells over an 8-byte register block of the frame buffer.
+6. The LCD. The buffer streams to the LCD 8 bytes at a time and is cleared behind. The cells
+   write each row's bit in the LCD's own order, so no reordering is needed.
 
 The Python model below follows the same integer steps, so the LCD is compared pixel for pixel.
 
@@ -36,14 +35,16 @@ import extrom as XR
 from nibble import shortest, XS
 from dot import expanded, SP_LO, SP_HI
 import mat
+import lines as L
 from mat import ACCS, PAGES, M
 
 HOOK = 0x7138
 MISC, CODE = 0x8000, 0x8800                       # mat.py's pages sit at $8100-$86FF
 PT, ZH, ZL, ROWHI, ROWMASK, DATA = 0xA100, 0xB200, 0xB280, 0xB300, 0xB380, 0xB400
-FB = 0x4000                                       # band b at FB + 256 b, columns 0..95
-CHAIN, CHAINZ = 0x4060, 0x4090                    # 44 and 20 bytes
-SXY, VIS, ORI = 0x4160, 0x41A0, 0x4260            # screen (x, y) per vertex; face flags; axes
+FB = 0x4000                                       # band b at FB + 256 b, column c at + 8 + c
+LINE, XT, GPAGE, YLO, LIM = 0x1800, 0x3C00, 0x3D20, 0x3DA0, 0x3F00   # the line code and its tables
+CHAIN, CHAINZ = 0x40B0, 0x40E0                    # 44 and 20 bytes
+SXY, VIS, ORI = 0x41B0, 0x41E0, 0x42B0            # screen (x, y) per vertex; face flags; axes
 SAVL, SAVH = 0x5A, 0x3C
 D, F, ONE = 96, 82, 0x7000                        # view distance and focal length (index units)
 s8 = lambda v: (v & 0xFF) - 256 * ((v >> 7) & 1)
@@ -203,63 +204,8 @@ def emit_unpack(a, acc):
         a.label(lab)
 
 
-# line registers: bank 0 XA YA XB YB AX AY MASK0 T0 = $00-$07; bank 1 $68-$6F
-XA, YA, XB, YB, AX, AY, MASK0, T0 = range(8)
-DX, DY, ERR, CNT, V, S, T1, MASK1 = range(0x68, 0x70)
-
-
-def emit_line(a):
-    """Plot a line from (XA, YA) to (XB, YB) into the frame buffer (bank-0 inputs)."""
-    a.label("line")
-    a.movrr(DX, XB); a.subrr(DX, XA)
-    a.movrr(DY, YB); a.subrr(DY, YA)
-    a.movrr0(AX, DX); a.bit_i(DX, 0x80); a.jmp("lx", cc="NZ"); a.cmp(AX)
-    a.label("lx")
-    a.movrr0(AY, DY); a.bit_i(DY, 0x80); a.jmp("ly", cc="NZ"); a.cmp(AY)
-    a.label("ly")
-    a.movrr0(T0, DX); a.movrr(S, T0); a.movrr0(T0, DY); a.xorrr(S, T0)     # S: sign of dx * dy
-    a.movrr(T1, AX); a.subrr(T1, AY); a.jmp("ymaj", cc="C")
-
-    def from_b(sign_reg, tag):
-        a.bit_i(sign_reg, 0x80); a.jmp(tag, cc="NZ")
-        a.movrr(T1, XB); a.movrr0(XA, T1); a.movrr(T1, YB); a.movrr0(YA, T1)
-        a.label(tag)
-
-    def start(major):
-        a.ldw(0, ROWHI); a.ld_ro(0x7A, YA)                  # I2 = the pixel's byte
-        a.movrr(T1, XA); a.movrr0(0x3A, T1)
-        a.ldw(0, ROWMASK)
-        a.movrr(ERR, major); a.clc(); a.rod(ERR)
-        a.movrr(CNT, major); a.sb(CNT, 0xFF)
-
-    # x-major: step +x, one pixel per column
-    from_b(DX, "xs")
-    start(AX); a.ld_ro(MASK1, YA)
-    a.bit_i(S, 0x80); a.jmp("xd", cc="NZ")
-    plot = lambda: (a.ld_io(T0, 2, 0), a.orm0(T0, MASK1, 1), a.st_io(T0, 2, 0), a.adw(2, 1))
-    a.label("xu")                                           # y goes up
-    plot()
-    a.subrr(ERR, AY); a.jmp("xu1", cc="C", neg=True); a.addrr(ERR, AX)
-    a.biu(MASK1); a.jmp("xu1", cc="C", neg=True); a.ld(MASK1, 1); a.sb(0x7A, 1)
-    a.label("xu1"); a.sb(CNT, 1); a.jmp("xu", cc="NZ"); a.rtn()
-    a.label("xd")                                           # y goes down
-    plot()
-    a.subrr(ERR, AY); a.jmp("xd1", cc="C", neg=True); a.addrr(ERR, AX)
-    a.clc(); a.rod(MASK1); a.jmp("xd1", cc="C", neg=True); a.rod(MASK1); a.sb(0x7A, 0xFF)
-    a.label("xd1"); a.sb(CNT, 1); a.jmp("xd", cc="NZ"); a.rtn()
-
-    # y-major: step +y, one pixel per row
-    a.label("ymaj")
-    from_b(DY, "ys")
-    start(AY); a.ld_ro(MASK1, YA)
-    a.bit_i(S, 0x80); a.jmp("yrP", cc="NZ"); a.jmp("ylP")
-    for tag, step in (("yl", a.sbw), ("yr", a.adw)):
-        a.label(tag)                                        # carry is clear here
-        a.rod(MASK1); a.jmp(tag + "P", cc="C", neg=True); a.rod(MASK1); a.sb(0x7A, 0xFF)
-        a.label(tag + "P")
-        a.ld_io(T0, 2, 0); a.orm0(T0, MASK1, 1); a.st_io(T0, 2, 0)
-        a.subrr(ERR, AX); a.jmp(tag + "1", cc="C", neg=True); a.addrr(ERR, AY); step(2, 1)
-        a.label(tag + "1"); a.sb(CNT, 1); a.jmp(tag, cc="NZ"); a.rtn()
+def line_blob():
+    return L.build(LINE, XT, (ROWHI, LIM, XT, (GPAGE, GPAGE + 64), (YLO, YLO + 64)))
 
 
 def batches(vecs):
@@ -278,7 +224,7 @@ def build_code(start, loop=True):
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     for k in range(8): a.ld(0x70 + k, 0)
     for b in range(8):
-        a.ldw(2, FB + 256 * b - 1); a.ld(0x47, 12)
+        a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
         a.label(f"clr{b}"); a.stm(0x70, 0x73, ireg=2); a.stm(0x74, 0x77, ireg=2)
         a.sb(0x47, 1); a.jmp(f"clr{b}", cc="NZ")
     emit_chains_init(a, lab)
@@ -340,43 +286,44 @@ def build_code(start, loop=True):
         a.an(flag(f1), 0xFF); a.jmp(f"dr{e}", cc="NZ")
         a.an(flag(f2), 0xFF); a.jmp(f"sk{e}", cc="NZ", neg=True)
         a.label(f"dr{e}")
-        a.ldw(1, SXY + 2 * va); a.ldm(XA, YA, ireg=1, bank1=False)
-        a.ldw(1, SXY + 2 * vb_); a.ldm(XB, YB, ireg=1, bank1=False)
-        a.cal("line")
+        a.ldw(1, SXY + 2 * va); a.ldm(L.XA, L.YA, ireg=1, bank1=False)
+        a.ldw(1, SXY + 2 * vb_); a.ldm(L.XB, L.YB, ireg=1, bank1=False)
+        a.cal(line_blob()[0].labels["line"])
         a.label(f"sk{e}")
-    # to the LCD, a nibble swap per byte, clearing behind
+    # to the LCD, clearing behind
     a.label("lcd")
     for half in (0, 1):
         p1 = (0x4 << 1) | half
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
         for b in range(4 * half, 4 * half + 4):
-            a.ldw(0, FB + 256 * b); a.ldw(2, FB + 256 * b - 1); a.ld(0x47, 12)
+            a.ldw(0, FB + 256 * b + 8); a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
             a.label(f"f{b}")
             a.ldm(0x48, 0x4F, ireg=0)
-            for r in range(0x48, 0x50): a.swp(r)
-            a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x73, ireg=2); a.stm(0x74, 0x77, ireg=2)
+            a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
             a.sb(0x47, 1); a.jmp(f"f{b}", cc="NZ")
     a.label("B")
     a.jmp("A" if loop else "B")
-    emit_line(a)
     return a, vb + nb
 
 
 def build(start, loop=True, name="rom-ship"):
     a, data = build_code(start, loop)
+    la, lcode = line_blob()
+    xt, gpage, ylo, lim = L.tables(la.labels)
     code = a.assemble()
     assert CODE + len(code) <= 0x9FD0, len(code)
     P = ptable()
     pt = bytes(v & 0xFF for row in P for v in row)
     zt = bytes((PT + 64 * z) >> 8 for z in range(64)) + bytes(64) + bytes((PT + 64 * z) & 0xFF for z in range(64))
-    rows = bytes((FB >> 8) + (y >> 3) for y in range(64)) + bytes([0] * 64) + bytes(0x80 >> (y & 7) for y in range(64))
+    rows = bytes((FB >> 8) + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64))
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     XR.wipe(rom1)
     XR.place(rom1, [(MISC, misc().assemble())] + mat.pages() +
-             [(CODE, code), (PT, pt), (ZH, zt), (ROWHI, rows), (DATA, b"".join(data))])
+             [(CODE, code), (PT, pt), (ZH, zt), (ROWHI, rows), (DATA, b"".join(data)),
+              (LINE, lcode), (XT, xt), (GPAGE, gpage), (YLO, ylo), (LIM, lim)])
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst, a.labels, len(code)
