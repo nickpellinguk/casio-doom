@@ -37,6 +37,7 @@ VIEW.pop('C')
 MATERIAL = os.environ.get("MATERIAL", "glass")
 VIEW['MIRROR'] = MATERIAL == "mirror"
 if VIEW['MIRROR']: VIEW['SKY'] = (.25, .55)          # horizon white, then dithered, black overhead
+if VIEW['MIRROR']: VIEW.update(CHECK=1.2, XOFF=.6)     # big checks: the reflection squeezes them
 L = (0.0, 1.0, 0.55); n = math.sqrt(sum(v * v for v in L))
 VIEW['SHADOW'] = tuple(v / n for v in L)         # light above and behind: the shadow falls towards us
 VIEW['DITHER'] = lambda i, j: (min(i, 95 - i) + j) % 2     # mirror-symmetric 50% dither
