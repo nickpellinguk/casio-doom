@@ -306,12 +306,31 @@ Where the cycles go, per dot product:
 The arithmetic is now cheap: about 155 cycles per term for both nibbles. Loading the
 forms is over half the time, because bank 0 holds one vector's forms at a time.
 
-**Next: a matrix times four vectors**, loading each Xⱼ's forms once for all three rows.
+## A matrix times four vectors
 
-- Three accumulators, one per row, in bank 1.
-- Two routine pages per accumulator.
-- The chain becomes LOAD₀ then the row routines for column 0, LOAD₁ and so on.
-- Forms are then loaded 3 times per matrix product instead of 9.
+`mat.py` computes a 3×3 matrix (signed bytes) times four vectors at once. The chain runs
+column by column, so each Xⱼ's forms are loaded once and used for all three rows:
+
+```
+LOAD, H0, L0, H1, L1, H2, L2   (column 0)   … columns 1 and 2 …   EXIT
+```
+
+- **Accumulators.** Each row has its own accumulator in bank 1 ($48, $50, $60).
+- **Routine pages.** Each row has its own high and low page, so there are six pages.
+- **The chain.** It is 44 bytes of RAM. Only its 18 routine low bytes are written per product.
+
+```bash
+python3 examples/space/mat.py
+```
+
+| | |
+|---|---|
+| Products (3×3 matrix × 4 vectors) | 24, all 72 rows exact |
+| Cycles per product | **3327** (1109 per row, 370 per 4-lane multiply-add, 92 per lane) |
+| ROM | six pages of about 245 bytes, plus 48 bytes |
+| Compared with three separate dot products | 5499 cycles; this is 40% fewer |
+
+That is 36 signed 8×16-bit multiply-adds in 3327 cycles.
 
 ## Unrolled into ROM: the model's coordinates baked into code
 
