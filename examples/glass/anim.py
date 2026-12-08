@@ -32,6 +32,9 @@ DELAY = int(os.environ.get("DELAY", "12"))   # padding per frame, x 5140 cycles
 
 VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45, XOFF=.225)
 VIEW.pop('C')
+L = (0.0, 1.0, 0.55); n = math.sqrt(sum(v * v for v in L))
+VIEW['SHADOW'] = tuple(v / n for v in L)         # light above and behind: the shadow falls towards us
+VIEW['DITHER'] = lambda i, j: (min(i, 95 - i) + j) % 2     # mirror-symmetric 50% dither
 
 
 def centre(k):
