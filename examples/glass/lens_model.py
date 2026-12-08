@@ -14,9 +14,11 @@ import math, os
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-MESSAGE = "  Greetings from the Casio demo scene ...  "
-FONT = "/usr/share/fonts/truetype/freefont/FreeMonoBold.ttf"
-FONTSIZE = 15
+MESSAGE = " Greetings from the Casio demo scene "
+FONT = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
+INK = 90                           # threshold of the 2x rendering
+FONTSIZE, CELL = 13, 8             # nominal 1x size and cell; everything comes from a 2x rendering
+HTOP, HH = 5, 24                   # rows of the 2x rendering kept (its ink)
 TY, TH = 24, 16                    # text strip rows (bands 3 and 4)
 CX, CY = 47.5, 31.5                # glass centre (between pixel centres: symmetric)
 RG = 19.0                          # glass radius (pixels); the rim ring is RG..RR
@@ -25,26 +27,39 @@ M0 = 2.0                           # magnification at the centre
 ASPH = 3.0                         # aspheric power: higher keeps the middle flat and squeezes the edge harder
 
 
+def render_fine():
+    """The message at 2x (26 px type, 16 px cells), 2 TH rows; 1 = ink."""
+    font = ImageFont.truetype(FONT, 2 * FONTSIZE)
+    im = Image.new("L", (2 * CELL * len(MESSAGE), 2 * TH), 255)
+    d = ImageDraw.Draw(im)
+    for i, ch in enumerate(MESSAGE):
+        d.text((2 * CELL * i, 2), ch, font=font, fill=0)
+    return (np.array(im) < INK).astype(np.uint8)
+
+
 def text_strip():
-    """TH x W array, 1 = black, of the message; W is a whole number of columns."""
-    font = ImageFont.truetype(FONT, FONTSIZE)
-    w = int(font.getlength(MESSAGE)) + 1
-    im = Image.new("L", (w, TH), 255)
-    ImageDraw.Draw(im).text((0, -2), MESSAGE, font=font, fill=0)
-    return (np.array(im) < 110).astype(np.uint8)
+    """TH x W array, 1 = black: the paper's text, the 2x rendering halved (2 of 4 inked)."""
+    a = render_fine(); h, w = a.shape
+    return (a.reshape(h // 2, 2, w // 2, 2).sum(axis=(1, 3)) >= 2).astype(np.uint8)
+
+
+def text_fine():
+    """HH x 2W array: the 2x rendering the glass magnifies (row r is paper row (r + HTOP) / 2)."""
+    return render_fine()[HTOP:HTOP + HH]
 
 
 def source(x, y):
-    """Paper pixel (column offset du from x, row v) seen at screen pixel (x, y), or None for the rim."""
+    """Fine-text pixel (column offset from 2x, fine row) seen at screen pixel (x, y), None for the rim;
+    (0, -1) outside the glass."""
     dx, dy = x + .5 - CX - .5, y + .5 - CY - .5
     r = math.hypot(dx, dy)
-    if r >= RR: return 0, y
+    if r >= RR: return 0, -1
     if r >= RG: return None
     q = r / RG
     rs = r / M0 * (1 + (M0 - 1) * q ** ASPH)       # source radius: 1/M0 in the middle, 1 at the rim (squeezed edge)
     k = rs / r if r > 0 else 1 / M0
     u, v = CX + .5 + dx * k, CY + .5 + dy * k
-    return int(math.floor(u)) - x, int(math.floor(v))
+    return int(math.floor(2 * u)) - 2 * x, int(math.floor(2 * (v - TY))) - HTOP
 
 
 def table():
@@ -78,8 +93,9 @@ def background():
     return img
 
 
-def frame(s, strip=None, tab=None, bg=None):
+def frame(s, strip=None, tab=None, bg=None, fine=None):
     strip = text_strip() if strip is None else strip
+    fine = text_fine() if fine is None else fine
     tab = table() if tab is None else tab
     bg = background() if bg is None else bg
     W = strip.shape[1]
@@ -88,9 +104,10 @@ def frame(s, strip=None, tab=None, bg=None):
         for y in range(TY, TY + TH):
             if math.hypot(x - CX, y - CY) >= RR: img[y, x] = strip[y - TY, (x + s) % W]
     for (x, y), st in tab.items():
-        if st is None or not (TY <= st[1] < TY + TH) or x > 94 or y > 62: continue
+        if st is None or not (0 <= st[1] < HH) or x > 95: continue
+        if math.hypot(x - CX, y - CY) >= RG: continue
         du, v = st
-        img[y, x] = strip[v - TY, (x + du + s) % W]
+        img[y, x] = fine[v, (2 * (x + s) + du) % (2 * W)]
     return img
 
 

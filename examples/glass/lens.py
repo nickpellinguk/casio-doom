@@ -33,7 +33,7 @@ STEP = 2                                 # scroll (columns) per frame
 FPS = float(os.environ.get("FPS", "20"))
 PERIOD = 910000 / FPS
 
-OUT, LDR, B0 = 0x00, 0x01, 0x11
+OUT, LDR, OLD, B0 = 0x00, 0x01, 0x02, 0x11
 TBL, TBH, P3L, P3H, P4L, P4H, FCL, FCH = 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67
 K_T, K_P, K_P2 = 0x18, 0x1A, 0x1C          # bank-0 pairs: TH * STEP, STEP, STEP
 
@@ -53,17 +53,31 @@ def rou0(a, reg):
     a.buf += bytes([0xEE, ASM._byte1_for_reg(0xEE, reg) & 0x7F])
 
 
+def rod0(a, reg):                        # bank-0 rotate right through carry
+    a.buf += bytes([0xFE, ASM._byte1_for_reg(0xFE, reg) & 0x7F])
+
+
 def i_from(a, ireg, lo, hi):
     a.movrr0(0x38 + ireg, lo); a.movrr0(B0, hi); a.movrr(0x78 + ireg, B0)
 
 
-def lens_bytes(tab, bg):
-    """{band: {x: [(kind, value) for w in rotate order]}}; kind 'L' = load (offset), 'K' = constant bit."""
-    look = {}
+HB = M.HH // 2                           # bytes per fine column: rows 2j in bit 7, 2j+1 in bit 0
+
+
+def lookups(tab):
+    """{(x, y): (fine column relative to 2x, fine row)} for glass pixels that can show ink."""
+    out = {}
     for (x, y), st in tab.items():
-        if x > 95 or y > 63: continue
-        if st is not None and M.TY <= st[1] < M.TY + M.TH:
-            look[(x, y)] = st[0] * M.TH + st[1] - M.TY
+        if x > 95 or y > 63 or st is None or math.hypot(x - M.CX, y - M.CY) >= M.RG: continue
+        if 0 <= st[1] < M.HH: out[(x, y)] = st
+    return out
+
+
+def lens_bytes(tab, bg, toff):
+    """{band: {x: (keep, [(kind, value) for each pixel in rotate order])}}: kind 'L' = load
+    (offset from the column pointer, odd row), 'K' = constant bit, 'E' = keep the buffer's bit
+    (keep: the byte's old value is loaded first)."""
+    look = lookups(tab)
     out = {}
     for (x, y) in tab:                              # bytes showing magnified text, and every
         if x < 96 and ((x, y) in look or M.TY <= y < M.TY + M.TH):    # glass byte the text copy overwrote
@@ -73,25 +87,28 @@ def lens_bytes(tab, bg):
             px = []
             for w in (4, 5, 6, 7, 0, 1, 2, 3):
                 y = 8 * b + w
-                if (x, y) in look: px.append(('L', look[(x, y)]))
+                if (x, y) in look:
+                    du, v = look[(x, y)]
+                    px.append(('L', du * HB + v // 2, v % 2))     # from fine column 2x
                 elif M.TY <= y < M.TY + M.TH and math.hypot(x - M.CX, y - M.CY) >= M.RR:
-                    px.append(('L', y - M.TY))                     # plain text beside the glass
+                    px.append(('E',))                              # plain text beside the glass
                 else: px.append(('K', int(bg[y, x])))
-            cols[x] = px
+            cols[x] = (any(k[0] == 'E' for k in px), px)
     return out
 
 
-def emit(W, lens, stop_after=None, delay=(0, 0)):
+def emit(W, lens, toff, stop_after=None, delay=(0, 0)):
+    """lens from lens_bytes; the fine text pointer starts at TT and moves 2 STEP columns a frame."""
     a = Asm(CODE); L = Kn.L
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
-    a.ld0(K_T, M.TH * STEP); a.ld0(K_T + 1, 0)
+    a.ld0(K_T, 2 * HB * STEP); a.ld0(K_T + 1, 0)
     a.ld0(K_P, STEP); a.ld0(K_P + 1, 0); a.ld0(K_P2, STEP); a.ld0(K_P2 + 1, 0)
     if stop_after is not None: a.ld(0x6E, stop_after & 0xFF); a.ld(0x6D, stop_after >> 8)
     nfr = W // STEP
     p4 = P3 + W + 96
     a.label("cycle")
-    for r, v in ((TBL, TT), (P3L, P3), (P4L, p4), (FCL, nfr)):
+    for r, v in ((TBL, (TT - toff * HB) & 0xFFFF), (P3L, P3), (P4L, p4), (FCL, nfr)):   # TB + 2x HB: fine column 2x
         a.ld(r, v & 0xFF); a.ld(r + 1, v >> 8)
     a.ldw(0, BG); a.ldw(2, FB - 1); a.ld(0x57, 96)                  # picture -> buffer, once: each frame
     a.label("bg")                                                     # rewrites the text bands and the glass
@@ -106,19 +123,25 @@ def emit(W, lens, stop_after=None, delay=(0, 0)):
         a.sb(0x57, 1); a.jmp(lp, cc="NZ")
     for band in sorted(lens):                                         # under the glass
         cols = lens[band]
-        i_from(a, 0, TBL, TBH); a.ldw(2, FB + 96 * band)
+        i_from(a, 0, TBL, TBH); a.ldw(2, FB + 96 * band)              # I0: fine column 2x - toff
         at = 0
         for x in sorted(cols):
-            step = (x - at) * M.TH
+            step = (x - at) * 2 * HB
             while step: k = min(step, 255); a.adw(0, k); step -= k
             at = x
-            for kind, v in cols[x]:
-                if kind == 'L':
-                    assert -255 <= v <= 255, v
-                    a.ld_io(LDR, 0, abs(v), minus=v < 0); a.biu(LDR)
+            keep, px = cols[x]
+            if keep: a.ld_io(OLD, 2, x)
+            for p in px:
+                if keep: a.biu(OLD)                                   # the old bit -> carry
+                if p[0] == 'L':
+                    v = p[1]; assert -255 <= v <= 255, v
+                    a.ld_io(LDR, 0, abs(v), minus=v < 0)
+                    if p[2]: rod0(a, LDR)                             # odd fine row: bit 0
+                    else: a.biu(LDR)                                  # even fine row: bit 7
                     rou0(a, OUT)
-                elif v: a.stc(0x5F); rou0(a, OUT)
-                else: a.biu(OUT)                                  # paper: shift in a 0
+                elif p[0] == 'E': rou0(a, OUT)
+                elif p[1]: a.stc(0x5F); rou0(a, OUT)
+                else: a.biu(OUT)                                      # paper: shift in a 0
             a.st_io(OUT, 2, x)
     for bank in (0, 1):                                               # buffer -> LCD
         D.gfx_cmd(a, bank)
@@ -142,23 +165,29 @@ def emit(W, lens, stop_after=None, delay=(0, 0)):
     return a
 
 
-def data():
-    strip = M.text_strip(); W = strip.shape[1]
-    W += W % STEP                                                    # whole number of frames
-    strip = np.hstack([strip, np.zeros((M.TH, W - strip.shape[1]), np.uint8)])
+def data(tab):
+    strip = M.text_strip(); W = strip.shape[1]; fine = M.text_fine()
+    assert W % STEP == 0
+    look = lookups(tab)
+    cols = [2 * x + du for (x, y), (du, v) in look.items()]
+    toff, span = min(cols), max(cols) - min(cols) + 1                 # fine columns the glass reaches
+    nf = 2 * (W - STEP) + span
+    fext = np.hstack([fine, fine])[:, toff % (2 * W):][:, :nf] if False else \
+        np.take(fine, [(c + toff) % (2 * W) for c in range(nf)], axis=1)
+    tt = bytes((0x80 if fext[2 * j, c] else 0) | (1 if fext[2 * j + 1, c] else 0)
+               for c in range(nf) for j in range(HB))
     ext = np.hstack([strip, strip[:, :96]])                           # columns past the end wrap
-    tt = bytes(0x80 if ext[v, u] else 0 for u in range(ext.shape[1]) for v in range(M.TH))
     p3 = bytes(sum(((0x8 >> (w % 4)) << (4 * (w // 4))) for w in range(8) if ext[w, u]) for u in range(W + 96))
     p4 = bytes(sum(((0x8 >> (w % 4)) << (4 * (w // 4))) for w in range(8) if ext[8 + w, u]) for u in range(W + 96))
-    return strip, W, tt, p3, p4
+    return strip, fine, W, toff, tt, p3, p4
 
 
 def build(stop_after=None, delay=(0, 0)):
-    strip, W, tt, p3, p4 = data()
     tab = M.table(); bg = M.background()
-    lens = lens_bytes(tab, bg)
-    code = emit(W, lens, stop_after, delay).assemble()
-    a = emit(W, lens, stop_after, delay); a.assemble()
+    strip, fine, W, toff, tt, p3, p4 = data(tab)
+    lens = lens_bytes(tab, bg, toff)
+    code = emit(W, lens, toff, stop_after, delay).assemble()
+    a = emit(W, lens, toff, stop_after, delay); a.assemble()
     assert CODE + len(code) <= 0x4000, f"code {len(code)} bytes"
     assert P3 + len(p3) + len(p4) <= CODE and TT + len(tt) <= XR.high_free()[0][1]
     dst = os.path.join(ROOT, "out", "rom-lens"); os.makedirs(dst, exist_ok=True)
@@ -169,12 +198,12 @@ def build(stop_after=None, delay=(0, 0)):
     XR.place(rom1, [(BG, pack(bg)), (P3, p3), (P3 + len(p3), p4), (TT, tt), (CODE, code)])
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return a.labels, dst, len(code), len(tt) + len(p3) + len(p4) + 768, (strip, W, tab, bg)
+    return a.labels, dst, len(code), len(tt) + len(p3) + len(p4) + 768, (strip, W, tab, bg, fine)
 
 
 def model(n, ctx):
-    strip, W, tab, bg = ctx
-    return M.frame((n * STEP) % W, strip, tab, bg)
+    strip, W, tab, bg, fine = ctx
+    return M.frame((n * STEP) % W, strip, tab, bg, fine)
 
 
 def bench(labels, dst, n):
