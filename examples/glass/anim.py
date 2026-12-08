@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Moving glass ball: a glass sphere rolls round a loop on the checkerboard, native.
 
-The empty checkerboard is stored once (768 LCD bytes). Each of the N ball frames
-is stored as runs of LCD bytes that differ from it. Per frame the player copies
+The scene is mirror-symmetric about the screen's centre line (between columns 47
+and 48; the hidden 96th LCD column is rendered too), and so is the ball's loop.
+The empty checkerboard is stored once (768 LCD bytes). Only the frames with the
+ball on the left half are stored, as runs of LCD bytes that differ from the
+board; the right-half frames are the same frames sent to the LCD back to front. Per frame the player copies
 the board from ROM into a RAM frame buffer, writes that frame's runs over it and
 streams the buffer to the LCD. RAM use is the 768-byte buffer at $4000.
 
@@ -21,26 +24,32 @@ import glass as G
 
 ROOT = Kn.ROOT
 HOOK, CODE = 0x7138, 0x8000
-BG, FTAB, DATA = 0x0000, 0x0300, 0x0340
+BG, FTAB, DATA = 0x0000, 0x0300, 0x0400
 FB = 0x4000
 N = 20                                   # frames round the loop
 GAP = 3                                  # unchanged bytes allowed inside a run
 DELAY = int(os.environ.get("DELAY", "9"))   # padding per frame, x 5140 cycles
 
-VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45)
+VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45, XOFF=.225)
 VIEW.pop('C')
 
 
 def centre(k):
     a = 2 * math.pi * k / N
-    return (0.3 + 1.6 * math.cos(a), 1.0, 1.2 + 0.9 * math.sin(a))
+    return (1.6 * math.cos(a), 1.0, 1.2 + 0.9 * math.sin(a))
 
 
 def picture(c):
     """64 x 96, 1 = black (the LCD's spare row and column stay white)."""
     img = np.zeros((64, 96), np.uint8)
-    img[:63, :95] = np.array(G.render(**VIEW, C=c)) < 128
+    img[:63] = np.array(G.render(96, 63, **VIEW, C=c)) < 128
     return img
+
+
+def source(k):
+    """Frame k shows stored frame src, mirrored or not: frames 5..15 have the ball
+    left of centre; frame k and frame 10 - k are mirror images."""
+    return (k, 0) if N // 4 <= k <= 3 * N // 4 else ((N // 2 - k) % N, 1)
 
 
 def pack(img):                           # 64x96 -> 768 LCD bytes (band-major)
@@ -77,13 +86,13 @@ def encode(bg, frames):
     return blobs
 
 
-def emit(ptrs, stop_after=None):
+def emit(ftab, stop_after=None):
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     if stop_after is not None: a.ld(0x6E, stop_after & 0xFF); a.ld(0x6D, stop_after >> 8)
     a.label("cycle")
-    a.ld(0x5C, FTAB & 0xFF); a.ld(0x5D, FTAB >> 8); a.ld(0x5E, len(ptrs))
+    a.ld(0x5C, FTAB & 0xFF); a.ld(0x5D, FTAB >> 8); a.ld(0x5E, N)
     a.label("frame")
     a.label("A")
     a.ldw(0, BG); a.ldw(2, FB - 1); a.ld(0x57, 96)              # board -> frame buffer
@@ -91,7 +100,7 @@ def emit(ptrs, stop_after=None):
     a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stm(0x48, 0x4F, ireg=2, bank1=True)
     a.sb(0x57, 1); a.jmp("bg", cc="NZ")
     a.movrr0(0x38, 0x5C); a.movrr0(0x11, 0x5D); a.movrr(0x78, 0x11)   # I0 = table entry
-    a.ldm(0x50, 0x51, ireg=0, bank1=True)
+    a.ldm(0x50, 0x56, ireg=0, bank1=True)                     # runs ptr, mirror flag (0x56)
     a.movrr(0x5C, 0x38); a.movrr0(0x11, 0x78); a.movrr(0x5D, 0x11)
     a.movrr0(0x39, 0x50); a.movrr0(0x11, 0x51); a.movrr(0x79, 0x11)   # I1 = this frame's runs
     a.label("run")
@@ -103,16 +112,31 @@ def emit(ptrs, stop_after=None):
     a.sb(0x52, 1); a.jmp("cp", cc="NZ")
     a.jmp("run")
     a.label("send")
+    a.an(0x56, 0xFF); a.jmp("mirror", cc="NZ")
     for bank in (0, 1):
         D.gfx_cmd(a, bank)
         a.ldw(0, FB + 384 * bank); a.ld(0x57, 48)
         lp = Kn.L("lcd"); a.label(lp)
         a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stlem(0x48, 0x4F, DAT)
         a.sb(0x57, 1); a.jmp(lp, cc="NZ")
+    a.ld(0x5F, DELAY); a.jmp("B")
+    a.label("mirror")                                       # each band read from its right end
+    for bank in (0, 1):
+        D.gfx_cmd(a, bank)
+        a.ldw(0, FB + 384 * bank + 95); a.ld(0x58, 4)
+        bl = Kn.L("mb"); a.label(bl); a.ld(0x57, 12)
+        lp = Kn.L("lcm"); a.label(lp)
+        for r in range(0x48, 0x50): a.ld_dec(r, 0)
+        a.stlem(0x48, 0x4F, DAT)
+        a.sb(0x57, 1); a.jmp(lp, cc="NZ")
+        a.adw(0, 192); a.sb(0x58, 1); a.jmp(bl, cc="NZ")
+    a.ld(0x5F, max(0, DELAY - 2))                           # reading back to front is ~10k cycles slower
     a.label("B")
     if DELAY:
-        a.ld(0x58, DELAY); a.label("dl"); a.ld(0x59, 0); a.label("di")
+        a.movrr0(0x11, 0x5F); a.movrr(0x58, 0x11); a.an(0x58, 0xFF); a.jmp("nod", cc="NZ", neg=True)
+        a.label("dl"); a.ld(0x59, 0); a.label("di")
         a.sb(0x59, 1); a.jmp("di", cc="NZ"); a.sb(0x58, 1); a.jmp("dl", cc="NZ")
+        a.label("nod")
     if stop_after is not None:
         a.sb(0x6E, 1); a.jmp("go", cc="C", neg=True); a.sb(0x6D, 1); a.jmp("halt", cc="C")
         a.label("go")
@@ -124,21 +148,32 @@ def emit(ptrs, stop_after=None):
 _cache = {}
 def pictures():
     if not _cache:
-        _cache['bg'] = picture((0, -50, 0))
-        _cache['fr'] = [picture(centre(k)) for k in range(N)]
+        bg = picture((0, -50, 0)); bg[:, 48:] = bg[:, 47::-1]         # exactly symmetric
+        fr = [None] * N
+        for k in range(N):
+            s, m = source(k)
+            if not m: fr[k] = picture(centre(k))
+        for k in range(N):
+            s, m = source(k)
+            if m: fr[k] = fr[s][:, ::-1].copy()
+        _cache['bg'], _cache['fr'] = bg, fr
     return _cache['bg'], _cache['fr']
 
 
 def build(stop_after=None):
     bgimg, frimgs = pictures()
-    bg = pack(bgimg); frames = [pack(f) for f in frimgs]
-    blobs = encode(bg, frames)
+    bg = pack(bgimg)
+    stored = sorted({source(k)[0] for k in range(N)})
+    blobs = encode(bg, [pack(frimgs[k]) for k in stored])
     ptrs, p = [], DATA
     for b in blobs: ptrs.append(p); p += len(b)
     assert p <= 0x4000, "frame data does not fit below $4000"
-    ftab = b"".join(bytes([q & 0xFF, q >> 8]) for q in ptrs)
-    code = emit(ptrs, stop_after).assemble()
-    a = emit(ptrs, stop_after)
+    ftab = b""
+    for k in range(N):
+        s, m = source(k); q = ptrs[stored.index(s)]
+        ftab += bytes([q & 0xFF, q >> 8, 0, 0, 0, 0, m])
+    code = emit(ftab, stop_after).assemble()
+    a = emit(ftab, stop_after)
     dst = os.path.join(ROOT, "out", "rom-glass"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -168,13 +203,13 @@ if __name__ == "__main__":
     ap.add_argument("--gif", help="record the emulator's screen to this GIF")
     o = ap.parse_args()
     ok = True
-    for n in (0, 7, 19, 20, 33):
+    for n in (0, 3, 7, 12, 19, 20, 33):
         shot = os.path.join(ROOT, "out", f"glass{n}.pgm")
         cyc, cs, ds, frimgs = run_until(n, shot)
         diff = int((np.array(D.read_pgm(shot)) != frimgs[n % N]).sum())
         ok &= diff == 0
         print(f"frame {n:2d}: pixel diffs {diff}   frame {cyc} cycles = {910000 / cyc:.1f} fps")
-    print(f"code {cs} bytes, board 768 + frame data {ds} bytes; all exact: {ok}")
+    print(f"code {cs} bytes, board 768 + {len({source(k)[0] for k in range(N)})} stored frames {ds} bytes; all exact: {ok}")
     if o.gif:
         from PIL import Image
         labels, dst, *_ = build()

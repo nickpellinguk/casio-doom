@@ -16,6 +16,7 @@ IOR = 1.5
 EYE = (0.0, 4.0, -5.0)
 PITCH, FOV = -35.0, 50.0
 TABLE = 99.0                       # radius of the checkered table
+XOFF = 0.0                         # board shift in x (CHECK/2 centres a check on x=0)
 RIM = .97                          # rays this close to the edge (as sin) are drawn black
 
 def sub(a, b): return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
@@ -33,7 +34,7 @@ def floor(p, d):
     if d[1] >= 0: return 1
     t = -p[1] / d[1]; x, z = p[0] + t * d[0], p[2] + t * d[2]
     if x * x + z * z > TABLE * TABLE: return 0                  # off the table: black
-    return (math.floor(x / CHECK) + math.floor(z / CHECK)) % 2
+    return (math.floor((x + XOFF) / CHECK) + math.floor(z / CHECK)) % 2
 
 def trace(p, d):
     oc = sub(p, C); b = dot(oc, d); c = dot(oc, oc) - RAD * RAD; disc = b * b - c
