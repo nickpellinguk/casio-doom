@@ -215,7 +215,7 @@ if __name__ == "__main__":
         labels, dst, *_ = build()
         rec = os.path.join(ROOT, "out", "glass-rec"); os.makedirs(rec, exist_ok=True)
         for f in glob.glob(os.path.join(rec, "*.pgm")): os.remove(f)
-        ms = int((cyc + DELAY * 5140) / 910)
+        ms = round((cyc + max(0, DELAY - 2) * 5140) / 910)     # cyc is frame 0, a mirrored one
         sc = os.path.join(ROOT, "out", "glass-rec.txt")
         open(sc, "w").write(f"wait 2500\npress AC\nscale 1\nrecord {rec} {ms} {labels['B']:04X}\n"
                             f"wait {3 * N * ms + 500}\nrecord off\n")
