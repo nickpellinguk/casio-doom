@@ -304,15 +304,18 @@ def emit_spr(a, mk=None):
     a.movrr0(0x1D, 0x4D); a.addrr(0x43, 0x1D)                           # FB + column (no carry)
     a.movrr0(0x3A, 0x43); a.movrr0(0x39, 0x43); a.ad(0x39, 1)
     a.movrr0(0x1D, 0x4E); a.movrr(0x79, 0x1D); a.movrr(0x7A, 0x1D)
-    bl, bf, bs = L("sp_b"), L("sp_bf"), L("sp_bs")
-    a.label(bl)
-    a.ldm(0x50, 0x57, ireg=1); a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    bl, bf, bs = L("sp_b"), L("sp_bf"), L("sp_bs")                      # (one loop per direction)
     a.an(0x48, 0xFF); a.jmp(bf, cc="NZ", neg=True)
+    a.label(bl)                                                          # mirrored: bytes reversed, leftward
+    a.ldm(0x50, 0x57, ireg=1); a.ldm(0x00, 0x07, ireg=0, bank1=False)
     for r in range(8): (a.xorrr if CHQ else a.andrr)(0x50 + r, 7 - r)
-    a.stm(0x50, 0x57, ireg=2); a.ad(0x39, 256 - 16); a.ad(0x3A, 256 - 16); a.jmp(bs)
-    a.label(bf); (a.xrm if CHQ else a.andm)(0x50, 0x00, 8); a.stm(0x50, 0x57, ireg=2)
+    a.stm(0x50, 0x57, ireg=2); a.ad(0x39, 256 - 16); a.ad(0x3A, 256 - 16)
+    a.sb(0x44, 1); a.jmp(bl, cc="NZ"); a.jmp(bs)
+    a.label(bf)                                                          # forward
+    a.ldm(0x50, 0x57, ireg=1); a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    (a.xrm if CHQ else a.andm)(0x50, 0x00, 8); a.stm(0x50, 0x57, ireg=2)
+    a.sb(0x44, 1); a.jmp(bf, cc="NZ")
     a.label(bs)
-    a.sb(0x44, 1); a.jmp(bl, cc="NZ")
     if CHQ:                                                              # the run: k blocks of VR, then the
         tn, tl, tf = L("sp_t"), L("sp_l"), L("sp_tf")                    #  o bytes past its end XORed back
         a.movrr0(0x1D, 0x45); a.movrr(0x44, 0x1D); a.an(0x44, 0x0F); a.jmp(tn, cc="NZ", neg=True)
