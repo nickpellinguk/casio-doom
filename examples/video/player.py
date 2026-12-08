@@ -413,7 +413,7 @@ if __name__ == "__main__":
         sc = os.path.join(ROOT, "out", "video-rec.txt")
         ms = int(1000 / o.fps)
         open(sc, "w").write(f"wait 2500\npress AC\nscale 1\nrecord {rec} {ms} {labels['B']:04X}\n"
-                            f"wait {int(len(frames) * ms + 2000)}\nrecord off\n")
+                            f"wait {int(sum(np.maximum(dur, period)) / 910 + 2000)}\nrecord off\n")
         subprocess.run([os.path.join(ROOT, "build/fxrun"), "-d", dst, sc], check=True)
         ims = [Image.open(f).convert("L").point(lambda v: 40 if v < 128 else 200)
                .resize((3 * 96, 3 * 64), Image.NEAREST) for f in sorted(glob.glob(os.path.join(rec, "*.pgm")))]
