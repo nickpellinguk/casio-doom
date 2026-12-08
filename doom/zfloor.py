@@ -62,7 +62,8 @@ def tables():
 
 TAB = None
 RECIP4 = [0] + [min(255, round(1024 / w)) for w in range(1, 256)]
-GREYROW = [[1 if R.BAYER[y % 4][x % 4] >= 2 else 0 for x in range(4)] for y in range(4)]
+GREYROW = ([[1 if R.BAYER[y % 4][x % 4] >= 2 else 0 for x in range(4)] for y in range(4)] if os.environ.get("HATCH") == "1"
+           else [[1] * 4 for _ in range(4)])                     # far rows under walls: black (HATCH=1: the old grey)
 
 
 def wall_bottom(c):
@@ -82,7 +83,7 @@ def floor(img, cols, px, py, k, stats=None):
     st = stats if stats is not None else {}
     def plot(x, y):
         if 0 <= x < W and y >= wb[x]: img[y][x] = 0
-    for y in range(HOR + 1, Y0):                          # far: sparse grey
+    for y in range(HOR + 1, Y0):                          # far: black under walls (HATCH=1: sparse grey)
         for x in range(W):
             if y >= wb[x]: img[y][x] = GREYROW[y % 4][x % 4]
     for y in ROWS_:
