@@ -332,7 +332,62 @@ python3 examples/space/mat.py
 
 That is 36 signed 8×16-bit multiply-adds in 3327 cycles.
 
-## Unrolled into ROM: the model's coordinates baked into code
+## Milestone 2: one tumbling ship
+
+![The ship tumbling on the emulated fx-7000G](ship.gif)
+
+`ship.py` draws an original 9-vertex ship as a hidden-line wireframe, entirely on the
+NM-320. Each frame:
+
+1. **Turn.** The three axis vectors (16-bit, 1.0 = $7000) turn by two Minsky rotations of
+   1/16 rad. The matrix bytes are their high bytes. A Python run of 5000 frames stays
+   within 4% of orthonormal, so this milestone needs no tidying.
+2. **Chain.** The matrix's routine bytes are written into the `mat.py` chain once per
+   frame, plus a 6-byte chain for the depth row alone.
+3. **Vertices**, four per CAL through the matrix. They are then projected through one
+   4 KB table, P[z][x] = x·F/(D+z), indexed by the lanes' high bytes.
+4. **Faces**, four normals per CAL through the depth-row chain. A face is visible when its
+   view depth is below a per-face threshold, so the test is correct under perspective.
+5. **Edges** are drawn if either face is visible. A Bresenham line is drawn into a RAM
+   frame buffer in natural bit order (bit 7 at the top of each band).
+6. **LCD.** The buffer streams out 8 bytes at a time with an unrolled `swp` per byte, and
+   is cleared behind.
+
+The Python model takes the same integer steps. Its frames match the emulator's LCD
+pixel for pixel.
+
+```bash
+python3 examples/space/ship.py
+```
+
+Add `gif` to also record the GIF.
+
+| Frame | Cycles | fps (at 910 k cycles/s) |
+|---|---|---|
+| 0 | 60,488 | 15.0 |
+| 7 | 74,574 | 12.2 |
+| 40 | 64,586 | 14.1 |
+| 111 | 64,700 | 14.1 |
+| 250 | 59,572 | 15.3 |
+| 399 | 71,038 | 12.8 |
+
+Where a frame's ~65 k cycles go:
+
+| Part | Cycles |
+|---|---|
+| Sending to the LCD (with the swaps and the clear) | 22,250 |
+| Line drawing | 17,000–20,000 |
+| Matrix chains (3 vertex batches, 4 normal batches) | 12,500–13,900 |
+| Unpacking and projecting the vertices | 3,050 |
+| Turning the axes and writing the chains | 2,200 |
+| Edge selection | 1,600 |
+| Face tests | 1,400 |
+
+The maths is now about a fifth of the frame. The LCD transfer is a third: it is a fixed
+cost, and only partial updates would cut it. Line drawing is the next largest; its
+inner loop is about 60 cycles a pixel.
+
+: the model's coordinates baked into code
 
 (A specialised alternative, kept for comparison.)
 
