@@ -90,8 +90,8 @@ def data_blobs():
     seen = {}                                                          # (identical columns stored once)
     for key, pg in PAGES.items():
         ty, par = key if isinstance(key, tuple) else (key, 0)
-        page = bytearray([0xFF] * 244)
-        for i in range(116):
+        page = bytearray([0xFF] * (128 + M.NH))
+        for i in range(M.NH):
             col = bytes(type_column(TYPES[ty], M.hrep(i), par))[:COLBYTES]
             if col not in seen:
                 seen[col] = alloc(free, COLBYTES); blobs.append((seen[col], col))
@@ -279,7 +279,7 @@ def build_test(px, py, k, name="rom-walls16"):
     code = a.assemble(); assert N.CODE + len(code) <= 0x3400, len(code)
     ct = bytearray()
     P = M.planes()
-    for kk in range(256): ct += bytes(P[b][kk] if (kk < 244 or kk == 255) else 0xFF for b in range(8))
+    for kk in range(256): ct += bytes(P[b][kk] if (kk < 2 * M.NH + M.GREY_BELOW or kk == 255) else 0xFF for b in range(8))
     blobs = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)), (N.COLTAB, bytes(ct)),
                           (N.GTAB, N.grey_table(ct, False)), (N.HIDX, bytes(M.hidx(h) for h in range(256)))]
     global ZM
