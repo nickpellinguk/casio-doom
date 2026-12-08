@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Moving glass ball: a glass sphere rolls round a loop on the checkerboard, native.
+"""Moving glass ball (MATERIAL=mirror: a mirror ball): a glass sphere rolls round a loop on the checkerboard, native.
 
 The scene is mirror-symmetric about the screen's centre line (between columns 47
 and 48; the hidden 96th LCD column is rendered too), and so is the ball's loop.
@@ -34,6 +34,10 @@ PERIOD = 910000 / FPS                    # cycles per frame; each frame's paddin
 
 VIEW = dict(G.V['5 as 2, ball on the table'], CHECK=.45, XOFF=.225, RAD=1.25)
 VIEW.pop('C')
+MATERIAL = os.environ.get("MATERIAL", "glass")
+VIEW['MIRROR'] = MATERIAL == "mirror"
+if VIEW['MIRROR']: VIEW['SKY'] = (.25, .55)          # horizon white, then dithered, black overhead
+if VIEW['MIRROR']: VIEW.update(CHECK=1.2, XOFF=.6)     # big checks: the reflection squeezes them
 L = (0.0, 1.0, 0.55); n = math.sqrt(sum(v * v for v in L))
 VIEW['SHADOW'] = tuple(v / n for v in L)         # light above and behind: the shadow falls towards us
 VIEW['DITHER'] = lambda i, j: (min(i, 95 - i) + j) % 2     # mirror-symmetric 50% dither
@@ -185,7 +189,7 @@ def build(stop_after=None, delays=None):
     code = emit(ftab, stop_after).assemble()
     assert len(code) <= CODEMAX
     a = emit(ftab, stop_after)
-    dst = os.path.join(ROOT, "out", "rom-glass"); os.makedirs(dst, exist_ok=True)
+    dst = os.path.join(ROOT, "out", f"rom-{MATERIAL}"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
@@ -202,7 +206,7 @@ def durations():
     labels, dst, *_ = build(stop_after=N + 1)
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}",
                BENCH_M=f"{labels['A']:04X}")
-    sc = os.path.join(ROOT, "out", "glass.txt")
+    sc = os.path.join(ROOT, "out", f"{MATERIAL}.txt")
     open(sc, "w").write(f"wait 2500\npress AC\nwait {1000 + N * 100}\n")
     err = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc],
                          capture_output=True, text=True, env=env).stderr
@@ -223,7 +227,7 @@ def delays():
 def run_until(n, shot):
     labels, dst, cs, ds, frimgs = build(stop_after=n, delays=delays())
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
-    sc = os.path.join(ROOT, "out", "glass.txt")
+    sc = os.path.join(ROOT, "out", f"{MATERIAL}.txt")
     open(sc, "w").write(f"wait 2500\npress AC\nwait {500 + n * 150}\nscale 1\nshot {shot}\n")
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc],
                          capture_output=True, text=True, env=env).stderr
@@ -240,7 +244,7 @@ if __name__ == "__main__":
     dur = durations()
     print(f"unpadded frames: {dur.min()}..{dur.max()} cycles; {(dur > PERIOD).sum()} of {N} over {PERIOD:.0f}")
     for n in (0, 3, 7, 12, 19, 20, 33):
-        shot = os.path.join(ROOT, "out", f"glass{n}.pgm")
+        shot = os.path.join(ROOT, "out", f"{MATERIAL}{n}.pgm")
         cyc, cs, ds, frimgs = run_until(n, shot)
         diff = int((np.array(D.read_pgm(shot)) != frimgs[n % N]).sum())
         ok &= diff == 0
@@ -249,10 +253,10 @@ if __name__ == "__main__":
     if o.gif:
         from PIL import Image
         labels, dst, *_ = build(delays=delays())
-        rec = os.path.join(ROOT, "out", "glass-rec"); os.makedirs(rec, exist_ok=True)
+        rec = os.path.join(ROOT, "out", f"{MATERIAL}-rec"); os.makedirs(rec, exist_ok=True)
         for f in glob.glob(os.path.join(rec, "*.pgm")): os.remove(f)
         ms = round(PERIOD / 910)
-        sc = os.path.join(ROOT, "out", "glass-rec.txt")
+        sc = os.path.join(ROOT, "out", f"{MATERIAL}-rec.txt")
         open(sc, "w").write(f"wait 2500\npress AC\nscale 1\nrecord {rec} {ms} {labels['B']:04X}\n"
                             f"wait {3 * N * ms + 500}\nrecord off\n")
         subprocess.run([os.path.join(ROOT, "build/fxrun"), "-d", dst, sc], check=True)

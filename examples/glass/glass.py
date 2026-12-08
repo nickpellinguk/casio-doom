@@ -16,6 +16,7 @@ IOR = 1.5
 EYE = (0.0, 4.0, -5.0)
 PITCH, FOV = -35.0, 50.0
 TABLE = 99.0                       # radius of the checkered table
+MIRROR = False                     # True: a mirror ball instead of glass
 SHADOW = None                      # unit vector towards the light: white checks in the ball's shadow return 2
 XOFF = 0.0                         # board shift in x (CHECK/2 centres a check on x=0)
 RIM = .97                          # rays this close to the edge (as sin) are drawn black
@@ -31,8 +32,12 @@ def refract(d, n, eta):
     if k < 0: return None
     return norm(mad(tuple(eta * x for x in d), n, eta * c - math.sqrt(k)))
 
+SKY = None                         # (white below, dithered below) elevations (sin) for a shaded sky
+
 def floor(p, d):
-    if d[1] >= 0: return 1
+    if d[1] >= 0:
+        if not SKY: return 1
+        return 1 if d[1] < SKY[0] else 2 if d[1] < SKY[1] else 0
     t = -p[1] / d[1]; x, z = p[0] + t * d[0], p[2] + t * d[2]
     if x * x + z * z > TABLE * TABLE: return 0                  # off the table: black
     c = (math.floor((x + XOFF) / CHECK) + math.floor(z / CHECK)) % 2
@@ -46,6 +51,7 @@ def trace(p, d):
     if disc <= 0 or b > 0: return floor(p, d)
     t = -b - math.sqrt(disc); q = mad(p, d, t); n = norm(sub(q, C))
     if -dot(d, n) < math.sqrt(1 - RIM * RIM): return 0           # edge ring
+    if MIRROR: return floor(q, mad(d, n, -2 * dot(d, n)))         # chrome: reflect off the surface
     d2 = refract(d, n, 1 / IOR)
     # inside: second hit, along d2 from q
     t2 = -2 * dot(sub(q, C), d2); q2 = mad(q, d2, t2); n2 = norm(sub(q2, C))
