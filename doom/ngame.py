@@ -75,7 +75,7 @@ def relocate(free):
 def layout():
     """-> (fixed and data blobs, the free list left)."""
     ct = bytearray(); P = M.planes()
-    for k in range(256): ct += bytes(P[b][k] if (k < 244 or k == 255) else 0xFF for b in range(8))
+    for k in range(256): ct += bytes(P[b][k] if (k < 2 * M.NH + M.GREY_BELOW or k == 255) else 0xFF for b in range(8))
     ft = N.floor_tables()
     fixed = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)),
                           (N.COLTAB + 8 * 255, bytes(ct[8 * 255:])),       # (only the empty column is drawn from here)

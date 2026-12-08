@@ -35,7 +35,7 @@ def cast(px, py, T, x, ZM):
 
 
 GPAGE = NW.TMAPS[0][0]
-HFLAT = int(os.environ.get("HFLAT", 12))            # below: far, drawn in the band's commonest type (was 24: a texel under ~2 pixels)
+HFLAT = int(os.environ.get("HFLAT", M.GREY_BELOW))     # below: far, drawn in the band's commonest type (was 24, then 12)
 FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
 
 
@@ -57,7 +57,7 @@ def column(face, px, py, T, x):
 
 def hcode(h):
     """CV's second byte: the offset of the column's address in its page (lo, hi): 2h for the far
-    heights (h < GREY_BELOW, drawn flat in the band's commonest type), 24 + 2 hidx(h) above."""
+    heights (h < GREY_BELOW, drawn flat in the band's commonest type), 2 GREY_BELOW + 2 hidx(h) above."""
     return 2 * h if h < M.GREY_BELOW else 2 * M.GREY_BELOW + 2 * M.hidx(h)
 
 
@@ -145,7 +145,7 @@ def data_blobs():
     for i, (adr, b) in enumerate(blobs):                                  # type pages: (lo, hi) at 24 + 2k
         if adr in pg:
             new = bytearray(256)
-            for k in range(116): new[EGREY + 2 * k], new[EGREY + 2 * k + 1] = b[k], b[128 + k]
+            for k in range(M.NH): new[EGREY + 2 * k], new[EGREY + 2 * k + 1] = b[k], b[128 + k]
             key = NW.KEYS[(adr >> 8) - NW.PAGES[NW.KEYS[0]]]                # far heights: the type's own column
             ty, par = key if isinstance(key, tuple) else (key, 0)
             for h in range(M.GREY_BELOW):
@@ -591,7 +591,7 @@ def build_test(px, py, k, name="rom-span16"):
     N.emit_log(a); N.emit_exp(a); emit_frame(a)
     code = a.assemble(); assert N.CODE + len(code) <= 0x3400, len(code)
     ct = bytearray(); P = M.planes()
-    for kk in range(256): ct += bytes(P[b][kk] if (kk < 244 or kk == 255) else 0xFF for b in range(8))
+    for kk in range(256): ct += bytes(P[b][kk] if (kk < 2 * M.NH + M.GREY_BELOW or kk == 255) else 0xFF for b in range(8))
     blobs = N.tables() + [(N.GREYT, bytes(M.GREYB)), (N.MFROMT, bytes(M.MASKFROM)), (N.COLTAB, bytes(ct)),
                           (N.GTAB, N.grey_table(ct, False)), (N.WBK, wbe_table())]
     db, zm = data_blobs()

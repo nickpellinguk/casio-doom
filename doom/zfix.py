@@ -32,7 +32,8 @@ LS = round(256 * math.log2(16 * 47.5 / PLANE))                        # screen s
 LK = round(256 * math.log2(K * 65536 * 4))                            # h88 = K * 65536 * 4 / z
 LM = round(256 * math.log2(2 * PLANE))                                # side clip: |c| <= 2 PLANE z
 L075, L125, L175 = (round(256 * math.log2(v)) for v in (0.75, 1.25, 1.75))
-GREY_BELOW = 12
+GREY_BELOW = 10
+NH, N0 = 128 - GREY_BELOW, 64 - GREY_BELOW            # table heights (116 at 12); those below 64
 
 # strips: flips (texel rows), the unique t values, rows per (t, h)
 STRIPS = R.STRIPS
@@ -359,21 +360,21 @@ def sclip_int(c0, z0, c1, z1, s0, s1):
 
 
 # ---------------------------------------------------------------- pre-built column bytes
-# 8 planes (one per band) of 256 bytes: [SEAM 116 heights][PLAIN 116 heights][grey solid 12]
+# 8 planes (one per band) of 256 bytes: [SEAM NH heights][PLAIN NH heights][grey solid GREY_BELOW]
 def hidx(h):
-    if h < GREY_BELOW: return 232 + h
-    if h < 64: return h - 12
-    if h < 128: return 52 + (h - 64) // 2
-    return 84 + (h - 128) // 4
+    if h < GREY_BELOW: return 2 * NH + h
+    if h < 64: return h - GREY_BELOW
+    if h < 128: return N0 + (h - 64) // 2
+    return N0 + 32 + (h - 128) // 4
 
 
 def hrep(i):                                  # the height a table entry is drawn at
-    if i < 52: return i + 12
-    if i < 84: return 64 + 2 * (i - 52)
-    return 128 + 4 * (i - 84)
+    if i < N0: return i + GREY_BELOW
+    if i < N0 + 32: return 64 + 2 * (i - N0)
+    return 128 + 4 * (i - N0 - 32)
 
 
-SIDBASE = {SEAM: 0, PLAIN: 116}
+SIDBASE = {SEAM: 0, PLAIN: NH}
 
 
 def raw_column(sid, h, grey):
@@ -391,10 +392,10 @@ def raw_column(sid, h, grey):
 def planes():
     P = [bytearray(256) for _ in range(8)]
     for sid, base in SIDBASE.items():
-        for i in range(116):
+        for i in range(NH):
             for b, v in enumerate(raw_column(sid, hrep(i), False)): P[b][base + i] = v
     for h in range(GREY_BELOW):
-        for b, v in enumerate(raw_column(0, h, True)): P[b][232 + h] = v
+        for b, v in enumerate(raw_column(0, h, True)): P[b][2 * NH + h] = v
     return [bytes(p) for p in P]
 
 
@@ -434,11 +435,11 @@ EMPTY_COL = with_ceiling([0xFF] * 8, HOR + 1)
 def planes():
     P = [bytearray(256) for _ in range(8)]
     for sid, base in SIDBASE.items():
-        for i in range(116):
+        for i in range(NH):
             col = with_ceiling(raw_column(sid, hrep(i), False), top_of(hrep(i)))
             for b, v in enumerate(col): P[b][base + i] = v
     for h in range(GREY_BELOW):
-        for b, v in enumerate(raw_column(0, h, True)): P[b][232 + h] = v
+        for b, v in enumerate(raw_column(0, h, True)): P[b][2 * NH + h] = v
     for b in range(8): P[b][255] = EMPTY_COL[b]
     return [bytes(p) for p in P]
 

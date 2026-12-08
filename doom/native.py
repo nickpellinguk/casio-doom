@@ -795,7 +795,7 @@ def floor_tables():
     """{address: bytes}: the wall bottom row per column-table entry, and the far floor grey."""
     import zfloor as FZ
     return {WBK: bytes(FZ.wall_bottom(None) if k == 255 else
-                       min(63, max(32, (2 * 32 + (k - 232 if k >= 232 else M.hrep(k % 116))) // 2)) for k in range(256)),
+                       min(63, max(32, (2 * 32 + (k - 2 * M.NH if k >= 2 * M.NH else M.hrep(k % M.NH))) // 2)) for k in range(256)),
             GREYWT: bytes(M.lcd_bits(sum(1 << r for r in range(7) if FZ.GREYROW[(32 + r) % 4][x] == 0)) for x in range(4))}
 
 
@@ -826,12 +826,12 @@ def build_data(entries, faces, poses, cull=False, floor=False):
     blobs = tables()
     blobs.append((GREYT, bytes(M.GREYB))); blobs.append((MFROMT, bytes(M.MASKFROM)))
     P = M.planes(); ct = bytearray()
-    for k in range(256): ct += bytes(P[b][k] if (k < 244 or k == 255) else 0xFF for b in range(8))
+    for k in range(256): ct += bytes(P[b][k] if (k < 2 * M.NH + M.GREY_BELOW or k == 255) else 0xFF for b in range(8))
     blobs.append((COLTAB, bytes(ct)))
     spare = [a_ for lo_, hi_ in SCHUNKS for a_ in range(lo_, hi_ - 7, 8)]
     for sid, pg in SPAGE.items():
-        page = bytearray([0xFF] * 244)
-        for i in range(116):
+        page = bytearray([0xFF] * (128 + M.NH))
+        for i in range(M.NH):
             if sid in M.SIDBASE: adr = COLTAB + 8 * (M.SIDBASE[sid] + i)
             else: adr = spare.pop(0); blobs.append((adr, bytes(M.strip_column(sid, i))))
             page[i], page[128 + i] = adr & 0xFF, adr >> 8
