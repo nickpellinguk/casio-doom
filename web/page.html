@@ -24,6 +24,8 @@ h1 span { color: var(--accent); }
 .sub { color: var(--dim); font-family: var(--mono); font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; }
 .bezel { background: #101112; border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
 canvas { display: block; width: 100%; aspect-ratio: 3 / 2; background: var(--lcd); border-radius: 3px; image-rendering: pixelated; outline: none; }
+.bezel.graph { display: grid; gap: 8px; }
+.bezel.graph h2 { margin: 0; }
 canvas:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .controls label { font-size: .78rem; color: var(--dim); font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em; }
@@ -69,9 +71,12 @@ a { color: var(--accent); }
 
   <div class="bezel"><canvas id="lcd" width="576" height="384" tabindex="0" aria-label="Calculator display. Click it, then use the keyboard."></canvas></div>
 
+  <div class="bezel graph" id="graphbox" hidden><h2>Graph screen in RAM</h2><canvas id="graph" width="576" height="384" aria-label="The graph screen as the firmware keeps it in RAM, shown even while the display shows text."></canvas></div>
+
   <div class="controls">
     <button id="reset" type="button">Restart</button>
     <button id="pause" type="button" aria-pressed="false">Pause</button>
+    <button id="graphbtn" type="button" aria-pressed="false" title="Show the graph screen the firmware keeps in RAM, which Plot draws on even while the display shows text">Graph screen</button>
     <label for="speed">Speed</label>
     <select id="speed">
       <option value="1">1× (real)</option><option value="2">2×</option><option value="4">4×</option>
@@ -94,7 +99,7 @@ a { color: var(--accent); }
       <h2>Loading a program</h2>
       <p>Everything comes from the page's address. <code>rom</code> names a directory of ROM images, the same files Piotr Piatek's emulator and <code>fxrun -d</code> use:</p>
       <p><code>?rom=owner/repo/path</code><br><code>?rom=owner/repo@branch/path</code><br><code>?rom=https://github.com/owner/repo/tree/branch/path</code></p>
-      <p>Other parameters: <code>run=file.txt</code> (a key script in that directory, default <code>autorun.txt</code>), <code>script=…</code> (a script in the address itself, lines separated by <code>;</code>), <code>speed=4</code>, <code>title=…</code>. With no script it waits 2.5 s and presses <kbd>AC</kbd>, which starts an external-ROM demo hooked into the idle loop.</p>
+      <p>Other parameters: <code>run=file.txt</code> (a key script in that directory, default <code>autorun.txt</code>), <code>script=…</code> (a script in the address itself, lines separated by <code>;</code>), <code>speed=4</code>, <code>title=…</code>, <code>graph=1</code> (show the graph screen the firmware keeps in RAM, which a program's <code>Plot</code>s draw on even while the display shows text). With no script it waits 2.5 s and presses <kbd>AC</kbd>, which starts an external-ROM demo hooked into the idle loop.</p>
       <p>Scripts are fxrun's: <code>wait MS</code>, <code>press KEY …</code>, <code>hold MS</code>, <code>gap MS</code>, <code>type TEXT</code>, <code>program FILE</code> (a listing in the same directory).</p>
     </section>
     <section>
@@ -238,8 +243,27 @@ const running = () => paused ? "Paused" : (api.scriptDone() ? "Running" : "Runni
 // --- the display ----------------------------------------------------------------------------
 const ctx = $("lcd").getContext("2d");
 const img = ctx.createImageData(576, 384);
+const gctx = $("graph").getContext("2d");
+const gimg = gctx.createImageData(576, 384);
+const gpx = new Uint8Array(96 * 64);
+let showGraph = params.get("graph") === "1";
+// The firmware keeps the graph screen at RAM $5A80: 768 bytes, 8 bands of 8 rows, a byte per
+// column, a 0 bit for a dark pixel. In each byte bits 3..0 are the band's rows 0..3 and bits
+// 7..4 its rows 4..7.
+function graphPixels() {
+  const r = api.ram() + 0x1A80, h = M.HEAPU8;
+  for (let y = 0; y < 64; y++) {
+    const q = y & 7, bit = 1 << (((q >> 2) << 2) + 3 - (q & 3)), row = r + (y >> 3) * 96;
+    for (let x = 0; x < 96; x++) gpx[y * 96 + x] = h[row + x] & bit ? 0 : 1;
+  }
+  return gpx;
+}
 function draw() {
-  const p = api.screen(), h = M.HEAPU8, d = img.data;
+  paint(api.screen(), M.HEAPU8, img, ctx);
+  if (showGraph) paint(0, graphPixels(), gimg, gctx);
+}
+function paint(p, h, img, ctx) {
+  const d = img.data;
   const on = [31, 38, 25], off = [183, 192, 166], grid = [172, 181, 156];
   for (let y = 0; y < 384; y++) {
     const py = (y / 6) | 0, gy = y % 6 === 5;
@@ -327,6 +351,11 @@ pad.addEventListener("keydown", e => {   // keyboard users: Enter/Space on a foc
 $("speed").value = [...$("speed").options].some(o => o.value === speed) ? speed : "1";
 speed = $("speed").value;
 $("speed").addEventListener("change", e => { speed = e.target.value; carry = 0; });
+function setGraph(on) {
+  showGraph = on; $("graphbox").hidden = !on; $("graphbtn").setAttribute("aria-pressed", String(on));
+}
+setGraph(showGraph);
+$("graphbtn").addEventListener("click", () => setGraph(!showGraph));
 $("pause").addEventListener("click", e => {
   paused = !paused; e.target.setAttribute("aria-pressed", paused); e.target.textContent = paused ? "Resume" : "Pause";
   if (files) status(running());
