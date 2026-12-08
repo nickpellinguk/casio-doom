@@ -16,6 +16,8 @@ IOR = 1.5
 EYE = (0.0, 4.0, -5.0)
 PITCH, FOV = -35.0, 50.0
 TABLE = 99.0                       # radius of the checkered table
+SHADOW = None                      # unit vector towards the light: white checks in the ball's shadow return 2
+XOFF = 0.0                         # board shift in x (CHECK/2 centres a check on x=0)
 RIM = .97                          # rays this close to the edge (as sin) are drawn black
 
 def sub(a, b): return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
@@ -33,7 +35,11 @@ def floor(p, d):
     if d[1] >= 0: return 1
     t = -p[1] / d[1]; x, z = p[0] + t * d[0], p[2] + t * d[2]
     if x * x + z * z > TABLE * TABLE: return 0                  # off the table: black
-    return (math.floor(x / CHECK) + math.floor(z / CHECK)) % 2
+    c = (math.floor((x + XOFF) / CHECK) + math.floor(z / CHECK)) % 2
+    if c and SHADOW:
+        oc = sub((x, 0.0, z), C); b = dot(oc, SHADOW); e = dot(oc, oc) - RAD * RAD
+        if b < 0 and b * b - e > 0: return 2
+    return c
 
 def trace(p, d):
     oc = sub(p, C); b = dot(oc, d); c = dot(oc, oc) - RAD * RAD; disc = b * b - c
@@ -47,6 +53,8 @@ def trace(p, d):
     if d3 is None: return 0
     return floor(q2, d3)
 
+DITHER = lambda i, j: (i + j) % 2     # shade of a shadowed white check
+
 def render(w=95, h=63, ss=1, **o):
     g = globals(); old = {k: g[k] for k in o}; g.update(o)
     f = (w / 2) / math.tan(math.radians(FOV / 2))
@@ -59,7 +67,8 @@ def render(w=95, h=63, ss=1, **o):
                 for b in range(ss):
                     x = (i + (a + .5) / ss - w / 2) / f; y = (h / 2 - (j + (b + .5) / ss)) / f
                     d = norm((x, y * cp + sp, cp - y * sp))
-                    acc += trace(EYE, d)
+                    v = trace(EYE, d)
+                    acc += DITHER(i, j) if v == 2 else v
             px[i, j] = int(255 * acc / ss / ss)
     g.update(old)
     return img
