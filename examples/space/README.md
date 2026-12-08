@@ -114,6 +114,50 @@ Two ways to cut the bit tests:
   no jumps. Then call it once per batch. About 80 bytes of RAM per row. Estimate:
   about 60 cycles per multiply.
 
+## The pass written into RAM
+
+`gen.py` takes the bit tests out of the pass. NM-320 code can run from RAM, so once per
+row per frame a generator walks the row's bits and writes the pass into RAM as
+straight-line code:
+
+- one clear, plus a carry clear;
+- one ROUM per bit;
+- one ADM for each set bit;
+- four constant subtractions, then RTN.
+
+Each batch of four vertices is then just a CAL into RAM.
+
+To keep the generator cheap:
+
+- **Both forms of the lanes are kept.** Each batch holds x′ and its complement, so a
+  negative term needs no flip.
+- **The sign is chosen once per row.** The ADM encodings for the two forms differ only
+  in their middle byte, so the row setup keeps that byte in a register and the
+  generator writes it with one store.
+- **Bits are tested by shifting.** The generator shifts |mⱼ| left with BIU (4 cycles)
+  and branches on the carry, instead of using BIT.
+
+```bash
+python3 examples/space/gen.py
+```
+
+| | Cycles | Per multiply |
+|---|---|---|
+| Pass (CAL into RAM), one row · four vertices | 695 | **58** |
+| Generating a row's pass, once per row per frame | ~1000 | |
+| Tests | 64 cases, all exact | |
+
+The generated pass is at most 100 bytes of RAM per row.
+
+| Way of doing the vertex transform | 12 vertices | 16 vertices |
+|---|---|---|
+| Scalar multiply | ~25 k | ~34 k |
+| SIMD, bit tests in the pass | ~11.7 k | ~15.5 k |
+| SIMD, pass written into RAM (generation included) | **~9.3 k** | **~11.4 k** |
+
+Generating a row costs about the same as the time it saves in 1.7 passes. So it wins
+from two batches (8 vertices) up, and the bigger the ship, the bigger the win.
+
 ### Speed-up for milestone 2: product palettes
 
 A ship model uses only a handful of distinct coordinate values, for example ±8, ±16,
