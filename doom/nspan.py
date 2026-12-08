@@ -35,7 +35,7 @@ def cast(px, py, T, x, ZM):
 
 
 GPAGE = NW.TMAPS[0][0]
-HFLAT = 24                                            # below: far, a texel under ~2 pixels: the band's commonest type
+HFLAT = int(os.environ.get("HFLAT", 12))            # below: far, drawn in the band's commonest type (was 24: a texel under ~2 pixels)
 FLAT = [[max(set(NW.TMAPS[p][b * 32:b * 32 + 32]), key=NW.TMAPS[p][b * 32:b * 32 + 32].count) for b in range(6)] for p in (0, 1)]
 
 
@@ -64,7 +64,7 @@ def hcode(h):
 def grey_page(x): return NW.PAGES[NW.KEYS[0]] + (x & 3)
 
 
-EGREY, EFLAT = 2 * M.GREY_BELOW, 2 * M.GREY_BELOW + 2 * M.hidx(24)   # (hcode is monotonic: h < 24 <=> code < EFLAT)
+EGREY, EFLAT = 2 * M.GREY_BELOW, 2 * M.GREY_BELOW + 2 * M.hidx(HFLAT)   # (hcode is monotonic: h < HFLAT <=> code < EFLAT)
 
 
 def same_run(f0, c0, f1, c1, ZM):
