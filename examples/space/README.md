@@ -429,6 +429,156 @@ about 15 pixels, so per-line costs are now the larger share.
 
 The code is 7.2 KB, in the free CPU $1800–$3BFF window, plus 0.8 KB of tables.
 
+## Milestone 3: flight
+
+![Flying past the ship on the emulated fx-7000G, with the arrow keys](flight.gif)
+
+`flight.py` adds flight to the ship of milestone 2. The ship flies in from ahead, turning
+about its own axes, and passes the player. The arrow keys roll (left, right) and pitch
+(up, down), and 12 stars stream past. When the ship leaves, it comes back from one of four
+starting places.
+
+The world moves, not the player. Every object is a 16-bit vector in view space: the
+ship's three axis vectors, its position P, and the stars. Each frame:
+
+1. **Motion.**
+   - The ship turns by Minsky pairs between its own axis vectors, then moves along its
+     nose.
+   - The player's speed moves P and the stars towards the camera.
+   - A held key turns every vector by a Minsky pair in view space: (X, Y) to roll,
+     (Y, Z) to pitch.
+2. **Tidying**, one step a frame, chosen by a frame counter. A step either removes one
+   axis's part along another, keeping the nose as the reference, or pulls one axis's
+   length back towards 1. It uses three quarter-square multiplies of high bytes.
+   - Over 3,000 frames of flying and turning, the axes stay within 4.2% of orthonormal.
+     Without tidying they reach 8.6%.
+   - Most of what remains comes from the Minsky step itself, which at 1/16 rad is
+     slightly elliptical.
+3. **Vertices.** `mat.py`'s chain gives M·v, four vertices at a time, and
+   V = (M·v) >> 3 + P.
+   - Each vertex gets an outcode: the x and y edges of the view and a near plane.
+   - Inside vertices are projected. A 7-step division gives t = |X|·128/Z, then a table
+     gives the pixel.
+   - The view is 90° across: |X| < Z and 1.5|Y| < Z.
+4. **Faces**, culled in model space.
+   - The eye's direction from the ship is e = Mᵀq. Here q is P, shifted right by s so that
+     it fits in 6 bits. This takes nine quarter-square multiplies.
+   - e becomes the row of milestone 2's depth-row chain. One CAL per four normals gives
+     n·e, and each face has a threshold for each s.
+   - 99.0% of face tests agree with exact geometry. The rest are faces seen almost
+     edge-on.
+5. **Edges.** There is no clipping in 3D (see "Lines that clip themselves" below).
+   - A vertex inside the view takes the 7-step division, as before. Any other vertex in
+     front of the near plane is projected too, off screen: its division gets two more
+     quotient bits, and a vertex more than 120 pixels from the centre is marked far.
+   - An inside vertex's pixel is always on screen (the tables clamp it), so its outcode
+     of 0 tells the line setup that end needs no test.
+   - An edge with both ends beyond one plane is skipped, and so, for now, is an edge with
+     a far end.
+   - The others go to `lines2.py` in offset coordinates (x + 80, y + 96, all in a byte),
+     which draws only the part on screen.
+   - A ship with a vertex behind the near plane is not drawn. It is passing beside the
+     player by then.
+6. **Stars.** A star that has left the view comes back, far away, from a table of 32
+   places. The others are projected like vertices and plotted.
+
+The Python model takes the same integer steps. For each of 67 frames, it is set to the
+state before the frame, with the keys of a fixed schedule. Every frame matches the
+emulator's LCD pixel for pixel.
+
+```bash
+python3 examples/space/flight.py
+```
+
+- Add `gif` to also record the GIF, with arrow keys pressed through the emulator's
+  keyboard.
+- Use `model` to run the model alone: drift with and without tidying, culling against
+  exact geometry, and a longer GIF in `out/`.
+
+| Frames (67 checked) | Cycles | fps (at 910 k cycles/s) | With bisection clipping |
+|---|---|---|---|
+| No ship on screen (stars only) | 63,182 | 14.4 | 58,690 |
+| Median | 102,728 | 8.9 | 93,344 |
+| Worst | 113,342 | 8.0 | 133,264 |
+
+Where the cycles went with bisection clipping (before `lines2.py`):
+
+| Part | Frame 40: ship in view | Frame 405: ship at the edge, two keys held |
+|---|---|---|
+| Sending to the LCD, with the clear | 17,870 | 17,870 |
+| Projection: outcodes, divisions, tables (9 vertices, 12 stars) | 24,880 | 28,392 |
+| Matrix chains (3 vertex batches, 4 normal batches) | 13,484 | 13,978 |
+| Lines and edge selection | 17,214 | 10,772 |
+| Clipping | — | 22,780 |
+| Vertex and face set-up, incl. e = Mᵀq | 11,894 | 11,364 |
+| Multiplies and tidying | 6,136 | 6,228 |
+| Motion and keys | 3,562 | 11,066 |
+| Star loop | 3,528 | 3,762 |
+| **Total** | **98,588** | **126,232** |
+
+The code is 5.3 KB in the high window plus 1.6 KB of shared routines (outcode, division,
+projection, multiply, clipping, tidying, edges), with about 3 KB of tables.
+
+### Lines that clip themselves (`clipline.py`, `lines2.py`)
+
+The bisection clip was replaced by a line drawer that starts on screen and counts to the
+edge. `clipline.py` is its model and `lines2.py` the NM-320 code.
+
+- **The walk.** Every line is one Bresenham walk from its first visible pixel, in one of
+  eight directions. Run backwards, Bresenham is Bresenham: with e' = amaj − 1 − err, the
+  walk from the far end sets the same pixels, and at the far end e' is the constant
+  amaj − 1 − amaj/2. So:
+  - **Case A**: the start (the major axis's low end) is on screen. Walk forward from it.
+  - **Case B**: only the end is on screen. Walk backward from it.
+  - **Case C**: neither end is on screen. The first visible pixel comes from one multiply
+    and two 16 ÷ 8 divisions.
+- **The count** runs only to the major axis's edge, which is one subtraction. Leaving
+  through a minor edge is caught by the stubs that run anyway: a shallow line at the band
+  change, a steep line when its block is re-centred for the next band. The 8 guard columns
+  each side take the few pixels a steep line draws before that.
+- **The cells.**
+  - **Shallow lines** keep the row as a one-bit mask register, so a cell is per column
+    only: `OR R_j, M`.
+  - **Steep lines** pick the column register through the AS port (`OR @AS, B_k`, with the
+    row bits in bank 0), so a cell is per row only.
+  - Eight sets of 8 + 8 cells replace the old (column, row) grids.
+- **Frame buffer bit order.** Rows are now top first (`$80 >> row`), so a row step is one
+  shift and the band edge is its carry. The LCD copy swaps nibbles back with one `SWPM`
+  per 8 bytes, about 3.5 k cycles a frame.
+
+| | Old `lines.py` | `lines2.py` |
+|---|---|---|
+| Code | 7.2 KB | 3.9 KB (cells 2.0 KB, setup 1.9 KB) |
+| Tables | 0.6 KB | 0.8 KB (with the 320-byte projection table) |
+| Off-screen ends | clipped in 3D by bisection | drawn from the on-screen part |
+| A one-pixel line | 554 cycles | 1,004 cycles |
+| Horizontal, 96 pixels | 50.6 cycles a pixel | 55.3 |
+| 45°-ish, shallow / steep | 60.1 / 59.4 | 75.4 / 90.1 |
+
+Tested against the model: 24,000 lines through the cells, and 3,600 random line ends
+through the setup (many far off screen), with every pixel matching. Flight's 67 frames
+match the model pixel for pixel.
+
+Frames with clipping got faster, and the worst frame dropped from 133 k to 117 k cycles.
+The median rose from 93 k to 105 k cycles, for three reasons:
+- the setup costs about 450 cycles more per line;
+- off-screen vertices take the longer division (inside ones no longer do);
+- the nibble swap costs about 3.5 k cycles a frame.
+
+The setup runs about 90 instructions for a one-pixel line, against about 50 for the old
+one, and much of that is moving values between the two register banks.
+
+### What flight costs, and what to try next
+
+Flight adds about 45 k cycles per frame to milestone 2's 53 k. Most of it is per-point
+division: 21 points, two divisions each, at about 300 cycles a division. Three things to
+try next:
+
+- **Stars in screen space.** Stars cost about 17 k cycles a frame. Moving them as screen
+  points, with a depth class that sets their speed, would drop their divisions.
+- **A reciprocal per point.** Divide once for 1/Z, then multiply X and Y by it, instead of
+  dividing twice.
+
 ## Unrolled into ROM: the model's coordinates baked into code
 
 (A specialised alternative, kept for comparison.)

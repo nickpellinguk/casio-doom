@@ -1,0 +1,828 @@
+#!/usr/bin/env python3
+"""Milestone 3: flight. The ship flies past and turns, the player pitches and rolls with the
+cursor keys, and a star field streams by.
+
+The world moves, not the player. Everything is a 16-bit vector in view space (units U):
+
+  the ship's three axis vectors (columns of its matrix, 1.0 = $7000), its position P,
+  and NSTARS stars.
+
+Per frame, all on the calculator:
+
+1. Motion. The ship turns about its own axes (Minsky pairs between its columns) and moves
+   along its nose. The player's speed moves P and the stars towards the camera, and the
+   arrow keys turn every vector by a Minsky pair in view space: (X, Y) to roll, (Y, Z) to
+   pitch. Tidying runs one step a frame, in turn by a frame counter: take a column's part
+   along another out, or pull a column's length back towards 1, both by quarter-square
+   multiplies of high bytes. A ship that leaves the bubble comes back from a table of
+   starting places, which also resets its axes.
+2. Vertices. mat.py's chain gives M v for four vertices at a time; V = (M v) >> 3 + P.
+   Each vertex gets an outcode (x and y frustum planes, and a near plane), and those inside
+   are projected: t = |X| 128 / Z by a 7-step restoring division, then a table gives the
+   pixel. The screen spans |X| < Z and |1.5 Y| < Z (F = 48).
+3. Faces. Back faces are culled in model space: e = M^T q, with q = P scaled to 6 bits by a
+   shift s, by nine quarter-square multiplies. Then the depth-row chain of ship.py, with e as
+   its row, gives n . e for every face, and a face is visible when that is below its
+   threshold for this s.
+4. Edges. Every vertex in front of the near plane is projected, off screen too: the division
+   gets two more quotient bits, and a vertex more than 120 pixels from the centre is far.
+   lines2.py draws each edge from its on-screen end (or its first on-screen pixel), counted
+   to the screen edge, so there is no clipping in 3D. Edges with both ends beyond one plane
+   are skipped, and so (for now) are edges with a far end. A ship with a vertex behind the
+   near plane is not drawn.
+5. Stars. Each star's outcode is checked; a star that has left the view comes back from a
+   table, far away. Each is projected like a vertex and plotted.
+
+The Python model follows the same integer steps, so the LCD is compared pixel for pixel.
+
+    python3 examples/space/flight.py          # check frames, cycles; build the looping ROM
+    python3 examples/space/flight.py gif      # also record examples/space/flight.gif
+    python3 examples/space/flight.py model    # the model alone: drift, culling, a GIF in out/
+"""
+import math, os, random, subprocess, sys
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, os.pardir, os.pardir)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, HERE)
+import ship
+import clipline as CL
+import lines2 as L
+from ship import VERTS, FACES, EDGES, NORMS, ONE, line, s16
+
+NSTARS = 12
+SPEED = 48                                  # the player's speed, U per frame (< 64: one SBM)
+ZN = 256                                    # the near plane: Z < 256 is out
+KEYS = {"left": 0x08, "right": 0x10, "up": 0x20, "down": 0x40}
+SHIP_TURN = (5, 7)                          # Minsky shifts: own roll (cols 0, 1), own pitch (cols 1, 2)
+FAR = 320                                   # t >= FAR: the vertex is too far off screen to draw from
+VSH = 3                                     # V = (M v) >> VSH + P
+MOVE = 2                                    # the ship moves (nose hb) >> MOVE a frame
+
+
+# ---------------------------------------------------------------- integer helpers
+
+def asr(v, n): return s16(v) >> n
+
+
+def code(V):
+    X, Y, Z = V
+    Y15 = s16(Y + asr(Y, 1))
+    c = 0
+    if s16(X - Z) >= 0: c |= 1
+    if s16(X + Z) < 0: c |= 2
+    if s16(Y15 - Z) >= 0: c |= 4
+    if s16(Y15 + Z) < 0: c |= 8
+    if ((Z >> 8) & 0xFF) - 1 & 0x80: c |= 16           # Z hi - 1 < 0 as a byte
+    return c
+
+
+def div128(a, z):
+    """t = min(127, floor(a 128 / z)) as the 7-step division computes it (a <= z)."""
+    r, q = a, 0
+    for k in range(1, 8):
+        r = (r << 1) & 0xFFFF
+        if r >= z: r -= z; q |= 0x80 >> k
+    return q
+
+
+def pix(t): return (48 * t + 64) >> 7
+TXP = bytes(min(95, 48 + pix(t)) for t in range(256))
+TXN = bytes(max(0, 48 - pix(t)) for t in range(256))
+TYP = bytes(max(0, 32 - pix(t)) for t in range(256))
+TYN = bytes(min(63, 32 + pix(t)) for t in range(256))
+
+
+def project(V):
+    X, Y, Z = V
+    tx = div128(abs(X), Z); ty = div128(abs(Y), Z)
+    return (TXP if X >= 0 else TXN)[tx], (TYP if Y >= 0 else TYN)[ty]
+
+
+def div_ext(a, z):
+    """t = a 128 / z with two more quotient bits (a < 4 z), or None when t >= FAR."""
+    t = 0
+    if a >= 2 * z: a -= 2 * z; t += 256
+    if a >= z: a -= z; t += 128
+    if a >= z: return None
+    t += div128(a, z)
+    return None if t >= FAR else t
+
+
+PIX = bytes(pix(t) for t in range(FAR))
+
+
+def project_ext(V):
+    """Offset screen coordinates (x + 80, y + 96), or None when far off screen."""
+    X, Y, Z = V
+    tx = div_ext(abs(X), Z); ty = div_ext(abs(Y), Z)
+    if tx is None or ty is None: return None
+    return (128 + PIX[tx] if X >= 0 else 128 - PIX[tx]), (128 - PIX[ty] if Y >= 0 else 128 + PIX[ty])
+
+
+def draw_line(fb, pa, pb):
+    for x, y in CL.ref(pa[0] - L.OX, pa[1] - L.OY, pb[0] - L.OX, pb[1] - L.OY): fb[y, x] = 1
+
+
+# ---------------------------------------------------------------- culling in model space
+
+def scale_of(P):
+    """s with every |P_i| >> s < 64, and q_i = sign(P_i) (|P_i| >> s)."""
+    m = 0
+    for p in P: m |= abs(p)
+    hi, lo = m >> 8, m & 0xFF
+    s = (hi.bit_length() + 2) if hi else max(0, lo.bit_length() - 6)
+    return s, [(-1 if p < 0 else 1) * (abs(p) >> s) for p in P]
+
+
+DF = [np.array(n) @ np.array(VERTS[min(on)]) for n, on in FACES]       # n . v on each face
+TH = [[max(-16000, min(16000, round(-(16 >> VSH) * 7 * 112 * d / 128 / 2 ** s))) for d in DF] for s in range(10)]
+
+
+def faces_visible(cols, P):
+    m = [[cols[j][i] >> 8 for j in range(3)] for i in range(3)]        # m[i][j]: hb of row i, col j
+    s, q = scale_of(P)
+    e = [s16(sum(m[i][j] * q[i] for i in range(3))) for j in range(3)]
+    eh = [((v >> 7) + 128) % 256 - 128 for v in e]
+    return [sum(eh[j] * n[j] for j in range(3)) - TH[s][f] < 0 for f, n in enumerate(NORMS)], s
+
+
+# ---------------------------------------------------------------- tidying
+
+def sb8(v): return ((v + 128) & 0xFF) - 128
+
+
+def dot_hb(a, b): return s16(sum((a[i] >> 8) * (b[i] >> 8) for i in range(3)))
+
+
+TIDY = [("orth", 2, 1), ("orth", 2, 0), ("orth", 1, 0), ("norm", 2, 2), ("norm", 1, 1), ("norm", 0, 0)]
+
+
+def tidy(c, k):
+    """One step a frame, in turn: take out a column's part along another (the nose is kept
+    as the reference), or pull a column's length back towards 1. Products of high bytes by
+    the quarter-square multiply; the step sizes are about 3/4 of the exact correction."""
+    op, a, b = TIDY[k]
+    d = dot_hb(c[a], c[b])
+    if op == "orth":
+        dq, sh = sb8(d >> 5), 1
+    else:
+        dq, sh = sb8(s16(d - 12544) >> 5), 2
+    for i in range(3):
+        c[b][i] = s16(c[b][i] - asr(dq * (c[a][i] >> 8), sh))
+
+
+# ---------------------------------------------------------------- the world
+
+def axes(yaw, pitch, roll):
+    """Columns (model x, y, z in view space) for a ship turned by yaw, pitch, roll."""
+    cy, sy, cp, sp, cr, sr = (f(v) for v in (yaw, pitch, roll) for f in (math.cos, math.sin))
+    Ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    Rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+    Rz = np.array([[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]])
+    R = Ry @ Rx @ Rz
+    return [[int(round(R[i][j] * ONE)) for i in range(3)] for j in range(3)]
+
+
+SPAWNS = [  # (columns, P): the ship comes in from ahead, nose towards the player, off to one side
+    (axes(math.radians(172), math.radians(4), 0.3), [900, 200, 5200]),
+    (axes(math.radians(190), math.radians(-3), -0.5), [-1100, -300, 5600]),
+    (axes(math.radians(178), math.radians(8), 1.2), [300, -800, 4800]),
+    (axes(math.radians(165), math.radians(-6), 2.4), [1300, 500, 6000]),
+]
+
+rng = random.Random(3)
+STARTAB = []
+for _ in range(32):
+    z = rng.randint(4000, 9000)
+    STARTAB.append([int(rng.uniform(-0.95, 0.95) * z), int(rng.uniform(-0.62, 0.62) * z), z])
+
+
+class World:
+    def __init__(self):
+        self.cols = [c[:] for c in SPAWNS[0][0]]
+        self.P = SPAWNS[0][1][:]
+        self.spawn = 1
+        rs = random.Random(7)
+        self.stars = []
+        for k in range(NSTARS):
+            z = rs.randint(600, 9000)
+            self.stars.append([int(rs.uniform(-0.9, 0.9) * z), int(rs.uniform(-0.6, 0.6) * z), z])
+        self.stark = 0
+        self.frame = 0
+
+    def copy(self):
+        w = World.__new__(World)
+        w.cols = [c[:] for c in self.cols]; w.P = self.P[:]; w.stars = [s[:] for s in self.stars]
+        w.spawn, w.stark, w.frame = self.spawn, self.stark, self.frame
+        return w
+
+    def vectors(self):
+        return self.cols + [self.P] + self.stars
+
+    def step(self, keys=0):
+        c = self.cols
+        for (p, q), n in zip(((0, 1), (1, 2)), SHIP_TURN):                 # own turn
+            for i in range(3):
+                c[p][i] = s16(c[p][i] - asr(c[q][i], n))
+                c[q][i] = s16(c[q][i] + asr(c[p][i], n))
+        for i in range(3):                                                  # along the nose
+            self.P[i] = s16(self.P[i] + asr(c[2][i] >> 8, MOVE))
+        for v in [self.P] + self.stars:                                     # the player's speed
+            v[2] = s16(v[2] - SPEED)
+        for key, (a, b), sgn in (("left", (0, 1), -1), ("right", (0, 1), 1),
+                                 ("up", (1, 2), 1), ("down", (1, 2), -1)):
+            if keys & KEYS[key]:
+                for v in self.vectors():
+                    if sgn > 0:
+                        v[a] = s16(v[a] - asr(v[b], 4)); v[b] = s16(v[b] + asr(v[a], 4))
+                    else:
+                        v[a] = s16(v[a] + asr(v[b], 4)); v[b] = s16(v[b] - asr(v[a], 4))
+        tidy(self.cols, self.frame % 6)
+        X, Y, Z = ((v >> 8) for v in self.P)                                # high bytes, signed
+        if Z < -8 or Z >= 39 or not -35 <= X < 35 or not -35 <= Y < 35:
+            cs, P = SPAWNS[self.spawn]
+            self.cols = [col[:] for col in cs]; self.P = P[:]
+            self.spawn = (self.spawn + 1) % len(SPAWNS)
+        for k, s in enumerate(self.stars):
+            if code(s):
+                self.stars[k] = STARTAB[self.stark][:]
+                self.stark = (self.stark + 1) % len(STARTAB)
+        self.frame += 1
+
+    def draw(self):
+        fb = np.zeros((64, 96), np.uint8)
+        for s in self.stars:
+            x, y = project(s)
+            fb[y, x] = 1
+        m = [[self.cols[j][i] >> 8 for j in range(3)] for i in range(3)]
+        V = []
+        for v in VERTS:
+            acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
+            V.append([s16(asr(a, VSH) + p) for a, p in zip(acc, self.P)])
+        codes = [code(v) for v in V]
+        orc = andc = 0
+        andc = 0xFF
+        for c in codes: orc |= c; andc &= c
+        if orc & 16 or andc: return fb
+        vis, _ = faces_visible(self.cols, self.P)
+        pts = [(lambda p: (p[0] + L.OX, p[1] + L.OY))(project(v)) if not c else project_ext(v)
+               for v, c in zip(V, codes)]
+        for va, vb, f1, f2 in EDGES:
+            if not (vis[f1] or vis[f2]): continue
+            if codes[va] & codes[vb] or pts[va] is None or pts[vb] is None: continue
+            draw_line(fb, pts[va], pts[vb])
+        return fb
+
+
+def drift(cols):
+    """Worst departure of the axes from orthonormal (fraction of ONE)."""
+    A = np.array(cols, float) / ONE
+    return float(np.abs(A @ A.T - np.eye(3)).max())
+
+
+
+# ---------------------------------------------------------------- the NM-320 code
+
+from asm import Asm, CMD, DAT
+import extrom as XR
+import mat
+from mat import ACCS, M
+from ship import HOOK, MISC, CODE, ROWHI, DATA, FB, LINE, CHAIN, CHAINZ
+LTABS, LENTS, PIXA = 0x3C00, 0x3D00, 0x3E00         # the line tables, entries, PIX (FAR bytes)
+
+SUBS = 0xA100                                     # the shared routines
+TXPA, TXNA, TYPA, TYNA, SQL, SQH, SHL, SHH = (0xA800 + 0x100 * k for k in range(8))
+STARTA, OFF26, TIDYT, MUL6, SPAWNA, THT = 0xB000, 0xB140, 0xB150, 0xB170, 0xB180, 0xB200
+BITY = ROWHI + 0xC0
+# RAM
+VEC = 0x4800                                       # cols (18), P (6), stars (6 each)
+PADDR, STARS = VEC + 18, VEC + 24
+VXYZ, VCODE, VSX, VSY, VIS = 0x4880, 0x48C0, 0x48D0, 0x48E0, 0x48F0
+TC, SPK, STK, THR = 0x4920, 0x4921, 0x4922, 0x4930
+# registers
+# Array ops (ADM, SBM, ...) need the two runs' first registers equal in their low 3 bits,
+# so temporaries are picked to match: TK(r) is the bank-1 pair that lines up with r.
+W = 0x20                                           # bank 0: the vector being tested / projected
+WZ2 = 0x2A                                         # bank 0: a copy of its Z that lines up with Y
+T, TX, TY = 0x46, 0x44, 0x42                        # bank 1 pairs: scratch, x tests, y tests
+SX, SY, Q, CNT, R, CODER, SC = 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4F, 0x45
+MA, MB, MS, MP = 0x5B, 0x5C, 0x5D, 0x5E             # the multiply
+TK = lambda r: 0x40 + (r & 7)
+CCA, CCB = L.CA, L.CB                              # bank 0: the edge's end codes (0: on screen)
+Z2 = 0x2C                                          # bank 0: 2 Z (lines up with R)
+QH = 0x4E                                          # bank 1: the quotient's high bit
+VC = 0x08                                          # bank 0: the vertex codes in the edge stage
+KEYR = 0x59
+
+
+def or1(a, reg, imm): a._reg_imm(0x06, reg, imm)
+
+
+def ld16(a, dst, src):                              # bank-1 pair <- bank-0 pair
+    a.movrr(dst, src); a.movrr(dst + 1, src + 1)
+
+
+def asrn(a, lo, n):
+    """Bank-1 pair >>= n, arithmetic: (v + $8000) >> n - ($8000 >> n)."""
+    hi = lo + 1
+    while n >= 4:
+        a.xr(hi, 0x80); a.didm(hi, lo); a.sb(hi, 8); n -= 4
+    if n:
+        a.xr(hi, 0x80)
+        for _ in range(n): a.rod(hi); a.rod(lo)
+        a.an(hi, 0xFF >> n); a.sb(hi, 0x80 >> n)
+
+
+def loadw(a, addr):                                 # W <- the vector at addr, and Z again at WZ2
+    a.ldw(1, addr); a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False)
+
+
+def t_x1(a): ld16(a, TX, W); a.subm(TX, W + 4, 2); a.bit_i(TX + 1, 0x80)     # NZ: X - Z >= 0
+def t_x2(a): ld16(a, TX, W); a.addm(TX, W + 4, 2); a.an(TX + 1, 0x80)        # NZ: X + Z < 0
+def _y15(a): ld16(a, TY, W + 2); asrn(a, TY, 1); a.addm(TY, W + 2, 2)
+def t_y1(a): _y15(a); a.subm(TY, WZ2, 2); a.bit_i(TY + 1, 0x80)
+def t_y2(a): _y15(a); a.addm(TY, WZ2, 2); a.an(TY + 1, 0x80)
+def t_z(a): a.movrr(T, W + 5); a.sb(T, 1); a.an(T, 0x80)
+TESTS = {1: t_x1, 2: t_x2, 4: t_y1, 8: t_y2, 16: t_z}
+
+
+def emit_subs(a, line_entry):
+    # outcode: W -> CODER
+    a.label("outcode"); a.ld(CODER, 0)
+    def setbit(bit, nz):                        # nz: the flags say outside when NZ
+        a.jmp(f"oc{bit}", cc="NZ", neg=nz); or1(a, CODER, bit); a.label(f"oc{bit}")
+    ld16(a, TX, W); a.subm(TX, W + 4, 2); a.bit_i(TX + 1, 0x80); setbit(1, True)       # X - Z >= 0
+    a.addm(TX, W + 4, 2); a.addm(TX, W + 4, 2); a.an(TX + 1, 0x80); setbit(2, True)    # X + Z < 0
+    _y15(a); a.subm(TY, WZ2, 2); a.bit_i(TY + 1, 0x80); setbit(4, True)
+    a.addm(TY, WZ2, 2); a.addm(TY, WZ2, 2); a.an(TY + 1, 0x80); setbit(8, True)
+    t_z(a); setbit(16, True)
+    a.rtn()
+    # div: Q = R 128 / Z (R <= Z)
+    a.label("div")                              # each step: a test subtract, the borrow into Q
+    for k in range(1, 8):
+        a.biu(R); a.rou(R + 1)
+        a.tsbm(R, W + 4, 2); a.jmp(f"dk{k}", cc="C")
+        if k < 7: a.subm(R, W + 4, 2)           # no borrow, so C is clear again
+        else: a.clc()
+        a.label(f"dk{k}"); a.rou(Q)
+    a.inv(Q); a.an(Q, 0x7F)
+    a.rtn()
+    # project: W (inside) -> SX, SY
+    a.label("project")
+    for c, out, (tp, tn) in ((0, SX, (TXPA, TXNA)), (2, SY, (TYPA, TYNA))):
+        ld16(a, R, W + c); a.bit_i(R + 1, 0x80); a.jmp(f"pn{c}", cc="NZ", neg=True)
+        a.cal("div"); a.movrr0(0x26, Q); a.ldw(1, tp); a.ld_ro(out, 0x26, ireg=1); a.jmp(f"pd{c}")
+        a.label(f"pn{c}"); a.cmpm(R, R + 1)
+        a.cal("div"); a.movrr0(0x26, Q); a.ldw(1, tn); a.ld_ro(out, 0x26, ireg=1)
+        a.label(f"pd{c}")
+    a.rtn()
+    # mul: MP = MA MB (signed bytes, |MA| + |MB| < 256), by quarter squares
+    a.label("mul"); a.ld(MS, 0)
+    for r in (MA, MB):
+        a.bit_i(r, 0x80); a.jmp(f"mu{r}", cc="NZ"); a.cmp(r); a.xr(MS, 1); a.label(f"mu{r}")
+    a.movrr0(0x11, MB); a.movrr0(0x10, MA); a.movrr(MP, 0x10); a.addrr(MP, 0x11)
+    a.movrr0(0x10, MP); a.ldw(1, SQL); a.ld_ro(MP, 0x10, ireg=1); a.ldw(1, SQH); a.ld_ro(MP + 1, 0x10, ireg=1)
+    a.subrr(MA, 0x11); a.jmp("mud", cc="C", neg=True); a.cmp(MA); a.label("mud")
+    a.movrr0(0x10, MA); a.ldw(1, SQL); a.ld_ro(MA, 0x10, ireg=1); a.ldw(1, SQH); a.ld_ro(MB, 0x10, ireg=1)
+    a.movrr0(0x16, MA); a.movrr0(0x17, MB); a.subm(MP, 0x16, 2)
+    a.an(MS, 1); a.jmp("mup", cc="NZ", neg=True); a.cmpm(MP, MP + 1); a.label("mup")
+    a.rtn()
+    # projx: W (Z >= 256) -> SX, SY offset coordinates; CODER |= $20 when far
+    a.label("projx")
+    ld16(a, TX, W + 4); a.addm(TX, W + 4, 2); a.movrr0(Z2, TX); a.movrr0(Z2 + 1, TX + 1)
+    for c, out, sgn in ((0, SX, 1), (2, SY, -1)):
+        ld16(a, R, W + c); a.bit_i(R + 1, 0x80); a.ld(SC, 0); a.jmp(f"jpx{c}", cc="NZ")
+        a.cmpm(R, R + 1); a.ld(SC, 1)
+        a.label(f"jpx{c}"); a.ld(QH, 0); a.ld(TY, 0)
+        a.tsbm(R, Z2, 2); a.jmp(f"jpa{c}", cc="C"); a.subm(R, Z2, 2); a.ld(QH, 1)
+        a.label(f"jpa{c}")
+        a.tsbm(R, W + 4, 2); a.jmp(f"jpb{c}", cc="C"); a.subm(R, W + 4, 2); a.ld(TY, 0x80)
+        a.tsbm(R, W + 4, 2); a.jmp("pfar", cc="C", neg=True)
+        a.label(f"jpb{c}")
+        a.cal("div"); a.movrr0(0x26, TY); a.orrr(Q, 0x26)
+        a.ldw(1, PIXA); a.an(QH, 1); a.jmp(f"jpl{c}", cc="NZ", neg=True)
+        a.movrr0(0x26, Q); a.movrr(TY, 0x26); a.an(TY, 0xC0); a.jmp("pfar", cc="NZ")   # t >= 320
+        a.ldw(1, PIXA + 256)
+        a.label(f"jpl{c}")
+        a.movrr0(0x26, Q); a.ld_ro(TY, 0x26, ireg=1); a.movrr0(0x26, TY)
+        a.ld(out, 128)
+        neg = (sgn > 0)                                                # x: X < 0 subtracts; y: Y >= 0 subtracts
+        a.an(SC, 1); a.jmp(f"jps{c}", cc="NZ" if neg else "NZ", neg=not neg)
+        a.addrr(out, 0x26); a.jmp(f"jpe{c}")
+        a.label(f"jps{c}"); a.subrr(out, 0x26)
+        a.label(f"jpe{c}")
+    a.rtn()
+    a.label("pfar"); or1(a, CODER, 0x20); a.rtn()
+
+
+def emit_tidy(a):
+    """One tidying step. $1D, $1E: columns a, b as byte offsets (6 j); $1F: 0 orth, 1 norm."""
+    a.label("tidy")
+    for off, dst in ((0x1D, 0x00), (0x1E, 0x08)):
+        a.movrr(T, off); a.sb(T, -(VEC & 0xFF) & 0xFF); a.movrr0(0x39, T); a.ld(0x79, VEC >> 8)
+        a.ldm(dst, dst + 5, ireg=1, bank1=False)
+    D = 0x68
+    a.ld(D, 0); a.ld(D + 1, 0)
+    for i in range(3):
+        a.movrr(MA, 0x01 + 2 * i); a.movrr(MB, 0x09 + 2 * i); a.cal("mul")
+        a.movrr0(0x10, MP); a.movrr0(0x11, MP + 1); a.addm(D, 0x10, 2)
+    a.movrr(T, 0x1F); a.an(T, 1); a.jmp("tyo", cc="NZ", neg=True)
+    a.ld0(0x10, 12544 & 0xFF); a.ld0(0x11, 12544 >> 8); a.subm(D, 0x10, 2)
+    a.label("tyo")
+    asrn(a, D, 5)
+    for i in range(3):
+        a.movrr0(0x12, D); a.movrr(MA, 0x12); a.movrr(MB, 0x01 + 2 * i); a.cal("mul")
+        asrn(a, MP, 1)
+        a.movrr(T, 0x1F); a.an(T, 1); a.jmp(f"ty{i}", cc="NZ", neg=True); asrn(a, MP, 1); a.label(f"ty{i}")
+        t = TK(0x08 + 2 * i)
+        a.movrr0(0x12, MP); a.movrr0(0x13, MP + 1); a.movrr(t, 0x12); a.movrr(t + 1, 0x13)
+        a.subm0(0x08 + 2 * i, t, 2)
+    a.movrr(T, 0x1E); a.sb(T, -(VEC & 0xFF) & 0xFF); a.movrr0(0x3A, T); a.ld(0x7A, VEC >> 8); a.sbw(2, 1)
+    a.stm(0x08, 0x0D, ireg=2, bank1=False)
+    a.rtn()
+
+
+def emit_edge(a, line_entry):
+    """One edge: $30, $31 = its vertices. Skipped when both are beyond one plane or one is far."""
+    a.label("edge")
+    a.ldw(1, VCODE); a.ld_ro(T, 0x30, ireg=1); a.movrr0(CCA, T); a.ld_ro(T, 0x31, ireg=1); a.movrr0(CCB, T)
+    a.movrr(T, CCA); a.andrr(T, CCB); a.jmp("eskip", cc="NZ")
+    a.movrr(T, CCA); a.orrr(T, CCB); a.an(T, 0x20); a.jmp("eskip", cc="NZ")
+    for tab, (ra, rb) in ((VSX, (L.XA, L.XB)), (VSY, (L.YA, L.YB))):
+        a.ldw(1, tab); a.ld_ro(T, 0x30, ireg=1); a.movrr0(ra, T); a.ld_ro(T, 0x31, ireg=1); a.movrr0(rb, T)
+    a.jmp(line_entry)
+    a.label("eskip"); a.rtn()
+
+
+def line_code():
+    a = L.build_lines(LINE, LTABS, LENTS)
+    a.assemble()
+    return a
+
+
+def subs():
+    entry = line_code().labels["line"]
+    a = Asm(SUBS); emit_subs(a, entry); emit_tidy(a); emit_edge(a, entry); a.assemble()
+    return a
+
+
+def col(j, i): return W + 6 * j + 2 * i               # bank-0 copy of the columns at $20
+
+
+def emit_mulr(a, ra, rb):                          # MP = ra * rb (bank-1 regs, kept)
+    a.movrr0(0x12, ra); a.movrr(MA, 0x12); a.movrr0(0x12, rb); a.movrr(MB, 0x12); a.cal("mul")
+
+
+def emit_motion(a, sl, keys):
+    """Own turn, own motion, speed, keys, tidying, respawn."""
+    a.ldw(1, VEC)
+    a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x37, ireg=1, bank1=False)
+    for (p, q), n in zip(((0, 1), (1, 2)), SHIP_TURN):
+        for i in range(3):
+            t = TK(col(p, i)); ld16(a, t, col(q, i)); asrn(a, t, n); a.subm0(col(p, i), t, 2)
+            t = TK(col(q, i)); ld16(a, t, col(p, i)); asrn(a, t, n); a.addm0(col(q, i), t, 2)
+    for i in range(3):
+        t = TK(0x32 + 2 * i)
+        a.movrr(t, col(2, i) + 1); a.ld(t + 1, 0); a.bit_i(t, 0x80); a.jmp(f"mv{i}", cc="NZ")
+        a.ld(t + 1, 0xFF); a.label(f"mv{i}")
+        asrn(a, t, MOVE); a.addm0(0x32 + 2 * i, t, 2)
+    a.ldw(2, VEC - 1)
+    a.stm(0x20, 0x27, ireg=2, bank1=False); a.stm(0x28, 0x2F, ireg=2, bank1=False); a.stm(0x30, 0x37, ireg=2, bank1=False)
+    for v in range(1 + NSTARS):                       # speed
+        z = PADDR + 6 * v + 4
+        a.ldw(1, z); a.ldm(0x24, 0x25, ireg=1, bank1=False); a.sbm_i(0x24, 0x25, SPEED)
+        a.ldw(2, z - 1); a.stm(0x24, 0x25, ireg=2, bank1=False)
+    if keys is None:
+        a.pst("KO", 0x44); a.gst_ki(KEYR)
+    else:
+        a.ld(KEYR, keys)
+    for key, (p, q), sgn in (("left", (0, 1), -1), ("right", (0, 1), 1), ("up", (1, 2), 1), ("down", (1, 2), -1)):
+        a.bit_i(KEYR, KEYS[key]); a.jmp(f"k{key}", cc="NZ")
+        a.ldw(1, VEC); a.ldw(2, VEC - 1); a.ld(CNT, 4 + NSTARS)
+        a.label(f"kl{key}")
+        a.ldm(W, W + 5, ireg=1, bank1=False)
+        ops = (a.subm0, a.addm0) if sgn > 0 else (a.addm0, a.subm0)
+        t = TK(W + 2 * p); ld16(a, t, W + 2 * q); asrn(a, t, 4); ops[0](W + 2 * p, t, 2)
+        t = TK(W + 2 * q); ld16(a, t, W + 2 * p); asrn(a, t, 4); ops[1](W + 2 * q, t, 2)
+        a.stm(W, W + 5, ireg=2, bank1=False)
+        a.sb(CNT, 1); a.jmp(f"kl{key}", cc="NZ")
+        a.label(f"k{key}")
+    # tidying: one step a frame; TC steps through the 4-byte entries of TIDYT
+    a.ldw(1, TC); a.ld_io(0x1C, 1, 0)
+    a.ldw(1, TIDYT); a.ld_ro(T, 0x1C, ireg=1); a.movrr0(0x1D, T)
+    a.adw(1, 1); a.ld_ro(T, 0x1C, ireg=1); a.movrr0(0x1E, T)
+    a.adw(1, 1); a.ld_ro(T, 0x1C, ireg=1); a.movrr0(0x1F, T)
+    a.cal("tidy")
+    a.movrr(T, 0x1C); a.sb(T, 0xFC); a.sb(T, 24); a.jmp("tcw", cc="C", neg=True); a.sb(T, 0xE8); a.label("tcw")
+    a.movrr0(0x1C, T); a.ldw(1, TC); a.st_io(0x1C, 1, 0)
+    # respawn
+    a.ldw(1, PADDR); a.ldm(0x10, 0x15, ireg=1, bank1=False)
+    for reg, lo, span in ((0x15, 120, 47), (0x11, 93, 70), (0x13, 93, 70)):
+        a.movrr(T, reg); a.xr(T, 0x80); a.sb(T, lo); a.jmp("resp", cc="C"); a.sb(T, span); a.jmp("resp", cc="C", neg=True)
+    a.jmp("noresp")
+    a.label("resp")
+    a.ldw(1, SPK); a.ld_io(0x10, 1, 0)
+    a.ld(0x78, SPAWNA >> 8); a.movrr(T, 0x10); a.sb(T, -(SPAWNA & 0xFF) & 0xFF); a.movrr0(0x38, T)
+    a.ld(0x79, SPAWNA >> 8); a.sb(T, -(24) & 0xFF); a.movrr0(0x39, T)
+    a.ldw(2, VEC - 1); a.bup()
+    a.movrr(T, 0x10); a.sb(T, -(32) & 0xFF); a.an(T, 0x7F); a.movrr0(0x10, T); a.ldw(1, SPK); a.st_io(0x10, 1, 0)
+    a.label("noresp")
+
+
+def emit_render(a, lab, vb, nb):
+    a.ldw(1, VEC)                                   # the matrix: m_ij = high byte of column j, row i
+    a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x31, ireg=1, bank1=False)
+    for i in range(3):
+        for j in range(3): a.movrr(M[3 * i + j], col(j, i) + 1)
+    ship.emit_chain_bytes(a)
+    for k, _ in enumerate(vb):
+        a.ldw(1, DATA + 168 * k); a.cal(lab["matgo"])
+        for acc in ACCS: ship.emit_unpack(a, acc)
+        a.ldw(1, PADDR)
+        for i in range(min(4, len(VERTS) - 4 * k)):
+            v = 4 * k + i
+            for c, acc in enumerate(ACCS):
+                asrn(a, acc + 2 * i, VSH)
+                a.ldm_io(0x10 + 2 * i, 0x11 + 2 * i, 1, 2 * c); a.addm(acc + 2 * i, 0x10 + 2 * i, 2)
+            a.ldw(2, VXYZ + 6 * v - 1)
+            for acc in ACCS: a.stm(acc + 2 * i, acc + 2 * i + 1, ireg=2)
+    a.ld(0x6E, 0); a.ld(0x6F, 0xFF)
+    for v in range(len(VERTS)):
+        loadw(a, VXYZ + 6 * v); a.cal("outcode")
+        a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+        a.an(CODER, 0xFF); a.jmp(f"pi{v}", cc="NZ")
+        a.cal("project"); a.sb(SX, -L.OX & 0xFF); a.sb(SY, -L.OY & 0xFF); a.jmp(f"ps{v}")   # inside: the 7-step division
+        a.label(f"pi{v}")
+        a.bit_i(CODER, 16); a.jmp(f"np{v}", cc="NZ", neg=True)        # behind the near plane: no projection
+        a.cal("projx")
+        a.label(f"ps{v}"); a.ldw(2, VSX); a.movrr0(0x26, SX); a.st_io(0x26, 2, v)
+        a.movrr0(0x26, SY); a.st_io(0x26, 2, v + VSY - VSX)
+        a.label(f"np{v}")
+        a.movrr0(0x26, CODER); a.ldw(2, VCODE); a.st_io(0x26, 2, v)
+    a.an(0x6E, 16); a.jmp("stars", cc="NZ"); a.an(0x6F, 0xFF); a.jmp("stars", cc="NZ")
+    # faces: e = M^T q (the matrix registers again: the vertex stage used them)
+    a.ldw(1, VEC)
+    a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x31, ireg=1, bank1=False)
+    for i in range(3):
+        for j in range(3): a.movrr(M[3 * i + j], col(j, i) + 1)
+    a.ldw(1, PADDR); a.ldm(0x60, 0x65, ireg=1); a.ld(0x66, 0)
+    for i in range(3):
+        a.bit_i(0x61 + 2 * i, 0x80); a.jmp(f"pa{i}", cc="NZ"); a.cmpm(0x60 + 2 * i, 0x61 + 2 * i); or1(a, 0x66, 1 << i)
+        a.label(f"pa{i}")
+    for r, off in ((0x68, 1), (0x69, 0)):
+        a.movrr0(0x10, 0x60 + off); a.movrr(r, 0x10)
+        for i in (1, 2): a.movrr0(0x10, 0x60 + 2 * i + off); a.orrr(r, 0x10)
+    a.an(0x68, 0xFF); a.jmp("shh", cc="NZ")
+    a.movrr0(0x10, 0x69); a.ldw(1, SHL); a.ld_ro(0x6A, 0x10, ireg=1); a.jmp("shd")
+    a.label("shh"); a.movrr0(0x10, 0x68); a.ldw(1, SHH); a.ld_ro(0x6A, 0x10, ireg=1)
+    a.label("shd")
+    a.movrr0(0x14, 0x6A); a.movrr(0x6B, 0x14)
+    a.label("shl"); a.an(0x6B, 0xFF); a.jmp("shx", cc="NZ", neg=True)
+    for i in range(3): a.rod(0x61 + 2 * i); a.rod(0x60 + 2 * i); a.an(0x61 + 2 * i, 0x7F)
+    a.sb(0x6B, 1); a.jmp("shl")
+    a.label("shx")
+    for i in range(3):
+        a.bit_i(0x66, 1 << i); a.jmp(f"qs{i}", cc="NZ"); a.cmp(0x60 + 2 * i); a.label(f"qs{i}")
+    E = (0x50, 0x52, 0x54)
+    for j in range(3):
+        a.ld(E[j], 0); a.ld(E[j] + 1, 0)
+        for i in range(3):
+            emit_mulr(a, M[3 * i + j], 0x60 + 2 * i)
+            a.movrr0(0x10 + 2 * j, MP); a.movrr0(0x11 + 2 * j, MP + 1); a.addm(E[j], 0x10 + 2 * j, 2)
+        a.biu(E[j]); a.rou(E[j] + 1)
+    def put(m, off_h, off_l, T0=0x3D):
+        a.movrr0(T0, m); a.an0(T0, 0xF0); a.st_io(T0, 0, off_h)
+        a.movrr0(T0, m); a.swp(T0); a.an0(T0, 0xF0); a.st_io(T0, 0, off_l)
+    a.ldw(0, CHAINZ)
+    for j in range(3): put(E[j] + 1, 6 * j + 3, 6 * j + 5)
+    a.movrr0(0x10, 0x6A); a.ldw(1, OFF26); a.ld_ro(T, 0x10, ireg=1)          # this s's thresholds to THR
+    a.ld(0x78, THT >> 8); a.movrr0(0x38, T); a.sb(T, -(26) & 0xFF); a.ld(0x79, THT >> 8); a.movrr0(0x39, T)
+    a.ldw(2, THR - 1); a.bup()
+    for k, _ in enumerate(nb):
+        a.ldw(1, DATA + 168 * (len(vb) + k)); a.cal(lab["zgo"])
+        ship.emit_unpack(a, ACCS[2])
+        for i in range(min(4, len(NORMS) - 4 * k)):
+            f = 4 * k + i
+            lo = ACCS[2] + 2 * i
+            a.ldw(1, THR + 2 * f); a.ldm(0x10 + 2 * i, 0x11 + 2 * i, ireg=1, bank1=False)
+            a.subm(lo, 0x10 + 2 * i, 2)
+            a.ldw(2, VIS + f); a.st_imm(2, 0, "w")
+            a.bit_i(lo + 1, 0x80); a.jmp(f"nv{f}", cc="NZ"); a.st_imm(2, 0xFF, "w")
+            a.label(f"nv{f}")
+    # edges
+    a.ldw(1, VIS); a.ldm(0x50, 0x57, ireg=1); a.ldm(0x5B, 0x5F, ireg=1)
+    flag = lambda f: 0x50 + f if f < 8 else 0x5B + f - 8
+    for e, (va, vb_, f1, f2) in enumerate(EDGES):
+        a.an(flag(f1), 0xFF); a.jmp(f"dr{e}", cc="NZ")
+        a.an(flag(f2), 0xFF); a.jmp(f"sk{e}", cc="NZ", neg=True)
+        a.label(f"dr{e}")
+        a.ld0(0x30, va); a.ld0(0x31, vb_); a.cal("edge")
+        a.label(f"sk{e}")
+    # stars
+    a.label("stars")
+    a.ld(0x6F, STARS & 0xFF); a.ld(0x6E, NSTARS)
+    a.label("sl")
+    a.movrr0(0x39, 0x6F); a.ld(0x79, STARS >> 8)
+    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
+    a.an(CODER, 0xFF); a.jmp("so", cc="NZ", neg=True)
+    a.ldw(1, STK); a.ld_io(0x10, 1, 0)
+    a.movrr(T, 0x10); a.movrr0(0x39, T); a.ld(0x79, STARTA >> 8)
+    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False)
+    a.movrr0(0x3A, 0x6F); a.ld(0x7A, STARS >> 8); a.sbw(2, 1); a.stm(W, W + 5, ireg=2, bank1=False)
+    a.sb(T, -8 & 0xFF); a.movrr0(0x10, T); a.ldw(1, STK); a.st_io(0x10, 1, 0)
+    a.label("so")
+    a.cal("project")
+    a.movrr0(0x10, SY); a.ldw(1, ROWHI); a.ld_ro(0x78, 0x10, ireg=1)
+    a.ldw(1, BITY); a.ld_ro(SC, 0x10, ireg=1)
+    a.sb(SX, -8 & 0xFF); a.movrr0(0x38, SX)
+    a.ld_io(0x15, 0, 0); a.orm0(0x15, SC, 1); a.st_io(0x15, 0, 0)
+    a.sb(0x6F, -6 & 0xFF); a.sb(0x6E, 1); a.jmp("sl", cc="NZ")
+
+
+def build_code(w, keys=None, loop=True):
+    lab = ship.misc().labels
+    vb, nb = ship.batches(VERTS), ship.batches(NORMS)
+    a = Asm(CODE)
+    a.pst("IE", 0); a.pst("IF", 0x01)
+    a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    for k in range(8): a.ld(0x70 + k, 0)
+    for b in range(8):
+        a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
+        a.label(f"clr{b}"); a.stm(0x70, 0x73, ireg=2); a.stm(0x74, 0x77, ireg=2)
+        a.sb(0x47, 1); a.jmp(f"clr{b}", cc="NZ")
+    ship.emit_chains_init(a, lab)
+    a.ldw(2, VEC - 1)
+    for v in w.vectors():
+        for c in v:
+            for b in (c & 0xFF, (c >> 8) & 0xFF): a.st_imm(2, b)
+    a.ldw(2, TC); a.st_imm(2, 4 * (w.frame % 6), "w")
+    a.ldw(2, SPK); a.st_imm(2, 32 * w.spawn, "w")
+    a.ldw(2, STK); a.st_imm(2, 8 * w.stark, "w")
+    a.label("A")
+    emit_motion(a, None, keys)
+    emit_render(a, lab, vb, nb)
+    a.label("lcd")
+    a.ldm_fill(0x70, 0x77, 0)
+    for half in (0, 1):
+        p1 = (0x4 << 1) | half
+        a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+        for b in range(4 * half, 4 * half + 4):
+            a.ldw(0, FB + 256 * b + 8); a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
+            a.label(f"f{b}")
+            a.ldm(0x48, 0x4F, ireg=0); a.swpm(0x48, 0x08, 8)              # rows top first -> the LCD's order
+            a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
+            a.sb(0x47, 1); a.jmp(f"f{b}", cc="NZ")
+    a.label("B")
+    a.jmp("A" if loop else "B")
+    for k, v in subs().labels.items():
+        assert k not in a.labels, k
+        a.labels[k] = v
+    return a, vb + nb
+
+
+def tables():
+    sq = [n * n // 4 for n in range(256)]
+    bl = lambda x: x.bit_length()
+    th = bytearray(1)
+    for s_ in range(9):
+        for t in TH[s_]: th += bytes((t & 0xFF, (t >> 8) & 0xFF))
+    spawn = bytearray(128)
+    for k, (cs, P) in enumerate(SPAWNS):
+        e = b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for v in cs + [P] for c in v)
+        spawn[32 * k + 1:32 * k + 25] = e
+    star = bytearray(256)
+    for k, v in enumerate(STARTAB):
+        assert code(v) == 0
+        star[8 * k:8 * k + 6] = b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for c in v)
+    return [(TXPA, TXP), (TXNA, TXN), (TYPA, TYP), (TYNA, TYN),
+            (SQL, bytes(v & 0xFF for v in sq)), (SQH, bytes(v >> 8 for v in sq)),
+            (SHL, bytes(max(0, bl(x) - 6) for x in range(256))), (SHH, bytes(bl(x) + 2 for x in range(256))),
+            (STARTA, bytes(star)), (SPAWNA, bytes(spawn)), (THT, bytes(th)),
+            (OFF26, bytes(26 * k for k in range(9))),
+            (TIDYT, b"".join(bytes((6 * ca, 6 * cb, op == "norm", 0)) for op, ca, cb in TIDY)),
+            (MUL6, bytes(6 * v for v in range(len(VERTS)))), (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
+
+
+def build(w, keys=None, loop=True, name="rom-flight"):
+    a, data = build_code(w, keys, loop)
+    la = line_code(); lcode = la.assemble()
+    code_ = a.assemble()
+    assert CODE + len(code_) <= 0x9FD0, hex(CODE + len(code_))
+    sb_ = subs(); sub = sb_.assemble()
+    assert SUBS + len(sub) <= TXPA, hex(SUBS + len(sub))
+    rows = bytes((FB >> 8) + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64))
+    dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
+    for f in os.listdir(os.path.join(ROOT, "rom")):
+        open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
+    rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
+    XR.wipe(rom1)
+    XR.place(rom1, [(MISC, ship.misc().assemble())] + mat.pages() +
+             [(CODE, code_), (SUBS, sub), (ROWHI, rows), (DATA, b"".join(data)),
+              (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels))] + tables())
+    rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
+    open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
+    return dst, a.labels, len(code_), len(sub)
+
+
+def run(dst, labels, extra_env=None, shot=True):
+    from PIL import Image
+    pgm = os.path.join(ROOT, "out", "flight.pgm")
+    sc = os.path.join(ROOT, "out", "flight.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait 3000\nscale 1\nshot {pgm}\n")
+    env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}", **(extra_env or {}))
+    err = subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True,
+                         text=True, env=env).stderr
+    cyc = next((int(l.split()[1]) for l in err.splitlines() if l.startswith("BENCH ")), None)
+    ram = next((bytes.fromhex(l[4:]) for l in err.splitlines() if l.startswith("RAM ")), None)
+    return cyc, (np.array(Image.open(pgm)) < 128).astype(np.uint8), ram, err
+
+
+def record_gif(path, script, ms=100):
+    from PIL import Image
+    dst, labels, _, _ = build(World(), name="rom-flight-gif")
+    rec = os.path.join(ROOT, "out", "flight-rec"); os.makedirs(rec, exist_ok=True)
+    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
+    sc = os.path.join(ROOT, "out", "flight-rec.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nscale 3\nwait 200\nrecord {rec} {ms}\n" + script + "record off\n")
+    subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True,
+                   env=dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}"))
+    fr = [Image.open(os.path.join(rec, f)).convert("L") for f in sorted(os.listdir(rec))]
+    fr[0].save(path, save_all=True, append_images=fr[1:], duration=ms, loop=0)
+    return len(fr)
+
+
+GIF_SCRIPT = """wait 4000
+hold 2500
+press LEFT
+wait 2500
+hold 1200
+press UP
+wait 3000
+hold 2000
+press RIGHT
+wait 2000
+hold 1000
+press DOWN
+wait 4000
+"""
+
+
+def keys_at(k):
+    """The key schedule the checks use: a roll, a pitch, then both at once."""
+    return (KEYS["left"] if 100 <= k < 160 else KEYS["up"] if 220 <= k < 260 else
+            KEYS["down"] | KEYS["right"] if 400 <= k < 430 else 0)
+
+
+if __name__ == "__main__" and sys.argv[1:2] != ["model"]:
+    print(f"ship: {len(VERTS)} vertices, {len(FACES)} faces, {len(EDGES)} edges; {NSTARS} stars")
+    w, states, drifts = World(), [], []
+    for k in range(600):
+        states.append(w.copy()); w.step(keys_at(k)); drifts.append(drift(w.cols))
+    print(f"model: worst departure from orthonormal over 600 frames {max(drifts):.3f}")
+    cycles, worst = [], 0
+    for k in range(0, 600, 9):
+        want = states[k].copy(); want.step(keys_at(k)); fb = want.draw()
+        dst, labels, ncode, nsub = build(states[k], keys=keys_at(k), loop=False, name="rom-flight-test")
+        cyc, img, _, _ = run(dst, labels)
+        diff = int((img[:64, :96] != fb).sum())
+        worst = max(worst, diff); cycles.append(cyc)
+    cs = sorted(cycles)
+    print(f"{len(cycles)} frames checked, pixels unlike the model: worst {worst}")
+    print(f"cycles: min {cs[0]:,}, median {cs[len(cs) // 2]:,}, max {cs[-1]:,}; "
+          f"fps at 910 kHz: {910000 / cs[-1]:.1f} .. {910000 / cs[len(cs) // 2]:.1f} .. {910000 / cs[0]:.1f}")
+    print(f"code {ncode} bytes, routines {nsub} bytes")
+    dst, _, _, _ = build(World())
+    print(f"looping ROM: {os.path.relpath(dst, ROOT)}")
+    if sys.argv[1:] == ["gif"]:
+        print("gif frames:", record_gif(os.path.join(HERE, "flight.gif"), GIF_SCRIPT))
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["model"]:
+    # the model alone: tidying's effect on drift, culling against exact geometry, a GIF
+    from PIL import Image
+    real_tidy = tidy
+    for on in (False, True):
+        tidy = real_tidy if on else (lambda c, k: None)
+        w, worst = World(), 0
+        for k in range(3000):
+            w.step(KEYS["right"] if k % 300 < 40 else KEYS["up"] if k % 500 < 30 else 0)
+            worst = max(worst, drift(w.cols))
+        print(f"tidying {'on ' if on else 'off'}: worst departure from orthonormal over 3000 frames {worst:.3f}")
+    w = World(); bad = tot = shown = 0
+    for k in range(3000):
+        w.step(KEYS["right"] if k % 300 < 40 else KEYS["up"] if k % 500 < 30 else 0)
+        m = np.array([[w.cols[j][i] >> 8 for j in range(3)] for i in range(3)], float)
+        V = [m @ np.array(v) / 2 ** VSH + np.array(w.P) for v in VERTS]
+        if min(v[2] for v in V) < 300: continue
+        shown += 1
+        vis, _ = faces_visible(w.cols, w.P)
+        for f, (n, on) in enumerate(FACES):
+            exact = (m @ np.array(n)) @ V[min(on)] < 0
+            tot += 1; bad += exact != vis[f]
+    print(f"culling: {bad} of {tot} face tests differ from exact geometry ({shown} frames with the ship in front)")
+    w, frames = World(), []
+    for k in range(600):
+        w.step(keys_at(k))
+        frames.append(Image.fromarray((1 - w.draw()) * 255).resize((288, 192), Image.NEAREST))
+    frames[0].save(os.path.join(ROOT, "out", "flight-model.gif"), save_all=True, append_images=frames[1:], duration=70, loop=0)

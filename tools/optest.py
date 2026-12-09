@@ -47,6 +47,11 @@ CASES += [
     ("st io-", lambda a: (a.ldw(2, OUT + 7), a.st_io(0x08, 2, 2, minus=True)), None, [0, 0, 0, 0, 0, 0xF0, 0, 0]),
     ("stm io+", lambda a: (a.ldw(2, OUT), a.stm_io(0x08, 0x0B, 2, 2)), None, [0, 0] + P0[:4] + [0, 0]),
     ("stm io-", lambda a: (a.ldw(2, OUT + 7), a.stm_io(0x0B, 0x08, 2, 2, minus=True)), None, [0, 0] + P0[:4] + [0, 0]),
+    # The decrementing block moves walk the registers downwards too (wrapping in their group of 8),
+    # so register j still lands at base + j: they cannot mirror a block.
+    ("stmd b0", lambda a: (a.ldw(2, OUT + 8), a.stmd(0x08, 0x0B, 2, bank1=False)), None, [0, 0, P0[3], P0[4], P0[5], P0[6], P0[7], P0[0]]),
+    ("stmd b1", lambda a: (a.ldw(2, OUT + 8), a.stmd(0x48, 0x4B, 2)), None, [0, 0, P1[3], P1[4], P1[5], P1[6], P1[7], P1[0]]),
+    ("ldmd b0", lambda a: (a.ldw(0, OUT + 7), a.ldmd(0x08, 0x0B, 0, bank1=False)), 0, [S[7], P0[1], P0[2], S[2], S[3], S[4], S[5], S[6]]),
     ("ld io+", lambda a: (a.ldw(0, OUT), a.ld_io(0x08, 0, 3)), 0, [S[3]] + P0[1:]),
     ("ld io-", lambda a: (a.ldw(0, OUT + 7), a.ld_io(0x08, 0, 2, minus=True)), 0, [S[5]] + P0[1:]),
     ("ldm io+", lambda a: (a.ldw(0, OUT), a.ldm_io(0x08, 0x0B, 0, 2)), 0, S[2:6] + P0[4:]),
