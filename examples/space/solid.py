@@ -97,15 +97,25 @@ def tunnel():
     return Solid(v, faces)
 
 
+SHIP3 = [(0, 0, 62), (-10, 14, 6), (10, 14, 6), (-58, 0, -22), (58, 0, -22), (-16, 10, -34),
+         (16, 10, -34), (-16, -8, -34), (16, -8, -34), (-10, -10, 2), (10, -10, 2)]
+
+
 def ship():
+    """The ship with its ridge and keel split in two, so the top and the bottom are each three
+    strips across: black down the middle of the top with white either side, the bottom the other
+    way round; the back white."""
     faces = []
-    for k, (ni, on) in enumerate(SH.FACES):
-        P = [np.array(SH.VERTS[i], float) for i in on]
+    hf, _ = SH.hull(SHIP3)
+    for ni, on in hf:
+        P = [np.array(SHIP3[i], float) for i in on]
         n = np.array(ni, float); n /= np.linalg.norm(n)
         c = sum(P) / len(P); u = P[0] - c; u /= np.linalg.norm(u); w = np.cross(n, u)
-        ix = sorted(on, key=lambda i: math.atan2((SH.VERTS[i] - c) @ w, (SH.VERTS[i] - c) @ u))
-        faces.append((ix, n, bool(n[1] < -.2)))                 # black underside, white top
-    return Solid(SH.VERTS, faces)
+        ix = sorted(on, key=lambda i: math.atan2((SHIP3[i] - c) @ w, (SHIP3[i] - c) @ u))
+        middle = abs(n[0]) < .1
+        black = bool(middle) if n[1] > .2 else bool(not middle) if n[1] < -.2 else False
+        faces.append((ix, n, black))
+    return Solid(SHIP3, faces)
 
 
 def placed(o, M, P):
@@ -366,6 +376,9 @@ def views():
     cam0, R0 = np.zeros(3), np.eye(3)
     for t in np.linspace(0, 1, 25):
         out.append(("ship pass %.2f" % t, cam0, R0, [ship_pass(t)]))
+    for k in range(8):                                        # tumbling at middle distance: the strips
+        M = rot(0, .9 + .5 * k) @ rot(1, .7 * k) @ rot(2, .3 * k)
+        out.append(("ship tumbling %d" % k, cam0, R0, [placed(SHP, M, np.array([0, 0, 150.0]))]))
     for t in (.3, .6, .8):                                    # the ship crossing in front of the station
         cam = np.array([10, 15, 300.0]); R = look(cam, (0, 0, 0))
         out.append(("ship over station %.1f" % t, cam, R,
