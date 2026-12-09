@@ -546,12 +546,16 @@ def proj16(V):
 
 
 def near_cut(G, B):
-    """The point of G-B (G in front, B behind) just in front of the near plane."""
-    for _ in range(CLIPN):
-        m = mid(G, B)
-        if ((m[2] >> 8) & 0xFF) - 1 & 0x80: B = m
-        else: G = m
-    return G
+    """Where G-B (G in front, B behind) crosses the near plane Z = 256: G + (B - G) n / D, with
+    n = Gz - 256 and D = Gz - Bz (both halved when D needs 16 bits), per coordinate rounded
+    towards G."""
+    n, D = G[2] - 256, G[2] - B[2]
+    if D >= 32768: n, D = n >> 1, D >> 1
+    out = []
+    for g, b in zip(G[:2], B[:2]):
+        q = abs(b - g) * n // D
+        out.append(g + q if b >= g else g - q)
+    return out + [256]
 
 
 def face_colours(o):
@@ -960,16 +964,6 @@ def emit_solid(ac, ab, aa, ad):
         a.label(f"p6e{c}")
     a.rtn()
 
-    # ncut: CLG (in front) towards CLB (behind) by CLIPN halvings, kept in front; -> PX, PY
-    def copy(src, dst):
-        a.ldw(1, src); a.ldm(0x10, 0x15, ireg=1, bank1=False); a.ldw(2, dst - 1); a.stm(0x10, 0x15, ireg=2, bank1=False)
-    a.label("ncut"); a.ld(0x5A, CLIPN)
-    a.label("ncl"); a.cal("cmid"); loadw(a, CLM); t_z(a); a.jmp("ncb", cc="NZ")
-    copy(CLM, CLG); a.jmp("ncn")
-    a.label("ncb"); copy(CLM, CLB)
-    a.label("ncn"); a.sb(0x5A, 1); a.jmp("ncl", cc="NZ")
-    loadw(a, CLG); a.jmp("p16")
-
     # the edges: per edge, what it draws (EACT by its faces' visibility), its ends (a near-plane
     # cut for an end behind, noted for the faces it closes), then the walker; then each face's cut
     def ldpt(v0, dst):                              # bank-0 dst..dst+3 <- vertex (bank-0 v0)'s point
@@ -1128,8 +1122,31 @@ def emit_solid(ac, ab, aa, ad):
     a.sb(0x4C, 1); a.jmp("swl", cc="NZ")
     a.label("swr"); a.rtn()
 
-    # fw: the rows with byte Bresenham (biased: E = err - n, carry = step), x + 8 the column's offset
+    # ncut: CLG (in front) - CLB (behind) where it crosses Z = 256 -> PX, PY. Per coordinate
+    # g +- |b - g| n / D (n = Gz - 256, D = Gz - Bz, halved if D >= 32768); then t = |X| >> 1
     a = ad
+    a.label("ncut")
+    a.ldw(1, CLG); a.ldm(0x48, 0x4D, ireg=1); a.ldw(1, CLB); a.ldm(0x50, 0x55, ireg=1)
+    a.movrr0(0x14, 0x4C); a.movrr0(0x15, 0x4D); a.subm(0x54, 0x14, 2); a.cmpm(0x54, 0x55)     # D ($58 is BOTH)
+    mov16(0x5A, 0x4C); a.sb(0x5B, 1)                                                          # n
+    a.bit_i(0x55, 0x80); a.jmp("nch", cc="NZ"); a.shr16(0x54, 0x55, 1); a.shr16(0x5A, 0x5B, 1)
+    a.label("nch"); a.movrr0(0x0A, 0x54); a.movrr0(0x0B, 0x55)
+    a.ld(T, 0); a.cal("nax"); a.movrr0(W, 0x48); a.movrr0(W + 1, 0x49)
+    mov16(0x48, 0x4A); mov16(0x50, 0x52); a.cal("nax"); a.movrr0(W + 2, 0x48); a.movrr0(W + 3, 0x49)
+    a.movrr0(W + 4, T); a.ld(T, 1); a.movrr0(W + 5, T); a.jmp("p16")           # (X, Y, 256)
+    a = ac                                          # (block 1 has the room)
+    a.label("nax")                                  # g ($48) +- |b - g| n / D, in place
+    a.movrr0(0x10, 0x48); a.movrr0(0x11, 0x49); a.subm(0x50, 0x10, 2)
+    a.ld(SC, 0); a.bit_i(0x51, 0x80); a.jmp("ncp", cc="NZ"); a.cmpm(0x50, 0x51); a.ld(SC, 1)
+    a.label("ncp")
+    a.movrr0(0x10, 0x50); a.movrr0(0x11, 0x51); a.movrr0(0x12, T); a.movrr0(0x13, T); mov16(0x6C, 0x5A)
+    a.cal("mu16"); a.cal("dv32"); a.movrr0(0x10, 0x68); a.movrr0(0x11, 0x69)
+    a.an(SC, 0xFF); a.jmp("ncs", cc="NZ"); a.addm(0x48, 0x10, 2); a.rtn()
+    a.label("ncs"); a.subm(0x48, 0x10, 2)
+    a.rtn()
+    a = ad
+
+    # fw: the rows with byte Bresenham (biased: E = err - n, carry = step), x + 8 the column's offset
     XF, E_ = 0x5D, 0x4D
     a.label("fw")
     a.cal("rowp")
