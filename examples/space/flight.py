@@ -300,6 +300,12 @@ SHIP_SPAWNS = [  # (columns, P): the ship comes in from ahead, nose towards the 
     (axes(math.radians(178), math.radians(8), 1.2), [300, -800, 4800]),
     (axes(math.radians(165), math.radians(-6), 2.4), [1300, 500, 6000]),
 ]
+SIDE_SPAWNS = [  # with the station: well off to one side of it, so the two don't overlap on screen
+    (axes(math.radians(160), math.radians(4), 0.3), [-4200, 600, 5600]),
+    (axes(math.radians(200), math.radians(-3), -0.5), [4400, -500, 6000]),
+    (axes(math.radians(170), math.radians(10), 1.2), [-3800, -1400, 5200]),
+    (axes(math.radians(195), math.radians(-8), 2.4), [4000, 1200, 6400]),
+]
 STATION_SPAWNS = [  # the front (docking) face towards the player, a little askew
     (axes(math.radians(180), math.radians(3), 0.2), [1200, 400, 11000]),
     (axes(math.radians(170), math.radians(-5), 1.1), [-2000, -600, 12000]),
@@ -326,7 +332,7 @@ class Obj:
         self.VSH = 3 if ship_ else 1                  # V = (M v) >> VSH + P
         self.MOVE = 2 if ship_ else None              # the ship moves (nose hb) >> MOVE a frame
         self.ZLO, self.ZHI = (-8, 39) if ship_ else (-24, 60)   # respawn unless ZLO <= Z hb < ZHI
-        self.SPAWNS = SHIP_SPAWNS if ship_ else STATION_SPAWNS
+        self.SPAWNS = (SIDE_SPAWNS if MODE == "both" else SHIP_SPAWNS) if ship_ else STATION_SPAWNS
         DF = [np.array(n) @ np.array(V[min(on)]) for n, on in F]       # n . v on each face
         self.TH = [[max(-16000, min(16000, round(-(16 >> self.VSH) * 7 * 112 * d / 128 / 2 ** s))) for d in DF]
                    for s in range(10)]

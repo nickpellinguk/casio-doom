@@ -753,7 +753,7 @@ in `flight.py station`.
   and by 2 more when the descriptor's flag is set: two arithmetic shifts compose exactly.
 - **Order:** the ship is drawn first and the station last, so the station's e (for the dock check)
   is the one left in `DOCKE`.
-- **Motion:** each object turns, moves, tidies and respawns from its own spawn table (spawn
+- **Motion:** each object turns, moves, tidies and respawns from its own spawn table (in this mode the ship starts well off to one side of the station) (spawn
   counters at $4B81 and $4B87). The keys and the speed apply to both objects' vectors and to the
   stars. Only the station's respawn resets the speed and shows RESPAWN.
 - **ROM:** in this mode the ship's tables sit in low ROM: batches at $2800, edges at $2CA0,
