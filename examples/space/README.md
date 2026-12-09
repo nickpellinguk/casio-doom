@@ -702,6 +702,20 @@ there is no own motion. Both objects use the same code.
 - **Recording:** `python3 flight.py station gif` also records `flight-dock.gif`. It starts on the
   axis at speed 12, with the spin timed to come round level as the camera reaches the slot.
 
+### Speed gauge, RESPAWN and the success screen
+
+- **Speed gauge:** a bar at the right of the status line, 1 pixel per 2 units of speed. Two tick
+  marks show the docking limit (16). The frame is a 32-byte blit, and the bar ORs $38 into
+  speed / 2 columns.
+- **RESPAWN:** after any respawn (flying out of range, or the end of a sequence), the status line
+  shows RESPAWN for 20 frames. The countdown is `RESPT` ($4B85).
+- **Success screen:** after the rushing slot, "DOCKED" and "TOTAL nn". The docking count is kept in
+  BCD (`DOCKN`, $4B86), so each digit is one nibble, drawn from a 4-byte glyph.
+- **Font:** `station.py`'s font gains T, W and the digits 0-9. The message tables moved to $2E00
+  and $2F00.
+- **Checks:** pixel-exact. The placed tests also compare `SEQ`, `RESPT` and `DOCKN` in RAM with the
+  model, including a count carrying from 9 to 10.
+
 ### Clipping long lines in 3D
 
 Only edges with an end far off screen (t >= 320) or behind the near plane take this path. The edge
@@ -725,3 +739,27 @@ near-plane skip is gone.
   camera's near plane) or drop lines now cost 120-150k.
 - **Checks:** all flight frames, placed dock cases, 13 frames of the docking run and 3 searched cases
   (inside only at 1/4, only at 3/4, and nowhere) are pixel-exact. `CLIPS` counts each case.
+
+### Station and ship together (`python3 flight.py both`)
+
+`flight.py both` flies the ship around the station. Docking, the gauge and the status line work as
+in `flight.py station`.
+
+- **One render routine:** the per-object values (where its columns, P, batches, thresholds and edges
+  are; its vertex, face and edge counts; its shift) now come from a 19-byte descriptor instead of
+  being built into the code. Each frame copies an object's descriptor from ROM to `CUR` ($4BC0) and
+  calls `obj`. All three modes use this, so the ship and station builds use the same code.
+- **The shift:** V = (M v) >> 1 for the station and >> 3 for the ship. Every vertex is shifted by 1,
+  and by 2 more when the descriptor's flag is set: two arithmetic shifts compose exactly.
+- **Order:** the ship is drawn first and the station last, so the station's e (for the dock check)
+  is the one left in `DOCKE`.
+- **Motion:** each object turns, moves, tidies and respawns from its own spawn table (spawn
+  counters at $4B81 and $4B87). The keys and the speed apply to both objects' vectors and to the
+  stars. Only the station's respawn resets the speed and shows RESPAWN.
+- **ROM:** in this mode the ship's tables sit in low ROM: batches at $2800, edges at $2CA0,
+  thresholds at $3100, then OFFT and spawns. The descriptors are at $3880. The code is 5,500 bytes
+  of the 6,096 available.
+- **Cost:** the descriptor reads cost the single-object builds about 3k cycles a frame. With both
+  objects, frames take 105k-285k cycles (3.2-8.7 fps at 910 kHz), median 206k.
+- **Checks:** all three modes are pixel-exact: 67 flight frames each, and for the two docking modes
+  78 dock cases. `flight-both.gif` is recorded with `python3 flight.py both gif`.
