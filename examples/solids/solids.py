@@ -310,6 +310,7 @@ def build_code(solid, start=(0, 0, 0), loop=True):
                 adr = ent(tab, key) - 1
                 a.ld0(0x3A, adr & 0xFF); a.ld(0x7A, adr >> 8); a.stm(acc, acc + 1, ireg=2)
     a.rtn(); ents, a = a, main
+    a.label("Pv")                                             # profile points
     # vertices, both sizes
     for big, rec in ((0, VREC), (1, VRECB)):
         a.ld0(0x3A, (rec - 1) & 0xFF); a.ld(0x7A, (rec - 1) >> 8)
@@ -322,6 +323,7 @@ def build_code(solid, start=(0, 0, 0), loop=True):
                 ptr(1, ent(t, ('y', k))); a.ldm(0x22, 0x23, ireg=1, bank1=False)
                 (a.addm if c > 0 else a.subm)(0x58, 0x20); (a.subm if c > 0 else a.addm)(0x5A, 0x22)
             a.stm(0x58, 0x5B, ireg=2)
+    a.label("Pf")
     # face visibility: depth of the normal - 1 >= 0
     for f, (n, _) in enumerate(solid.faces):
         a.ld(0x40, 0xFF); a.ld(0x41, 0xFF)
@@ -336,6 +338,7 @@ def build_code(solid, start=(0, 0, 0), loop=True):
         ptr(1, rec + 4*va); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
         ptr(1, rec + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
         a.cal(EDGE)
+    a.label("Pe")
     a.ld0(0x02, 0)                                            # slope cache: empty
     edges = by_direction(solid)                               # parallel edges one after another,
     for k, (va, vb, w, bl) in enumerate(edges):               # white faces' first, then silhouette
@@ -349,6 +352,7 @@ def build_code(solid, start=(0, 0, 0), loop=True):
         a.an(V(bl), 0xFF); a.jmp(f"nx{k}", cc="NZ", neg=True)
         a.label(f"sil{k}"); call(VRECB, va, vb)
         a.label(f"nx{k}")
+    a.label("Pl")
     # fill along each band row, stream it to the LCD, clear it behind
     for half in (0, 1):
         p1 = (0x4 << 1) | half
