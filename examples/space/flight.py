@@ -24,10 +24,12 @@ Per frame, all on the calculator:
    shift s, by nine quarter-square multiplies. Then the depth-row chain of ship.py, with e as
    its row, gives n . e for every face, and a face is visible when that is below its
    threshold for this s.
-4. Edges. Lines with both ends inside are drawn at once. Lines with an end outside are cut
-   to the frustum by bisection (Cohen-Sutherland order, nine halvings per plane, only adds
-   and shifts), then projected and drawn. A ship with a vertex behind the near plane is
-   not drawn.
+4. Edges. Every vertex in front of the near plane is projected, off screen too: the division
+   gets two more quotient bits, and a vertex more than 120 pixels from the centre is far.
+   lines2.py draws each edge from its on-screen end (or its first on-screen pixel), counted
+   to the screen edge, so there is no clipping in 3D. Edges with both ends beyond one plane
+   are skipped, and so (for now) are edges with a far end. A ship with a vertex behind the
+   near plane is not drawn.
 5. Stars. Each star's outcode is checked; a star that has left the view comes back from a
    table, far away. Each is projected like a vertex and plotted.
 
@@ -44,6 +46,8 @@ ROOT = os.path.join(HERE, os.pardir, os.pardir)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
 import ship
+import clipline as CL
+import lines2 as L
 from ship import VERTS, FACES, EDGES, NORMS, ONE, line, s16
 
 NSTARS = 12
@@ -51,7 +55,7 @@ SPEED = 48                                  # the player's speed, U per frame (<
 ZN = 256                                    # the near plane: Z < 256 is out
 KEYS = {"left": 0x08, "right": 0x10, "up": 0x20, "down": 0x40}
 SHIP_TURN = (5, 7)                          # Minsky shifts: own roll (cols 0, 1), own pitch (cols 1, 2)
-CUTS = 9                                    # halvings per clip plane
+FAR = 320                                   # t >= FAR: the vertex is too far off screen to draw from
 VSH = 3                                     # V = (M v) >> VSH + P
 MOVE = 2                                    # the ship moves (nose hb) >> MOVE a frame
 
@@ -95,26 +99,29 @@ def project(V):
     return (TXP if X >= 0 else TXN)[tx], (TYP if Y >= 0 else TYN)[ty]
 
 
-def cut(lo, hi, bit):
-    """Bisection by a halving step d: lo stays outside the plane, hi inside."""
-    d = [s16(b - a) for a, b in zip(lo, hi)]
-    for _ in range(CUTS):
-        d = [asr(x, 1) for x in d]
-        m = [s16(a + x) for a, x in zip(lo, d)]
-        if code(m) & bit: lo = m
-        else: hi = m
-    return hi
+def div_ext(a, z):
+    """t = a 128 / z with two more quotient bits (a < 4 z), or None when t >= FAR."""
+    t = 0
+    if a >= 2 * z: a -= 2 * z; t += 256
+    if a >= z: a -= z; t += 128
+    if a >= z: return None
+    t += div128(a, z)
+    return None if t >= FAR else t
 
 
-def clip(a, b):
-    ca, cb = code(a), code(b)
-    while ca | cb:
-        if ca & cb: return None
-        if ca:
-            a = cut(a, b, ca & -ca); ca = code(a)
-        else:
-            b = cut(b, a, cb & -cb); cb = code(b)
-    return a, b
+PIX = bytes(pix(t) for t in range(FAR))
+
+
+def project_ext(V):
+    """Offset screen coordinates (x + 80, y + 96), or None when far off screen."""
+    X, Y, Z = V
+    tx = div_ext(abs(X), Z); ty = div_ext(abs(Y), Z)
+    if tx is None or ty is None: return None
+    return (128 + PIX[tx] if X >= 0 else 128 - PIX[tx]), (128 - PIX[ty] if Y >= 0 else 128 + PIX[ty])
+
+
+def draw_line(fb, pa, pb):
+    for x, y in CL.ref(pa[0] - L.OX, pa[1] - L.OY, pb[0] - L.OX, pb[1] - L.OY): fb[y, x] = 1
 
 
 # ---------------------------------------------------------------- culling in model space
@@ -259,14 +266,11 @@ class World:
         for c in codes: orc |= c; andc &= c
         if orc & 16 or andc: return fb
         vis, _ = faces_visible(self.cols, self.P)
-        pts = [project(v) if not c else None for v, c in zip(V, codes)]
+        pts = [project_ext(v) for v in V]
         for va, vb, f1, f2 in EDGES:
             if not (vis[f1] or vis[f2]): continue
-            if not (codes[va] | codes[vb]):
-                line(fb, *pts[va], *pts[vb])
-            elif not (codes[va] & codes[vb]):
-                r = clip(V[va], V[vb])
-                if r: line(fb, *project(r[0]), *project(r[1]))
+            if codes[va] & codes[vb] or pts[va] is None or pts[vb] is None: continue
+            draw_line(fb, pts[va], pts[vb])
         return fb
 
 
@@ -282,9 +286,9 @@ def drift(cols):
 from asm import Asm, CMD, DAT
 import extrom as XR
 import mat
-import lines as L
 from mat import ACCS, M
-from ship import HOOK, MISC, CODE, ROWHI, DATA, FB, LINE, XT, GPAGE, YLO, LIM, CHAIN, CHAINZ
+from ship import HOOK, MISC, CODE, ROWHI, DATA, FB, LINE, CHAIN, CHAINZ
+LTABS, LENTS, PIXA = 0x3C00, 0x3D00, 0x3E00         # the line tables, entries, PIX (FAR bytes)
 
 SUBS = 0xA100                                     # the shared routines
 TXPA, TXNA, TYPA, TYNA, SQL, SQH, SHL, SHH = (0xA800 + 0x100 * k for k in range(8))
@@ -294,7 +298,6 @@ BITY = ROWHI + 0xC0
 VEC = 0x4800                                       # cols (18), P (6), stars (6 each)
 PADDR, STARS = VEC + 18, VEC + 24
 VXYZ, VCODE, VSX, VSY, VIS = 0x4880, 0x48C0, 0x48D0, 0x48E0, 0x48F0
-LO, HI, MID, CA, CB = 0x4900, 0x4906, 0x490C, 0x4912, 0x4918
 TC, SPK, STK, THR = 0x4920, 0x4921, 0x4922, 0x4930
 # registers
 # Array ops (ADM, SBM, ...) need the two runs' first registers equal in their low 3 bits,
@@ -305,8 +308,9 @@ T, TX, TY = 0x46, 0x44, 0x42                        # bank 1 pairs: scratch, x t
 SX, SY, Q, CNT, R, CODER, SC = 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4F, 0x45
 MA, MB, MS, MP = 0x5B, 0x5C, 0x5D, 0x5E             # the multiply
 TK = lambda r: 0x40 + (r & 7)
-DD = 0x60                                          # bank 1: the clip's halving step
-CCA, CCB = 0x32, 0x33                              # bank 0: the clip's end codes
+CCA, CCB = 0x32, 0x33                              # bank 0: the edge's end codes
+Z2 = 0x2C                                          # bank 0: 2 Z (lines up with R)
+QH = 0x4E                                          # bank 1: the quotient's high bit
 VC = 0x08                                          # bank 0: the vertex codes in the edge stage
 KEYR = 0x59
 
@@ -383,46 +387,32 @@ def emit_subs(a, line_entry):
     a.movrr0(0x16, MA); a.movrr0(0x17, MB); a.subm(MP, 0x16, 2)
     a.an(MS, 1); a.jmp("mup", cc="NZ", neg=True); a.cmpm(MP, MP + 1); a.label("mup")
     a.rtn()
-    # cut: LO (out) .. HI (in), CUTS halvings against one plane; the result is HI
-    for bit, t in list(TESTS.items())[:4]:
-        a.label(f"cut{bit}"); a.ld(CNT, CUTS)
-        a.ldw(1, LO); a.ldm(W, W + 5, ireg=1, bank1=False); a.ldm(DD, DD + 5, ireg=1)
-        for c in (0, 2, 4): a.subm(DD + c, W + c, 2)                    # d = HI - LO
-        a.label(f"cl{bit}")
-        for c in (0, 2, 4): asrn(a, DD + c, 1)
-        a.ldw(1, LO); a.ldm(W, W + 5, ireg=1, bank1=False)
-        for c in (0, 2, 4): a.addm0(W + c, DD + c, 2)                   # LO + d
-        if bit in (4, 8):
-            a.movrr(T, W + 4); a.movrr0(WZ2, T); a.movrr(T, W + 5); a.movrr0(WZ2 + 1, T)
-        t(a); a.jmp(f"ci{bit}", cc="NZ", neg=True)
-        a.ldw(2, LO - 1); a.stm(W, W + 5, ireg=2, bank1=False); a.jmp(f"cn{bit}")
-        a.label(f"ci{bit}"); a.ldw(2, HI - 1); a.stm(W, W + 5, ireg=2, bank1=False)
-        a.label(f"cn{bit}"); a.sb(CNT, 1); a.jmp(f"cl{bit}", cc="NZ")
-        a.rtn()
-    # clip: CA, CB (codes CCA, CCB) -> cut to the frustum, projected and drawn
-    a.label("clip")
-    a.movrr(T, CCA); a.andrr(T, CCB); a.jmp("clr", cc="NZ")
-    a.movrr(T, CCA); a.an(T, 0xFF); a.jmp("cla", cc="NZ")
-    a.movrr(T, CCB); a.an(T, 0xFF); a.jmp("clb", cc="NZ")
-    for src, (x, y) in ((CA, (L.XA, L.YA)), (CB, (L.XB, L.YB))):
-        loadw(a, src); a.cal("project")
-        a.movrr0(x, SX); a.movrr0(y, SY)
-    a.jmp(line_entry)
-    a.label("clr"); a.rtn()
-    for side, out, inn, cc in (("a", CA, CB, CCA), ("b", CB, CA, CCB)):
-        a.label(f"cl{side}")
-        a.ldw(2, LO - 1)
-        for v in (out, inn): a.ldw(1, v); a.ldm(0x40, 0x45, ireg=1); a.stm(0x40, 0x45, ireg=2)
-        for bit in (1, 2, 4):
-            a.movrr(T, cc); a.an(T, bit); a.jmp(f"c{side}{bit}", cc="NZ", neg=True)
-            a.cal(f"cut{bit}"); a.jmp(f"c{side}d")
-            a.label(f"c{side}{bit}")
-        a.cal("cut8")
-        a.label(f"c{side}d")
-        loadw(a, HI)
-        a.ldw(2, out - 1); a.stm(W, W + 5, ireg=2, bank1=False)
-        a.cal("outcode"); a.movrr0(cc, CODER)
-        a.jmp("clip")
+    # projx: W (Z >= 256) -> SX, SY offset coordinates; CODER |= $20 when far
+    a.label("projx")
+    ld16(a, TX, W + 4); a.addm(TX, W + 4, 2); a.movrr0(Z2, TX); a.movrr0(Z2 + 1, TX + 1)
+    for c, out, sgn in ((0, SX, 1), (2, SY, -1)):
+        ld16(a, R, W + c); a.bit_i(R + 1, 0x80); a.ld(SC, 0); a.jmp(f"jpx{c}", cc="NZ")
+        a.cmpm(R, R + 1); a.ld(SC, 1)
+        a.label(f"jpx{c}"); a.ld(QH, 0); a.ld(TY, 0)
+        a.tsbm(R, Z2, 2); a.jmp(f"jpa{c}", cc="C"); a.subm(R, Z2, 2); a.ld(QH, 1)
+        a.label(f"jpa{c}")
+        a.tsbm(R, W + 4, 2); a.jmp(f"jpb{c}", cc="C"); a.subm(R, W + 4, 2); a.ld(TY, 0x80)
+        a.tsbm(R, W + 4, 2); a.jmp("pfar", cc="C", neg=True)
+        a.label(f"jpb{c}")
+        a.cal("div"); a.movrr0(0x26, TY); a.orrr(Q, 0x26)
+        a.ldw(1, PIXA); a.an(QH, 1); a.jmp(f"jpl{c}", cc="NZ", neg=True)
+        a.movrr0(0x26, Q); a.movrr(TY, 0x26); a.an(TY, 0xC0); a.jmp("pfar", cc="NZ")   # t >= 320
+        a.ldw(1, PIXA + 256)
+        a.label(f"jpl{c}")
+        a.movrr0(0x26, Q); a.ld_ro(TY, 0x26, ireg=1); a.movrr0(0x26, TY)
+        a.ld(out, 128)
+        neg = (sgn > 0)                                                # x: X < 0 subtracts; y: Y >= 0 subtracts
+        a.an(SC, 1); a.jmp(f"jps{c}", cc="NZ" if neg else "NZ", neg=not neg)
+        a.addrr(out, 0x26); a.jmp(f"jpe{c}")
+        a.label(f"jps{c}"); a.subrr(out, 0x26)
+        a.label(f"jpe{c}")
+    a.rtn()
+    a.label("pfar"); or1(a, CODER, 0x20); a.rtn()
 
 
 def emit_tidy(a):
@@ -453,25 +443,26 @@ def emit_tidy(a):
 
 
 def emit_edge(a, line_entry):
-    """One edge: $30, $31 = its vertices. Drawn at once when both are inside, else clipped."""
+    """One edge: $30, $31 = its vertices. Skipped when both are beyond one plane or one is far."""
     a.label("edge")
     a.ldw(1, VCODE); a.ld_ro(T, 0x30, ireg=1); a.movrr0(CCA, T); a.ld_ro(T, 0x31, ireg=1); a.movrr0(CCB, T)
-    a.movrr(T, CCA); a.orrr(T, CCB); a.jmp("ecl", cc="NZ")
+    a.movrr(T, CCA); a.andrr(T, CCB); a.jmp("eskip", cc="NZ")
+    a.movrr(T, CCA); a.orrr(T, CCB); a.an(T, 0x20); a.jmp("eskip", cc="NZ")
     for tab, (ra, rb) in ((VSX, (L.XA, L.XB)), (VSY, (L.YA, L.YB))):
         a.ldw(1, tab); a.ld_ro(T, 0x30, ireg=1); a.movrr0(ra, T); a.ld_ro(T, 0x31, ireg=1); a.movrr0(rb, T)
     a.jmp(line_entry)
-    a.label("ecl")
-    a.movrr(T, CCA); a.andrr(T, CCB); a.jmp("clr", cc="NZ")
-    a.ldw(2, CA - 1)
-    for r in (0x30, 0x31):
-        a.ldw(1, MUL6); a.ld_ro(T, r, ireg=1); a.sb(T, -(VXYZ & 0xFF) & 0xFF); a.movrr0(0x39, T); a.ld(0x79, VXYZ >> 8)
-        a.ldm(0x40, 0x45, ireg=1); a.stm(0x40, 0x45, ireg=2)
-    a.jmp("clip")
+    a.label("eskip"); a.rtn()
+
+
+def line_code():
+    a = L.build_lines(LINE, LTABS, LENTS)
+    a.assemble()
+    return a
 
 
 def subs():
-    la, _ = ship.line_blob()
-    a = Asm(SUBS); emit_subs(a, la.labels["line"]); emit_tidy(a); emit_edge(a, la.labels["line"]); a.assemble()
+    entry = line_code().labels["line"]
+    a = Asm(SUBS); emit_subs(a, entry); emit_tidy(a); emit_edge(a, entry); a.assemble()
     return a
 
 
@@ -559,11 +550,11 @@ def emit_render(a, lab, vb, nb):
     for v in range(len(VERTS)):
         loadw(a, VXYZ + 6 * v); a.cal("outcode")
         a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
-        a.ldw(2, VCODE); a.st_io(0x26, 2, v)
-        a.an(CODER, 0xFF); a.jmp(f"np{v}", cc="NZ")
-        a.cal("project"); a.ldw(2, VSX); a.movrr0(0x26, SX); a.st_io(0x26, 2, v)
+        a.bit_i(CODER, 16); a.jmp(f"np{v}", cc="NZ", neg=True)        # behind the near plane: no projection
+        a.cal("projx"); a.ldw(2, VSX); a.movrr0(0x26, SX); a.st_io(0x26, 2, v)
         a.movrr0(0x26, SY); a.st_io(0x26, 2, v + VSY - VSX)
         a.label(f"np{v}")
+        a.movrr0(0x26, CODER); a.ldw(2, VCODE); a.st_io(0x26, 2, v)
     a.an(0x6E, 16); a.jmp("stars", cc="NZ"); a.an(0x6F, 0xFF); a.jmp("stars", cc="NZ")
     # faces: e = M^T q (the matrix registers again: the vertex stage used them)
     a.ldw(1, VEC)
@@ -674,7 +665,7 @@ def build_code(w, keys=None, loop=True):
         for b in range(4 * half, 4 * half + 4):
             a.ldw(0, FB + 256 * b + 8); a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
             a.label(f"f{b}")
-            a.ldm(0x48, 0x4F, ireg=0)
+            a.ldm(0x48, 0x4F, ireg=0); a.swpm(0x48, 0x08, 8)              # rows top first -> the LCD's order
             a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
             a.sb(0x47, 1); a.jmp(f"f{b}", cc="NZ")
     a.label("B")
@@ -705,13 +696,12 @@ def tables():
             (STARTA, bytes(star)), (SPAWNA, bytes(spawn)), (THT, bytes(th)),
             (OFF26, bytes(26 * k for k in range(9))),
             (TIDYT, b"".join(bytes((6 * ca, 6 * cb, op == "norm", 0)) for op, ca, cb in TIDY)),
-            (MUL6, bytes(6 * v for v in range(len(VERTS)))), (BITY, bytes(L.BIT[y & 7] for y in range(64)))]
+            (MUL6, bytes(6 * v for v in range(len(VERTS)))), (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
 
 
 def build(w, keys=None, loop=True, name="rom-flight"):
     a, data = build_code(w, keys, loop)
-    la, lcode = ship.line_blob()
-    xt, gpage, ylo, lim = L.tables(la.labels)
+    la = line_code(); lcode = la.assemble()
     code_ = a.assemble()
     assert CODE + len(code_) <= 0x9FD0, hex(CODE + len(code_))
     sb_ = subs(); sub = sb_.assemble()
@@ -724,7 +714,7 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     XR.wipe(rom1)
     XR.place(rom1, [(MISC, ship.misc().assemble())] + mat.pages() +
              [(CODE, code_), (SUBS, sub), (ROWHI, rows), (DATA, b"".join(data)),
-              (LINE, lcode), (XT, xt), (GPAGE, gpage), (YLO, ylo), (LIM, lim)] + tables())
+              (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels))] + tables())
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst, a.labels, len(code_), len(sub)

@@ -467,13 +467,14 @@ ship's three axis vectors, its position P, and the stars. Each frame:
      n·e, and each face has a threshold for each s.
    - 99.0% of face tests agree with exact geometry. The rest are faces seen almost
      edge-on.
-5. **Edges.**
-   - An edge with both ends inside is drawn straight away.
-   - An edge with an end outside is cut to the view by bisection, one plane at a time in
-     Cohen–Sutherland order.
-     - Each plane takes nine halvings of a step vector, using only adds and shifts.
-     - The far end stays outside the plane and the near end inside, so the near end can
-       always be projected.
+5. **Edges.** There is no clipping in 3D (see "Lines that clip themselves" below).
+   - Every vertex in front of the near plane is projected, off screen too. The division
+     gets two more quotient bits, and a vertex more than 120 pixels from the centre is
+     marked far.
+   - An edge with both ends beyond one plane is skipped, and so, for now, is an edge with
+     a far end.
+   - The others go to `lines2.py` in offset coordinates (x + 80, y + 96, all in a byte),
+     which draws only the part on screen.
    - A ship with a vertex behind the near plane is not drawn. It is passing beside the
      player by then.
 6. **Stars.** A star that has left the view comes back, far away, from a table of 32
@@ -492,13 +493,13 @@ python3 examples/space/flight.py
 - Use `model` to run the model alone: drift with and without tidying, culling against
   exact geometry, and a longer GIF in `out/`.
 
-| Frames (67 checked) | Cycles | fps (at 910 k cycles/s) |
-|---|---|---|
-| No ship on screen (stars only) | 58,690 | 15.5 |
-| Median | 93,344 | 9.7 |
-| Worst: clipping while two keys are held | 133,264 | 6.8 |
+| Frames (67 checked) | Cycles | fps (at 910 k cycles/s) | With bisection clipping |
+|---|---|---|---|
+| No ship on screen (stars only) | 63,002 | 14.4 | 58,690 |
+| Median | 104,920 | 8.7 | 93,344 |
+| Worst | 116,692 | 7.8 | 133,264 |
 
-Where the cycles go:
+Where the cycles went with bisection clipping (before `lines2.py`):
 
 | Part | Frame 40: ship in view | Frame 405: ship at the edge, two keys held |
 |---|---|---|
@@ -516,6 +517,55 @@ Where the cycles go:
 The code is 5.3 KB in the high window plus 1.6 KB of shared routines (outcode, division,
 projection, multiply, clipping, tidying, edges), with about 3 KB of tables.
 
+### Lines that clip themselves (`clipline.py`, `lines2.py`)
+
+The bisection clip was replaced by a line drawer that starts on screen and counts to the
+edge. `clipline.py` is its model and `lines2.py` the NM-320 code.
+
+- **The walk.** Every line is one Bresenham walk from its first visible pixel, in one of
+  eight directions. Run backwards, Bresenham is Bresenham: with e' = amaj − 1 − err, the
+  walk from the far end sets the same pixels, and at the far end e' is the constant
+  amaj − 1 − amaj/2. So:
+  - **Case A**: the start (the major axis's low end) is on screen. Walk forward from it.
+  - **Case B**: only the end is on screen. Walk backward from it.
+  - **Case C**: neither end is on screen. The first visible pixel comes from one multiply
+    and two 16 ÷ 8 divisions.
+- **The count** runs only to the major axis's edge, which is one subtraction. Leaving
+  through a minor edge is caught by the stubs that run anyway: a shallow line at the band
+  change, a steep line when its block is re-centred for the next band. The 8 guard columns
+  each side take the few pixels a steep line draws before that.
+- **The cells.**
+  - **Shallow lines** keep the row as a one-bit mask register, so a cell is per column
+    only: `OR R_j, M`.
+  - **Steep lines** pick the column register through the AS port (`OR @AS, B_k`, with the
+    row bits in bank 0), so a cell is per row only.
+  - Eight sets of 8 + 8 cells replace the old (column, row) grids.
+- **Frame buffer bit order.** Rows are now top first (`$80 >> row`), so a row step is one
+  shift and the band edge is its carry. The LCD copy swaps nibbles back with one `SWPM`
+  per 8 bytes, about 3.5 k cycles a frame.
+
+| | Old `lines.py` | `lines2.py` |
+|---|---|---|
+| Code | 7.2 KB | 3.9 KB (cells 2.0 KB, setup 1.9 KB) |
+| Tables | 0.6 KB | 0.8 KB (with the 320-byte projection table) |
+| Off-screen ends | clipped in 3D by bisection | drawn from the on-screen part |
+| A one-pixel line | 554 cycles | 1,048 cycles |
+| Horizontal, 96 pixels | 50.6 cycles a pixel | 57.4 |
+| 45°-ish, shallow / steep | 60.1 / 59.4 | 77.5 / 92.8 |
+
+Tested against the model: 24,000 lines through the cells, and 3,600 random line ends
+through the setup (many far off screen), with every pixel matching. Flight's 67 frames
+match the model pixel for pixel.
+
+Frames with clipping got faster, and the worst frame dropped from 133 k to 117 k cycles.
+The median rose from 93 k to 105 k cycles, for three reasons:
+- the setup costs about 500 cycles more per line;
+- the extended projection costs about 4 k cycles a frame;
+- the nibble swap costs about 3.5 k cycles a frame.
+
+The setup is the next thing to tighten: it spends most of its time moving values between
+the register banks.
+
 ### What flight costs, and what to try next
 
 Flight adds about 45 k cycles per frame to milestone 2's 53 k. Most of it is per-point
@@ -524,9 +574,6 @@ try next:
 
 - **Stars in screen space.** Stars cost about 17 k cycles a frame. Moving them as screen
   points, with a depth class that sets their speed, would drop their divisions.
-- **Clipping by one division.** Divide one plane distance by the other to get the
-  crossing's position along the edge, then step along the edge by its bits. This would
-  replace nine plane tests per cut.
 - **A reciprocal per point.** Divide once for 1/Z, then multiply X and Y by it, instead of
   dividing twice.
 
