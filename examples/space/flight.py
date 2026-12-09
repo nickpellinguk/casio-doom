@@ -893,8 +893,8 @@ def emit_clip(a, line_entry):
 # ---------------------------------------------------------------- the solid drawing, natively
 # draw_solid step for step. SOLC: the routines. VXL.. (RAM): each vertex's 16-bit screen point, at
 # the same low byte as its VCODE entry. CUTN, CUTP: per face, the near-plane cuts so far (2 points).
-SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180 if MODE != "both" else 0x9E00, 0x2AA0)   # p16, ncut; the edge pass; the walker; its fast rows; the left split
-SOLE = (0x3880, 0xA800, 0xBC00, 0x3400 if MODE != "both" else 0x9FD0, 0x2CA0)
+SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180 if MODE != "both" else 0x9E00, 0x2AA0, 0x2D00)   # p16, ncut; the edge pass; the walker; its fast rows; the left split; the right
+SOLE = (0x3880, 0xA800, 0xBC00, 0x3400 if MODE != "both" else 0x9FD0, 0x2CA0, 0x2E00)
 SOLT = [(0x3100 if MODE != "both" else 0x2A00) + 0x50 * k for k in range(len(OBJS))]   # per object: EACT (a byte per edge), FBLK (per face)
 VXL, VXH, VYL, VYH = 0x4DB0, 0x4DD0, 0x4DF0, 0x4E10
 CUTN, CUTP = 0x4C00, 0x4C20
@@ -928,7 +928,7 @@ def solid_tables():
     return out
 
 
-def emit_solid(ac, ab, aa, ad, ae):
+def emit_solid(ac, ab, aa, ad, ae, af):
     a = ac
     def mov16(dst1, src1, via=0x14):                # bank-1 pair <- bank-1 pair
         a.movrr0(via, src1); a.movrr0(via + 1, src1 + 1); a.movrr(dst1, via); a.movrr(dst1 + 1, via + 1)
@@ -1093,11 +1093,14 @@ def emit_solid(ac, ab, aa, ad, ae):
     a.label("swh"); a.movrr0(0x10, 0x68); a.movrr0(0x11, 0x69); a.addm(0x50, 0x10, 2)
     # both ends on screen or to its right (0 <= x < 240) and n < 256: the fast rows
     a.label("swf")
-    a.an(MODE_, 0xFF); a.jmp("bx", cc="NZ", neg=True)          # a boundary or a steep line: split off its rows left of the screen
-    a.an(0x4F, 0xFF); a.jmp("bx", cc="NZ")
-    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1D); a.orrr(0x59, 0x0B); a.jmp("swl0", cc="NZ")
-    for r in (0x18, 0x1C): a.movrr(0x59, r); a.sb(0x59, 240); a.jmp("swl0", cc="C", neg=True)
+    a.ld(0x46, 0); a.an(MODE_, 0xFF); a.jmp("swy", cc="NZ", neg=True)   # a boundary or a steep line that misses the
+    a.an(0x4F, 0xFF); a.jmp("swz", cc="NZ", neg=True)          # fast rows: drop its rows right of the screen,
+    a.label("swy"); a.ld(0x46, 1)                              # split off those left of it (br)
+    a.label("swz")
+    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1D); a.orrr(0x59, 0x0B); a.jmp("swo", cc="NZ")
+    for r in (0x18, 0x1C): a.movrr(0x59, r); a.sb(0x59, 240); a.jmp("swo", cc="C", neg=True)
     a.jmp("fw")
+    a.label("swo"); a.an(0x46, 0xFF); a.jmp("br", cc="NZ"); a.jmp("swl0")
     a.label("swl0")                                  # the rows in 16 bits; shallow: q, rm = |dx| / n
     a.an(0x4F, 0xFF); a.jmp("swl", cc="NZ")
     a.movrr(0x68, 0x02); a.movrr(0x69, 0x03); a.ld(0x6A, 0); a.ld(0x6B, 0); a.cal("dv32")
@@ -1237,6 +1240,37 @@ def emit_solid(ac, ab, aa, ad, ae):
     a.label("c0r")                                  # column 0 down $4C rows from row $16
     a.cal("rowp"); a.ld0(0x38, 8)
     a.label("c0l"); tog(); nextrow("c0l")
+
+    # br: rows with x >= 96 draw nothing for a boundary or a steep line. Going right, stop at the
+    # first; going left from there, skip to the first row back on screen (x = 95 + ...). Then bx.
+    a = af
+    a.label("g96")                                  # C clear when the 16-bit x in $46 is >= 96
+    a.bit_i(0x47, 0x80); a.jmp("g9p", cc="NZ"); a.stc(); a.rtn()
+    a.label("g9p"); a.an(0x47, 0xFF); a.jmp("g9b", cc="NZ")
+    a.movrr0(0x10, 0x46); a.movrr(0x59, 0x10); a.sb(0x59, 96); a.rtn()
+    a.label("g9b"); a.clc(); a.rtn()
+    a.label("br")
+    a.an(0x4E, 0xFF); a.jmp("brl", cc="NZ")
+    mov16(0x46, 0x50); a.cal("g96"); a.jmp("brx", cc="C", neg=True)   # going right, starting right of the screen: nothing
+    for r in (0x18, 0x1C):                          # an end right of the screen: the rows up to it
+        a.movrr(0x46, r); a.movrr(0x47, r + 1); a.cal("g96"); a.jmp("brt", cc="C", neg=True)
+    a.jmp("bx")
+    a.label("brt")
+    a.ld(0x6C, 96); a.ld(0x6D, 0); a.movrr0(0x14, 0x50); a.movrr0(0x15, 0x51); a.subm(0x6C, 0x14, 2)
+    a.cal("bxk"); a.jmp("bx", cc="C", neg=True)
+    a.movrr0(0x10, 0x45); a.movrr(0x4C, 0x10); a.jmp("bx")
+    a.label("brl")                                  # going left from x >= 96: skip k rows
+    mov16(0x46, 0x50); a.cal("g96"); a.jmp("bx", cc="C")
+    mov16(0x6C, 0x50); a.sb(0x6C, 95); a.jmp("brb", cc="C", neg=True); a.sb(0x6D, 1)
+    a.label("brb"); a.cal("bxk"); a.jmp("brx", cc="C", neg=True)
+    a.movrr0(0x11, 0x45); a.subrr(0x4C, 0x11); a.cal("bxr")
+    a.movrr(0x52, 0x02); a.movrr(0x53, 0x03); a.movrr0(0x12, 0x6A); a.movrr0(0x13, 0x6B); a.subm(0x52, 0x12, 2)
+    a.sb(0x52, 1); a.jmp("bre", cc="C", neg=True); a.sb(0x53, 1)
+    a.label("bre"); a.ld(0x50, 95); a.ld(0x51, 0)              # x = 95 - r / n, err = r mod n
+    a.an(0x4F, 0xFF); a.jmp("bx", cc="NZ")
+    mov16(0x68, 0x52); a.ld(0x6A, 0); a.ld(0x6B, 0); a.cal("dv32"); mov16(0x52, 0x6A)
+    a.movrr0(0x10, 0x68); a.movrr0(0x11, 0x69); a.subm(0x50, 0x10, 2); a.jmp("bx")
+    a.label("brx"); a.rtn()
     a = aa
 
     a.label("step")                                  # err += rm, x += sx q; a carry past n: x += sx
