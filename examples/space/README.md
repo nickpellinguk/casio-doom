@@ -702,5 +702,26 @@ there is no own motion. Both objects use the same code.
 - **Recording:** `python3 flight.py station gif` also records `flight-dock.gif`. It starts on the
   axis at speed 12, with the spin timed to come round level as the camera reaches the slot.
 
-- Known gap: close in, edges with a vertex beyond the projection range ("far") are skipped, so
-  the near side of the drum loses lines. Clipping those lines comes next.
+### Clipping long lines in 3D
+
+Only edges with an end far off screen (t >= 320) or behind the near plane take this path. The edge
+routine already tests the two end codes, and it now sends these edges to `eclip` ($3400) instead of
+skipping them. Normal frames don't run any of it: they are 20 cycles quicker, because the whole-object
+near-plane skip is gone.
+
+- **Bisection in 3D, no division:** start from a point that projects (an end, or an inside point) and
+  walk towards one that doesn't. Each step takes the midpoint, g >> 1 + b >> 1 + (g & b & 1), which
+  can't overflow. It is kept when it is inside the guard frustum (Z >= 256, |X| >> 1 < Z,
+  |Y| >> 1 < Z), where t < 256, so `projx` always succeeds. After 14 halvings, the point is projected
+  and drawn by the usual line code.
+- **Both ends out:** the clip tries the edge's 1/2, 1/4 and 3/4 points for an inside point. If one is
+  inside, it bisects from there towards each end. If none is, the edge is dropped.
+- **Behind the near plane:** an object with vertices behind the near plane is now drawn, clipped,
+  instead of skipped whole.
+- **Docking:** the dock check now fires as the front face reaches the near plane (58 + 5 model units,
+  `ZT`), the moment it can no longer be drawn, so the slot's edges stay on screen until the sequence
+  takes over.
+- **Cost:** about 5-10k cycles per clipped edge. Ship frames that used to blank (ship behind the
+  camera's near plane) or drop lines now cost 120-150k.
+- **Checks:** all flight frames, placed dock cases, 13 frames of the docking run and 3 searched cases
+  (inside only at 1/4, only at 3/4, and nowhere) are pixel-exact. `CLIPS` counts each case.
