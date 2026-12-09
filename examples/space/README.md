@@ -803,3 +803,23 @@ points at a great distance, so they are now faked in screen space with no divisi
   star that neither streamed nor turned skips the off-screen test (star motion 5.4k -> 3.9k cycles for
   the ship). The rolled-up own-turn routine does the first 4 bits of its shift with one nibble shift
   (turns 5.5k -> 3.1k for the ship, 8.0k -> 4.5k for both). Means now 88k (ship) and 202k (both).
+
+### Face normals baked into code
+
+The face test was the matrix chain's `zgo` pass: three full column loads (7 forms each) for only the z
+row's two nibble routines per column, about 320 cycles a face. The normals are model constants, so
+each object now has a straight-line face routine instead:
+
+- **Forms:** once per object, +eh_j and -eh_j (e's high bytes, sign-extended to 16 bits) go into bank
+  0 at $00, $08, $10 and $18, $20, $28, 8 apart so that every 2-byte add lines up with the one
+  accumulator ($60).
+- **Per face:** n . eh by Horner over the normal's non-adjacent-form digits (shift the accumulator,
+  then add the + or - form for each nonzero digit), then a shared tail (`ftl`) subtracts the
+  threshold and stores the sign in `VIS`. The sum is the same exact 16-bit dot product as before, so
+  the model is unchanged and all three modes stay pixel-exact.
+- **Cost:** about 110 cycles a face. In `both` mode the matrix chain drops from 31k to 24k cycles a
+  frame and the faces cost 3.7k; the mean frame goes from 202k to 197k. Medians: ship 95k (was
+  100k), station 158k (was 164k), both 207k (was 211k).
+- **ROM:** about 50 bytes a face. The emulator fetches instructions below $1800 from the CPU's
+  internal ROM, so code can't go in the free low area; the ship's face routines sit at $38C0 and
+  the station's in the main code. The normals' batches are no longer in ROM.
