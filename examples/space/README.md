@@ -429,6 +429,107 @@ about 15 pixels, so per-line costs are now the larger share.
 
 The code is 7.2 KB, in the free CPU $1800–$3BFF window, plus 0.8 KB of tables.
 
+## Milestone 3: flight
+
+![Flying past the ship on the emulated fx-7000G, with the arrow keys](flight.gif)
+
+`flight.py` adds flight to the ship of milestone 2. The ship flies in from ahead, turning
+about its own axes, and passes the player. The arrow keys roll (left, right) and pitch
+(up, down), and 12 stars stream past. When the ship leaves, it comes back from one of four
+starting places.
+
+The world moves, not the player. Every object is a 16-bit vector in view space: the
+ship's three axis vectors, its position P, and the stars. Each frame:
+
+1. **Motion.**
+   - The ship turns by Minsky pairs between its own axis vectors, then moves along its
+     nose.
+   - The player's speed moves P and the stars towards the camera.
+   - A held key turns every vector by a Minsky pair in view space: (X, Y) to roll,
+     (Y, Z) to pitch.
+2. **Tidying**, one step a frame, chosen by a frame counter. A step either removes one
+   axis's part along another, keeping the nose as the reference, or pulls one axis's
+   length back towards 1. It uses three quarter-square multiplies of high bytes.
+   - Over 3,000 frames of flying and turning, the axes stay within 4.2% of orthonormal.
+     Without tidying they reach 8.6%.
+   - Most of what remains comes from the Minsky step itself, which at 1/16 rad is
+     slightly elliptical.
+3. **Vertices.** `mat.py`'s chain gives M·v, four vertices at a time, and
+   V = (M·v) >> 3 + P.
+   - Each vertex gets an outcode: the x and y edges of the view and a near plane.
+   - Inside vertices are projected. A 7-step division gives t = |X|·128/Z, then a table
+     gives the pixel.
+   - The view is 90° across: |X| < Z and 1.5|Y| < Z.
+4. **Faces**, culled in model space.
+   - The eye's direction from the ship is e = Mᵀq. Here q is P, shifted right by s so that
+     it fits in 6 bits. This takes nine quarter-square multiplies.
+   - e becomes the row of milestone 2's depth-row chain. One CAL per four normals gives
+     n·e, and each face has a threshold for each s.
+   - 99.0% of face tests agree with exact geometry. The rest are faces seen almost
+     edge-on.
+5. **Edges.**
+   - An edge with both ends inside is drawn straight away.
+   - An edge with an end outside is cut to the view by bisection, one plane at a time in
+     Cohen–Sutherland order.
+     - Each plane takes nine halvings of a step vector, using only adds and shifts.
+     - The far end stays outside the plane and the near end inside, so the near end can
+       always be projected.
+   - A ship with a vertex behind the near plane is not drawn. It is passing beside the
+     player by then.
+6. **Stars.** A star that has left the view comes back, far away, from a table of 32
+   places. The others are projected like vertices and plotted.
+
+The Python model takes the same integer steps. For each of 67 frames, it is set to the
+state before the frame, with the keys of a fixed schedule. Every frame matches the
+emulator's LCD pixel for pixel.
+
+```bash
+python3 examples/space/flight.py
+```
+
+- Add `gif` to also record the GIF, with arrow keys pressed through the emulator's
+  keyboard.
+- Use `model` to run the model alone: drift with and without tidying, culling against
+  exact geometry, and a longer GIF in `out/`.
+
+| Frames (67 checked) | Cycles | fps (at 910 k cycles/s) |
+|---|---|---|
+| No ship on screen (stars only) | 58,690 | 15.5 |
+| Median | 93,344 | 9.7 |
+| Worst: clipping while two keys are held | 133,264 | 6.8 |
+
+Where the cycles go:
+
+| Part | Frame 40: ship in view | Frame 405: ship at the edge, two keys held |
+|---|---|---|
+| Sending to the LCD, with the clear | 17,870 | 17,870 |
+| Projection: outcodes, divisions, tables (9 vertices, 12 stars) | 24,880 | 28,392 |
+| Matrix chains (3 vertex batches, 4 normal batches) | 13,484 | 13,978 |
+| Lines and edge selection | 17,214 | 10,772 |
+| Clipping | — | 22,780 |
+| Vertex and face set-up, incl. e = Mᵀq | 11,894 | 11,364 |
+| Multiplies and tidying | 6,136 | 6,228 |
+| Motion and keys | 3,562 | 11,066 |
+| Star loop | 3,528 | 3,762 |
+| **Total** | **98,588** | **126,232** |
+
+The code is 5.3 KB in the high window plus 1.6 KB of shared routines (outcode, division,
+projection, multiply, clipping, tidying, edges), with about 3 KB of tables.
+
+### What flight costs, and what to try next
+
+Flight adds about 45 k cycles per frame to milestone 2's 53 k. Most of it is per-point
+division: 21 points, two divisions each, at about 300 cycles a division. Three things to
+try next:
+
+- **Stars in screen space.** Stars cost about 17 k cycles a frame. Moving them as screen
+  points, with a depth class that sets their speed, would drop their divisions.
+- **Clipping by one division.** Divide one plane distance by the other to get the
+  crossing's position along the edge, then step along the edge by its bits. This would
+  replace nine plane tests per cut.
+- **A reciprocal per point.** Divide once for 1/Z, then multiply X and Y by it, instead of
+  dividing twice.
+
 ## Unrolled into ROM: the model's coordinates baked into code
 
 (A specialised alternative, kept for comparison.)
