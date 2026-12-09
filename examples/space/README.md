@@ -753,7 +753,7 @@ in `flight.py station`.
   and by 2 more when the descriptor's flag is set: two arithmetic shifts compose exactly.
 - **Order:** the ship is drawn first and the station last, so the station's e (for the dock check)
   is the one left in `DOCKE`.
-- **Motion:** each object turns, moves, tidies and respawns from its own spawn table (spawn
+- **Motion:** each object turns, moves, tidies and respawns from its own spawn table (in this mode the ship starts well off to one side of the station) (spawn
   counters at $4B81 and $4B87). The keys and the speed apply to both objects' vectors and to the
   stars. Only the station's respawn resets the speed and shows RESPAWN.
 - **ROM:** in this mode the ship's tables sit in low ROM: batches at $2800, edges at $2CA0,
@@ -763,3 +763,22 @@ in `flight.py station`.
   objects, frames take 105k-285k cycles (3.2-8.7 fps at 910 kHz), median 206k.
 - **Checks:** all three modes are pixel-exact: 67 flight frames each, and for the two docking modes
   78 dock cases. `flight-both.gif` is recorded with `python3 flight.py both gif`.
+
+### Rolled back up: room for bigger optimisations
+
+Several stages had been written out in full once per item. They are loops or shared routines again:
+
+| Part | Before | Now |
+|---|---|---|
+| Frame-buffer clear at start-up, LCD copy | one loop per band (8 each) | one band loop |
+| Starting vectors | a store instruction per byte | copied from a ROM table (`INITA`, $2770) |
+| Own turns (Minsky pairs) | 3 rows x 2 steps per turn per object | one `turn` routine, n in a register |
+| Player's turns (keys) | 4 copies of the vector loop | two routines (`kt+`, `kt-`), each on a pair of coordinates |
+| Speed | one copy per P and per star | two loops (stride 24 for P, 6 for stars) |
+| V = (M v) >> VSH + P | 24 shifts and 12 adds per batch, inline | one loop over the stored vertices |
+| Status-line and message blits | 4 chunks at each of 6 call sites | one `blit` routine |
+
+The code (CODE, $8800) shrank from 4,045 to 2,777 bytes for the ship, 4,752 to 3,455 for the station and
+5,500 to 3,744 for both, which leaves 2,350 bytes free in the largest build. The loops cost about 3-4% (a
+median frame of 115k cycles for the ship and 228k for both, from 111k and 221k). All three modes are still
+pixel-exact.
