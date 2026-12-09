@@ -1078,28 +1078,28 @@ def emit_render(a, lab):
             a.movrr0(0x10 + 2 * j, MP); a.movrr0(0x11 + 2 * j, MP + 1); a.addm(E[j], 0x10 + 2 * j, 2)
         a.ldw(2, DOCKE + 2 * j - 1); a.stm(E[j], E[j] + 1, ireg=2)          # e, for the dock check (the station is last)
         a.biu(E[j]); a.rou(E[j] + 1)
-    def put(m, off_h, off_l, T0=0x3D):
-        a.movrr0(T0, m); a.an0(T0, 0xF0); a.st_io(T0, 0, off_h)
-        a.movrr0(T0, m); a.swp(T0); a.an0(T0, 0xF0); a.st_io(T0, 0, off_l)
-    a.ldw(0, CHAINZ)
-    for j in range(3): put(E[j] + 1, 6 * j + 3, 6 * j + 5)
     a.movrr0(0x10, 0x6A); a.ldw(2, DOCKE + 6); a.st_io(0x10, 2, 0)        # s, for the dock check
     skip(a)
     a.movrr0(0x10, 0x6A); iset(a, 1, D_OFFT); a.ld_ro(T, 0x10, ireg=1)     # this s's thresholds to THR
     a.adw(1, 9); a.ld_ro(T + 1, 0x10, ireg=1); a.movrr0(0x11, T + 1); a.movrr(0x78, 0x11); a.movrr(0x79, 0x11)
     a.movrr0(0x38, T); a.ldw(2, CUR); a.ld_io(0x12, 2, D_NF2); a.addrr(T, 0x12); a.movrr0(0x39, T)
     a.ldw(2, THR - 1); a.bup()
-    cur(a, LEND, D_NEND); iset(a, 1, D_NRM); a.ldw(0, THR); a.ldw(2, VIS - 1)
-    a.label("fbl")
-    a.cal(lab["zgo"])
-    ship.emit_unpack(a, ACCS[2])
-    a.ldm(0x10, 0x17, ireg=0, bank1=False)              # this batch's thresholds
-    for i in range(4):
-        lo = ACCS[2] + 2 * i
-        a.subm(lo, 0x10 + 2 * i, 2)
-        a.ld(LT, 0); a.bit_i(lo + 1, 0x80); a.jmp(f"nv{i}", cc="NZ"); a.ld(LT, 0xFF)
-        a.label(f"nv{i}"); a.st_inc(LT, 2)
-    a.movrr0(0x11, LEND); a.movrr(LT, 0x39); a.subrr(LT, 0x11); a.jmp("fbl", cc="NZ")
+    # the faces: +-eh_j as 16-bit forms in bank 0 ($00, $08, $10 and $18, $20, $28), then the object's
+    # baked face routine: n . eh by its normals' digits, less the threshold, sign -> VIS
+    P_ = 0x6C
+    for j in range(3):
+        a.movrr0(FPOS + 8 * j, E[j] + 1); a.movrr(P_, FPOS + 8 * j); a.ld(P_ + 1, 0)
+        a.bit_i(P_, 0x80); a.jmp(f"fx{j}", cc="NZ"); a.ld(P_ + 1, 0xFF); a.label(f"fx{j}")
+        a.movrr0(FPOS + 8 * j + 1, P_ + 1); a.cmpm(P_, P_ + 1)
+        a.movrr0(FNEG + 8 * j, P_); a.movrr0(FNEG + 8 * j + 1, P_ + 1)
+    a.ldw(0, THR); a.ldw(2, VIS - 1)
+    if len(OBJS) == 1: a.cal(f"fc0")
+    else:
+        st = next(k for k, o in enumerate(OBJS) if o.kind == "station")
+        a.ldw(1, CUR); a.ld_io(0x32, 1, D_FLAGS); a.an0(0x32, F_DOCK); a.jmp("fcs", cc="NZ")   # ($10 holds a form)
+        a.cal(f"fc{1 - st}"); a.jmp("fcd")
+        a.label("fcs"); a.cal(f"fc{st}")
+        a.label("fcd")
     # edges (EDGT: va, vb, f1, f2), drawn when either face is visible
     a.ldw(1, CUR); a.ld_io(EC, 1, D_EC)                 # last edge first
     a.label("el")
@@ -1111,6 +1111,41 @@ def emit_render(a, lab):
     a.label("esk")
     a._reg_imm(0x0B, EC, 4); a.jmp("el", cc="C", neg=True)          # SB (bank 0)
     a.label("oret"); a.rtn()
+
+
+FACEC = 0x38C0                                     # the face routines (low ROM)
+FPOS, FNEG, FACC = 0x00, 0x18, 0x60                # bank 0 +eh, -eh forms (8 apart); bank 1 accumulator
+
+
+def naf(n):                                        # non-adjacent form: {bit: +-1}
+    out, b = {}, 0
+    while n:
+        if n & 1:
+            d = 2 - (n & 3); out[b] = d; n -= d
+        n >>= 1; b += 1
+    return out
+
+
+def emit_faces(a, k, o):
+    """Object k's face routine: for each face, FACC = n . eh by Horner over its normal's digits,
+    then FACC - threshold (I0: THR) and its sign (0 or $FF) to (++I2)."""
+    a.label(f"fc{k}")
+    for f, n in enumerate(o.NORMS):
+        digs = [naf(c) for c in n]
+        top = max((b for d in digs for b in d), default=0)
+        a.ld(FACC, 0); a.ld(FACC + 1, 0)
+        for b in range(top, -1, -1):
+            if b < top: a.biu(FACC); a.rou(FACC + 1)
+            for j in range(3):
+                if b in digs[j]: a.addm(FACC, (FPOS if digs[j][b] > 0 else FNEG) + 8 * j, 2)
+        a.cal("ftl")
+    a.rtn()
+
+
+def emit_ftl(a):                                   # a face's tail: less its threshold ((I0)+), sign -> (++I2)
+    a.label("ftl"); a.ldm(0x30, 0x31, ireg=0, bank1=False); a.subm(FACC, 0x30, 2)
+    a.ld(LT, 0); a.bit_i(FACC + 1, 0x80); a.jmp("ftv", cc="NZ"); a.ld(LT, 0xFF)
+    a.label("ftv"); a.st_inc(LT, 2); a.rtn()
 
 
 def emit_frame(a):
@@ -1297,6 +1332,9 @@ def build_code(w, keys=None, loop=True):
     if DOCKING: emit_seq(a); emit_blit(a)
     emit_render(a, lab)
     emit_turn(a); emit_keyturn(a)
+    a.faces = Asm(FACEC); a.faces.labels = a.labels      # the ship's baked face routines in low ROM; the station's here
+    emit_ftl(a)
+    for k, o in enumerate(OBJS): emit_faces(a.faces if o.kind == "ship" else a, k, o)
     a.label("lcd")
     a.ldm_fill(0x70, 0x77, 0)
     a.ldw(0, FB + 8); a.ldw(2, FB + 7)
@@ -1315,7 +1353,7 @@ def build_code(w, keys=None, loop=True):
     for k, v in subs().labels.items():
         assert k not in a.labels, k
         a.labels[k] = v
-    return a, [b"".join(ship.batches(o.VERTS) + ship.batches(o.NORMS)) for o in OBJS]
+    return a, [b"".join(ship.batches(o.VERTS)) for o in OBJS]          # (the normals are baked into code)
 
 
 def segt():
@@ -1370,7 +1408,8 @@ def tables():
 def build(w, keys=None, loop=True, name="rom-flight"):
     a, data = build_code(w, keys, loop)
     la = line_code(); lcode = la.assemble()
-    code_ = a.assemble(); ncode = len(code_)
+    code_ = a.assemble(); ncode = len(code_); faces = a.faces.assemble()
+    assert FACEC + len(faces) <= LTABS, hex(FACEC + len(faces))
     assert CODE + ncode <= 0x9FD0, hex(CODE + ncode)
     sb_ = subs(); sub = sb_.assemble(); clipc = sb_.clip.assemble()
     assert CLIPC + len(clipc) <= DESC, hex(CLIPC + len(clipc))
@@ -1382,7 +1421,7 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     XR.wipe(rom1)
     XR.place(rom1, [(MISC, ship.misc().assemble())] + mat.pages() +
-             [(CODE, code_), (SUBS, sub), (CLIPC, clipc), (ROWHI, rows)] + [(o.A["DATA"], d) for o, d in zip(OBJS, data)] + [
+             [(CODE, code_), (FACEC, faces), (SUBS, sub), (CLIPC, clipc), (ROWHI, rows)] + [(o.A["DATA"], d) for o, d in zip(OBJS, data)] + [
               (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels)), (INITA, init_vectors(w))] + tables())
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
