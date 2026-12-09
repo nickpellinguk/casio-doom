@@ -495,11 +495,14 @@ python3 examples/space/flight.py
 - Use `model` to run the model alone: drift with and without tidying, culling against
   exact geometry, and a longer GIF in `out/`.
 
-| Frames (67 checked) | Cycles | fps (at 910 k cycles/s) | With bisection clipping |
-|---|---|---|---|
-| No ship on screen (stars only) | 63,182 | 14.4 | 58,690 |
-| Median | 102,728 | 8.9 | 93,344 |
-| Worst | 113,342 | 8.0 | 133,264 |
+| Frames (67 checked) | Cycles (loops) | fps (at 910 k cycles/s) | Fully unrolled | With bisection clipping |
+|---|---|---|---|---|
+| No ship on screen (stars only) | 64,650 | 14.1 | 63,182 | 58,690 |
+| Median | 106,676 | 8.5 | 102,728 | 93,344 |
+| Worst | 117,422 | 7.7 | 113,342 | 133,264 |
+
+The vertex, face, edge and transform stages are loops (3.6 KB of code; it was 5.5 KB unrolled).
+The loops cost about 4% at the median.
 
 Where the cycles went with bisection clipping (before `lines2.py`):
 
@@ -649,15 +652,17 @@ coordinates.
 
 `flight.py station` flies the station (`station.py`) instead of the ship. It has 28 vertices (the hull's
 24 plus the 4 corners of the docking slot), 20 faces and 46 edges. The station spins about its own axis;
-there is no own motion. The ship's run is unchanged and still pixel-exact.
+there is no own motion. Both objects use the same code.
 
-- The per-vertex buffers moved to $4A00-$4B82, so they have room for 28 vertices and 20 faces. The
-  face thresholds are now 64 bytes per scale at $BC00. The edge stage keeps its face flags in bank 0
-  $20-$2F and $34-$37.
-- The unrolled code is 8.8 KB, too big for $8800-$9FCF. `Segs` spreads it over the free ROM ranges
-  ($3000-$38FF, then $A560-$A7FF), with a 3-byte jump at each break. Nothing is rolled into a loop,
-  so it costs no speed.
-- 67 frames checked against the model: 0 pixels differ. Cycles: min 89,092, median 171,974,
-  max 189,732 (5.3 fps median at 910 kHz). `flight-station.gif` is the recording.
+- The render stages are loops, so the object's size changes only tables and buffers:
+  - Transform and faces: `matgo`/`zgo` read a 168-byte batch through I1 and leave it on the next
+    batch, so the loops just run on. I0 walks P and the thresholds; I2 walks the outputs.
+  - Vertices: the counters 6v and VCODE + v are in bank-1 $59/$5A, last vertex first.
+  - Edges: a table at $B200 (va, vb, f1, f2; 4 bytes each), indexed by bank-0 $20, last edge first.
+    The face flags are read from VIS through the edge's f1 and f2.
+- The per-vertex buffers are at $4A00-$4B82, with room for 28 vertices and 20 faces. The face
+  thresholds are 64 bytes per scale at $BC00.
+- 67 frames checked against the model: 0 pixels differ. Cycles: min 90,382, median 179,156,
+  max 196,238 (5.1 fps median at 910 kHz). Code: 3.2 KB. `flight-station.gif` is the recording.
 - Known gap: close in, edges with a vertex beyond the projection range ("far") are skipped, so
   the near side of the drum loses lines. Clipping those lines comes next.

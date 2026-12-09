@@ -313,12 +313,14 @@ LTABS, LENTS, PIXA = 0x3C00, 0x3D00, 0x3E00         # the line tables, entries, 
 SUBS = 0xA100                                     # the shared routines
 TXPA, TXNA, TYPA, TYNA, SQL, SQH, SHL, SHH = (0xA800 + 0x100 * k for k in range(8))
 STARTA, OFFT, TIDYT, SPAWNA, THT = 0xB000, 0xB168, 0xB150, 0xB180, 0xBC00   # THT: 64 bytes per s
+EDGT = 0xB200                                      # the edges: va, vb, f1, f2
 BITY = ROWHI + 0xC0
 # RAM
 VEC = 0x4800                                       # cols (18), P (6), stars (6 each)
 PADDR, STARS = VEC + 18, VEC + 24
 VXYZ, VCODE, VSX, VSY, VIS = 0x4A00, 0x4AB0, 0x4AD0, 0x4AF0, 0x4B10   # up to 28 vertices, 20 faces
 TC, SPK, STK, THR = 0x4B80, 0x4B81, 0x4B82, 0x4B30
+assert VXYZ & 0xFF == 0 and (VCODE & 0xFF) + 32 <= 0x100
 # registers
 # Array ops (ADM, SBM, ...) need the two runs' first registers equal in their low 3 bits,
 # so temporaries are picked to match: TK(r) is the bank-1 pair that lines up with r.
@@ -549,41 +551,54 @@ def emit_motion(a, sl, keys):
     a.label("noresp")
 
 
+LT = KEYR                                          # bank 1: the loops' scratch (the keys are done by then)
+VC6, VCV = KEYR, 0x5A                              # bank 1: the vertex loop's 6v and VCODE + v (outcode, project keep them)
+EC = 0x20                                          # bank 0: the edge loop's 4e (the edge and line code keep it)
+
+
 def emit_render(a, lab, vb, nb):
     a.ldw(1, VEC)                                   # the matrix: m_ij = high byte of column j, row i
     a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x31, ireg=1, bank1=False)
     for i in range(3):
         for j in range(3): a.movrr(M[3 * i + j], col(j, i) + 1)
     ship.emit_chain_bytes(a)
-    for k, _ in enumerate(vb):
-        a.brk(600)
-        a.ldw(1, DATA + 168 * k); a.cal(lab["matgo"])
-        for acc in ACCS: ship.emit_unpack(a, acc)
-        a.ldw(1, PADDR)
-        for i in range(min(4, len(VERTS) - 4 * k)):
-            v = 4 * k + i
-            for c, acc in enumerate(ACCS):
-                asrn(a, acc + 2 * i, VSH)
-                a.ldm_io(0x10 + 2 * i, 0x11 + 2 * i, 1, 2 * c); a.addm(acc + 2 * i, 0x10 + 2 * i, 2)
-            a.ldw(2, VXYZ + 6 * v - 1)
-            for acc in ACCS: a.stm(acc + 2 * i, acc + 2 * i + 1, ireg=2)
+    # the vertices, four to a batch: matgo reads a batch through I1, which ends on the next one
+    a.ldw(1, DATA); a.ldw(2, VXYZ - 1)
+    a.label("vbl")
+    a.cal(lab["matgo"])
+    for acc in ACCS: ship.emit_unpack(a, acc)
+    a.ldw(0, PADDR)
+    for i in range(4):
+        for c, acc in enumerate(ACCS):
+            asrn(a, acc + 2 * i, VSH)
+            a.ldm_io(0x10 + 2 * i, 0x11 + 2 * i, 0, 2 * c); a.addm(acc + 2 * i, 0x10 + 2 * i, 2)
+    for i in range(4):
+        for acc in ACCS: a.stm(acc + 2 * i, acc + 2 * i + 1, ireg=2)
+    a.movrr(LT, 0x39); a.sb(LT, (DATA + 168 * len(vb)) & 0xFF); a.jmp("vbl", cc="NZ")
+    # each vertex: outcode, then project it if it is on screen or off to one side
     a.ld(0x6E, 0); a.ld(0x6F, 0xFF)
-    for v in range(len(VERTS)):
-        a.brk(100)
-        loadw(a, VXYZ + 6 * v); a.cal("outcode")
-        a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
-        a.an(CODER, 0xFF); a.jmp(f"pi{v}", cc="NZ")
-        a.cal("project"); a.sb(SX, -L.OX & 0xFF); a.sb(SY, -L.OY & 0xFF); a.jmp(f"ps{v}")   # inside: the 7-step division
-        a.label(f"pi{v}")
-        a.bit_i(CODER, 16); a.jmp(f"np{v}", cc="NZ", neg=True)        # behind the near plane: no projection
-        a.cal("projx")
-        a.label(f"ps{v}"); a.ldw(2, VSX); a.movrr0(0x26, SX); a.st_io(0x26, 2, v)
-        a.movrr0(0x26, SY); a.st_io(0x26, 2, v + VSY - VSX)
-        a.label(f"np{v}")
-        a.movrr0(0x26, CODER); a.ldw(2, VCODE); a.st_io(0x26, 2, v)
+    a.ld(VC6, 6 * (len(VERTS) - 1)); a.ld(VCV, (VCODE & 0xFF) + len(VERTS) - 1)    # last vertex first
+    a.label("vl")
+    a.movrr0(0x39, VC6); a.ld(0x79, VXYZ >> 8)                                    # I1 <- VXYZ + 6v
+    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
+    a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)                                   # I2 <- VCODE + v
+    a.movrr0(0x26, CODER); a.st_io(0x26, 2, 0)
+    a.an(CODER, 0xFF); a.jmp("vpi", cc="NZ")
+    a.cal("project"); a.sb(SX, -L.OX & 0xFF); a.sb(SY, -L.OY & 0xFF); a.jmp("vps")   # inside: the 7-step division
+    a.label("vpi")
+    a.bit_i(CODER, 16); a.jmp("vnp", cc="NZ", neg=True)          # behind the near plane: no projection
+    a.cal("projx")
+    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)
+    a.movrr0(0x26, CODER); a.st_io(0x26, 2, 0)                    # projx can mark it far
+    a.label("vps")
+    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)
+    a.movrr0(0x26, SX); a.st_io(0x26, 2, VSX - VCODE)
+    a.movrr0(0x26, SY); a.st_io(0x26, 2, VSY - VCODE)
+    a.label("vnp")
+    a.sb(VCV, 1); a.sb(VC6, 6); a.jmp("vl", cc="C", neg=True)
     a.an(0x6E, 16); a.jmp("stars", cc="NZ"); a.an(0x6F, 0xFF); a.jmp("stars", cc="NZ")
     # faces: e = M^T q (the matrix registers again: the vertex stage used them)
-    a.brk(900)
     a.ldw(1, VEC)
     a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x31, ireg=1, bank1=False)
     for i in range(3):
@@ -622,33 +637,28 @@ def emit_render(a, lab, vb, nb):
     a.ldw(1, OFFT + 9); a.ld_ro(T + 1, 0x10, ireg=1); a.movrr0(0x11, T + 1); a.movrr(0x78, 0x11); a.movrr(0x79, 0x11)
     a.movrr0(0x38, T); a.sb(T, -(2 * len(NORMS)) & 0xFF); a.movrr0(0x39, T)
     a.ldw(2, THR - 1); a.bup()
-    for k, _ in enumerate(nb):
-        a.brk(400)
-        a.ldw(1, DATA + 168 * (len(vb) + k)); a.cal(lab["zgo"])
-        ship.emit_unpack(a, ACCS[2])
-        for i in range(min(4, len(NORMS) - 4 * k)):
-            f = 4 * k + i
-            lo = ACCS[2] + 2 * i
-            a.ldw(1, THR + 2 * f); a.ldm(0x10 + 2 * i, 0x11 + 2 * i, ireg=1, bank1=False)
-            a.subm(lo, 0x10 + 2 * i, 2)
-            a.ldw(2, VIS + f); a.st_imm(2, 0, "w")
-            a.bit_i(lo + 1, 0x80); a.jmp(f"nv{f}", cc="NZ"); a.st_imm(2, 0xFF, "w")
-            a.label(f"nv{f}")
-    # edges
-    FL = list(range(0x20, 0x30)) + list(range(0x34, 0x38))     # bank 0: the line code leaves these alone
-    assert len(NORMS) <= len(FL)
+    a.ldw(1, DATA + 168 * len(vb)); a.ldw(0, THR); a.ldw(2, VIS - 1)
+    a.label("fbl")
+    a.cal(lab["zgo"])
+    ship.emit_unpack(a, ACCS[2])
+    a.ldm(0x10, 0x17, ireg=0, bank1=False)              # this batch's thresholds
+    for i in range(4):
+        lo = ACCS[2] + 2 * i
+        a.subm(lo, 0x10 + 2 * i, 2)
+        a.ld(LT, 0); a.bit_i(lo + 1, 0x80); a.jmp(f"nv{i}", cc="NZ"); a.ld(LT, 0xFF)
+        a.label(f"nv{i}"); a.st_inc(LT, 2)
+    a.movrr(LT, 0x39); a.sb(LT, (DATA + 168 * (len(vb) + len(nb))) & 0xFF); a.jmp("fbl", cc="NZ")
+    # edges (EDGT: va, vb, f1, f2), drawn when either face is visible
+    a.ld0(EC, 4 * (len(EDGES) - 1))                     # last edge first
+    a.label("el")
+    a.ldw(1, EDGT); a.ldm_ro(0x40, EC, 4, ireg=1)
     a.ldw(1, VIS)
-    for k in range(0, len(NORMS), 8):
-        r = FL[k:k + 8][:len(NORMS) - k]; a.ldm(r[0], r[-1], ireg=1, bank1=False)
-    for e, (va, vb_, f1, f2) in enumerate(EDGES):
-        a.brk(40)
-        a.an0(FL[f1], 0xFF); a.jmp(f"dr{e}", cc="NZ")
-        a.an0(FL[f2], 0xFF); a.jmp(f"sk{e}", cc="NZ", neg=True)
-        a.label(f"dr{e}")
-        a.ld0(0x30, va); a.ld0(0x31, vb_); a.cal("edge")
-        a.label(f"sk{e}")
+    a.movrr0(0x26, 0x42); a.ld_ro(LT, 0x26, ireg=1); a.an(LT, 0xFF); a.jmp("edr", cc="NZ")
+    a.movrr0(0x26, 0x43); a.ld_ro(LT, 0x26, ireg=1); a.an(LT, 0xFF); a.jmp("esk", cc="NZ", neg=True)
+    a.label("edr"); a.movrr0(0x30, 0x40); a.movrr0(0x31, 0x41); a.cal("edge")
+    a.label("esk")
+    a._reg_imm(0x0B, EC, 4); a.jmp("el", cc="C", neg=True)          # SB (bank 0)
     # stars
-    a.brk(200)
     a.label("stars")
     a.ld(0x6F, STARS & 0xFF); a.ld(0x6E, NSTARS)
     a.label("sl")
@@ -669,34 +679,10 @@ def emit_render(a, lab, vb, nb):
     a.sb(0x6F, -6 & 0xFF); a.sb(0x6E, 1); a.jmp("sl", cc="NZ")
 
 
-class Segs:
-    """The main code spread over free ROM ranges: brk(room) jumps on to the next range when fewer
-    than room bytes are left in this one. One label table serves them all; a jump costs 3 bytes."""
-    RANGES = [(CODE, 0x9FD0), (0x3000, 0x3900), (0xA560, TXPA)]
-
-    def __init__(self):
-        self.asms = [Asm(self.RANGES[0][0])]
-        self.labels = self.asms[0].labels
-
-    def __getattr__(self, name): return getattr(self.asms[-1], name)
-
-    def brk(self, room):
-        cur = self.asms[-1]
-        if cur._here() + room + 3 > self.RANGES[len(self.asms) - 1][1]:
-            nxt = Asm(self.RANGES[len(self.asms)][0]); nxt.labels = self.labels
-            cur.jmp(nxt.org); self.asms.append(nxt)
-
-    def blobs(self):
-        out = []
-        for (org, end), b in zip(self.RANGES, self.asms):
-            code_ = b.assemble(); assert org + len(code_) <= end, hex(org + len(code_)); out.append((org, code_))
-        return out
-
-
 def build_code(w, keys=None, loop=True):
     lab = ship.misc().labels
     vb, nb = ship.batches(VERTS), ship.batches(NORMS)
-    a = Segs()
+    a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     for k in range(8): a.ld(0x70 + k, 0)
@@ -715,7 +701,6 @@ def build_code(w, keys=None, loop=True):
     a.label("A")
     emit_motion(a, None, keys)
     emit_render(a, lab, vb, nb)
-    a.brk(300)
     a.label("lcd")
     a.ldm_fill(0x70, 0x77, 0)
     for half in (0, 1):
@@ -756,15 +741,16 @@ def tables():
             (STARTA, bytes(star)), (SPAWNA, bytes(spawn)), (THT, bytes(th)),
             (OFFT, bytes((THT + 64 * k) & 0xFF for k in range(9)) + bytes((THT + 64 * k) >> 8 for k in range(9))),
             (TIDYT, b"".join(bytes((6 * ca, 6 * cb, op == "norm", 0)) for op, ca, cb in TIDY)),
-            (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
+            (EDGT, bytes(x for e in EDGES for x in e)), (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
 
 
 def build(w, keys=None, loop=True, name="rom-flight"):
     a, data = build_code(w, keys, loop)
     la = line_code(); lcode = la.assemble()
-    segs = a.blobs(); ncode = sum(len(c) for _, c in segs)
+    code_ = a.assemble(); ncode = len(code_)
+    assert CODE + ncode <= 0x9FD0, hex(CODE + ncode)
     sb_ = subs(); sub = sb_.assemble()
-    assert SUBS + len(sub) <= Segs.RANGES[2][0], hex(SUBS + len(sub))
+    assert SUBS + len(sub) <= TXPA, hex(SUBS + len(sub))
     rows = bytes((FB >> 8) + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64))
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
@@ -772,7 +758,7 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     XR.wipe(rom1)
     XR.place(rom1, [(MISC, ship.misc().assemble())] + mat.pages() +
-             segs + [(SUBS, sub), (ROWHI, rows), (DATA, b"".join(data)),
+             [(CODE, code_), (SUBS, sub), (ROWHI, rows), (DATA, b"".join(data)),
               (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels))] + tables())
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
