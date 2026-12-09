@@ -1,7 +1,10 @@
 """The teaser GIF: fly past the station's face, turn back and line up... then stop.
 
-Frames come from the flight model (pixel-exact with the native ROM), played back
-at a steady 100 ms a frame, about 3x faster than the calculator runs in both mode.
+Recorded for real: the ROM runs on the fxbench emulator with a timed key script, sampled
+every 100 ms like the other GIFs. One key at a time: cruise, roll left 25 frames, pitch up
+19 frames, and the recording stops on the frame where LINED UP comes up with the station
+centred (game frame 133, ~42.3 s in). The hold times were tuned until the ROM saw exactly
+those frame counts; play() is the model's closed-loop version of the same manoeuvre.
     python3 demo_gif.py     -> flight-demo.gif
 """
 import sys, math; sys.argv = [sys.argv[0], "both"]
@@ -35,9 +38,25 @@ def play(T=90, n=420):
         w.step(keys); fr.append(w.draw().copy())
     raise RuntimeError("never lined up")
 
+# tuned on the emulator: cruise, then LEFT 25 frames, UP 19 frames (ms after "record" starts)
+CRUISE_MS, LEFT_MS, UP_MS, CUT_MS = 28750, 8510, 5550, 42300
+
+def record(path, ms=100):
+    import subprocess
+    w = world(); w.speed = 48
+    dst, labels, _, _ = FL.build(w, name="rom-flight-demo")
+    rec = os.path.join(FL.ROOT, "out", "flight-demo-rec"); os.makedirs(rec, exist_ok=True)
+    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
+    sc = os.path.join(FL.ROOT, "out", "flight-demo-rec.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nscale 3\nwait 200\nrecord {rec} {ms}\n"
+                        f"wait {CRUISE_MS}\nhold {LEFT_MS}\npress LEFT\nhold {UP_MS}\npress UP\nrecord off\n")
+    subprocess.run([os.path.join(FL.ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True,
+                   env=dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}"))
+    fr = [Image.open(os.path.join(rec, f)).convert("L") for f in sorted(os.listdir(rec))][:CUT_MS // ms + 1]
+    d = [ms] * len(fr); d[-1] = 3000
+    fr[0].save(path, save_all=True, append_images=fr[1:], duration=d, loop=0)
+    return len(fr)
+
 if __name__ == "__main__":
-    ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in play()]
-    d = [100] * len(ims); d[0] = 1200; d[-1] = 3000
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flight-demo.gif")
-    ims[0].save(out, save_all=True, append_images=ims[1:], duration=d, loop=0)
-    print(out, len(ims), "frames")
+    print(out, record(out), "frames")

@@ -701,9 +701,10 @@ there is no own motion. Both objects use the same code.
   dock case also checks that the calculator's `SEQ` in RAM equals the model's.
 - **Recording:** `python3 flight.py station gif` also records `flight-dock.gif`. It starts on the
   axis at speed 12, with the spin timed to come round level as the camera reaches the slot.
-- **Teaser:** `python3 demo_gif.py` makes `flight-demo.gif`: full throttle past the station's face,
-  roll and pitch back round, and stop on LINED UP. The frames come from the model, which matches the
-  ROM pixel for pixel, played at 100 ms a frame (about 3x the calculator's speed in both mode).
+- **Teaser:** `python3 demo_gif.py` records `flight-demo.gif` on the emulator, in real time. It
+  cruises past the station's face, rolls left for 25 frames and pitches up for 19, and stops on
+  the frame where LINED UP comes up with the station centred, about 42 s in. The key holds were
+  tuned until the ROM saw exactly those frame counts.
 
 ![Teaser](flight-demo.gif)
 
