@@ -91,10 +91,10 @@ def div128(a, z):
 
 
 def pix(t): return (48 * t + 64) >> 7
-_SOLID = "station" in sys.argv[1:]                  # (solid drawing: inside points unclamped, as p16 gives them)
+_SOLID = True                  # (solid drawing: inside points unclamped, as p16 gives them)
 TXP = bytes(min(255 if _SOLID else 95, 48 + pix(t)) for t in range(256))
 TXN = bytes(max(0, 48 - pix(t)) for t in range(256))
-TYP = bytes(max(0, 32 - pix(t)) for t in range(256))
+TYP = bytes((32 - pix(t)) & 0xFF if _SOLID else max(0, 32 - pix(t)) for t in range(256))
 TYN = bytes(min(255 if _SOLID else 63, 32 + pix(t)) for t in range(256))
 
 
@@ -316,6 +316,10 @@ STATION_SPAWNS = [  # the front (docking) face towards the player, a little aske
 ]
 
 
+SHIP3 = [(0, 0, 62), (-10, 14, 6), (10, 14, 6), (-58, 0, -22), (58, 0, -22), (-16, 10, -34),
+         (16, 10, -34), (-16, -8, -34), (16, -8, -34), (-10, -10, 2), (10, -10, 2)]   # as solid.py's
+
+
 class Obj:
     """One kind of object: its model, how it moves, where it starts."""
     def __init__(self, kind):
@@ -326,6 +330,8 @@ class Obj:
             front = next(f for f, (n, _) in enumerate(F) if n == (0, 0, 60))
             V += ST.SLOT
             E = E + [(24 + i, 24 + (i + 1) % 4, front, front) for i in range(4)]
+        elif _SOLID:                            # the solid ship: three strips across the top and the bottom
+            V = list(SHIP3); F, E = ship.hull(V)
         else:
             V, F, E = ship.VERTS, ship.FACES, ship.EDGES
         self.VERTS, self.FACES, self.EDGES, self.NORMS = V, F, E, [n for n, _ in F]
@@ -495,7 +501,11 @@ def draw_obj(fb, o, cols, P):
     for v in o.VERTS:
         acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
         V.append([s16(asr(a, o.VSH) + p) for a, p in zip(acc, P)])
-    codes = [code(v) for v in V]
+    def scode(v):                                   # behind: 16; else the screen bits of its point
+        if code(v) & 16: return code(v)             # behind: the full outcode, so its side bits still cull
+        x, y = proj16(v)
+        return (1 if x > 95 else 2 if x < 0 else 0) | (4 if y < 0 else 8 if y > 63 else 0)
+    codes = [scode(v) for v in V]
     andc = 0xFF
     for c in codes: andc &= c
     if andc: return
@@ -520,7 +530,7 @@ def draw_obj(fb, o, cols, P):
 # are clipped only at the near plane, by the same bisection as the wireframe's clip, from the end in
 # front (so either face gets the same point); every point in front projects to 16-bit screen
 # coordinates, and the walk clips to the screen per row (columns left of the screen go to column 0).
-SOLID = MODE == "station"
+SOLID = True
 import solid as SD
 
 
@@ -536,12 +546,16 @@ def proj16(V):
 
 
 def near_cut(G, B):
-    """The point of G-B (G in front, B behind) just in front of the near plane."""
-    for _ in range(CLIPN):
-        m = mid(G, B)
-        if ((m[2] >> 8) & 0xFF) - 1 & 0x80: B = m
-        else: G = m
-    return G
+    """Where G-B (G in front, B behind) crosses the near plane Z = 256: G + (B - G) n / D, with
+    n = Gz - 256 and D = Gz - Bz (both halved when D needs 16 bits), per coordinate rounded
+    towards G."""
+    n, D = G[2] - 256, G[2] - B[2]
+    if D >= 32768: n, D = n >> 1, D >> 1
+    out = []
+    for g, b in zip(G[:2], B[:2]):
+        q = abs(b - g) * n // D
+        out.append(g + q if b >= g else g - q)
+    return out + [256]
 
 
 def face_colours(o):
@@ -552,7 +566,11 @@ def face_colours(o):
             k = max(range(len(ref)), key=lambda f: np.array(n) @ ref[f][1])
             out.append(ref[k][2])
         return out
-    return [False] * len(o.FACES)
+    out = []                                    # as solid.ship(): the middle strip black on top, white below
+    for n, _ in o.FACES:
+        n = np.array(n, float) / np.linalg.norm(n); middle = abs(n[0]) < .1
+        out.append(bool(middle) if n[1] > .2 else bool(not middle) if n[1] < -.2 else False)
+    return out
 
 
 for _o in OBJS: _o.BLACK = face_colours(_o)
@@ -564,7 +582,11 @@ def draw_solid(buf, o, cols, P):
     for v in o.VERTS:
         acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
         V.append([s16(asr(a, o.VSH) + p) for a, p in zip(acc, P)])
-    codes = [code(v) for v in V]
+    def scode(v):                                   # behind: 16; else the screen bits of its point
+        if code(v) & 16: return code(v)             # behind: the full outcode, so its side bits still cull
+        x, y = proj16(v)
+        return (1 if x > 95 else 2 if x < 0 else 0) | (4 if y < 0 else 8 if y > 63 else 0)
+    codes = [scode(v) for v in V]
     andc = 0xFF
     for c in codes: andc &= c
     if andc: return
@@ -871,9 +893,9 @@ def emit_clip(a, line_entry):
 # ---------------------------------------------------------------- the solid drawing, natively
 # draw_solid step for step. SOLC: the routines. VXL.. (RAM): each vertex's 16-bit screen point, at
 # the same low byte as its VCODE entry. CUTN, CUTP: per face, the near-plane cuts so far (2 points).
-SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180)            # p16, ncut; the edge pass; the walker; its fast rows
-SOLE = (0x3880, 0xA800, 0xBC00, 0x3400)
-SOLT = [0x3100 + 0x80 * k for k in range(len(OBJS))]   # per object: EACT (a byte per edge), FBLK (per face)
+SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180 if MODE != "both" else 0x9E00, 0x2AA0, 0xBED0, 0x8700)   # p16, ncut; the edge pass; the walker; its fast rows; the left split; the right; mu16, dv32
+SOLE = (0x3880, 0xA800, 0xBC00, 0x3400 if MODE != "both" else 0x9FD0, 0x2CA0, 0xC000, 0x8800)
+SOLT = [(0x3100 if MODE != "both" else 0x2A00) + 0x50 * k for k in range(len(OBJS))]   # per object: EACT (a byte per edge), FBLK (per face)
 VXL, VXH, VYL, VYH = 0x4DB0, 0x4DD0, 0x4DF0, 0x4E10
 CUTN, CUTP = 0x4C00, 0x4C20
 PX, PY = 0x64, 0x6C                                 # bank 1: p16's point
@@ -901,12 +923,12 @@ def solid_tables():
     out = []
     for k, o in enumerate(OBJS):
         t = bytes(edge_act(o, e) for e in range(len(o.EDGES))) + bytes(int(b) for b in o.BLACK)
-        assert len(t) <= 0x80
+        assert len(t) <= 0x50
         out.append((SOLT[k], t))
     return out
 
 
-def emit_solid(ac, ab, aa, ad):
+def emit_solid(ac, ab, aa, ad, ae, af, ag):
     a = ac
     def mov16(dst1, src1, via=0x14):                # bank-1 pair <- bank-1 pair
         a.movrr0(via, src1); a.movrr0(via + 1, src1 + 1); a.movrr(dst1, via); a.movrr(dst1 + 1, via + 1)
@@ -914,13 +936,22 @@ def emit_solid(ac, ab, aa, ad):
     # p16: W (Z >= 256) -> PX, PY: t = |X| 128 / Z (whole part by subtraction, then 7 bits by div),
     # pix = (3 t + 4) >> 3, x = 48 +- pix, y = 32 -+ pix
     a.label("p16")
-    for c, out, base, sub_if_pos in ((0, PX, 48, False), (2, PY, 32, True)):
+    for c, out, base, sub_if_pos, tp, tn in ((0, PX, 48, False, TXPA, TXNA), (2, PY, 32, True, TYPA, TYNA)):
         ld16(a, R, W + c); a.ld(SC, 0); a.bit_i(R + 1, 0x80); a.jmp(f"p6p{c}", cc="NZ")
         a.cmpm(R, R + 1); a.ld(SC, 1)
         a.label(f"p6p{c}"); a.ld(QH, 0)
         a.label(f"p6i{c}"); a.tsbm(R, W + 4, 2); a.jmp(f"p6f{c}", cc="C")
         a.subm(R, W + 4, 2); a.sb(QH, -(1) & 0xFF); a.jmp(f"p6i{c}")
         a.label(f"p6f{c}"); a.cal("div")
+        a.an(QH, 0xFF); a.jmp(f"p6w{c}", cc="NZ")      # t < 128: the projection tables, as inside
+        a.movrr0(0x26, Q); a.an(SC, 0xFF); a.jmp(f"p6t{c}", cc="NZ")
+        a.ldw(1, tp); a.jmp(f"p6u{c}")
+        a.label(f"p6t{c}"); a.ldw(1, tn)
+        a.label(f"p6u{c}"); a.ld_ro(out, 0x26, ireg=1); a.ld(out + 1, 0)
+        if c:                                       # 32 - pix can go below 0
+            a.bit_i(out, 0x80); a.jmp(f"p6e{c}", cc="NZ"); a.ld(out + 1, 0xFF)
+        a.jmp(f"p6e{c}")
+        a.label(f"p6w{c}")
         U = 0x54
         a.movrr0(0x14, Q); a.movrr(U, 0x14); a.biu(U); a.movrr0(0x14, QH); a.movrr(U + 1, 0x14)
         a.rod(U + 1); a.rod(U)                       # t = QH 128 + Q
@@ -932,16 +963,6 @@ def emit_solid(ac, ab, aa, ad):
         a.label(f"p6s{c}"); a.subm(out, 0x14, 2)
         a.label(f"p6e{c}")
     a.rtn()
-
-    # ncut: CLG (in front) towards CLB (behind) by CLIPN halvings, kept in front; -> PX, PY
-    def copy(src, dst):
-        a.ldw(1, src); a.ldm(0x10, 0x15, ireg=1, bank1=False); a.ldw(2, dst - 1); a.stm(0x10, 0x15, ireg=2, bank1=False)
-    a.label("ncut"); a.ld(0x5A, CLIPN)
-    a.label("ncl"); a.cal("cmid"); loadw(a, CLM); t_z(a); a.jmp("ncb", cc="NZ")
-    copy(CLM, CLG); a.jmp("ncn")
-    a.label("ncb"); copy(CLM, CLB)
-    a.label("ncn"); a.sb(0x5A, 1); a.jmp("ncl", cc="NZ")
-    loadw(a, CLG); a.jmp("p16")
 
     # the edges: per edge, what it draws (EACT by its faces' visibility), its ends (a near-plane
     # cut for an end behind, noted for the faces it closes), then the walker; then each face's cut
@@ -1018,7 +1039,7 @@ def emit_solid(ac, ab, aa, ad):
     # sw: the edge A (bank 0 $18: x, $1A: y) to B ($1C, $1E), 16-bit, as boundary or line toggles
     # (SD.boundary, SD.line), each row clipped: left of the screen to column 0, right of it dropped
     a = aa
-    a.label("sw")
+    a.label("sw16")                                  # (the 16-bit set-up; "sw" below tries 8 bits first)
     a.movrr(0x4A, 0x1E); a.movrr(0x4B, 0x1F); a.subm(0x4A, 0x1A, 2)        # N = yb - ya
     a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D); a.subm(0x40, 0x18, 2)        # DX = xb - xa
     a.bit_i(0x4B, 0x80); a.jmp("swa", cc="NZ")
@@ -1072,9 +1093,14 @@ def emit_solid(ac, ab, aa, ad):
     a.label("swh"); a.movrr0(0x10, 0x68); a.movrr0(0x11, 0x69); a.addm(0x50, 0x10, 2)
     # both ends on screen or to its right (0 <= x < 240) and n < 256: the fast rows
     a.label("swf")
-    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1D); a.orrr(0x59, 0x0B); a.jmp("swl0", cc="NZ")
-    for r in (0x18, 0x1C): a.movrr(0x59, r); a.sb(0x59, 240); a.jmp("swl0", cc="C", neg=True)
+    a.ld(0x46, 0); a.an(MODE_, 0xFF); a.jmp("swy", cc="NZ", neg=True)   # a boundary or a steep line that misses the
+    a.an(0x4F, 0xFF); a.jmp("swz", cc="NZ", neg=True)          # fast rows: drop its rows right of the screen,
+    a.label("swy"); a.ld(0x46, 1)                              # split off those left of it (br)
+    a.label("swz")
+    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1D); a.orrr(0x59, 0x0B); a.jmp("swo", cc="NZ")
+    for r in (0x18, 0x1C): a.movrr(0x59, r); a.sb(0x59, 240); a.jmp("swo", cc="C", neg=True)
     a.jmp("fw")
+    a.label("swo"); a.an(0x46, 0xFF); a.jmp("br", cc="NZ"); a.jmp("swl0")
     a.label("swl0")                                  # the rows in 16 bits; shallow: q, rm = |dx| / n
     a.an(0x4F, 0xFF); a.jmp("swl", cc="NZ")
     a.movrr(0x68, 0x02); a.movrr(0x69, 0x03); a.ld(0x6A, 0); a.ld(0x6B, 0); a.cal("dv32")
@@ -1101,36 +1127,148 @@ def emit_solid(ac, ab, aa, ad):
     a.sb(0x4C, 1); a.jmp("swl", cc="NZ")
     a.label("swr"); a.rtn()
 
-    # fw: the rows with byte Bresenham (biased: E = err - n, carry = step), x + 8 the column's offset
+    # ncut: CLG (in front) - CLB (behind) where it crosses Z = 256 -> PX, PY. Per coordinate
+    # g +- |b - g| n / D (n = Gz - 256, D = Gz - Bz, halved if D >= 32768); then t = |X| >> 1
     a = ad
-    XF, E_ = 0x5D, 0x4D
+    a.label("ncut")
+    a.ldw(1, CLG); a.ldm(0x48, 0x4D, ireg=1); a.ldw(1, CLB); a.ldm(0x50, 0x55, ireg=1)
+    a.movrr0(0x14, 0x4C); a.movrr0(0x15, 0x4D); a.subm(0x54, 0x14, 2); a.cmpm(0x54, 0x55)     # D ($58 is BOTH)
+    mov16(0x5A, 0x4C); a.sb(0x5B, 1)                                                          # n
+    a.bit_i(0x55, 0x80); a.jmp("nch", cc="NZ"); a.shr16(0x54, 0x55, 1); a.shr16(0x5A, 0x5B, 1)
+    a.label("nch"); a.movrr0(0x0A, 0x54); a.movrr0(0x0B, 0x55)
+    a.ld(T, 0); a.cal("nax"); a.movrr0(W, 0x48); a.movrr0(W + 1, 0x49)
+    mov16(0x48, 0x4A); mov16(0x50, 0x52); a.cal("nax"); a.movrr0(W + 2, 0x48); a.movrr0(W + 3, 0x49)
+    a.movrr0(W + 4, T); a.ld(T, 1); a.movrr0(W + 5, T); a.jmp("p16")           # (X, Y, 256)
+    a = ac                                          # (block 1 has the room)
+    a.label("nax")                                  # g ($48) +- |b - g| n / D, in place
+    a.movrr0(0x10, 0x48); a.movrr0(0x11, 0x49); a.subm(0x50, 0x10, 2)
+    a.ld(SC, 0); a.bit_i(0x51, 0x80); a.jmp("ncp", cc="NZ"); a.cmpm(0x50, 0x51); a.ld(SC, 1)
+    a.label("ncp")
+    a.movrr0(0x10, 0x50); a.movrr0(0x11, 0x51); a.movrr0(0x12, T); a.movrr0(0x13, T); mov16(0x6C, 0x5A)
+    a.cal("mu16"); a.cal("dv32"); a.movrr0(0x10, 0x68); a.movrr0(0x11, 0x69)
+    a.an(SC, 0xFF); a.jmp("ncs", cc="NZ"); a.addm(0x48, 0x10, 2); a.rtn()
+    a.label("ncs"); a.subm(0x48, 0x10, 2)
+    a.rtn()
+    a = ad
+
+    # fw: the rows with byte Bresenham (biased: E = err - n, carry = step), x + 8 the column's offset
+    E_ = 0x4D
     a.label("fw")
-    a.cal("rowp")
+    a.ldw(1, ROWHI); a.ld_ro(0x78, 0x16, ireg=1); a.ld_ro(0x55, 0x17, ireg=1); a.ld_ro(0x54, 0x17, ireg=1)   # rowp, inline
     a.movrr0(0x04, 0x40); a.movrr(0x59, 0x0A); a.cmp(0x59); a.movrr0(0x05, 0x59)          # |dx|, -n (bank 0)
-    a.movrr0(0x06, 0x4E); a.movrr(0x59, 0x06); a.an(0x59, 0xFF); a.jmp("fw1", cc="NZ", neg=True); a.ld0(0x06, 0xFF)
-    a.jmp("fw2")
-    a.label("fw1"); a.ld0(0x06, 1)
+    a.ld(0x48, 1); a.an(0x4E, 0xFF); a.jmp("fw2", cc="NZ", neg=True); a.ld(0x48, 0xFF)       # the x step (bank 1)
     a.label("fw2")
     a.movrr0(0x10, 0x52); a.movrr(E_, 0x10); a.addrr(E_, 0x05)                           # E = err - n
-    a.movrr0(0x10, 0x50); a.movrr(XF, 0x10); a.sb(XF, -8 & 0xFF)
-    def tog(off=0):
-        a.movrr0(0x38, XF); a.ld_io(0x15, 0, off); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, off)
+    a.movrr0(0x38, 0x50); a.ad(0x38, 8)                                                   # I0: the column's byte
+    def tog():
+        a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, 0)
+    def tog2():                                     # x and x + 1 together
+        a.ldm_io(0x14, 0x15, 0, 0); a.xrm0(0x14, 0x54, 2); a.stm_io(0x14, 0x15, 0, 0)
     def steep(w):
-        a.addrr(E_, 0x04); a.jmp(f"{w}n", cc="C", neg=True); a.addrr(XF, 0x06); a.addrr(E_, 0x05); a.label(f"{w}n")
+        a.addrr(E_, 0x04); a.jmp(f"{w}n", cc="C", neg=True); a.addm0(0x38, 0x48, 1); a.addrr(E_, 0x05); a.label(f"{w}n")
     def shallow(w):
         a.addrr(E_, 0x04)
-        a.label(f"{w}s"); a.addrr(XF, 0x06); a.addrr(E_, 0x05); a.jmp(f"{w}s", cc="C")
-    def nextrow(w):
-        a.an(0x55, 0xFF); a.rod(0x55); a.jmp(f"{w}r", cc="C", neg=True); a.ld(0x55, 0x80); a.sb(0x78, 0xFF)
-        a.label(f"{w}r"); a.sb(0x4C, 1); a.jmp(w, cc="NZ"); a.rtn()
+        a.label(f"{w}s"); a.addm0(0x38, 0x48, 1); a.addrr(E_, 0x05); a.jmp(f"{w}s", cc="C")
+    def nextrow(w):                                 # the count's sb leaves C clear for the rotates
+        a.sb(0x4C, 1); a.jmp("fwr", cc="NZ", neg=True); a.rod(0x54); a.rod(0x55); a.jmp(w, cc="C", neg=True)
+        a.ld(0x54, 0x80); a.ld(0x55, 0x80); a.sb(0x78, 0xFF); a.jmp(w)
     a.an(MODE_, 0xFF); a.jmp("fwl", cc="NZ")
     a.an(0x4F, 0xFF); a.jmp("fbs", cc="NZ", neg=True)
     a.label("fbt"); tog(); steep("fbt"); nextrow("fbt")                                 # boundary, steep
     a.label("fbs"); tog(); shallow("fbs"); nextrow("fbs")                               # boundary, shallow
     a.label("fwl"); a.an(0x4F, 0xFF); a.jmp("fls", cc="NZ", neg=True)
-    a.label("flt"); tog(); tog(1); steep("flt"); nextrow("flt")                         # line, steep: x, x + 1
-    a.label("fls"); a.an(0x4E, 0xFF); a.jmp("flu", cc="NZ", neg=True); a.sb(XF, 0xFF)   # line, shallow: going left, + 1
+    a.label("flt"); tog2(); steep("flt"); nextrow("flt")                                # line, steep: x, x + 1
+    a.label("fls"); a.an(0x4E, 0xFF); a.jmp("flu", cc="NZ", neg=True); a.ad(0x38, 1)   # line, shallow: going left, + 1
     a.label("flu"); tog(); shallow("flu"); tog(); nextrow("flu")
+    a.label("fwr"); a.rtn()
+
+    # bx: a boundary's rows left of the screen (x < 0) are column 0's toggles: count them with one
+    # division, toggle column 0 down that run, and walk only the rest (the fast rows if they fit)
+    a = ae
+    def add_k(reg):                                 # bank-0 row register += k ($45)
+        a.movrr(0x59, reg); a.movrr0(0x11, 0x45); a.addrr(0x59, 0x11); a.movrr0(reg, 0x59)
+    a.label("bx")
+    a.bit_i(0x51, 0x80); a.jmp("bxb", cc="NZ")
+    a.an(0x4E, 0xFF); a.jmp("bxa", cc="NZ")                    # x < 0 going left: all left
+    a.movrr(0x59, 0x02); a.orrr(0x59, 0x03); a.jmp("bxa", cc="NZ", neg=True)
+    mov16(0x6C, 0x50); a.cmpm(0x6C, 0x6D); a.cal("bxk")        # k = rows still left: ceil((-x n - err) / |dx|)
+    a.jmp("bxa", cc="C", neg=True)
+    a.movrr0(0x10, 0x4C); a.movrr(0x44, 0x10); a.movrr0(0x10, 0x45); a.movrr(0x4C, 0x10)
+    a.an(MODE_, 0xFF); a.jmp("bxc", cc="NZ"); a.cal("c0r")     # a steep line's rows left draw nothing
+    a.label("bxc")
+    a.movrr0(0x10, 0x44); a.movrr(0x4C, 0x10); a.movrr0(0x11, 0x45); a.subrr(0x4C, 0x11)
+    a.cal("bxr")
+    a.movrr(0x52, 0x02); a.movrr(0x53, 0x03); a.movrr0(0x12, 0x6A); a.movrr0(0x13, 0x6B); a.subm(0x52, 0x12, 2)
+    a.sb(0x52, 1); a.jmp("bxe", cc="C", neg=True); a.sb(0x53, 1)
+    a.label("bxe"); a.ld(0x50, 0); a.ld(0x51, 0)               # there: x = 0 + r / n, err = r mod n, r = k |dx| - M
+    a.an(0x4F, 0xFF); a.jmp("bxf", cc="NZ")
+    mov16(0x68, 0x52); a.ld(0x6A, 0); a.ld(0x6B, 0); a.cal("dv32"); mov16(0x50, 0x68); mov16(0x52, 0x6A)
+    a.jmp("bxf")
+    a.label("bxb")                                  # x >= 0 going left: rows from k on are left
+    a.an(0x4E, 0xFF); a.jmp("bxf", cc="NZ", neg=True)
+    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1D); a.bit_i(0x59, 0x80); a.jmp("bxf", cc="NZ")   # neither end left
+    mov16(0x6C, 0x50); a.adm_i(0x6C, 0x6D, 1); a.cal("bxk")
+    a.jmp("bxf", cc="C", neg=True)
+    a.movrr(0x46, 0x16); a.movrr(0x47, 0x17); a.cal("bxr")
+    a.movrr0(0x10, 0x4C); a.movrr(0x44, 0x10); a.movrr0(0x11, 0x45); a.subrr(0x44, 0x11)
+    a.movrr0(0x10, 0x44); a.movrr(0x4C, 0x10); a.an(MODE_, 0xFF); a.jmp("bxd", cc="NZ"); a.cal("c0r")
+    a.label("bxd")
+    a.movrr0(0x16, 0x46); a.movrr0(0x17, 0x47); a.movrr0(0x10, 0x45); a.movrr(0x4C, 0x10)
+    a.label("bxf")                                  # the fast rows: n, |dx| < 256 and every x walked < 240
+    a.an(0x4B, 0xFF); a.jmp("swl0", cc="NZ"); a.an(0x41, 0xFF); a.jmp("swl0", cc="NZ")
+    a.an(0x51, 0xFF); a.jmp("swl0", cc="NZ"); a.movrr0(0x10, 0x50); a.movrr(0x59, 0x10); a.sb(0x59, 240); a.jmp("swl0", cc="C", neg=True)
+    a.an(0x4E, 0xFF); a.jmp("fw", cc="NZ")
+    for r in (0x18, 0x1C):                          # going right: the ends (one may be left)
+        a.movrr(0x59, r + 1); a.bit_i(0x59, 0x80); a.jmp(f"bxg{r}", cc="NZ", neg=True)
+        a.an(0x59, 0xFF); a.jmp("swl0", cc="NZ"); a.movrr(0x59, r); a.sb(0x59, 240); a.jmp("swl0", cc="C", neg=True)
+        a.label(f"bxg{r}")
+    a.jmp("fw")
+    # bxk: k ($45) = ceil((A n - err) / |dx|), A in $6C; C set when k < rows ($4C). N stays n.
+    a.label("bxk")
+    a.movrr0(0x10, 0x4A); a.movrr0(0x11, 0x4B); a.ld0(0x12, 0); a.ld0(0x13, 0); a.cal("mu16")
+    mov16(0x46, 0x52); a.adm_i(0x46, 0x47, 1); a.movrr0(0x10, 0x46); a.movrr0(0x11, 0x47); a.subm(0x68, 0x10, 4)
+    a.movrr0(0x0A, 0x40); a.movrr0(0x0B, 0x41)                 # / |dx|: floor((M - 1) / |dx|) + 1
+    a.tsbm(0x6A, 0x0A, 2); a.jmp("bko", cc="C", neg=True)
+    a.cal("dv32")
+    a.an(0x69, 0xFF); a.jmp("bko", cc="NZ"); a.bit_i(0x68, 0x80); a.jmp("bko", cc="NZ", neg=True)
+    a.movrr0(0x10, 0x68); a.movrr(0x45, 0x10); a.sb(0x45, 0xFF)
+    a.movrr0(0x0A, 0x4A); a.movrr0(0x0B, 0x4B)
+    a.movrr0(0x10, 0x45); a.movrr(0x59, 0x10); a.movrr0(0x11, 0x4C); a.subrr(0x59, 0x11); a.rtn()
+    a.label("bko"); a.movrr0(0x0A, 0x4A); a.movrr0(0x0B, 0x4B); a.clc(); a.rtn()
+    a.label("bxr"); add_k(0x16); add_k(0x17); a.rtn()        # the row += k
+    a.label("bxa"); a.an(MODE_, 0xFF); a.jmp("c0r", cc="NZ", neg=True); a.rtn()
+    a.label("c0r")                                  # column 0 down $4C rows from row $16
+    a.cal("rowp"); a.ld0(0x38, 8)
+    a.label("c0l"); tog(); nextrow("c0l")
+
+    # br: rows with x >= 96 draw nothing for a boundary or a steep line. Going right, stop at the
+    # first; going left from there, skip to the first row back on screen (x = 95 + ...). Then bx.
+    a = af
+    def g96(lo, hi, yes, no):                       # the 16-bit x (bank 1 lo, hi): >= 96 -> yes, else on to no
+        a.bit_i(hi, 0x80); a.jmp(no, cc="NZ", neg=True); a.an(hi, 0xFF); a.jmp(yes, cc="NZ")
+        a.movrr0(0x10, lo); a.movrr(0x59, 0x10); a.sb(0x59, 96); a.jmp(yes, cc="C", neg=True); a.label(no)
+    a.label("br")
+    a.an(0x4E, 0xFF); a.jmp("brl", cc="NZ")
+    g96(0x50, 0x51, "brx", "brq")                     # going right, starting right of the screen: nothing
+    for r in (0x18, 0x1C):                          # an end right of the screen: the rows up to it
+        a.movrr(0x46, r); a.movrr(0x47, r + 1); g96(0x46, 0x47, "brt", f"brn{r}")
+    a.jmp("bx")
+    a.label("brt")
+    a.ld(0x6C, 96); a.ld(0x6D, 0); a.movrr0(0x14, 0x50); a.movrr0(0x15, 0x51); a.subm(0x6C, 0x14, 2)
+    a.cal("bxk"); a.jmp("bx", cc="C", neg=True)
+    a.movrr0(0x10, 0x45); a.movrr(0x4C, 0x10); a.jmp("bx")
+    a.label("brl")                                  # going left from x >= 96: skip k rows
+    g96(0x50, 0x51, "brs", "brv"); a.jmp("bx"); a.label("brs")
+    mov16(0x6C, 0x50); a.sb(0x6C, 95); a.jmp("brb", cc="C", neg=True); a.sb(0x6D, 1)
+    a.label("brb"); a.cal("bxk"); a.jmp("brx", cc="C", neg=True)
+    a.movrr0(0x11, 0x45); a.subrr(0x4C, 0x11); a.cal("bxr")
+    a.movrr(0x52, 0x02); a.movrr(0x53, 0x03); a.movrr0(0x12, 0x6A); a.movrr0(0x13, 0x6B); a.subm(0x52, 0x12, 2)
+    a.sb(0x52, 1); a.jmp("bre", cc="C", neg=True); a.sb(0x53, 1)
+    a.label("bre"); a.ld(0x50, 95); a.ld(0x51, 0)              # x = 95 - r / n, err = r mod n
+    a.an(0x4F, 0xFF); a.jmp("bx", cc="NZ")
+    mov16(0x68, 0x52); a.ld(0x6A, 0); a.ld(0x6B, 0); a.cal("dv32"); mov16(0x52, 0x6A)
+    a.movrr0(0x10, 0x68); a.movrr0(0x11, 0x69); a.subm(0x50, 0x10, 2); a.jmp("bx")
+    a.label("brx"); a.rtn()
     a = aa
 
     a.label("step")                                  # err += rm, x += sx q; a carry past n: x += sx
@@ -1138,7 +1276,7 @@ def emit_solid(ac, ab, aa, ad):
     a.subm(0x52, 0x0A, 2); a.addm(0x50, 0x08, 2)
     a.label("stx"); a.rtn()
     a.label("rowp")                                  # row (bank 0 $16) -> its band's page in I0, its bit
-    a.ldw(1, ROWHI); a.ld_ro(0x78, 0x16, ireg=1); a.ld_ro(0x55, 0x17, ireg=1); a.rtn()
+    a.ldw(1, ROWHI); a.ld_ro(0x78, 0x16, ireg=1); a.ld_ro(0x55, 0x17, ireg=1); a.ld_ro(0x54, 0x17, ireg=1); a.rtn()
     a.label("tg")                                    # toggle column X ($50, 16-bit): < 0 -> 0, > 95 dropped
     a.bit_i(0x51, 0x80); a.jmp("tgp", cc="NZ")
     a.ld0(0x38, 8); a.jmp("tgt")
@@ -1157,18 +1295,45 @@ def emit_solid(ac, ab, aa, ad):
     a.label("lh2")
     mov16(0x50, 0x44); a.cal("tg"); mov16(0x50, 0x46); a.cal("tg")
     a.label("lhr"); a.rtn()
+    a = ag
     a.label("mu16")                                  # P ($68, 4 bytes) = k ($6C) x bank-0 $10 (4 bytes)
     a.ldm_fill(0x68, 0x6B, 0); a.ld(0x4D, 16)
+    a.an(0x6D, 0xFF); a.jmp("mul6", cc="NZ")              # k < 256: its 8 bits only
+    a.movrr0(0x14, 0x6C); a.movrr(0x6D, 0x14); a.ld(0x4D, 8)
     a.label("mul6")
     a.biu(0x68); a.rou(0x69); a.rou(0x6A); a.rou(0x6B); a.biu(0x6C); a.rou(0x6D)
     a.jmp("mun", cc="C", neg=True); a.addm(0x68, 0x10, 4)
     a.label("mun"); a.sb(0x4D, 1); a.jmp("mul6", cc="NZ"); a.rtn()
     a.label("dv32")                                  # P / N (bank 0 $0A): quotient $68, remainder $6A
     a.ld(0x4D, 16)
+    a.an(0x6B, 0xFF); a.jmp("dvl", cc="NZ")                # P < 256 N: a quotient below 256, so the first 8
+    a.byum(0x68, 0x6B); a.tsbm(0x6A, 0x0A, 2); a.jmp("dv8", cc="C")   # steps only shift: a byte shift, 8 steps
+    a.bydm(0x6B, 0x68); a.jmp("dvl")
+    a.label("dv8"); a.ld(0x4D, 8)
     a.label("dvl")
     a.biu(0x68); a.rou(0x69); a.rou(0x6A); a.rou(0x6B)
     a.tsbm(0x6A, 0x0A, 2); a.jmp("dvn", cc="C"); a.subm(0x6A, 0x0A, 2); or1(a, 0x68, 1)
     a.label("dvn"); a.sb(0x4D, 1); a.jmp("dvl", cc="NZ"); a.rtn()
+    # sw: both ends on screen (bytes, y < 64, x < 240) and not level: the fast rows' inputs in 8 bits
+    a.label("sw")
+    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1B); a.orrr(0x59, 0x1D); a.orrr(0x59, 0x1F); a.jmp("sw16", cc="NZ")
+    for r, lim in ((0x1A, 64), (0x1E, 64), (0x18, 240), (0x1C, 240)):
+        a.movrr(0x59, r); a.sb(0x59, lim); a.jmp("sw16", cc="C", neg=True)
+    a.movrr(0x4A, 0x1E); a.subrr(0x4A, 0x1A); a.jmp("s8z", cc="NZ", neg=True)   # N = yb - ya; 0: level
+    a.jmp("s8a", cc="C", neg=True)
+    a.cmp(0x4A); top, bot = (0x1C, 0x1E), 0x18                  # B on top
+    a.movrr(0x59, top[1]); a.movrr(0x50, top[0]); a.movrr(0x40, bot); a.subrr(0x40, top[0]); a.jmp("s8b")
+    a.label("s8a")
+    a.movrr(0x59, 0x1A); a.movrr(0x50, 0x18); a.movrr(0x40, 0x1C); a.subrr(0x40, 0x18)
+    a.label("s8b")                                  # |dx|, its sign; row, row + $C0
+    a.ld(0x4E, 0); a.jmp("s8c", cc="C", neg=True); a.cmp(0x40); a.ld(0x4E, 1)
+    a.label("s8c")
+    a.movrr0(0x16, 0x59); a.sb(0x59, 0x40); a.movrr0(0x17, 0x59)
+    a.movrr0(0x0A, 0x4A); a.ld0(0x0B, 0); a.movrr0(0x10, 0x4A); a.movrr(0x4C, 0x10)
+    a.ld(0x52, 0); a.ld(0x4F, 1); a.movrr0(0x11, 0x40); a.movrr(0x59, 0x10); a.subrr(0x59, 0x11)
+    a.jmp("fw", cc="C", neg=True); a.ld(0x4F, 0); a.jmp("fw")  # steep: |dx| <= n
+    a.label("s8z"); a.jmp("sw16")
+    a = aa
 
 
 def line_code():
@@ -1421,20 +1586,31 @@ def emit_render(a, lab):
     cur(a, VC6, D_VC6); cur(a, VCV, D_VCV)                                         # last vertex first
     a.label("vl")
     a.movrr0(0x39, VC6); a.ld(0x79, VXYZ >> 8)                                    # I1 <- VXYZ + 6v
-    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
-    a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
-    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)                                   # I2 <- VCODE + v
-    a.movrr0(0x26, CODER); a.st_io(0x26, 2, 0)
-    if SOLID:                                       # every vertex in front: its 16-bit point
+    if SOLID:                                       # near plane only; the screen bits from the 16-bit point
+        a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False)
+        t_z(a); a.jmp("vcb", cc="NZ", neg=True)
+        a.cal("outcode"); a.jmp("vcs")             # behind: the full outcode, so its side bits still cull
+        a.label("vcb")
+        a.cal("p16"); a.ld(CODER, 0)
+        for r, lim, lo_bit, hi_bit in ((PX, 96, 2, 1), (PY, 64, 4, 8)):
+            a.movrr0(0x26, r + 1); a.movrr(T, 0x26); a.an(T, 0xFF); a.jmp(f"vc0{r}", cc="NZ", neg=True)
+            a.an(T, 0x80); a.jmp(f"vcn{r}", cc="NZ")
+            or1(a, CODER, hi_bit); a.jmp(f"vcd{r}")
+            a.label(f"vcn{r}"); or1(a, CODER, lo_bit); a.jmp(f"vcd{r}")
+            a.label(f"vc0{r}"); a.movrr0(0x26, r); a.movrr(T, 0x26); a.sb(T, lim); a.jmp(f"vcd{r}", cc="C")
+            or1(a, CODER, hi_bit)
+            a.label(f"vcd{r}")
+        a.label("vcs")
+        a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+        a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8); a.st_io(0x26, 2, 0)
         a.bit_i(CODER, 16); a.jmp("vnp", cc="NZ", neg=True)
-        a.an(CODER, 0xFF); a.jmp("vp6", cc="NZ")
-        a.cal("project"); a.movrr0(0x26, SX); a.movrr(PX, 0x26); a.movrr0(0x26, SY); a.movrr(PY, 0x26)   # inside: tables
-        a.ld(PX + 1, 0); a.ld(PY + 1, 0); a.jmp("vp7")
-        a.label("vp6"); a.cal("p16")
-        a.label("vp7")
-        a.movrr0(0x3A, VCV); a.ld(0x7A, VXL >> 8)
+        a.ld(0x7A, VXL >> 8)
         for r, off in ((PX, 0), (PX + 1, 0x20), (PY, 0x40), (PY + 1, 0x60)): a.movrr0(0x26, r); a.st_io(0x26, 2, off)
         a.jmp("vnp")
+    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
+    a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)
+    a.movrr0(0x26, CODER); a.st_io(0x26, 2, 0)
     a.an(CODER, 0xFF); a.jmp("vpi", cc="NZ")
     a.cal("project"); a.sb(SX, -L.OX & 0xFF); a.sb(SY, -L.OY & 0xFF); a.jmp("vps")   # inside: the 7-step division
     a.label("vpi")
@@ -1858,7 +2034,7 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     la = line_code(); lcode = la.assemble()
     code_ = a.assemble(); ncode = len(code_); faces = a.faces.assemble()
     assert FACEC + len(faces) <= LTABS, hex(FACEC + len(faces))
-    assert CODE + ncode <= 0x9FD0, hex(CODE + ncode)
+    assert CODE + ncode <= (0x9E00 if MODE == "both" else 0x9FD0), hex(CODE + ncode)
     sb_ = subs(); sub = sb_.assemble(); clipc = sb_.clip.assemble(); solc = [b.assemble() for b in sb_.sol]
     for o, e, c in zip(SOLC, SOLE, solc): assert o + len(c) <= e, (hex(o), hex(o + len(c)))
     assert CLIPC + len(clipc) <= DESC, hex(CLIPC + len(clipc))

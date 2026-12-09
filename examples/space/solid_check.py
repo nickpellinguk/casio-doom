@@ -1,6 +1,6 @@
 """Checks flight.py's solid station model against per-pixel parity of the clipped faces; writes solid-flight.gif."""
 import sys, itertools, numpy as np
-sys.argv = ["x", "station"]
+MODE_ARG = [a for a in sys.argv[1:] if a in ("station", "both")]; sys.argv = ["x"] + MODE_ARG
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 import flight as FL, solid as SD
 H, W = 64, 96
@@ -54,14 +54,22 @@ if __name__ == "__main__":
         n, r = check(w); worst = max(worst, r)
         if k % 6 == 0: ims.append(w.draw())
     print("600 frames: worst run", worst)
-    for i, st in enumerate(FL.dock_cases()):
+    import math, random
+    extra = FL.dock_cases() if FL.DOCKING else []
+    rs = random.Random(3)
+    for i in range(60):                                # the ship close up: tumbled, near and through the near plane
+        w = FL.World()
+        w.bodies[0][0] = FL.axes(rs.uniform(0, 6.3), rs.uniform(-1.5, 1.5), rs.uniform(0, 6.3))
+        w.bodies[0][1] = [rs.randint(-900, 900), rs.randint(-600, 600), rs.randint(150, 2500)]
+        extra.append(w)
+    for i, st in enumerate(extra):
         n, r = check(st); worst = max(worst, r)
         if r > 3: print("case", i, n, r)
-    w = FL.dock_demo()
-    for k in range(98):
+    w = FL.dock_demo() if FL.DOCKING else FL.World()
+    for k in range(98 if FL.DOCKING else 0):
         w.step(0); n, r = check(w); worst = max(worst, r); ims.append(w.draw())
         if r > 3: print("demo", k, n, r)
     print("worst run", worst)
     from PIL import Image
     pics = [Image.fromarray(np.where(x, 30, 215).astype(np.uint8)).resize((288, 192), Image.NEAREST) for x in ims]
-    pics[0].save(sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].endswith(".gif") else __import__("os").path.join(FL.HERE, "solid-flight.gif"), save_all=True, append_images=pics[1:], duration=100, loop=0)
+    pics[0].save(sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].endswith(".gif") else __import__("os").path.join(FL.HERE, f"solid-flight-{FL.MODE}.gif"), save_all=True, append_images=pics[1:], duration=100, loop=0)
