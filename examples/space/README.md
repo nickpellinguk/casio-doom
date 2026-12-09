@@ -702,6 +702,20 @@ there is no own motion. Both objects use the same code.
 - **Recording:** `python3 flight.py station gif` also records `flight-dock.gif`. It starts on the
   axis at speed 12, with the spin timed to come round level as the camera reaches the slot.
 
+### Speed gauge, RESPAWN and the success screen
+
+- **Speed gauge:** a bar at the right of the status line, 1 pixel per 2 units of speed. Two tick
+  marks show the docking limit (16). The frame is a 32-byte blit, and the bar ORs $38 into
+  speed / 2 columns.
+- **RESPAWN:** after any respawn (flying out of range, or the end of a sequence), the status line
+  shows RESPAWN for 20 frames. The countdown is `RESPT` ($4B85).
+- **Success screen:** after the rushing slot, "DOCKED" and "TOTAL nn". The docking count is kept in
+  BCD (`DOCKN`, $4B86), so each digit is one nibble, drawn from a 4-byte glyph.
+- **Font:** `station.py`'s font gains T, W and the digits 0-9. The message tables moved to $2E00
+  and $2F00.
+- **Checks:** pixel-exact. The placed tests also compare `SEQ`, `RESPT` and `DOCKN` in RAM with the
+  model, including a count carrying from 9 to 10.
+
 ### Clipping long lines in 3D
 
 Only edges with an end far off screen (t >= 320) or behind the near plane take this path. The edge
