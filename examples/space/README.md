@@ -664,5 +664,24 @@ there is no own motion. Both objects use the same code.
   thresholds are 64 bytes per scale at $BC00.
 - 67 frames checked against the model: 0 pixels differ. Cycles: min 90,382, median 179,156,
   max 196,238 (5.1 fps median at 910 kHz). Code: 3.2 KB. `flight-station.gif` is the recording.
+### Throttle and docking checks
+
+- **Throttle:** GRAPH speeds up and RANGE slows down, by 2 a frame, between 0 and 48. These keys sit
+  on the same keyboard row as the arrows, so the one existing key read covers them. The ship has the
+  throttle too.
+- **Docking check (`dock_state`):** the camera's place in the station's frame is
+  c = -M^T P / 6272 model units. The culling already makes e = M^T q with q = P >> s, so c = -e 2^s / 6272,
+  and the slot's limits become per-s tables of thresholds on -e (`DKT`). The NM-320 does the same sums.
+  - BEHIND: c_z <= 0.
+  - Far (c_z beyond the front face): APPROACH if |c_x|, |c_y| < c_z / 8 and the slot is level
+    (|ay| < |ax| / 4, from column 0's high bytes); LINED UP if in that cone but not level;
+    OFF AXIS otherwise.
+  - Close: DOCKED if inside the slot's 28 x 8 rectangle, level and at speed 16 or less; CRASH otherwise.
+- **Status line:** drawn with `station.py`'s 3x5 font. Each message is 32 column bytes in ROM (`MSG`),
+  ORed into band 7 with 4 x LDM/ORM/STM.
+- **Checks:** the station's 67 flight frames and 48 frames placed around the slot (which reach every
+  state) are all pixel-exact. The station computes e even when nothing is drawn, so the status still
+  updates; the ship skips that as before.
+
 - Known gap: close in, edges with a vertex beyond the projection range ("far") are skipped, so
   the near side of the drum loses lines. Clipping those lines comes next.

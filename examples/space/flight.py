@@ -48,11 +48,11 @@ sys.path.insert(0, HERE)
 import ship
 import clipline as CL
 import lines2 as L
+import station as ST
 from ship import VERTS, FACES, EDGES, NORMS, ONE, line, s16
 
 OBJ = "station" if "station" in sys.argv[1:] else "ship"
 if OBJ == "station":                        # the Lantern: hull faces and edges, then the slot on the front
-    import station as ST
     VERTS = list(ST.VERTS)
     FACES, EDGES = ship.hull(VERTS)
     NORMS = [n for n, _ in FACES]
@@ -61,9 +61,10 @@ if OBJ == "station":                        # the Lantern: hull faces and edges,
     EDGES = EDGES + [(24 + i, 24 + (i + 1) % 4, FRONT, FRONT) for i in range(4)]
 
 NSTARS = 12
-SPEED = 48                                  # the player's speed, U per frame (< 64: one SBM)
+SPEED = {"ship": 48, "station": 32}[OBJ]    # the player's starting speed, U per frame
+SMAX, DOCKV = 48, 16                         # the throttle's top speed; the fastest docking speed
 ZN = 256                                    # the near plane: Z < 256 is out
-KEYS = {"left": 0x08, "right": 0x10, "up": 0x20, "down": 0x40}
+KEYS = {"left": 0x08, "right": 0x10, "up": 0x20, "down": 0x40, "fast": 0x02, "slow": 0x04}   # GRAPH, RANGE: throttle
 TURNS = {"ship": [((0, 1), 5), ((1, 2), 7)],    # Minsky shifts: own roll (cols 0, 1), own pitch (cols 1, 2)
          "station": [((0, 1), 6)]}[OBJ]          # the station only spins about its axis
 FAR = 320                                   # t >= FAR: the vertex is too far off screen to draw from
@@ -159,6 +160,37 @@ def faces_visible(cols, P):
     return [sum(eh[j] * n[j] for j in range(3)) - TH[s][f] < 0 for f, n in enumerate(NORMS)], s
 
 
+# ---------------------------------------------------------------- docking
+
+DOCK_NAMES = ["BEHIND", "APPROACH", "LINED UP", "OFF AXIS", "DOCKED", "CRASH"]
+TX0 = 2                                             # the status line's left edge (rows 57-61)
+# The camera in the station's frame is c = -M^T P / 6272 model units (hb 112 x V = 56 v + P), and the
+# culling already makes e = M^T q with q = P >> s. So c = -e 2^s / 6272, and the slot's limits become
+# per-s thresholds on -e.
+UNIT = 112 * 112 // 2
+ZT, XT, YT = ([min(32767, (k * UNIT) >> sh) for sh in range(11)] for k in (58, 14, 4))
+
+
+def dock_state(cols, P, speed):
+    """0 behind the station, 1 approach (in the cone and level), 2 lined up (in the cone, not level),
+    3 off axis, 4 docked (in the slot, level, slow), 5 crash. The NM-320 does the same sums."""
+    m = [[cols[j][i] >> 8 for j in range(3)] for i in range(3)]
+    s, q = scale_of(P)
+    cx, cy, cz = (s16(-s16(sum(m[i][j] * q[i] for i in range(3)))) for j in range(3))
+    ax, ay = abs(sb8(cols[0][0] >> 8)), abs(sb8(cols[0][1] >> 8))
+    level = ay < ax >> 2
+    if cz <= 0: return 0
+    if cz > ZT[s]:
+        cone = abs(cx) < cz >> 3 and abs(cy) < cz >> 3
+        return 1 if cone and level else 2 if cone else 3
+    return 4 if abs(cx) < XT[s] and abs(cy) < YT[s] and level and speed <= DOCKV else 5
+
+
+def msg_columns(name):                              # the status line as 32 bytes of band 7 (bit 0x80: row 56)
+    fb = np.zeros((64, 96), np.uint8); ST.text(fb, name, TX0, 57)
+    return bytes(sum(int(fb[56 + r, TX0 + c]) << (7 - r) for r in range(8)) for c in range(32))
+
+
 # ---------------------------------------------------------------- tidying
 
 def sb8(v): return ((v + 128) & 0xFF) - 128
@@ -229,11 +261,12 @@ class World:
             self.stars.append([int(rs.uniform(-0.9, 0.9) * z), int(rs.uniform(-0.6, 0.6) * z), z])
         self.stark = 0
         self.frame = 0
+        self.speed = SPEED
 
     def copy(self):
         w = World.__new__(World)
         w.cols = [c[:] for c in self.cols]; w.P = self.P[:]; w.stars = [s[:] for s in self.stars]
-        w.spawn, w.stark, w.frame = self.spawn, self.stark, self.frame
+        w.spawn, w.stark, w.frame, w.speed = self.spawn, self.stark, self.frame, self.speed
         return w
 
     def vectors(self):
@@ -248,7 +281,7 @@ class World:
         for i in range(3 if MOVE is not None else 0):                       # along the nose
             self.P[i] = s16(self.P[i] + asr(c[2][i] >> 8, MOVE))
         for v in [self.P] + self.stars:                                     # the player's speed
-            v[2] = s16(v[2] - SPEED)
+            v[2] = s16(v[2] - self.speed)
         for key, (a, b), sgn in (("left", (0, 1), -1), ("right", (0, 1), 1),
                                  ("up", (1, 2), 1), ("down", (1, 2), -1)):
             if keys & KEYS[key]:
@@ -257,6 +290,8 @@ class World:
                         v[a] = s16(v[a] - asr(v[b], 4)); v[b] = s16(v[b] + asr(v[a], 4))
                     else:
                         v[a] = s16(v[a] + asr(v[b], 4)); v[b] = s16(v[b] - asr(v[a], 4))
+        if keys & KEYS["fast"] and self.speed < SMAX: self.speed += 2        # the throttle
+        if keys & KEYS["slow"] and self.speed >= 2: self.speed -= 2
         tidy(self.cols, self.frame % 6)
         X, Y, Z = ((v >> 8) for v in self.P)                                # high bytes, signed
         if Z < ZLO or Z >= ZHI or not -35 <= X < 35 or not -35 <= Y < 35:
@@ -279,6 +314,8 @@ class World:
         for v in VERTS:
             acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
             V.append([s16(asr(a, VSH) + p) for a, p in zip(acc, self.P)])
+        if OBJ == "station":
+            ST.text(fb, DOCK_NAMES[dock_state(self.cols, self.P, self.speed)], TX0, 57)
         codes = [code(v) for v in V]
         orc = andc = 0
         andc = 0xFF
@@ -314,12 +351,14 @@ SUBS = 0xA100                                     # the shared routines
 TXPA, TXNA, TYPA, TYNA, SQL, SQH, SHL, SHH = (0xA800 + 0x100 * k for k in range(8))
 STARTA, OFFT, TIDYT, SPAWNA, THT = 0xB000, 0xB168, 0xB150, 0xB180, 0xBC00   # THT: 64 bytes per s
 EDGT = 0xB200                                      # the edges: va, vb, f1, f2
+DKT, MSG = 0xBE40, 0xBF00                          # ZT, XT, YT (lo then hi, 11 each); the status lines
 BITY = ROWHI + 0xC0
 # RAM
 VEC = 0x4800                                       # cols (18), P (6), stars (6 each)
 PADDR, STARS = VEC + 18, VEC + 24
 VXYZ, VCODE, VSX, VSY, VIS = 0x4A00, 0x4AB0, 0x4AD0, 0x4AF0, 0x4B10   # up to 28 vertices, 20 faces
 TC, SPK, STK, THR = 0x4B80, 0x4B81, 0x4B82, 0x4B30
+SPDA, DOCKE = 0x4B83, 0x4B88                       # the speed; e (3 x 2 bytes) and s for the dock check
 assert VXYZ & 0xFF == 0 and (VCODE & 0xFF) + 32 <= 0x100
 # registers
 # Array ops (ADM, SBM, ...) need the two runs' first registers equal in their low 3 bits,
@@ -510,9 +549,10 @@ def emit_motion(a, sl, keys):
         asrn(a, t, MOVE); a.addm0(0x32 + 2 * i, t, 2)
     a.ldw(2, VEC - 1)
     a.stm(0x20, 0x27, ireg=2, bank1=False); a.stm(0x28, 0x2F, ireg=2, bank1=False); a.stm(0x30, 0x37, ireg=2, bank1=False)
+    a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(0x44, 0x10); a.ld(0x45, 0)
     for v in range(1 + NSTARS):                       # speed
         z = PADDR + 6 * v + 4
-        a.ldw(1, z); a.ldm(0x24, 0x25, ireg=1, bank1=False); a.sbm_i(0x24, 0x25, SPEED)
+        a.ldw(1, z); a.ldm(0x24, 0x25, ireg=1, bank1=False); a.subm0(0x24, 0x44, 2)
         a.ldw(2, z - 1); a.stm(0x24, 0x25, ireg=2, bank1=False)
     if keys is None:
         a.pst("KO", 0x44); a.gst_ki(KEYR)
@@ -529,6 +569,15 @@ def emit_motion(a, sl, keys):
         a.stm(W, W + 5, ireg=2, bank1=False)
         a.sb(CNT, 1); a.jmp(f"kl{key}", cc="NZ")
         a.label(f"k{key}")
+    # the throttle: +-2 a frame, 0 to SMAX
+    a.bit_i(KEYR, KEYS["fast"]); a.jmp("tfast", cc="NZ")
+    a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(T, 0x10); a.sb(T, SMAX); a.jmp("tfast", cc="C", neg=True)
+    a.movrr(T, 0x10); a.sb(T, -2 & 0xFF); a.movrr0(0x10, T); a.st_io(0x10, 1, 0)
+    a.label("tfast")
+    a.bit_i(KEYR, KEYS["slow"]); a.jmp("tslow", cc="NZ")
+    a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(T, 0x10); a.sb(T, 2); a.jmp("tslow", cc="C")
+    a.movrr0(0x10, T); a.st_io(0x10, 1, 0)
+    a.label("tslow")
     # tidying: one step a frame; TC steps through the 4-byte entries of TIDYT
     a.ldw(1, TC); a.ld_io(0x1C, 1, 0)
     a.ldw(1, TIDYT); a.ld_ro(T, 0x1C, ireg=1); a.movrr0(0x1D, T)
@@ -554,6 +603,10 @@ def emit_motion(a, sl, keys):
 LT = KEYR                                          # bank 1: the loops' scratch (the keys are done by then)
 VC6, VCV = KEYR, 0x5A                              # bank 1: the vertex loop's 6v and VCODE + v (outcode, project keep them)
 EC = 0x20                                          # bank 0: the edge loop's 4e (the edge and line code keep it)
+
+
+def skip(a):                                       # behind the near plane, or all beyond one edge
+    a.an(0x6E, 16); a.jmp("stars", cc="NZ"); a.an(0x6F, 0xFF); a.jmp("stars", cc="NZ")
 
 
 def emit_render(a, lab, vb, nb):
@@ -597,7 +650,8 @@ def emit_render(a, lab, vb, nb):
     a.movrr0(0x26, SY); a.st_io(0x26, 2, VSY - VCODE)
     a.label("vnp")
     a.sb(VCV, 1); a.sb(VC6, 6); a.jmp("vl", cc="C", neg=True)
-    a.an(0x6E, 16); a.jmp("stars", cc="NZ"); a.an(0x6F, 0xFF); a.jmp("stars", cc="NZ")
+    # nothing to draw: on to the stars (the station still needs e for the dock check)
+    if OBJ != "station": skip(a)
     # faces: e = M^T q (the matrix registers again: the vertex stage used them)
     a.ldw(1, VEC)
     a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x31, ireg=1, bank1=False)
@@ -627,12 +681,15 @@ def emit_render(a, lab, vb, nb):
         for i in range(3):
             emit_mulr(a, M[3 * i + j], 0x60 + 2 * i)
             a.movrr0(0x10 + 2 * j, MP); a.movrr0(0x11 + 2 * j, MP + 1); a.addm(E[j], 0x10 + 2 * j, 2)
+        a.ldw(2, DOCKE + 2 * j - 1); a.stm(E[j], E[j] + 1, ireg=2)          # e, for the dock check
         a.biu(E[j]); a.rou(E[j] + 1)
     def put(m, off_h, off_l, T0=0x3D):
         a.movrr0(T0, m); a.an0(T0, 0xF0); a.st_io(T0, 0, off_h)
         a.movrr0(T0, m); a.swp(T0); a.an0(T0, 0xF0); a.st_io(T0, 0, off_l)
     a.ldw(0, CHAINZ)
     for j in range(3): put(E[j] + 1, 6 * j + 3, 6 * j + 5)
+    a.movrr0(0x10, 0x6A); a.ldw(2, DOCKE + 6); a.st_io(0x10, 2, 0)        # s, for the dock check
+    if OBJ == "station": skip(a)
     a.movrr0(0x10, 0x6A); a.ldw(1, OFFT); a.ld_ro(T, 0x10, ireg=1)           # this s's thresholds to THR
     a.ldw(1, OFFT + 9); a.ld_ro(T + 1, 0x10, ireg=1); a.movrr0(0x11, T + 1); a.movrr(0x78, 0x11); a.movrr(0x79, 0x11)
     a.movrr0(0x38, T); a.sb(T, -(2 * len(NORMS)) & 0xFF); a.movrr0(0x39, T)
@@ -677,6 +734,60 @@ def emit_render(a, lab, vb, nb):
     a.sb(SX, -8 & 0xFF); a.movrr0(0x38, SX)
     a.ld_io(0x15, 0, 0); a.orm0(0x15, SC, 1); a.st_io(0x15, 0, 0)
     a.sb(0x6F, -6 & 0xFF); a.sb(0x6E, 1); a.jmp("sl", cc="NZ")
+    if OBJ == "station": emit_dock(a)
+
+
+def emit_dock(a):
+    """The dock check (dock_state, step for step), then its status line ORed into band 7."""
+    def state(k, last=False):
+        a.ld(0x4C, 32 * k)
+        if not last: a.jmp("dqt")
+    def table(off, lo):                                 # bank-0 pair lo <- the s-th entry of a DKT table
+        a.ldw(1, DKT + off); a.ld_ro(0x4C, 0x1E, ireg=1); a.movrr0(lo, 0x4C)
+        a.ldw(1, DKT + off + 11); a.ld_ro(0x4C, 0x1E, ireg=1); a.movrr0(lo + 1, 0x4C)
+    def absw(p):
+        a.bit_i(p + 1, 0x80); a.jmp(f"dqa{p:x}", cc="NZ"); a.cmpm(p, p + 1); a.label(f"dqa{p:x}")
+    a.ldw(1, DOCKE); a.ldm(0x40, 0x46, ireg=1)        # e (x, y, z) and s
+    for p in (0x40, 0x42, 0x44): a.cmpm(p, p + 1)     # c = -e
+    a.movrr0(0x1E, 0x46)
+    # level: |ay| < |ax| >> 2, from the high bytes of column 0's x and y -> bank 1 $4B (0 or 1)
+    a.ldw(1, VEC); a.ld_io(0x10, 1, 1); a.movrr(0x48, 0x10); a.ld_io(0x10, 1, 3); a.movrr(0x49, 0x10)
+    for r in (0x48, 0x49):
+        a.bit_i(r, 0x80); a.jmp(f"dqb{r:x}", cc="NZ"); a.cmp(r); a.label(f"dqb{r:x}")
+    a.an(0x48, 0xFC); a.rod(0x48); a.rod(0x48)
+    a.movrr0(0x11, 0x49); a.ld(0x4B, 0); a.subrr(0x48, 0x11)
+    a.jmp("dql", cc="C"); a.jmp("dql", cc="NZ", neg=True); a.ld(0x4B, 1)
+    a.label("dql")
+    # behind: cz <= 0
+    a.bit_i(0x45, 0x80); a.jmp("dq0", cc="NZ", neg=True)
+    a.ld0(0x14, 1); a.ld0(0x15, 0); a.tsbm(0x44, 0x14, 2); a.jmp("dq0", cc="C")
+    # far: ZT[s] < cz
+    a.movrr0(0x18, 0x44); a.movrr0(0x19, 0x45)
+    a.ldw(1, DKT); a.ld_ro(0x48, 0x1E, ireg=1); a.ldw(1, DKT + 11); a.ld_ro(0x49, 0x1E, ireg=1)
+    absw(0x40); absw(0x42)
+    a.tsbm(0x48, 0x18, 2); a.jmp("dqn", cc="C", neg=True)
+    ld16(a, 0x4C, 0x18); asrn(a, 0x4C, 3)             # the cone: |cx|, |cy| < cz >> 3
+    a.movrr0(0x10, 0x4C); a.movrr0(0x11, 0x4D); a.movrr0(0x12, 0x4C); a.movrr0(0x13, 0x4D)
+    a.tsbm(0x40, 0x10, 2); a.jmp("dq3", cc="C", neg=True)
+    a.tsbm(0x42, 0x12, 2); a.jmp("dq3", cc="C", neg=True)
+    a.an(0x4B, 0xFF); a.jmp("dq2", cc="NZ", neg=True); state(1)
+    a.label("dq2"); state(2)
+    a.label("dq3"); state(3)
+    a.label("dq0"); state(0)
+    a.label("dqn")                                      # close: in the slot, level and slow?
+    table(22, 0x10); table(44, 0x12)
+    a.tsbm(0x40, 0x10, 2); a.jmp("dq5", cc="C", neg=True)
+    a.tsbm(0x42, 0x12, 2); a.jmp("dq5", cc="C", neg=True)
+    a.an(0x4B, 0xFF); a.jmp("dq5", cc="NZ", neg=True)
+    a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(0x4C, 0x10); a.sb(0x4C, DOCKV + 1); a.jmp("dq5", cc="C", neg=True)
+    state(4)
+    a.label("dq5"); state(5, last=True)
+    a.label("dqt")                                      # OR the 32 columns of MSG + 32 k into band 7
+    a.movrr0(0x39, 0x4C); a.ld(0x79, MSG >> 8)
+    a.ldw(0, FB + 7 * 256 + 8 + TX0); a.ldw(2, FB + 7 * 256 + 8 + TX0 - 1)
+    for _ in range(4):
+        a.ldm(0x10, 0x17, ireg=1, bank1=False); a.ldm(0x48, 0x4F, ireg=0)
+        a.orm0(0x10, 0x48, 8); a.stm(0x10, 0x17, ireg=2, bank1=False)
 
 
 def build_code(w, keys=None, loop=True):
@@ -698,6 +809,7 @@ def build_code(w, keys=None, loop=True):
     a.ldw(2, TC); a.st_imm(2, 4 * (w.frame % 6), "w")
     a.ldw(2, SPK); a.st_imm(2, 32 * w.spawn, "w")
     a.ldw(2, STK); a.st_imm(2, 8 * w.stark, "w")
+    a.ldw(2, SPDA); a.st_imm(2, w.speed, "w")
     a.label("A")
     emit_motion(a, None, keys)
     emit_render(a, lab, vb, nb)
@@ -741,7 +853,9 @@ def tables():
             (STARTA, bytes(star)), (SPAWNA, bytes(spawn)), (THT, bytes(th)),
             (OFFT, bytes((THT + 64 * k) & 0xFF for k in range(9)) + bytes((THT + 64 * k) >> 8 for k in range(9))),
             (TIDYT, b"".join(bytes((6 * ca, 6 * cb, op == "norm", 0)) for op, ca, cb in TIDY)),
-            (EDGT, bytes(x for e in EDGES for x in e)), (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
+            (EDGT, bytes(x for e in EDGES for x in e)),
+            (DKT, bytes(b for t in (ZT, XT, YT) for b in [v & 0xFF for v in t] + [v >> 8 for v in t])),
+            (MSG, b"".join(msg_columns(n) for n in DOCK_NAMES)), (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
 
 
 def build(w, keys=None, loop=True, name="rom-flight"):
@@ -808,10 +922,38 @@ wait 4000
 """
 
 
+STATION_GIF = """wait 3000
+hold 1500
+press RANGE
+wait 3000
+hold 300
+press LEFT
+wait 3000
+hold 1500
+press GRAPH
+wait 6000
+"""
+
+
 def keys_at(k):
     """The key schedule the checks use: a roll, a pitch, then both at once."""
-    return (KEYS["left"] if 100 <= k < 160 else KEYS["up"] if 220 <= k < 260 else
+    turn = (KEYS["left"] if 100 <= k < 160 else KEYS["up"] if 220 <= k < 260 else
             KEYS["down"] | KEYS["right"] if 400 <= k < 430 else 0)
+    if OBJ == "ship": return turn
+    return turn | (KEYS["slow"] if 300 <= k < 312 else KEYS["fast"] if 480 <= k < 486 else 0)
+
+
+def dock_cases():
+    """Worlds placed around the slot, so the checks reach every dock state."""
+    out = []
+    for roll in (0.0, 0.6):
+        for dx, dy in ((0, 0), (500, 0), (0, 150), (1500, 900)):
+            for cz in (75, 50, -8):                    # the camera's model z: far, in the slot's depth, behind
+                for speed in (12, 30):
+                    w = World(); w.cols = axes(math.radians(180), 0, roll)
+                    w.P = [dx, dy, 56 * cz]; w.speed = speed
+                    out.append(w)
+    return out
 
 
 if __name__ == "__main__" and "model" not in sys.argv[1:]:
@@ -827,8 +969,21 @@ if __name__ == "__main__" and "model" not in sys.argv[1:]:
         cyc, img, _, _ = run(dst, labels)
         diff = int((img[:64, :96] != fb).sum())
         worst = max(worst, diff); cycles.append(cyc)
+    if OBJ == "station":
+        seen, dworst = [], 0
+        for st in dock_cases():
+            want = st.copy(); want.step(0); fb = want.draw(); seen.append(dock_state(want.cols, want.P, want.speed))
+            dst, labels, _, _ = build(st, keys=0, loop=False, name="rom-flight-test")
+            _, img, _, _ = run(dst, labels)
+            dworst = max(dworst, int((img[:64, :96] != fb).sum()))
+        print(f"{len(seen)} dock cases checked, pixels unlike the model: worst {dworst}; states",
+              {DOCK_NAMES[k]: seen.count(k) for k in sorted(set(seen))})
     cs = sorted(cycles)
     print(f"{len(cycles)} frames checked, pixels unlike the model: worst {worst}")
+    if OBJ == "station":
+        seen = [dock_state(st.cols, st.P, st.speed) for st in states]
+        print("dock states over 600 frames:", {DOCK_NAMES[k]: seen.count(k) for k in sorted(set(seen))},
+              "speeds", sorted(set(st.speed for st in states)))
     print(f"cycles: min {cs[0]:,}, median {cs[len(cs) // 2]:,}, max {cs[-1]:,}; "
           f"fps at 910 kHz: {910000 / cs[-1]:.1f} .. {910000 / cs[len(cs) // 2]:.1f} .. {910000 / cs[0]:.1f}")
     print(f"code {ncode} bytes, routines {nsub} bytes")
@@ -836,7 +991,7 @@ if __name__ == "__main__" and "model" not in sys.argv[1:]:
     print(f"looping ROM: {os.path.relpath(dst, ROOT)}")
     if "gif" in sys.argv[1:]:
         gif = "flight.gif" if OBJ == "ship" else "flight-station.gif"
-        print("gif frames:", record_gif(os.path.join(HERE, gif), GIF_SCRIPT))
+        print("gif frames:", record_gif(os.path.join(HERE, gif), GIF_SCRIPT if OBJ == "ship" else STATION_GIF))
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["model"]:
