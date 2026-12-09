@@ -479,6 +479,10 @@ class World:
         if DOCKING:
             ST.text(fb, "RESPAWN" if self.msg else DOCK_NAMES[dock_state(self.cols, self.P, self.speed)], TX0, 57)
             draw_gauge(fb, self.speed)
+        if SOLID:                                   # the solids filled, then stars and status xored in
+            buf = SD.Buf()
+            for o, (cols, P, _) in zip(OBJS, self.bodies): draw_solid(buf, o, cols, P)
+            return fb ^ buf.image()
         for o, (cols, P, _) in zip(OBJS, self.bodies):
             draw_obj(fb, o, cols, P)
         return fb
@@ -508,6 +512,89 @@ def draw_obj(fb, o, cols, P):
             draw_line(fb, pa, pb)
         else:
             draw_line(fb, pts[va], pts[vb])
+
+
+# ---------------------------------------------------------------- solid drawing (solid.py's scheme)
+# Edges become toggles in an edge-flag buffer that a running xor fills on its way to the LCD. Faces
+# are clipped only at the near plane, by the same bisection as the wireframe's clip, from the end in
+# front (so either face gets the same point); every point in front projects to 16-bit screen
+# coordinates, and the walk clips to the screen per row (columns left of the screen go to column 0).
+SOLID = MODE == "station"
+import solid as SD
+
+
+def div16(a, z):
+    """floor(a 128 / z) for any a, z > 0: the projection's t without a cap."""
+    return (a << 7) // z
+
+
+def proj16(V):
+    X, Y, Z = V
+    tx, ty = div16(abs(X), Z), div16(abs(Y), Z)
+    return (48 + pix(tx) if X >= 0 else 48 - pix(tx)), (32 - pix(ty) if Y >= 0 else 32 + pix(ty))
+
+
+def near_cut(G, B):
+    """The point of G-B (G in front, B behind) just in front of the near plane."""
+    for _ in range(CLIPN):
+        m = mid(G, B)
+        if ((m[2] >> 8) & 0xFF) - 1 & 0x80: B = m
+        else: G = m
+    return G
+
+
+def face_colours(o):
+    if o.kind == "station":                     # as solid.station(): match flight's hull faces to ST.FACES
+        ref = SD.station().faces
+        out = []
+        for n, _ in o.FACES:
+            k = max(range(len(ref)), key=lambda f: np.array(n) @ ref[f][1])
+            out.append(ref[k][2])
+        return out
+    return [False] * len(o.FACES)
+
+
+for _o in OBJS: _o.BLACK = face_colours(_o)
+
+
+def draw_solid(buf, o, cols, P):
+    m = [[cols[j][i] >> 8 for j in range(3)] for i in range(3)]
+    V = []
+    for v in o.VERTS:
+        acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
+        V.append([s16(asr(a, o.VSH) + p) for a, p in zip(acc, P)])
+    codes = [code(v) for v in V]
+    andc = 0xFF
+    for c in codes: andc &= c
+    if andc: return
+    vis, _ = faces_visible(o, cols, P)
+    pts = [None if c & 16 else proj16(v) for v, c in zip(V, codes)]
+    cuts = [[] for _ in o.FACES]
+    def seg(va, vb):
+        if pts[va] is not None and pts[vb] is not None: return pts[va], pts[vb]
+        if pts[va] is None and pts[vb] is None: return None
+        g, b = (va, vb) if pts[va] is not None else (vb, va)
+        c = proj16(near_cut(V[g], V[b]))
+        return (pts[g], c)
+    for va, vb, f1, f2 in o.EDGES:
+        if f1 == f2:                                 # the slot: a decal on its face (white: its cuts are the slot's)
+            sides, nb, isline = [None, None], int(bool(vis[f1])), False
+        else:
+            sides = [o.BLACK[f] if vis[f] else None for f in (f1, f2)]
+            nb = sides.count(True)
+            isline = sides[0] == sides[1] and sides[0] is not None or set(sides) == {False, None}
+        if not nb and not isline: continue
+        s = seg(va, vb)
+        if s is None: continue
+        if (pts[va] is None) != (pts[vb] is None):  # crosses the near plane: the cut closes its black faces
+            for f in {f1, f2}:
+                if vis[f] and (o.BLACK[f] or f1 == f2): cuts[f].append(s[1])
+        both = codes[va] & codes[vb]                # both beyond one plane: nothing on screen, except
+        if nb == 1 and not both & ~2: SD.boundary(buf, *s)   # a boundary off the left (column 0's toggles)
+        if isline and not both: SD.line(buf, *s)
+    for f, c in enumerate(cuts):                     # the near plane's cut closes each black face (and the slot)
+        if len(c) == 2: SD.boundary(buf, *c)
+    return
 
 
 def drift(cols):
