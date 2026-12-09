@@ -320,6 +320,25 @@ SHIP3 = [(0, 0, 62), (-10, 14, 6), (10, 14, 6), (-58, 0, -22), (58, 0, -22), (-1
          (16, 10, -34), (-16, -8, -34), (16, -8, -34), (-10, -10, 2), (10, -10, 2)]   # as solid.py's
 
 
+def edge_sides(o):
+    """Per edge, for f1 and f2: is the face's interior on the positive side of va -> vb (n x d)?"""
+    if getattr(o, "SIDES", None) is None:
+        V = [np.array(v, float) for v in o.VERTS]
+        out = []
+        for va, vb, f1, f2 in o.EDGES:
+            r = []
+            for f in (f1, f2):
+                on = list(range(len(o.VERTS) - 4, len(o.VERTS))) if f1 == f2 else list(o.FACES[f][1])
+                c = sum(V[i] for i in on) / len(on)
+                r.append(bool(np.cross(np.array(o.NORMS[f], float), V[vb] - V[va]) @ (c - V[va]) > 0))
+            out.append(tuple(r))
+        o.SIDES = out
+    return o.SIDES
+
+
+RIGHT_K = 1
+
+
 class Obj:
     """One kind of object: its model, how it moves, where it starts."""
     def __init__(self, kind):
@@ -335,6 +354,10 @@ class Obj:
         else:
             V, F, E = ship.VERTS, ship.FACES, ship.EDGES
         self.VERTS, self.FACES, self.EDGES, self.NORMS = V, F, E, [n for n, _ in F]
+        self.SIDES = None                             # each edge runs so f1's interior is on its positive side
+        self.EDGES = [(va, vb, f1, f2) if s1 else (vb, va, f1, f2)
+                      for (va, vb, f1, f2), (s1, _) in zip(E, edge_sides(self))]
+        self.SIDES = None
         ship_ = kind == "ship"
         self.TURNS = [((0, 1), 5), ((1, 2), 7)] if ship_ else [((0, 1), 6)]   # Minsky shifts: own roll, own pitch
         self.VSH = 3 if ship_ else 1                  # V = (M v) >> VSH + P
@@ -592,14 +615,19 @@ def draw_solid(buf, o, cols, P):
     if andc: return
     vis, _ = faces_visible(o, cols, P)
     pts = [None if c & 16 else proj16(v) for v, c in zip(V, codes)]
-    cuts = [[] for _ in o.FACES]
+    cuts = [[None, None] for _ in o.FACES]
     def seg(va, vb):
         if pts[va] is not None and pts[vb] is not None: return pts[va], pts[vb]
         if pts[va] is None and pts[vb] is None: return None
         g, b = (va, vb) if pts[va] is not None else (vb, va)
         c = proj16(near_cut(V[g], V[b]))
         return (pts[g], c)
-    for va, vb, f1, f2 in o.EDGES:
+    sd = edge_sides(o)
+    def bnd(A, B, s):                                # a boundary A-B; its face's interior on side s of A -> B:
+        if s ^ (B[1] > A[1]) ^ RIGHT_K:              # its right-hand edge, so one column on (the span covers it)
+            A, B = (A[0] + 1, A[1]), (B[0] + 1, B[1])
+        SD.boundary(buf, A, B)
+    for e, (va, vb, f1, f2) in enumerate(o.EDGES):
         if f1 == f2:                                 # the slot: a decal on its face (white: its cuts are the slot's)
             sides, nb, isline = [None, None], int(bool(vis[f1])), False
         else:
@@ -609,15 +637,19 @@ def draw_solid(buf, o, cols, P):
         if not nb and not isline: continue
         s = seg(va, vb)
         if s is None: continue
+        A, B = s if pts[va] is not None else s[::-1]   # va's end, vb's end
         if (pts[va] is None) != (pts[vb] is None):  # crosses the near plane: the cut closes its black faces
-            for f in {f1, f2}:
-                if vis[f] and (o.BLACK[f] or f1 == f2): cuts[f].append(s[1])
+            for f, sf in {f1: sd[e][0], f2: sd[e][1]}.items():
+                if vis[f] and (o.BLACK[f] or f1 == f2):
+                    cuts[f][0 if (pts[va] is not None) == sf else 1] = s[1]   # where its winding leaves, re-enters
         both = codes[va] & codes[vb]                # both beyond one plane: nothing on screen, except
-        if nb == 1 and not both & ~2: SD.boundary(buf, *s)   # a boundary off the left (column 0's toggles)
+        if nb == 1 and not both & ~2: bnd(A, B, sd[e][0] if f1 == f2 or sides[0] else sd[e][1])   # a boundary off the left (column 0's toggles)
         if isline and not both: SD.line(buf, *s)
     for f, c in enumerate(cuts):                     # the near plane's cut closes each black face (and the slot)
-        if len(c) == 2: SD.boundary(buf, *c)
+        if None not in c: bnd(c[0], c[1], True)
     return
+
+
 
 
 def drift(cols):
@@ -904,7 +936,8 @@ assert VXL & 0xFF == VCODE & 0xFF and CUTN & 0xFF == 0
 
 
 def edge_act(o, e):
-    """Bits 2 (v1 + 2 v2) .. +1: what edge e draws for each visibility of its faces (1 boundary, 2 line)."""
+    """Bits 2 (v1 + 2 v2) .. +1: what edge e draws for each visibility of its faces (1 boundary of f2,
+    3 boundary of f1 or the slot, 2 line)."""
     va, vb, f1, f2 = o.EDGES[e]
     out = 0
     for v1 in (0, 1):
@@ -915,6 +948,8 @@ def edge_act(o, e):
                 nb = sides.count(True)
                 isline = sides[0] == sides[1] and sides[0] is not None or set(sides) == {False, None}
                 act = (1 if nb == 1 else 0) | (2 if isline else 0)
+                if nb == 1 and sides[0]: act = 3          # a boundary of f1 (its interior on the edge's + side)
+            if f1 == f2 and act: act = 3
             out |= act << (2 * (v1 + 2 * v2))
     return out
 
@@ -975,7 +1010,7 @@ def emit_solid(ac, ab, aa, ad, ae, af, ag):
     for _ in range(3): a.stm(0x10, 0x17, ireg=2, bank1=False)
     a.ldw(1, CUR); a.ld_io(EC, 1, D_EC)
     a.label("sel")
-    a.ldw(2, CLE); a.st_io(EC, 2, 0)
+    a.ldw(2, CLE); a.st_io(EC, 2, 0); a.ld0(0x36, 0)           # $36: 1 when the ends run vb, va (va behind)
     iset(a, 1, D_EDGT); a.ldm_ro(0x40, EC, 4, ireg=1)
     for k in range(4): a.movrr0(0x30 + k, 0x40 + k)          # va, vb, f1, f2 (bank 0)
     a.movrr(0x59, EC); a.shr(0x59, 2); a.movrr0(0x26, 0x59); iset(a, 1, D_EACT); a.ld_ro(0x47, 0x26, ireg=1)
@@ -992,13 +1027,15 @@ def emit_solid(ac, ab, aa, ad, ae, af, ag):
     ldpt(0x30, 0x18); ldpt(0x31, 0x1C); a.jmp("sdr")
     def cvx(src, dst):
         a.movrr(T, src); a.movrr0(0x16, T); a.ldw(2, dst - 1); a.cal("cvx")
-    a.label("sab"); cvx(0x31, CLG); cvx(0x30, CLB); a.movrr(0x59, 0x31); a.movrr0(0x35, 0x59); a.jmp("scut")
+    a.label("sab"); cvx(0x31, CLG); cvx(0x30, CLB); a.movrr(0x59, 0x31); a.movrr0(0x35, 0x59); a.ld0(0x36, 1); a.jmp("scut")
     a.label("sbb"); cvx(0x30, CLG); cvx(0x31, CLB); a.movrr(0x59, 0x30); a.movrr0(0x35, 0x59)
     a.label("scut"); a.cal("ncut")
     a.ld(0x5B, 0); a.movrr(0x59, 0x32); a.subrr(0x59, 0x33); a.jmp("scd", cc="NZ"); a.ld(0x5B, 1)
     a.label("scd")
-    a.movrr(0x59, 0x32); a.movrr0(0x26, 0x59); a.cal("cutf")
+    a.movrr(0x5A, 0x36)                                         # the slot: 0 where f's winding leaves the
+    a.movrr(0x59, 0x32); a.movrr0(0x26, 0x59); a.cal("cutf")    # near plane (f1 runs va -> vb, f2 back)
     a.an(0x5B, 0xFF); a.jmp("sce", cc="NZ")
+    a.movrr(0x5A, 0x36); a.xr(0x5A, 1)
     a.movrr(0x59, 0x33); a.movrr0(0x26, 0x59); a.cal("cutf")
     a.label("sce")
     for k, r in enumerate((PX, PX + 1, PY, PY + 1)): a.movrr0(0x1C + k, r)
@@ -1006,6 +1043,7 @@ def emit_solid(ac, ab, aa, ad, ae, af, ag):
     a.label("sdr")
     a.movrr(0x59, 0x34); a.an(0x59, 1); a.jmp("sln", cc="NZ", neg=True)
     a.movrr0(0x27, 0x58); a.movrr(0x59, 0x27); a.an(0x59, 0xFD); a.jmp("zsnx", cc="NZ")
+    a.movrr(0x59, 0x34); a.shr(0x59, 1); a.xorrr(0x59, 0x36); a.xr(0x59, 1); a.cal("radj")   # its side, as the ends run
     a.ld(MODE_, 0); a.cal("sw"); a.jmp("zsnx")
     a.label("sln"); a.an(0x58, 0xFF); a.jmp("zsnx", cc="NZ")
     a.ld(MODE_, 1); a.cal("sw")
@@ -1016,9 +1054,18 @@ def emit_solid(ac, ab, aa, ad, ae, af, ag):
     a.label("zscl")
     a.movrr0(0x26, 0x5B); a.ldw(1, CUTN); a.ld_ro(0x59, 0x26, ireg=1); a.sb(0x59, 2); a.jmp("scn", cc="NZ")
     a.movrr(0x4D, 0x26); a.shl(0x4D, 3); a.sb(0x4D, -(CUTP & 0xFF) & 0xFF); a.movrr0(0x39, 0x4D); a.ld(0x79, CUTP >> 8)
-    a.ldm_io(0x18, 0x1F, 1, 0); a.ld(MODE_, 0); a.cal("sw")
+    a.ldm_io(0x18, 0x1F, 1, 0); a.ld(0x59, 0); a.cal("radj"); a.ld(MODE_, 0); a.cal("sw")
     a.label("scn"); a.sb(0x5B, -(1) & 0xFF); a.sb(0x5E, 1); a.jmp("zscl", cc="NZ")
     a.rtn()
+    # radj: a boundary A ($18) -> B ($1C) whose face is on side $59 (0/1, with RIGHT_K): if that makes it
+    # the face's right-hand edge, one column on, so the span covers it (SD's toggle at x starts a span)
+    a.label("radj")
+    a.movrr(0x42, 0x1E); a.movrr(0x43, 0x1F); a.subm(0x42, 0x1A, 2)
+    a.bit_i(0x43, 0x80); a.jmp("rj1", cc="NZ", neg=True); a.xr(0x59, 1)          # B below A
+    a.label("rj1"); a.an(0x59, 0xFF); a.jmp("rjr", cc="NZ", neg=True)
+    for r in (0x18, 0x1C):
+        a.ad(r, 1); a.jmp(f"rj{r}", cc="C", neg=True); a.ad(r + 1, 1); a.label(f"rj{r}")
+    a.label("rjr"); a.rtn()
 
     # cutf: face (bank-0 $26) visible, and black or (bank-1 $5B) the slot: note PX, PY as its next cut
     a.label("cutf")
@@ -1029,7 +1076,7 @@ def emit_solid(ac, ab, aa, ad, ae, af, ag):
     a.ldw(1, CUTN); a.ld_ro(0x59, 0x26, ireg=1); a.sb(0x59, 2); a.jmp("cfr", cc="C", neg=True)
     a.sb(0x59, -(3) & 0xFF); a.movrr(0x4D, 0x26); a.movrr0(0x3A, 0x4D); a.ld(0x7A, CUTN >> 8)
     a.movrr0(0x27, 0x59); a.st_io(0x27, 2, 0)                  # the count, n + 1
-    a.shl(0x4D, 3); a.sb(0x4D, -(CUTP & 0xFF) & 0xFF); a.sb(0x59, 1); a.jmp("cfb", cc="NZ", neg=True); a.sb(0x4D, -(4) & 0xFF)
+    a.shl(0x4D, 3); a.sb(0x4D, -(CUTP & 0xFF) & 0xFF); a.an(0x5A, 0xFF); a.jmp("cfb", cc="NZ", neg=True); a.sb(0x4D, -(4) & 0xFF)
     a.label("cfb")
     a.movrr0(0x3A, 0x4D)
     for k, r in enumerate((PX, PX + 1, PY, PY + 1)): a.movrr0(0x10 + k, r)
