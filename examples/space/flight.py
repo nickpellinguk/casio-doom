@@ -777,13 +777,13 @@ def emit_motion(a, sl, keys):
         a.ldw(1, SEQA); a.ld_io(0x10, 1, 0); a.an0(0x10, 0xFF); a.jmp("seq", cc="NZ")
     for k, o in enumerate(OBJS):
         base = VEC + 24 * k
+        for (p, q), n in o.TURNS:
+            assert q == p + 1
+            a.ldw(1, base + 6 * p); a.ldw(2, base + 6 * p - 1); a.ld0(0x1B, n); a.cal("turn")
+        if o.MOVE is None: continue
         a.ldw(1, base)
         a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x37, ireg=1, bank1=False)
-        for (p, q), n in o.TURNS:
-            for i in range(3):
-                t = TK(col(p, i)); ld16(a, t, col(q, i)); asrn(a, t, n); a.subm0(col(p, i), t, 2)
-                t = TK(col(q, i)); ld16(a, t, col(p, i)); asrn(a, t, n); a.addm0(col(q, i), t, 2)
-        for i in range(3 if o.MOVE is not None else 0):
+        for i in range(3):
             t = TK(0x32 + 2 * i)
             a.movrr(t, col(2, i) + 1); a.ld(t + 1, 0); a.bit_i(t, 0x80); a.jmp(f"mv{k}{i}", cc="NZ")
             a.ld(t + 1, 0xFF); a.label(f"mv{k}{i}")
@@ -791,23 +791,18 @@ def emit_motion(a, sl, keys):
         a.ldw(2, base - 1)
         a.stm(0x20, 0x27, ireg=2, bank1=False); a.stm(0x28, 0x2F, ireg=2, bank1=False); a.stm(0x30, 0x37, ireg=2, bank1=False)
     a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(0x44, 0x10); a.ld(0x45, 0)
-    for z in [VEC + 24 * k + 22 for k in range(len(OBJS))] + [STARS + 6 * v + 4 for v in range(NSTARS)]:   # speed
-        a.ldw(1, z); a.ldm(0x24, 0x25, ireg=1, bank1=False); a.subm0(0x24, 0x44, 2)
-        a.ldw(2, z - 1); a.stm(0x24, 0x25, ireg=2, bank1=False)
+    for z, step, cnt in ((VEC + 22, 24, len(OBJS)), (STARS + 4, 6, NSTARS)):    # speed: each P's Z, each star's
+        a.ldw(1, z); a.ldw(2, z - 1); a.ld(CNT, cnt)
+        a.label(f"spd{step}")
+        a.ldm(0x24, 0x25, ireg=1, bank1=False); a.subm0(0x24, 0x44, 2); a.stm(0x24, 0x25, ireg=2, bank1=False)
+        a.adw(1, step - 2); a.adw(2, step - 2); a.sb(CNT, 1); a.jmp(f"spd{step}", cc="NZ")
     if keys is None:
         a.pst("KO", 0x44); a.gst_ki(KEYR)
     else:
         a.ld(KEYR, keys)
-    for key, (p, q), sgn in (("left", (0, 1), -1), ("right", (0, 1), 1), ("up", (1, 2), 1), ("down", (1, 2), -1)):
+    for key, p, sgn in (("left", 0, -1), ("right", 0, 1), ("up", 1, 1), ("down", 1, -1)):
         a.bit_i(KEYR, KEYS[key]); a.jmp(f"k{key}", cc="NZ")
-        a.ldw(1, VEC); a.ldw(2, VEC - 1); a.ld(CNT, 4 * len(OBJS) + NSTARS)
-        a.label(f"kl{key}")
-        a.ldm(W, W + 5, ireg=1, bank1=False)
-        ops = (a.subm0, a.addm0) if sgn > 0 else (a.addm0, a.subm0)
-        t = TK(W + 2 * p); ld16(a, t, W + 2 * q); asrn(a, t, 4); ops[0](W + 2 * p, t, 2)
-        t = TK(W + 2 * q); ld16(a, t, W + 2 * p); asrn(a, t, 4); ops[1](W + 2 * q, t, 2)
-        a.stm(W, W + 5, ireg=2, bank1=False)
-        a.sb(CNT, 1); a.jmp(f"kl{key}", cc="NZ")
+        a.ldw(1, VEC + 2 * p); a.ldw(2, VEC + 2 * p - 1); a.cal("kt+" if sgn > 0 else "kt-")
         a.label(f"k{key}")
     # the throttle: +-2 a frame, 0 to SMAX
     a.bit_i(KEYR, KEYS["fast"]); a.jmp("tfast", cc="NZ")
@@ -828,6 +823,41 @@ def emit_motion(a, sl, keys):
     a.movrr(T, 0x1C); a.sb(T, 0xFC); a.sb(T, 24); a.jmp("tcw", cc="C", neg=True); a.sb(T, 0xE8); a.label("tcw")
     a.movrr0(0x1C, T); a.ldw(1, TC); a.st_io(0x1C, 1, 0)
     for k, o in enumerate(OBJS): emit_respawn(a, k, o)
+
+
+def emit_turn(a):
+    """Minsky turn of columns c, c + 1 (I1 at column c, I2 one before): a -= b >> n; b += a >> n
+    on each row, n in bank 0 $1B."""
+    A_, B_, t = 0x20, 0x28, 0x40
+    def shift():
+        a.movrr(0x4C, 0x1B)
+        lab = f"tsh{next(_lab)}"; a.label(lab)
+        asrn(a, t, 1); a.sb(0x4C, 1); a.jmp(lab, cc="NZ")
+    a.label("turn"); a.ld(CNT, 3)
+    a.label("tnl")
+    a.ldm(A_, A_ + 1, ireg=1, bank1=False); a.ldm_io(B_, B_ + 1, 1, 4)
+    ld16(a, t, B_); shift(); a.subm0(A_, t, 2)
+    ld16(a, t, A_); shift(); a.addm0(B_, t, 2)
+    a.stm(A_, A_ + 1, ireg=2, bank1=False); a.st_io(B_, 2, 5); a.st_io(B_ + 1, 2, 6)
+    a.sb(CNT, 1); a.jmp("tnl", cc="NZ"); a.rtn()
+
+
+def emit_keyturn(a):
+    """The player's turn on every vector: the pair at I1 (I2 one before), 6 bytes apart.
+    kt+: a -= b >> 4; b += a >> 4. kt-: a += b >> 4; b -= a >> 4."""
+    for sgn in "+-":
+        ops = (a.subm0, a.addm0) if sgn == "+" else (a.addm0, a.subm0)
+        a.label(f"kt{sgn}"); a.ld(CNT, 4 * len(OBJS) + NSTARS)
+        a.label(f"ktl{sgn}")
+        a.ldm(W, W + 3, ireg=1, bank1=False)
+        t = TK(W); ld16(a, t, W + 2); asrn(a, t, 4); ops[0](W, t, 2)
+        t = TK(W + 2); ld16(a, t, W); asrn(a, t, 4); ops[1](W + 2, t, 2)
+        a.stm(W, W + 3, ireg=2, bank1=False)
+        a.adw(1, 2); a.adw(2, 2); a.sb(CNT, 1); a.jmp(f"ktl{sgn}", cc="NZ"); a.rtn()
+
+
+import itertools
+_lab = itertools.count()
 
 
 def emit_respawn(a, k, o):
@@ -897,19 +927,22 @@ def emit_render(a, lab):
     a.label("vbl")
     a.cal(lab["matgo"])
     for acc in ACCS: ship.emit_unpack(a, acc)
-    for i in range(4):                              # >> 1, and >> 2 more for VSH 3
-        for acc in ACCS: asrn(a, acc + 2 * i, 1)
-    a.ldw(0, CUR); a.ld_io(0x10, 0, D_FLAGS); a.an0(0x10, F_SH2); a.jmp("vsh", cc="NZ", neg=True)
-    for i in range(4):
-        for acc in ACCS: asrn(a, acc + 2 * i, 2)
-    a.label("vsh")
-    iset(a, 0, D_P)
-    for i in range(4):
-        for c, acc in enumerate(ACCS):
-            a.ldm_io(0x10 + 2 * i, 0x11 + 2 * i, 0, 2 * c); a.addm(acc + 2 * i, 0x10 + 2 * i, 2)
     for i in range(4):
         for acc in ACCS: a.stm(acc + 2 * i, acc + 2 * i + 1, ireg=2)
     a.movrr0(0x11, LEND); a.movrr(LT, 0x39); a.subrr(LT, 0x11); a.jmp("vbl", cc="NZ")
+    # V = (M v) >> 1 (>> 2 more for VSH 3) + P, in place
+    cur(a, 0x4F, D_FLAGS); cur(a, LT, D_VCV); a.sb(LT, (VCODE & 0xFF) - 1)      # LT: the vertex count
+    iset(a, 0, D_P); a.ldm(0x10, 0x15, ireg=0, bank1=False)                    # (after cur: it uses $11)
+    a.ldw(1, VXYZ); a.ldw(2, VXYZ - 1)
+    a.label("vsl")
+    a.ldm(0x48, 0x4D, ireg=1)
+    for c in range(3): asrn(a, 0x48 + 2 * c, 1)
+    a.bit_i(0x4F, F_SH2); a.jmp("vsh", cc="NZ")
+    for c in range(3): asrn(a, 0x48 + 2 * c, 2)
+    a.label("vsh")
+    for c in range(3): a.addm(0x48 + 2 * c, 0x10 + 2 * c, 2)
+    a.stm(0x48, 0x4D, ireg=2)
+    a.sb(LT, 1); a.jmp("vsl", cc="NZ")
     # each vertex: outcode, then project it if it is on screen or off to one side
     a.ld(0x6E, 0); a.ld(0x6F, 0xFF)
     cur(a, VC6, D_VC6); cur(a, VCV, D_VCV)                                         # last vertex first
@@ -1097,10 +1130,15 @@ def emit_dock(a):
 
 
 def blit(a, dst):                                  # OR 32 bytes from I1 into the frame buffer at dst
-    a.ldw(0, dst); a.ldw(2, dst - 1)
-    for _ in range(4):
-        a.ldm(0x10, 0x17, ireg=1, bank1=False); a.ldm(0x48, 0x4F, ireg=0)
-        a.orm0(0x10, 0x48, 8); a.stm(0x10, 0x17, ireg=2, bank1=False)
+    a.ldw(0, dst); a.ldw(2, dst - 1); a.cal("blit")
+
+
+def emit_blit(a):
+    a.label("blit"); a.ld(0x5B, 4)
+    a.label("bll")
+    a.ldm(0x10, 0x17, ireg=1, bank1=False); a.ldm(0x48, 0x4F, ireg=0)
+    a.orm0(0x10, 0x48, 8); a.stm(0x10, 0x17, ireg=2, bank1=False)
+    a.sb(0x5B, 1); a.jmp("bll", cc="NZ"); a.rtn()
 
 
 def emit_seq(a):
@@ -1148,21 +1186,27 @@ def emit_seq(a):
     a.ld0(0x11, 0); a.st_io(0x11, 1, 0); a.jmp(f"resp{MAIN}")
 
 
+INITA = 0x2770                                     # the starting world's vectors (ROM, written per build)
+
+
+def init_vectors(w):
+    return b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for v in w.vectors() for c in v)
+
+
 def build_code(w, keys=None, loop=True):
     lab = ship.misc().labels
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
-    for k in range(8): a.ld(0x70 + k, 0)
-    for b in range(8):
-        a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
-        a.label(f"clr{b}"); a.stm(0x70, 0x73, ireg=2); a.stm(0x74, 0x77, ireg=2)
-        a.sb(0x47, 1); a.jmp(f"clr{b}", cc="NZ")
+    a.ldm_fill(0x70, 0x77, 0)
+    a.ldw(2, FB + 7); a.ld(0x46, 8)
+    a.label("clb"); a.ld0(0x3A, 7); a.ld(0x47, 12)
+    a.label("clr"); a.stm(0x70, 0x73, ireg=2); a.stm(0x74, 0x77, ireg=2)
+    a.sb(0x47, 1); a.jmp("clr", cc="NZ")
+    a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp("clb", cc="NZ")
     ship.emit_chains_init(a, lab)
-    a.ldw(2, VEC - 1)
-    for v in w.vectors():
-        for c in v:
-            for b in (c & 0xFF, (c >> 8) & 0xFF): a.st_imm(2, b)
+    n = 6 * len(w.vectors())                            # the world's vectors, from INITA
+    a.ldw(0, INITA - 1); a.ldw(1, INITA - 1 + n); a.ldw(2, VEC - 1); a.bup()
     a.ldw(2, TC); a.st_imm(2, 4 * (w.frame % 6), "w")
     for k, b in enumerate(w.bodies): a.ldw(2, SPKS[k]); a.st_imm(2, 32 * b[2], "w")
     a.ldw(2, STK); a.st_imm(2, 8 * w.stark, "w")
@@ -1174,19 +1218,22 @@ def build_code(w, keys=None, loop=True):
     emit_motion(a, None, keys)
     emit_frame(a)
     a.jmp("lcd")
-    if DOCKING: emit_seq(a)
+    if DOCKING: emit_seq(a); emit_blit(a)
     emit_render(a, lab)
+    emit_turn(a); emit_keyturn(a)
     a.label("lcd")
     a.ldm_fill(0x70, 0x77, 0)
+    a.ldw(0, FB + 8); a.ldw(2, FB + 7)
     for half in (0, 1):
         p1 = (0x4 << 1) | half
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
-        for b in range(4 * half, 4 * half + 4):
-            a.ldw(0, FB + 256 * b + 8); a.ldw(2, FB + 256 * b + 7); a.ld(0x47, 12)
-            a.label(f"f{b}")
-            a.ldm(0x48, 0x4F, ireg=0); a.swpm(0x48, 0x08, 8)              # rows top first -> the LCD's order
-            a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
-            a.sb(0x47, 1); a.jmp(f"f{b}", cc="NZ")
+        a.ld(0x46, 4)
+        a.label(f"fb{half}"); a.ld0(0x38, 8); a.ld0(0x3A, 7); a.ld(0x47, 12)
+        a.label(f"f{half}")
+        a.ldm(0x48, 0x4F, ireg=0); a.swpm(0x48, 0x08, 8)              # rows top first -> the LCD's order
+        a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
+        a.sb(0x47, 1); a.jmp(f"f{half}", cc="NZ")
+        a.sb(0x78, -1 & 0xFF); a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp(f"fb{half}", cc="NZ")
     a.label("B")
     a.jmp("A" if loop else "B")
     for k, v in subs().labels.items():
@@ -1263,7 +1310,7 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     XR.wipe(rom1)
     XR.place(rom1, [(MISC, ship.misc().assemble())] + mat.pages() +
              [(CODE, code_), (SUBS, sub), (CLIPC, clipc), (ROWHI, rows)] + [(o.A["DATA"], d) for o, d in zip(OBJS, data)] + [
-              (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels))] + tables())
+              (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels)), (INITA, init_vectors(w))] + tables())
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return dst, a.labels, ncode, len(sub)
