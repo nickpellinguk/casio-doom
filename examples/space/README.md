@@ -823,3 +823,90 @@ each object now has a straight-line face routine instead:
 - **ROM:** about 50 bytes a face. The emulator fetches instructions below $1800 from the CPU's
   internal ROM, so code can't go in the free low area; the ship's face routines sit at $38C0 and
   the station's in the main code. The normals' batches are no longer in ROM.
+
+## Solid rendering, clipped up close (model)
+
+`solid.py` is a Python model of solid rendering for the docking demo. Like
+`examples/solids`, it draws into an edge-flag buffer filled by a running xor
+along each row. Unlike them, it is clipped for close-ups:
+
+```bash
+python3 examples/space/solid.py
+```
+
+**What each edge draws:**
+- A visible black face's edge is a **boundary**: one toggle per row.
+- An edge whose two sides would look the same is a **line**: two toggles per
+  row, one pixel thick. That covers a white face against the background, two
+  white faces, and two black faces (the line shows white).
+- The slot is a **decal**: a boundary polygon on the front face, which inverts
+  it.
+
+**Clipping:**
+- **Near plane.** Faces are clipped in 3D before projecting. The cut adds a
+  boundary edge, so a black face stays closed.
+- **Top and bottom.** Off-screen rows are skipped. The first visible row's x
+  comes from one division, and the pixels are the same as for the unclipped
+  edge.
+- **Right.** Toggles past column 95 are dropped, because the row's xor has
+  already finished.
+- **Left.** Each row starts outside at column 0, so every boundary crossing to
+  the left of the screen still flips it. Off-left boundary rows toggle column 0
+  instead, as one bit mask per band. A line's two toggles would cancel there,
+  so they're dropped.
+
+**The slot's inside.** The slot is an inside-out box, with its normals
+pointing inwards. It's drawn in place of the decal while the camera is within
+its cross-section, where all of it shows through the mouth.
+
+**The ship.** The model's ship has its ridge and keel split in two, so its top
+and bottom are each three strips across. The top is black down the middle with
+white either side, and the bottom is the reverse, so both colours show from
+most angles. The flight demo's ship is unchanged. It's checked flying in from far off, rolling and
+yawing, and passing close on the left with its wing through the near plane.
+It also tumbles at middle distance and crosses in front of the station, where
+the two xor.
+
+**Checking it.** The model is checked against a per-pixel parity fill of the
+clipped, projected black faces. It covers a fly-in to the slot and into it,
+the hull off the left, off the top and through the near plane, and the ship
+close up. The worst run of wrong pixels in any row is 2, which is edge
+rounding; a fill leak would run to the edge of the screen.
+
+The model walks every row of an edge. Native code would jump over the
+off-left and off-right stretches with one division each, at the row where
+x crosses 0 or 95.
+
+## The solid station in flight (`python3 flight.py station`)
+
+Station mode now draws the Lantern solid, with `solid.py`'s scheme: edge toggles into the frame
+buffer, filled by a running xor along each row as it goes to the LCD.
+
+- **Model.** `draw_solid` in `flight.py` works from flight's integer vertices and its model-space
+  culling. Every vertex in front of the near plane gets a 16-bit screen point, so no edge is ever
+  too far off screen to draw. An edge with one end behind the camera is cut at the near plane by the
+  same bisection as the wireframe clip, always from the end in front, so both of its faces get the
+  same point. That point also closes each black face it borders. `solid_check.py` compares the model
+  with a per-pixel parity fill of the clipped faces; the worst run of wrong pixels is 2.
+- **Projection.** A vertex inside the frustum still uses the 7-step division and the tables, now
+  unclamped. Any other vertex in front (`p16`) takes the whole part of |X| / Z by subtraction, then 7
+  bits by the same division, and pix = (3t + 4) >> 3 in 16 bits.
+- **Edges (`sedges`).** Each edge looks up what it draws from its faces' visibility. The byte
+  `EACT` holds two bits for each of the four cases: boundary or line. A face's colour is in `FBLK`.
+- **The walker (`sw`).**
+  - It clips the edge's rows to the screen, with one 32/16 division for an edge starting above the
+    top.
+  - If both ends have 0 <= x < 240 and fewer than 256 rows, it takes the fast byte Bresenham rows
+    (`fw`), as in `examples/solids`. A toggle past column 95 lands in unused bytes of the band's page.
+  - Otherwise it walks 16-bit x with a quotient and a remainder. Columns left of the screen go to
+    column 0, and those right of it are dropped.
+- **Stars and status.** A star is two toggles (x and x + 1), so it xors. The status messages and
+  the gauge's frame are stored as column differences, and the gauge's bar is two toggles, so the
+  fill rebuilds them over the station. The sequence frames still use the plain LCD copy.
+- **Checks.** All 67 flight frames and 78 dock cases are pixel-exact. Cycles: min 105,396,
+  median 197,982, max 303,326 (4.6 fps median; the wireframe was 179,156 median). The extra
+  costs are about 45k for the rows, 37k for the fill, 33k for the edge pass and 19k for the walker's
+  set-up.
+- **ROM.** The routines take about 1.9 KB, in four free gaps: `p16` and the near cut at $36F0, the
+  edge pass at $A520, the walker at $B8A0 and the fast rows at $3180. The tables are at $3100.
+  Ship and both modes are unchanged, and still wireframe.

@@ -12,11 +12,13 @@ of a +- b +- c, so an entry is a short sum of lookups in a quarter-scale sine ta
 A vertex's screen position is then a sum of +- entries; a face is visible when its normal's depth
 (the third row of R) is positive.
 
-Picture = fill(silhouette, drawn about 1.8 px oversize) xor fill(visible white faces): black faces,
-white faces and a thin black rim where white faces meet the white background. Both fills come from
-one edge-flag buffer: each drawn edge toggles one pixel per row, and a running xor along each row
-fills it while it streams to the LCD. Vertex rows snap to pixel centres, so an edge starts exactly
-on its vertex and needs one 16 / 8-bit division for its slope.
+Picture: one edge-flag buffer, filled by a running xor along each row as it streams to the LCD.
+Every edge parts a black face from a white one and is drawn once. A visible black face's edge
+toggles one pixel per row, so the fill paints the black faces; a white face's silhouette edge is a
+line one pixel thick, drawn by two toggles per row (a steep one's pixel, a shallow one's run along
+the row), the rim where white meets the background. Walkers specialised by octant step x by Bresenham,
+with no division. A black face nearly edge-on counts as hidden, so its white neighbours' rims draw
+it as a line.
 
 The integer model here and the native code match bit for bit.
 """
@@ -30,16 +32,16 @@ sys.path[:0] = [os.path.join(ROOT, "tools"), os.path.join(ROOT, "examples", "tea
 import extrom
 from asm import Asm, CMD, DAT
 
-R, RIM = 27.0, 1.8                       # vertex radius in pixels; the silhouette's extra
+R = 27.0                                 # vertex radius in pixels
 STEP = (3, 2, 1)                         # yaw, tilt, roll steps per frame (256 frames to a loop)
 CX, CY = 48*256 + 127, 32*256            # screen centre, 8.8 (x biased so column = high byte)
 BIT = [8 >> r if r < 4 else 0x80 >> (r - 4) for r in range(8)]
 CODE = 0x8000                            # main code; then the matrix entries and the edge
 ENTS, EDGE = 0xA0A0, 0xB140              # routine, in the free ROM around the kept firmware
-TAB = 0x0000                             # quarter-scale sine tables, per length: normal, big (lo, hi page)
-ROWT = 0x0800                            # per row: buffer page, walk entry lo, hi (a page each)
+TAB = 0x0000                             # quarter-scale sine tables, one per length (lo, hi page)
+ROWT = 0x0800                            # per row: buffer page; fill, rim and level-rim walker entries lo, hi (a page each)
 BUF = 0x40                               # edge flags: band b in page BUF + b, column c at c + 1
-VREC, VRECB = 0x4A00, 0x4A80             # vertex records (x lo, x hi, y lo, y hi), normal / big
+VREC = 0x4A00                            # vertex records (x lo, x hi, y lo, y hi)
 ENT = 0x4900                             # matrix entries (16-bit), 0x20 per table
 s16 = lambda v: (v & 0xFFFF) - 65536*((v >> 15) & 1)
 
@@ -184,9 +186,9 @@ KEYS = list(MATRIX)                                        # entry order in RAM
 
 
 def tables(solid):
-    """Per length: the normal and the oversize quarter-scale sine table (table 2 i + big)."""
+    """Per length: a quarter-scale sine table."""
     q = lambda unit: [round(unit*64*math.sin(2*math.pi*t/256)) & 0xFFFF for t in range(256)]
-    return [q(solid.unit*m*f) for m in solid.mags for f in (1, (R + RIM)/R)]
+    return [q(solid.unit*m) for m in solid.mags]
 
 
 # ---------------------------------------------------------------- model
@@ -212,42 +214,60 @@ def vertices(solid, Es):
     return out
 
 
+BLACKMIN = int(os.environ.get("BLACKMIN", "400"))   # a black face this close to edge-on counts as hidden:
+                                                  # its white neighbours' rims draw the sliver
+
+
+def thresh(black): return BLACKMIN if black else 1
+
+
+def walk(A_, B_):
+    """The edge from A_ to B_ (pixel columns and rows: the high bytes): (n, adx, sx, rows), rows
+    from the top vertex's to the bottom one's (exclusive) as (r, x(r), x(r + 1)); Bresenham,
+    x(r) = x_top + sx floor((r - top) |dx| / n)."""
+    ra, rb = A_[1] >> 8, B_[1] >> 8
+    (xt, rt), (xb, _) = ((A_[0] >> 8, ra), (B_[0] >> 8, rb)) if rb >= ra else ((B_[0] >> 8, rb), (A_[0] >> 8, ra))
+    n = abs(rb - ra); dx = xb - xt; sx = 1 if dx >= 0 else -1; adx = abs(dx)
+    rows, err, x = [], 0, xt
+    for r in range(rt, rt + n):
+        a_ = x; err += adx
+        while err >= n: err -= n; x += sx
+        rows.append((r, a_, x))
+    return n, adx, sx, rows
+
+
+def toggle(buf, r, x):
+    buf[r >> 3][x] ^= BIT[r & 7]                 # column x; spare columns past the right edge
+
+
 def edge(buf, A_, B_):
-    n = (B_[1] >> 8) - (A_[1] >> 8)
-    if n == 0: return
-    dx = s16(B_[0] - A_[0])
-    top, flip = (B_, 1) if n < 0 else (A_, 0)
-    if dx < 0: flip ^= 1
-    q = abs(dx) // abs(n)
-    slope = (-q if flip else q) & 0xFFFF
-    x, row = top[0], top[1] >> 8
-    for r in range(row, row + abs(n)):
-        buf[r >> 3][x >> 8] ^= BIT[r & 7]
-        x = (x + slope) & 0xFFFF
+    """A black face's boundary: one toggle per row, at x(r)."""
+    for r, a_, b_ in walk(A_, B_)[3]: toggle(buf, r, a_)
 
 
-def by_direction(solid):
-    """Edges in groups of parallel ones (the native slope cache reuses a division)."""
-    def key(e):
-        p, q = (np.array([math.copysign(solid.mags[abs(c) - 1], c) if c else 0.0 for c in solid.verts[i]])
-                for i in e[:2])
-        d = q - p; d = d/np.linalg.norm(d)
-        if next(x for x in d if abs(x) > 1e-9) < 0: d = -d
-        return tuple(np.round(d, 6))
-    return sorted(solid.edges, key=key)
+def rim(buf, A_, B_):
+    """A white face's silhouette edge, drawn as a line by two toggles per row: steep (|dx| <= n),
+    at x(r) and x(r) + 1; shallow, where the row's run starts and where it steps to the next row
+    (x(r), x(r + 1), each + 1 going left); level, the ends of the one run."""
+    n, adx, sx, rows = walk(A_, B_)
+    if n == 0:
+        lo, hi = sorted((A_[0] >> 8, B_[0] >> 8)); r = A_[1] >> 8
+        toggle(buf, r, lo); toggle(buf, r, hi + 1); return
+    for r, a_, b_ in rows:
+        if adx <= n: toggle(buf, r, a_); toggle(buf, r, a_ + 1)
+        else: o = sx < 0; toggle(buf, r, a_ + o); toggle(buf, r, b_ + o)
 
 
 def frame(solid, ang):
     """The LCD image (64 x 96, 1 = black) of the native frame for angles (yaw, tilt, roll)."""
     T = tables(solid)
     E = entries(T[0], ang, 'xyz')
-    vn = vertices(solid, [E] + [entries(T[2*i], ang, 'xy') for i in range(1, len(solid.mags))])
-    vb = vertices(solid, [entries(T[2*i + 1], ang, 'xy') for i in range(len(solid.mags))])
-    vis = [s16(sum(n[k]*E['z', k] for k in range(3)) - 1) >= 0 for n, _ in solid.faces]
-    buf = [[0]*96 for _ in range(8)]
-    for va, vb_, w, k in solid.edges:
-        if vis[w]: edge(buf, vn[va], vn[vb_])
-        if vis[w] != vis[k]: edge(buf, vb[va], vb[vb_])
+    vn = vertices(solid, [E] + [entries(T[i], ang, 'xy') for i in range(1, len(solid.mags))])
+    vis = [s16(sum(n[k]*E['z', k] for k in range(3)) - thresh(black)) >= 0 for n, black in solid.faces]
+    buf = [[0]*98 for _ in range(8)]
+    for va, vb_, w, k in solid.edges:            # every edge parts a white face w from a black one k
+        if vis[k]: edge(buf, vn[va], vn[vb_])
+        elif vis[w]: rim(buf, vn[va], vn[vb_])
     img = np.zeros((64, 96), np.uint8)
     for band in range(8):
         acc = 0
@@ -265,6 +285,7 @@ def angles_at(k, start=(0, 0, 0)):
 # ---------------------------------------------------------------- native
 
 def build_code(solid, start=(0, 0, 0), loop=True):
+    g = Asm(EDGE); emit_edge(g); g.assemble(); G = g.labels
     a = main = Asm(CODE)
     assert len(solid.faces) <= 26 and len(solid.verts) <= 32
     page = lambda t, hi: (TAB >> 8) + 2*t + hi
@@ -288,67 +309,61 @@ def build_code(solid, start=(0, 0, 0), loop=True):
 
     a.label("A")
     a.ld0(0x38, 0)
-    # matrix entries, each a sum of quarter-scale sines: per length, the screen rows at both
-    # sizes (tables 2 i, 2 i + 1), the depth row once (table 0)
+    # matrix entries, each a sum of quarter-scale sines: per length (table i), the screen rows,
+    # and the depth row once (table 0)
     ent = lambda t, key: ENT + 0x20*t + 2*KEYS.index(key)
     a.cal(ENTS); a = Asm(ENTS)
     for mi in range(len(solid.mags)):
         for key in KEYS:
             if key[0] == 'z' and mi: continue
-            both = key[0] != 'z'
             a.ld(0x50, 0); a.ld(0x51, 0)
-            if both: a.ld(0x58, 0); a.ld(0x59, 0)
             for t, c in TERMS[key].items():
                 a.ld(0x40, t[3])
                 for m in range(3):
                     for _ in range(abs(t[m])): (a.addrr if t[m] > 0 else a.subrr)(0x40, 0x28 + m)
                 a.movrr0(0x12, 0x40)
-                for tab, acc in ((2*mi, 0x50), (2*mi + 1, 0x58))[:2 if both else 1]:
-                    lk(0x42, 0x12, tab); tob0(0x10, 0x42)
-                    for _ in range(abs(c)): (a.addm if c > 0 else a.subm)(acc, 0x10)
-            for tab, acc in ((2*mi, 0x50), (2*mi + 1, 0x58))[:2 if both else 1]:
-                adr = ent(tab, key) - 1
-                a.ld0(0x3A, adr & 0xFF); a.ld(0x7A, adr >> 8); a.stm(acc, acc + 1, ireg=2)
+                lk(0x42, 0x12, mi); tob0(0x10, 0x42)
+                for _ in range(abs(c)): (a.addm if c > 0 else a.subm)(0x50, 0x10)
+            adr = ent(mi, key) - 1
+            a.ld0(0x3A, adr & 0xFF); a.ld(0x7A, adr >> 8); a.stm(0x50, 0x51, ireg=2)
     a.rtn(); ents, a = a, main
-    # vertices, both sizes
-    for big, rec in ((0, VREC), (1, VRECB)):
-        a.ld0(0x3A, (rec - 1) & 0xFF); a.ld(0x7A, (rec - 1) >> 8)
-        for v in solid.verts:
-            a.ld(0x58, CX & 0xFF); a.ld(0x59, CX >> 8); a.ld(0x5A, CY & 0xFF); a.ld(0x5B, CY >> 8)
-            for k, c in enumerate(v):
-                if not c: continue
-                t = 2*(abs(c) - 1) + big
-                ptr(1, ent(t, ('x', k))); a.ldm(0x20, 0x21, ireg=1, bank1=False)
-                ptr(1, ent(t, ('y', k))); a.ldm(0x22, 0x23, ireg=1, bank1=False)
-                (a.addm if c > 0 else a.subm)(0x58, 0x20); (a.subm if c > 0 else a.addm)(0x5A, 0x22)
-            a.stm(0x58, 0x5B, ireg=2)
-    # face visibility: depth of the normal - 1 >= 0
-    for f, (n, _) in enumerate(solid.faces):
-        a.ld(0x40, 0xFF); a.ld(0x41, 0xFF)
+    a.label("Pv")                                             # profile points
+    # vertices
+    a.ld0(0x3A, (VREC - 1) & 0xFF); a.ld(0x7A, (VREC - 1) >> 8)
+    for v in solid.verts:
+        a.ld(0x58, CX & 0xFF); a.ld(0x59, CX >> 8); a.ld(0x5A, CY & 0xFF); a.ld(0x5B, CY >> 8)
+        for k, c in enumerate(v):
+            if not c: continue
+            t = abs(c) - 1
+            ptr(1, ent(t, ('x', k))); a.ldm(0x20, 0x21, ireg=1, bank1=False)
+            ptr(1, ent(t, ('y', k))); a.ldm(0x22, 0x23, ireg=1, bank1=False)
+            (a.addm if c > 0 else a.subm)(0x58, 0x20); (a.subm if c > 0 else a.addm)(0x5A, 0x22)
+        a.stm(0x58, 0x5B, ireg=2)
+    a.label("Pf")
+    # face visibility: depth of the normal - threshold >= 0 (black faces need more: slivers drop out)
+    for f, (n, black) in enumerate(solid.faces):
+        th = (-thresh(black)) & 0xFFFF
+        a.ld(0x40, th & 0xFF); a.ld(0x41, th >> 8)
         for k in range(3):
             if n[k]:
                 ptr(1, ent(0, ('z', k))); a.ldm(0x10, 0x11, ireg=1, bank1=False)
                 for _ in range(abs(n[k])): (a.addm if n[k] > 0 else a.subm)(0x40, 0x10)
         a.ld(V(f), 0xFF); a.an(0x41, 0x80); a.jmp(f"vf{f}", cc="NZ", neg=True); a.ld(V(f), 0)
         a.label(f"vf{f}")
-    # edges: a visible white face's at its size, the silhouette's oversize
-    def call(rec, va, vb):
-        ptr(1, rec + 4*va); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
-        ptr(1, rec + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
-        a.cal(EDGE)
-    a.ld0(0x02, 0)                                            # slope cache: empty
-    edges = by_direction(solid)                               # parallel edges one after another,
-    for k, (va, vb, w, bl) in enumerate(edges):               # white faces' first, then silhouette
-        a.an(V(w), 0xFF); a.jmp(f"nw{k}", cc="NZ", neg=True)
-        call(VREC, va, vb)
-        a.label(f"nw{k}")
-    for k, (va, vb, w, bl) in enumerate(edges):
-        a.an(V(w), 0xFF); a.jmp(f"wh{k}", cc="NZ", neg=True)
-        a.an(V(bl), 0xFF); a.jmp(f"nx{k}", cc="NZ"); a.jmp(f"sil{k}")
-        a.label(f"wh{k}")
-        a.an(V(bl), 0xFF); a.jmp(f"nx{k}", cc="NZ", neg=True)
-        a.label(f"sil{k}"); call(VRECB, va, vb)
+    a.label("Pe")
+    # edges: a visible black face's boundary, else a visible white face's rim
+    def call(va, vb, entry):
+        ptr(1, VREC + 4*va); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
+        ptr(1, VREC + 4*vb); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
+        a.cal(G[entry])
+    for k, (va, vb, w, bl) in enumerate(solid.edges):
+        a.an(V(bl), 0xFF); a.jmp(f"rw{k}", cc="NZ", neg=True)
+        call(va, vb, "edge"); a.jmp(f"nx{k}")
+        a.label(f"rw{k}")
+        a.an(V(w), 0xFF); a.jmp(f"nx{k}", cc="NZ", neg=True)
+        call(va, vb, "rim")
         a.label(f"nx{k}")
+    a.label("Pl")
     # fill along each band row, stream it to the LCD, clear it behind
     for half in (0, 1):
         p1 = (0x4 << 1) | half
@@ -366,63 +381,89 @@ def build_code(solid, start=(0, 0, 0), loop=True):
     for k in range(3): a.ad(0x28 + k, STEP[k])
     a.jmp("A")
 
-    a = Asm(EDGE); emit_edge(a)
-    return main, ents, a
+    return main, ents, g
+
+
+WALKERS = "RSQPH"                        # fill steep, fill shallow, rim steep, rim shallow, rim level
 
 
 def emit_edge(a):
-    """The edge walker, at label "edge": A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F;
-    toggles one pixel per row from the top vertex's row (exclusive of the bottom one) via ROWT and
-    labels R0-R7. Slope cache in bank 0 $00-$02, $08/$09 (clear $02 before the first edge)."""
-    def tob0(d0, s1): a.movrr0(d0, s1); a.movrr0(d0 + 1, s1 + 1)
-    # ---- edge: A in bank 0 $18-$1B (x lo, x hi, y lo, y hi = row), B in $1C-$1F
-    a.label("edge")
-    a.movrr(0x44, 0x1F); a.subrr(0x44, 0x1B); a.an(0x44, 0xFF); a.jmp("eret", cc="NZ", neg=True)
-    a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D); a.subm(0x40, 0x18)          # dx
-    a.ld(0x45, 0)
+    """Edge routines. A in bank 0 $18-$1B (x lo, x hi = column, y lo, y hi = row), B in $1C-$1F.
+    "edge" toggles a black face's boundary, "rim" draws a white face's silhouette edge (see rim()).
+    Each picks a walker by octant through the per-row entry tables; rows run from the top vertex's
+    to the bottom one's (exclusive). x steps by Bresenham with a biased error E = err - n (mod 256):
+    adding |dx| carries exactly when x must step, and each step adds -n, carrying while it must
+    step again. No division."""
+    E, X, XA, ROWS, T = 0x4B, 0x57, 0x56, 0x4E, 0x5D
+    ADX, NB, SX = 0x06, 0x07, 0x08                            # bank 0
+    rp = ROWT >> 8
+    page = lambda w: rp + 1 + 2*WALKERS.index(w)
+    a.label("rim"); a.ld(0x45, 1); a.jmp("e0")
+    a.label("edge"); a.ld(0x45, 0)
+    a.label("e0")
+    a.movrr(0x44, 0x1F); a.subrr(0x44, 0x1B); a.an(0x44, 0xFF); a.jmp("enz", cc="NZ")
+    a.an(0x45, 0xFF); a.jmp("eret", cc="NZ", neg=True)        # a level edge: only a rim draws it
+    a.movrr(XA, 0x19); a.movrr(X, 0x1D); a.movrr(0x4A, 0x1B); a.ld(0x46, page("H"))
+    a.movrr0(0x10, X); a.movrr(0x4F, 0x10); a.movrr0(0x11, XA); a.subrr(0x4F, 0x11)   # b - a
+    a.jmp("hs", cc="C", neg=True)
+    a.movrr(X, 0x11); a.movrr(XA, 0x10)                       # swap: XA = lo, X = hi
+    a.label("hs"); a.sb(X, 0xFF); a.jmp("eptr")               # X = hi + 1
+    a.label("enz")
     a.movrr0(0x15, 0x44); a.movrr(0x4F, 0x15); a.an(0x4F, 0x80); a.jmp("eA", cc="NZ", neg=True)
-    a.inv(0x44); a.sb(0x44, 0xFF); a.ld(0x45, 1)                           # B on top
-    a.movrr(0x56, 0x1C); a.movrr(0x57, 0x1D); a.movrr(0x4A, 0x1F); a.jmp("eS")
+    a.cmp(0x44)                                               # B on top: n = -n
+    a.movrr(X, 0x1D); a.movrr(0x4C, 0x19); a.movrr(0x4A, 0x1F); a.jmp("eS")
     a.label("eA")
-    a.movrr(0x56, 0x18); a.movrr(0x57, 0x19); a.movrr(0x4A, 0x1B)
+    a.movrr(X, 0x19); a.movrr(0x4C, 0x1D); a.movrr(0x4A, 0x1B)
     a.label("eS")
+    a.movrr0(0x10, X); a.subrr(0x4C, 0x10)                    # dx = x bottom - x top
+    a.ld0(SX, 1)
+    a.movrr0(0x11, 0x4C); a.movrr(0x4D, 0x11); a.an(0x4D, 0x80); a.jmp("dp", cc="NZ", neg=True)
+    a.cmp(0x4C); a.ld0(SX, 0xFF)
+    a.label("dp")
+    a.movrr0(ADX, 0x4C)
+    a.movrr0(0x12, 0x44); a.movrr(ROWS, 0x12)
+    a.movrr(E, 0x12); a.cmp(E); a.movrr0(NB, E)               # E = -n: err 0, biased
+    a.movrr(0x4F, 0x12); a.subrr(0x4F, ADX)                   # n - |dx|: borrow = shallow
+    a.jmp("shal", cc="C")
+    a.ld(0x46, page("R")); a.an(0x45, 0xFF); a.jmp("eptr", cc="NZ", neg=True); a.ld(0x46, page("Q"))
+    a.jmp("eptr")
+    a.label("shal")
+    a.ld(0x46, page("S")); a.an(0x45, 0xFF); a.jmp("eptr", cc="NZ", neg=True); a.ld(0x46, page("P"))
+    a.an(0x4D, 0xFF); a.jmp("eptr", cc="NZ", neg=True)              # $4D: dx's sign bit
+    a.sb(X, 0xFF)                                             # going left: the run's ends are x + 1
+    a.label("eptr")
     a.movrr0(0x16, 0x4A)                                      # top row (bank 0)
-    tob0(0x10, 0x40); a.movrr(0x4F, 0x11); a.an(0x4F, 0x80); a.jmp("ep", cc="NZ", neg=True)
-    a.ld(0x40, 0); a.ld(0x41, 0); a.subm(0x40, 0x10); a.xr(0x45, 1)       # |dx|
-    a.label("ep")
-    a.movrr0(0x12, 0x44)                                      # |n| (bank 0)
-    # slope cache: the last division's |dx|, |n| (bank 0 $00-$02) and quotient ($08, $09);
-    # parallel edges, drawn one after another, often divide the same numbers
-    a.movrr(0x5C, 0x12); a.xorrr(0x5C, 0x02); a.an(0x5C, 0xFF); a.jmp("miss", cc="NZ")
-    tob0(0x03, 0x40)
-    a.movrr(0x5C, 0x03); a.xorrr(0x5C, 0x00); a.an(0x5C, 0xFF); a.jmp("miss", cc="NZ")
-    a.movrr(0x5C, 0x04); a.xorrr(0x5C, 0x01); a.an(0x5C, 0xFF); a.jmp("miss", cc="NZ")
-    a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); a.jmp("hit")
-    a.label("miss")
-    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.movrr0(0x02, 0x44)
-    a.ld(0x4B, 0)                                             # |dx| / |n|: the borrow is the
-    for i in range(16):                                       # inverted quotient bit
-        a.rou(0x40); a.rou(0x41); a.rou(0x4B); a.subrr(0x4B, 0x12)
-        a.jmp(f"dq{i}", cc="C", neg=True); a.addrr(0x4B, 0x12); a.stc()
-        a.label(f"dq{i}")
-    a.rou(0x40); a.rou(0x41); a.inv(0x40); a.inv(0x41)
-    a.movrr0(0x08, 0x40); a.movrr0(0x09, 0x41)
-    a.label("hit")
-    a.an(0x45, 0xFF); a.jmp("es", cc="NZ", neg=True)
-    tob0(0x10, 0x40); a.ld(0x40, 0); a.ld(0x41, 0); a.subm(0x40, 0x10)
-    a.label("es")
-    a.movrr0(0x06, 0x40); a.movrr0(0x07, 0x41)               # slope (bank 0)
-    a.ld(0x78, ROWT >> 8); a.ld_ro(0x7A, 0x16)                # buffer page of the top row
-    a.ld(0x78, (ROWT >> 8) + 1); a.ld_ro(0x4C, 0x16); a.movrr0(0x14, 0x4C)
-    a.ld(0x78, (ROWT >> 8) + 2); a.ld_ro(0x4D, 0x16)
+    a.ld(0x78, rp); a.ld_ro(0x7A, 0x16)                       # its buffer page
+    a.movrr0(0x13, 0x46); a.movrr(0x78, 0x13); a.ld_ro(0x4C, 0x16); a.movrr0(0x14, 0x4C)
+    a.sb(0x46, 0xFF); a.movrr0(0x13, 0x46); a.movrr(0x78, 0x13); a.ld_ro(0x4D, 0x16)
     a.movrr0(0x13, 0x7A); a.movrr(0x78, 0x13); a.ld0(0x38, 1)
-    a.movrr(0x4E, 0x12)                                       # rows
     a.ijmp(0x14, 0x4D)
-    for k in range(8):
-        a.label(f"R{k}")
-        a.movrr0(0x3A, 0x57); a.ld_ro(0x5D, 0x3A); a.xr(0x5D, BIT[k]); a.st_inc(0x5D, 2)
-        a.addm(0x56, 0x06); a.sb(0x4E, 1); a.jmp("wdone", cc="NZ", neg=True)
-    a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.jmp("R0")
+
+    def tog(xr, k):                                           # toggle row bit k at column (bank 1 xr)
+        a.movrr0(0x3A, xr); a.ld_ro(T, 0x3A); a.xr(T, BIT[k]); a.st_inc(T, 2)
+
+    def steep(k, w):                                          # x steps at most once a row
+        d = f"{w}s{k}"
+        a.addrr(E, ADX); a.jmp(d, cc="C", neg=True); a.addrr(X, SX); a.addrr(E, NB)
+        a.label(d)
+
+    def shallow(k, w):                                        # at least once
+        lp = f"{w}l{k}"
+        a.addrr(E, ADX)
+        a.label(lp); a.addrr(X, SX); a.addrr(E, NB); a.jmp(lp, cc="C")
+
+    def walker(w, body):
+        for k in range(8):
+            a.label(f"{w}{k}"); body(k)
+            a.sb(ROWS, 1); a.jmp("wdone", cc="NZ", neg=True)
+        a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.jmp(f"{w}0")
+
+    walker("R", lambda k: (tog(X, k), steep(k, "R")))
+    walker("S", lambda k: (tog(X, k), shallow(k, "S")))
+    walker("Q", lambda k: (tog(X, k), a.sb(X, 0xFF), tog(X, k), a.sb(X, 1), steep(k, "Q")))
+    walker("P", lambda k: (tog(X, k), shallow(k, "P"), tog(X, k)))
+    for k in range(8):                                        # level: one run, lo .. hi
+        a.label(f"H{k}"); tog(XA, k); tog(X, k); a.jmp("wdone")
     a.label("wdone"); a.ld0(0x38, 0)
     a.label("eret"); a.rtn()
 
@@ -433,8 +474,9 @@ def build(solid, start=(0, 0, 0), loop=True, name=None):
     assert CODE + len(code) <= 0x9FD0 and ENTS + len(ecode) <= 0xB120 and EDGE + len(gcode) <= 0xC000, \
         (len(code), len(ecode), len(gcode))
     tabs = b''.join(bytes(v & 0xFF for v in T) + bytes(v >> 8 for v in T) for T in tables(solid))
-    rowt = bytes(BUF + (r >> 3) for r in range(256)) + \
-        bytes(a.labels[f"R{r & 7}"] & 0xFF for r in range(256)) + bytes(a.labels[f"R{r & 7}"] >> 8 for r in range(256))
+    rowt = bytes(BUF + (r >> 3) for r in range(256))
+    for w in WALKERS:                                        # walker entries per row
+        rowt += bytes(a.labels[f"{w}{r & 7}"] & 0xFF for r in range(256)) + bytes(a.labels[f"{w}{r & 7}"] >> 8 for r in range(256))
     dst = os.path.join(ROOT, "out", name or f"rom-{solid.name}"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -451,7 +493,7 @@ def check_matrix():
     """The sine sums against a float rotation matrix, in pixels."""
     worst = 0
     for ang in ((0, 0, 0), (17, 90, 201), (100, 33, 66), (240, 128, 5)):
-        Q, _ = tables(cuboctahedron())
+        Q, = tables(cuboctahedron())
         E = entries(Q, ang, 'xyz')
         a_, b_, c_ = (2*math.pi*t/256 for t in ang)
         Ry = np.array([[math.cos(a_), 0, math.sin(a_)], [0, 1, 0], [-math.sin(a_), 0, math.cos(a_)]])
