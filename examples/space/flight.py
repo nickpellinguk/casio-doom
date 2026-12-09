@@ -893,8 +893,8 @@ def emit_clip(a, line_entry):
 # ---------------------------------------------------------------- the solid drawing, natively
 # draw_solid step for step. SOLC: the routines. VXL.. (RAM): each vertex's 16-bit screen point, at
 # the same low byte as its VCODE entry. CUTN, CUTP: per face, the near-plane cuts so far (2 points).
-SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180 if MODE != "both" else 0x9E00, 0x2AA0, 0x2D00)   # p16, ncut; the edge pass; the walker; its fast rows; the left split; the right
-SOLE = (0x3880, 0xA800, 0xBC00, 0x3400 if MODE != "both" else 0x9FD0, 0x2CA0, 0x2E00)
+SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180 if MODE != "both" else 0x9E00, 0x2AA0, 0x2D00, 0x8700)   # p16, ncut; the edge pass; the walker; its fast rows; the left split; the right; mu16, dv32
+SOLE = (0x3880, 0xA800, 0xBC00, 0x3400 if MODE != "both" else 0x9FD0, 0x2CA0, 0x2E00, 0x8800)
 SOLT = [(0x3100 if MODE != "both" else 0x2A00) + 0x50 * k for k in range(len(OBJS))]   # per object: EACT (a byte per edge), FBLK (per face)
 VXL, VXH, VYL, VYH = 0x4DB0, 0x4DD0, 0x4DF0, 0x4E10
 CUTN, CUTP = 0x4C00, 0x4C20
@@ -928,7 +928,7 @@ def solid_tables():
     return out
 
 
-def emit_solid(ac, ab, aa, ad, ae, af):
+def emit_solid(ac, ab, aa, ad, ae, af, ag):
     a = ac
     def mov16(dst1, src1, via=0x14):                # bank-1 pair <- bank-1 pair
         a.movrr0(via, src1); a.movrr0(via + 1, src1 + 1); a.movrr(dst1, via); a.movrr(dst1 + 1, via + 1)
@@ -1039,7 +1039,7 @@ def emit_solid(ac, ab, aa, ad, ae, af):
     # sw: the edge A (bank 0 $18: x, $1A: y) to B ($1C, $1E), 16-bit, as boundary or line toggles
     # (SD.boundary, SD.line), each row clipped: left of the screen to column 0, right of it dropped
     a = aa
-    a.label("sw")
+    a.label("sw16")                                  # (the 16-bit set-up; "sw" below tries 8 bits first)
     a.movrr(0x4A, 0x1E); a.movrr(0x4B, 0x1F); a.subm(0x4A, 0x1A, 2)        # N = yb - ya
     a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D); a.subm(0x40, 0x18, 2)        # DX = xb - xa
     a.bit_i(0x4B, 0x80); a.jmp("swa", cc="NZ")
@@ -1297,18 +1297,45 @@ def emit_solid(ac, ab, aa, ad, ae, af):
     a.label("lh2")
     mov16(0x50, 0x44); a.cal("tg"); mov16(0x50, 0x46); a.cal("tg")
     a.label("lhr"); a.rtn()
+    a = ag
     a.label("mu16")                                  # P ($68, 4 bytes) = k ($6C) x bank-0 $10 (4 bytes)
     a.ldm_fill(0x68, 0x6B, 0); a.ld(0x4D, 16)
+    a.an(0x6D, 0xFF); a.jmp("mul6", cc="NZ")              # k < 256: its 8 bits only
+    a.movrr0(0x14, 0x6C); a.movrr(0x6D, 0x14); a.ld(0x4D, 8)
     a.label("mul6")
     a.biu(0x68); a.rou(0x69); a.rou(0x6A); a.rou(0x6B); a.biu(0x6C); a.rou(0x6D)
     a.jmp("mun", cc="C", neg=True); a.addm(0x68, 0x10, 4)
     a.label("mun"); a.sb(0x4D, 1); a.jmp("mul6", cc="NZ"); a.rtn()
     a.label("dv32")                                  # P / N (bank 0 $0A): quotient $68, remainder $6A
     a.ld(0x4D, 16)
+    a.an(0x6B, 0xFF); a.jmp("dvl", cc="NZ")                # P < 256 N: a quotient below 256, so the first 8
+    a.byum(0x68, 0x6B); a.tsbm(0x6A, 0x0A, 2); a.jmp("dv8", cc="C")   # steps only shift: a byte shift, 8 steps
+    a.bydm(0x6B, 0x68); a.jmp("dvl")
+    a.label("dv8"); a.ld(0x4D, 8)
     a.label("dvl")
     a.biu(0x68); a.rou(0x69); a.rou(0x6A); a.rou(0x6B)
     a.tsbm(0x6A, 0x0A, 2); a.jmp("dvn", cc="C"); a.subm(0x6A, 0x0A, 2); or1(a, 0x68, 1)
     a.label("dvn"); a.sb(0x4D, 1); a.jmp("dvl", cc="NZ"); a.rtn()
+    # sw: both ends on screen (bytes, y < 64, x < 240) and not level: the fast rows' inputs in 8 bits
+    a.label("sw")
+    a.movrr(0x59, 0x19); a.orrr(0x59, 0x1B); a.orrr(0x59, 0x1D); a.orrr(0x59, 0x1F); a.jmp("sw16", cc="NZ")
+    for r, lim in ((0x1A, 64), (0x1E, 64), (0x18, 240), (0x1C, 240)):
+        a.movrr(0x59, r); a.sb(0x59, lim); a.jmp("sw16", cc="C", neg=True)
+    a.movrr(0x4A, 0x1E); a.subrr(0x4A, 0x1A); a.jmp("s8z", cc="NZ", neg=True)   # N = yb - ya; 0: level
+    a.jmp("s8a", cc="C", neg=True)
+    a.cmp(0x4A); top, bot = (0x1C, 0x1E), 0x18                  # B on top
+    a.movrr(0x59, top[1]); a.movrr(0x50, top[0]); a.movrr(0x40, bot); a.subrr(0x40, top[0]); a.jmp("s8b")
+    a.label("s8a")
+    a.movrr(0x59, 0x1A); a.movrr(0x50, 0x18); a.movrr(0x40, 0x1C); a.subrr(0x40, 0x18)
+    a.label("s8b")                                  # |dx|, its sign; row, row + $C0
+    a.ld(0x4E, 0); a.jmp("s8c", cc="C", neg=True); a.cmp(0x40); a.ld(0x4E, 1)
+    a.label("s8c")
+    a.movrr0(0x16, 0x59); a.sb(0x59, 0x40); a.movrr0(0x17, 0x59)
+    a.movrr0(0x0A, 0x4A); a.ld0(0x0B, 0); a.movrr0(0x10, 0x4A); a.movrr(0x4C, 0x10)
+    a.ld(0x52, 0); a.ld(0x4F, 1); a.movrr0(0x11, 0x40); a.movrr(0x59, 0x10); a.subrr(0x59, 0x11)
+    a.jmp("fw", cc="C", neg=True); a.ld(0x4F, 0); a.jmp("fw")  # steep: |dx| <= n
+    a.label("s8z"); a.jmp("sw16")
+    a = aa
 
 
 def line_code():
