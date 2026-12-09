@@ -478,6 +478,40 @@ beforehand (`setup.fx`), and takes about an hour.
 `glass.py` is the Python test renderer and `model.py` mirrors the calculator
 program.
 
+### Rolling, worked out live
+
+![A glass ball rolling left and right across a checkerboard, the checks moving through it](media/roll.gif)
+
+`examples/glass/roll.py` rolls a glass ball left and right across the board
+in native code at about 18 frames a second. No frames are stored: the only
+picture in the ROM is the empty board. Each frame, the ball is worked out
+from bit masks with the 8-byte array instructions (`andm`, `orm`, `xrm`),
+which apply one operation to 8 bytes in turn: temporal SIMD, 64 pixels per
+instruction.
+
+- **Fixed offsets.** The ball moves sideways at a fixed depth, one pixel a
+  frame, and a check is exactly 8 pixels wide at that depth. Each pixel
+  through the glass sees a floor point at a fixed offset from the ball, so
+  its colour is bit 3 of `U + pos`, XORed with a fixed bit. Here `U` is that
+  floor point's x in eighths of a check.
+- **Bit planes.** `U` is stored as 4 bit planes. Adding `pos` to every pixel
+  at once is a carry chain:
+  - bits 0–2 each take an OR (where `pos` has the bit) or an AND (where it
+    hasn't);
+  - bit 3 takes an XOR.
+- **The rest of the ball.** Masks for where the floor shows, the black ring
+  and the shadow's dither (two of them, for the column's parity) finish the
+  ball. The box is rebuilt from the board each frame.
+- **Moving the box.** LCD bytes are vertical, so moving the 48-column box one
+  pixel moves it one byte. Its outer columns are always bare board, so
+  nothing needs clearing.
+- **Size.** The code is 455 bytes and the masks are 2,400 bytes. Each frame
+  takes 48k to 50k cycles, padded per position to a steady 56 ms.
+
+```bash
+python3 examples/glass/roll.py --gif out.gif
+```
+
 ## A block valley
 
 ![A valley of blocks with grass-fringed cliffs, ray traced on the calculator](media/valley.png)
