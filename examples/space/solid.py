@@ -104,8 +104,30 @@ def ship():
         n = np.array(ni, float); n /= np.linalg.norm(n)
         c = sum(P) / len(P); u = P[0] - c; u /= np.linalg.norm(u); w = np.cross(n, u)
         ix = sorted(on, key=lambda i: math.atan2((SH.VERTS[i] - c) @ w, (SH.VERTS[i] - c) @ u))
-        faces.append((ix, n, k % 2 == 0))
+        faces.append((ix, n, bool(n[1] < -.2)))                 # black underside, white top
     return Solid(SH.VERTS, faces)
+
+
+def placed(o, M, P):
+    """A copy of o turned by M (columns: its axes in the world) and moved to P."""
+    q = Solid([M @ v + P for v in o.verts], [(ix, M @ n, b) for ix, n, b in o.faces],
+              [(f, ix) for f, ix in o.decals])
+    return q
+
+
+def rot(axis, a):
+    c, s_ = math.cos(a), math.sin(a)
+    i, j = [(1, 2), (0, 2), (0, 1)][axis]
+    R = np.eye(3); R[i, i] = c; R[j, j] = c; R[i, j] = -s_; R[j, i] = s_
+    return R
+
+
+def ship_pass(t):
+    """The ship comes at us from far off, rolling and yawing, and passes close by on the left,
+    its wing sweeping through the near plane."""
+    M = rot(2, 2.5 * t) @ rot(1, math.pi + .8 * t) @ rot(0, .3 * t)
+    P = np.array([-45 * t, 6 - 10 * t, 420 * (1 - t) - 20])
+    return placed(SHP, M, P)
 
 
 # ---------------------------------------------------------------- camera and projection
@@ -341,6 +363,13 @@ def views():
                            ("ship, wing behind us", (30, 18, 0), (-40, 0, 10)),
                            ("ship, under the wing", (-50, -12, -10), (60, 10, -5))):
         out.append((name, np.array(cam, float), look(np.array(cam, float), tgt, -.3), [SHP]))
+    cam0, R0 = np.zeros(3), np.eye(3)
+    for t in np.linspace(0, 1, 25):
+        out.append(("ship pass %.2f" % t, cam0, R0, [ship_pass(t)]))
+    for t in (.3, .6, .8):                                    # the ship crossing in front of the station
+        cam = np.array([10, 15, 300.0]); R = look(cam, (0, 0, 0))
+        out.append(("ship over station %.1f" % t, cam, R,
+                    [STA, placed(SHP, rot(1, 1.2 + t) @ rot(2, .4), np.array([120 - 240 * t, 20, 180]))]))
     return out
 
 

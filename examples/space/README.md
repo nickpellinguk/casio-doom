@@ -859,6 +859,11 @@ python3 examples/space/solid.py
 pointing inwards. It's drawn in place of the decal while the camera is within
 its cross-section, where all of it shows through the mouth.
 
+**The ship.** The ship has a black underside and a white top, with lines
+where white meets white. It's checked flying in from far off, rolling and
+yawing, and passing close on the left with its wing through the near plane.
+It also crosses in front of the station, where the two xor.
+
 **Checking it.** The model is checked against a per-pixel parity fill of the
 clipped, projected black faces. It covers a fly-in to the slot and into it,
 the hull off the left, off the top and through the near plane, and the ship
