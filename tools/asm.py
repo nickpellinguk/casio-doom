@@ -233,13 +233,18 @@ class Asm:
         x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
-    def ldmd(self, first, last, ireg=0, bank1=True):  # LDM regs <- (I<ireg>)-: ascending regs from descending addresses
+    def ldmd(self, first, last, ireg=0, bank1=True):  # LDM regs <- (I<ireg>)-: walks first, first-1, .. last (wrapping), so reg j still maps to base + j
         op0 = (0xB4 if bank1 else 0xBC) | (ireg & 3)  # PostDecw
         x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
     def stm(self, first, last, ireg=2, bank1=True):  # STM (I<ireg>) <- regs, pre-increment, 8 + 4n cycles
         op0 = (0x90 if bank1 else 0x98) | (ireg & 3)
+        x, y = _xy_for_regrange(op0, first, last)
+        self.buf += bytes([op0, x, y])
+
+    def stmd(self, first, last, ireg=2, bank1=True):  # STM (-I) <- regs: pre-decrement, walking first, first-1, .. last (wrapping in the group of 8)
+        op0 = (0x94 if bank1 else 0x9C) | (ireg & 3)
         x, y = _xy_for_regrange(op0, first, last)
         self.buf += bytes([op0, x, y])
 
