@@ -799,3 +799,7 @@ points at a great distance, so they are now faked in screen space with no divisi
 - **Respawn:** a star that leaves the screen comes back near the centre from a 32-entry table.
 - **Cost:** about 11-12k cycles a frame less in every mode (median 104k for the ship, 167k for the
   station, 216k for both). The code grows by about 320 bytes. All three modes are still pixel-exact.
+- **Trimmed after profiling:** the star loop tests the four turn keys only when one is held, and a
+  star that neither streamed nor turned skips the off-screen test (star motion 5.4k -> 3.9k cycles for
+  the ship). The rolled-up own-turn routine does the first 4 bits of its shift with one nibble shift
+  (turns 5.5k -> 3.1k for the ship, 8.0k -> 4.5k for both). Means now 88k (ship) and 202k (both).
