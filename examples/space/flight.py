@@ -1149,34 +1149,35 @@ def emit_solid(ac, ab, aa, ad, ae):
     a = ad
 
     # fw: the rows with byte Bresenham (biased: E = err - n, carry = step), x + 8 the column's offset
-    XF, E_ = 0x5D, 0x4D
+    E_ = 0x4D
     a.label("fw")
     a.cal("rowp")
     a.movrr0(0x04, 0x40); a.movrr(0x59, 0x0A); a.cmp(0x59); a.movrr0(0x05, 0x59)          # |dx|, -n (bank 0)
-    a.movrr0(0x06, 0x4E); a.movrr(0x59, 0x06); a.an(0x59, 0xFF); a.jmp("fw1", cc="NZ", neg=True); a.ld0(0x06, 0xFF)
-    a.jmp("fw2")
-    a.label("fw1"); a.ld0(0x06, 1)
+    a.ld(0x48, 1); a.an(0x4E, 0xFF); a.jmp("fw2", cc="NZ", neg=True); a.ld(0x48, 0xFF)       # the x step (bank 1)
     a.label("fw2")
     a.movrr0(0x10, 0x52); a.movrr(E_, 0x10); a.addrr(E_, 0x05)                           # E = err - n
-    a.movrr0(0x10, 0x50); a.movrr(XF, 0x10); a.sb(XF, -8 & 0xFF)
-    def tog(off=0):
-        a.movrr0(0x38, XF); a.ld_io(0x15, 0, off); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, off)
+    a.movrr0(0x38, 0x50); a.ad(0x38, 8)                                                   # I0: the column's byte
+    def tog():
+        a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, 0)
+    def tog2():                                     # x and x + 1 together
+        a.ldm_io(0x14, 0x15, 0, 0); a.xrm0(0x14, 0x54, 2); a.stm_io(0x14, 0x15, 0, 0)
     def steep(w):
-        a.addrr(E_, 0x04); a.jmp(f"{w}n", cc="C", neg=True); a.addrr(XF, 0x06); a.addrr(E_, 0x05); a.label(f"{w}n")
+        a.addrr(E_, 0x04); a.jmp(f"{w}n", cc="C", neg=True); a.addm0(0x38, 0x48, 1); a.addrr(E_, 0x05); a.label(f"{w}n")
     def shallow(w):
         a.addrr(E_, 0x04)
-        a.label(f"{w}s"); a.addrr(XF, 0x06); a.addrr(E_, 0x05); a.jmp(f"{w}s", cc="C")
-    def nextrow(w):
-        a.an(0x55, 0xFF); a.rod(0x55); a.jmp(f"{w}r", cc="C", neg=True); a.ld(0x55, 0x80); a.sb(0x78, 0xFF)
-        a.label(f"{w}r"); a.sb(0x4C, 1); a.jmp(w, cc="NZ"); a.rtn()
+        a.label(f"{w}s"); a.addm0(0x38, 0x48, 1); a.addrr(E_, 0x05); a.jmp(f"{w}s", cc="C")
+    def nextrow(w):                                 # the count's sb leaves C clear for the rotates
+        a.sb(0x4C, 1); a.jmp("fwr", cc="NZ", neg=True); a.rod(0x54); a.rod(0x55); a.jmp(w, cc="C", neg=True)
+        a.ld(0x54, 0x80); a.ld(0x55, 0x80); a.sb(0x78, 0xFF); a.jmp(w)
     a.an(MODE_, 0xFF); a.jmp("fwl", cc="NZ")
     a.an(0x4F, 0xFF); a.jmp("fbs", cc="NZ", neg=True)
     a.label("fbt"); tog(); steep("fbt"); nextrow("fbt")                                 # boundary, steep
     a.label("fbs"); tog(); shallow("fbs"); nextrow("fbs")                               # boundary, shallow
     a.label("fwl"); a.an(0x4F, 0xFF); a.jmp("fls", cc="NZ", neg=True)
-    a.label("flt"); tog(); tog(1); steep("flt"); nextrow("flt")                         # line, steep: x, x + 1
-    a.label("fls"); a.an(0x4E, 0xFF); a.jmp("flu", cc="NZ", neg=True); a.sb(XF, 0xFF)   # line, shallow: going left, + 1
+    a.label("flt"); tog2(); steep("flt"); nextrow("flt")                                # line, steep: x, x + 1
+    a.label("fls"); a.an(0x4E, 0xFF); a.jmp("flu", cc="NZ", neg=True); a.ad(0x38, 1)   # line, shallow: going left, + 1
     a.label("flu"); tog(); shallow("flu"); tog(); nextrow("flu")
+    a.label("fwr"); a.rtn()
 
     # bx: a boundary's rows left of the screen (x < 0) are column 0's toggles: count them with one
     # division, toggle column 0 down that run, and walk only the rest (the fast rows if they fit)
@@ -1234,7 +1235,7 @@ def emit_solid(ac, ab, aa, ad, ae):
     a.label("bxr"); add_k(0x16); add_k(0x17); a.rtn()        # the row += k
     a.label("bxa"); a.an(MODE_, 0xFF); a.jmp("c0r", cc="NZ", neg=True); a.rtn()
     a.label("c0r")                                  # column 0 down $4C rows from row $16
-    a.cal("rowp"); a.ld(XF, 8)
+    a.cal("rowp"); a.ld0(0x38, 8)
     a.label("c0l"); tog(); nextrow("c0l")
     a = aa
 
@@ -1243,7 +1244,7 @@ def emit_solid(ac, ab, aa, ad, ae):
     a.subm(0x52, 0x0A, 2); a.addm(0x50, 0x08, 2)
     a.label("stx"); a.rtn()
     a.label("rowp")                                  # row (bank 0 $16) -> its band's page in I0, its bit
-    a.ldw(1, ROWHI); a.ld_ro(0x78, 0x16, ireg=1); a.ld_ro(0x55, 0x17, ireg=1); a.rtn()
+    a.ldw(1, ROWHI); a.ld_ro(0x78, 0x16, ireg=1); a.ld_ro(0x55, 0x17, ireg=1); a.ld_ro(0x54, 0x17, ireg=1); a.rtn()
     a.label("tg")                                    # toggle column X ($50, 16-bit): < 0 -> 0, > 95 dropped
     a.bit_i(0x51, 0x80); a.jmp("tgp", cc="NZ")
     a.ld0(0x38, 8); a.jmp("tgt")
