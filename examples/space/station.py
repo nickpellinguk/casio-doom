@@ -138,10 +138,22 @@ def stars(fb, t, seed=5):
         if 0 <= sx < W and 0 <= sy < H: fb[sy, sx] = 1
 
 
+FONT = {  # 3x5 pixels, one string of 15 per letter (rows top first), an original small font
+    "A": "010101111101101", "B": "110101110101110", "C": "011100100100011", "D": "110101101101110",
+    "E": "111100110100111", "F": "111100110100100", "G": "011100101101011", "H": "101101111101101",
+    "I": "111010010010111", "K": "101101110101101", "L": "100100100100111", "N": "110101101101101",
+    "O": "010101101101010", "P": "110101110100100", "R": "110101110101101", "S": "011100010001110",
+    "U": "101101101101111", "X": "101101010101101", "Y": "101101010010010", " ": "000000000000000",
+}
+
+
 def text(fb, s, x, y):
-    from PIL import Image, ImageDraw
-    im = Image.new("1", (W, H)); ImageDraw.Draw(im).text((x, y), s, fill=1)
-    fb |= np.array(im, np.uint8)
+    """Draw s with FONT: 3x5 letters, 4 pixels apart."""
+    for k, ch in enumerate(s):
+        g = FONT[ch]
+        for r in range(5):
+            for c in range(3):
+                if g[3 * r + c] == "1" and 0 <= y + r < H and 0 <= x + 4 * k + c < W: fb[y + r, x + 4 * k + c] = 1
 
 
 def frames():
@@ -164,7 +176,7 @@ def frames():
         Mv = np.diag([-1.0, 1, -1]) @ M                 # front face towards the camera
         draw(fb, Mv, P, scale)
         state = dock_check(Mv, P, scale, 20)
-        text(fb, state.upper(), 2, 54)
+        text(fb, state.upper(), 2, 57)
         out.append(fb); spin += 0.04
     # 3. through the slot: the letterbox rushes outwards
     for k in range(14):
@@ -178,7 +190,7 @@ def frames():
             for a, b in zip(r, r[1:] + r[:1]): line(fb, a, b)
         out.append(fb)
     for _ in range(25):
-        fb = np.zeros((H, W), np.uint8); text(fb, "DOCKED", 30, 26); out.append(fb)
+        fb = np.zeros((H, W), np.uint8); text(fb, "DOCKED", 37, 30); out.append(fb)
     return out
 
 
