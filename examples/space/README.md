@@ -495,11 +495,14 @@ python3 examples/space/flight.py
 - Use `model` to run the model alone: drift with and without tidying, culling against
   exact geometry, and a longer GIF in `out/`.
 
-| Frames (67 checked) | Cycles | fps (at 910 k cycles/s) | With bisection clipping |
-|---|---|---|---|
-| No ship on screen (stars only) | 63,182 | 14.4 | 58,690 |
-| Median | 102,728 | 8.9 | 93,344 |
-| Worst | 113,342 | 8.0 | 133,264 |
+| Frames (67 checked) | Cycles (loops) | fps (at 910 k cycles/s) | Fully unrolled | With bisection clipping |
+|---|---|---|---|---|
+| No ship on screen (stars only) | 64,650 | 14.1 | 63,182 | 58,690 |
+| Median | 106,676 | 8.5 | 102,728 | 93,344 |
+| Worst | 117,422 | 7.7 | 113,342 | 133,264 |
+
+The vertex, face, edge and transform stages are loops (3.6 KB of code; it was 5.5 KB unrolled).
+The loops cost about 4% at the median.
 
 Where the cycles went with bisection clipping (before `lines2.py`):
 
@@ -644,3 +647,81 @@ product with each value in the model's coordinate palette.
 
 This trick only works because the ship designs are our own: we can choose their
 coordinates.
+
+## The Lantern in flight (`python3 flight.py station`)
+
+`flight.py station` flies the station (`station.py`) instead of the ship. It has 28 vertices (the hull's
+24 plus the 4 corners of the docking slot), 20 faces and 46 edges. The station spins about its own axis;
+there is no own motion. Both objects use the same code.
+
+- The render stages are loops, so the object's size changes only tables and buffers:
+  - Transform and faces: `matgo`/`zgo` read a 168-byte batch through I1 and leave it on the next
+    batch, so the loops just run on. I0 walks P and the thresholds; I2 walks the outputs.
+  - Vertices: the counters 6v and VCODE + v are in bank-1 $59/$5A, last vertex first.
+  - Edges: a table at $B200 (va, vb, f1, f2; 4 bytes each), indexed by bank-0 $20, last edge first.
+    The face flags are read from VIS through the edge's f1 and f2.
+- The per-vertex buffers are at $4A00-$4B82, with room for 28 vertices and 20 faces. The face
+  thresholds are 64 bytes per scale at $BC00.
+- 67 frames checked against the model: 0 pixels differ. Cycles: min 90,382, median 179,156,
+  max 196,238 (5.1 fps median at 910 kHz). Code: 3.2 KB. `flight-station.gif` is the recording.
+### Throttle and docking checks
+
+- **Throttle:** GRAPH speeds up and RANGE slows down, by 2 a frame, between 0 and 48. These keys sit
+  on the same keyboard row as the arrows, so the one existing key read covers them. The ship has the
+  throttle too.
+- **Docking check (`dock_state`):** the camera's place in the station's frame is
+  c = -M^T P / 6272 model units. The culling already makes e = M^T q with q = P >> s, so c = -e 2^s / 6272,
+  and the slot's limits become per-s tables of thresholds on -e (`DKT`). The NM-320 does the same sums.
+  - BEHIND: c_z <= 0.
+  - Far (c_z beyond the front face): APPROACH if |c_x|, |c_y| < c_z / 8 and the slot is level
+    (|ay| < |ax| / 4, from column 0's high bytes); LINED UP if in that cone but not level;
+    OFF AXIS otherwise.
+  - Close: DOCKED if inside the slot's 28 x 8 rectangle, level and at speed 16 or less; CRASH otherwise.
+- **Status line:** drawn with `station.py`'s 3x5 font. Each message is 32 column bytes in ROM (`MSG`),
+  ORed into band 7 with 4 x LDM/ORM/STM.
+- **Checks:** the station's 67 flight frames and 48 frames placed around the slot (which reach every
+  state) are all pixel-exact. The station computes e even when nothing is drawn, so the status still
+  updates; the ship skips that as before.
+
+### Fly-through and DOCKED
+
+- **Trigger:** a frame whose check says DOCKED sets the sequence counter `SEQ` ($4B84) to 1; CRASH
+  sets it to 64. While `SEQ` is non-zero, the frame skips flight and draws the sequence instead.
+- **Docking (frames 1-39):** frames 1-14 show the slot's rectangle rushing outwards, three nested
+  copies at once, clipped to the screen. Each frame's segments are in a ROM table (`RIX`, `SEGT` at
+  $A580), and each segment goes through the same line code as the edges. Frames 15-39 show
+  "DOCKED", centred.
+- **Crash (frames 64-83):** "CRASH", centred.
+- **End:** the next spawn, with the throttle back at its starting speed.
+- **Pacing:** a sequence frame costs only a few thousand cycles, so each one waits in a 16 x 256 loop
+  to take about as long as a flight frame.
+- **Beside the station:** a camera that passes beside the hull (|c_x| or |c_y| over 64 model units)
+  now reads OFF AXIS, not CRASH.
+- **Checks:** 11 extra test frames cover the sequence, including both ends where it respawns. Every
+  dock case also checks that the calculator's `SEQ` in RAM equals the model's.
+- **Recording:** `python3 flight.py station gif` also records `flight-dock.gif`. It starts on the
+  axis at speed 12, with the spin timed to come round level as the camera reaches the slot.
+
+### Clipping long lines in 3D
+
+Only edges with an end far off screen (t >= 320) or behind the near plane take this path. The edge
+routine already tests the two end codes, and it now sends these edges to `eclip` ($3400) instead of
+skipping them. Normal frames don't run any of it: they are 20 cycles quicker, because the whole-object
+near-plane skip is gone.
+
+- **Bisection in 3D, no division:** start from a point that projects (an end, or an inside point) and
+  walk towards one that doesn't. Each step takes the midpoint, g >> 1 + b >> 1 + (g & b & 1), which
+  can't overflow. It is kept when it is inside the guard frustum (Z >= 256, |X| >> 1 < Z,
+  |Y| >> 1 < Z), where t < 256, so `projx` always succeeds. After 14 halvings, the point is projected
+  and drawn by the usual line code.
+- **Both ends out:** the clip tries the edge's 1/2, 1/4 and 3/4 points for an inside point. If one is
+  inside, it bisects from there towards each end. If none is, the edge is dropped.
+- **Behind the near plane:** an object with vertices behind the near plane is now drawn, clipped,
+  instead of skipped whole.
+- **Docking:** the dock check now fires as the front face reaches the near plane (58 + 5 model units,
+  `ZT`), the moment it can no longer be drawn, so the slot's edges stay on screen until the sequence
+  takes over.
+- **Cost:** about 5-10k cycles per clipped edge. Ship frames that used to blank (ship behind the
+  camera's near plane) or drop lines now cost 120-150k.
+- **Checks:** all flight frames, placed dock cases, 13 frames of the docking run and 3 searched cases
+  (inside only at 1/4, only at 3/4, and nowhere) are pixel-exact. `CLIPS` counts each case.
