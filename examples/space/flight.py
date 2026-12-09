@@ -50,14 +50,26 @@ import clipline as CL
 import lines2 as L
 from ship import VERTS, FACES, EDGES, NORMS, ONE, line, s16
 
+OBJ = "station" if "station" in sys.argv[1:] else "ship"
+if OBJ == "station":                        # the Lantern: hull faces and edges, then the slot on the front
+    import station as ST
+    VERTS = list(ST.VERTS)
+    FACES, EDGES = ship.hull(VERTS)
+    NORMS = [n for n, _ in FACES]
+    FRONT = next(f for f, (n, _) in enumerate(FACES) if n == (0, 0, 60))
+    VERTS += ST.SLOT
+    EDGES = EDGES + [(24 + i, 24 + (i + 1) % 4, FRONT, FRONT) for i in range(4)]
+
 NSTARS = 12
 SPEED = 48                                  # the player's speed, U per frame (< 64: one SBM)
 ZN = 256                                    # the near plane: Z < 256 is out
 KEYS = {"left": 0x08, "right": 0x10, "up": 0x20, "down": 0x40}
-SHIP_TURN = (5, 7)                          # Minsky shifts: own roll (cols 0, 1), own pitch (cols 1, 2)
+TURNS = {"ship": [((0, 1), 5), ((1, 2), 7)],    # Minsky shifts: own roll (cols 0, 1), own pitch (cols 1, 2)
+         "station": [((0, 1), 6)]}[OBJ]          # the station only spins about its axis
 FAR = 320                                   # t >= FAR: the vertex is too far off screen to draw from
-VSH = 3                                     # V = (M v) >> VSH + P
-MOVE = 2                                    # the ship moves (nose hb) >> MOVE a frame
+VSH = {"ship": 3, "station": 1}[OBJ]        # V = (M v) >> VSH + P
+MOVE = {"ship": 2, "station": None}[OBJ]    # the ship moves (nose hb) >> MOVE a frame
+ZLO, ZHI = {"ship": (-8, 39), "station": (-24, 60)}[OBJ]   # respawn unless ZLO <= Z hb < ZHI
 
 
 # ---------------------------------------------------------------- integer helpers
@@ -184,12 +196,19 @@ def axes(yaw, pitch, roll):
     return [[int(round(R[i][j] * ONE)) for i in range(3)] for j in range(3)]
 
 
-SPAWNS = [  # (columns, P): the ship comes in from ahead, nose towards the player, off to one side
+SHIP_SPAWNS = [  # (columns, P): the ship comes in from ahead, nose towards the player, off to one side
     (axes(math.radians(172), math.radians(4), 0.3), [900, 200, 5200]),
     (axes(math.radians(190), math.radians(-3), -0.5), [-1100, -300, 5600]),
     (axes(math.radians(178), math.radians(8), 1.2), [300, -800, 4800]),
     (axes(math.radians(165), math.radians(-6), 2.4), [1300, 500, 6000]),
 ]
+STATION_SPAWNS = [  # the front (docking) face towards the player, a little askew
+    (axes(math.radians(180), math.radians(3), 0.2), [1200, 400, 11000]),
+    (axes(math.radians(170), math.radians(-5), 1.1), [-2000, -600, 12000]),
+    (axes(math.radians(186), math.radians(6), 2.0), [600, -1200, 10500]),
+    (axes(math.radians(176), math.radians(-2), 0.7), [-900, 900, 11500]),
+]
+SPAWNS = SHIP_SPAWNS if OBJ == "ship" else STATION_SPAWNS
 
 rng = random.Random(3)
 STARTAB = []
@@ -222,11 +241,11 @@ class World:
 
     def step(self, keys=0):
         c = self.cols
-        for (p, q), n in zip(((0, 1), (1, 2)), SHIP_TURN):                 # own turn
+        for (p, q), n in TURNS:                                             # own turn
             for i in range(3):
                 c[p][i] = s16(c[p][i] - asr(c[q][i], n))
                 c[q][i] = s16(c[q][i] + asr(c[p][i], n))
-        for i in range(3):                                                  # along the nose
+        for i in range(3 if MOVE is not None else 0):                       # along the nose
             self.P[i] = s16(self.P[i] + asr(c[2][i] >> 8, MOVE))
         for v in [self.P] + self.stars:                                     # the player's speed
             v[2] = s16(v[2] - SPEED)
@@ -240,7 +259,7 @@ class World:
                         v[a] = s16(v[a] + asr(v[b], 4)); v[b] = s16(v[b] - asr(v[a], 4))
         tidy(self.cols, self.frame % 6)
         X, Y, Z = ((v >> 8) for v in self.P)                                # high bytes, signed
-        if Z < -8 or Z >= 39 or not -35 <= X < 35 or not -35 <= Y < 35:
+        if Z < ZLO or Z >= ZHI or not -35 <= X < 35 or not -35 <= Y < 35:
             cs, P = SPAWNS[self.spawn]
             self.cols = [col[:] for col in cs]; self.P = P[:]
             self.spawn = (self.spawn + 1) % len(SPAWNS)
@@ -293,13 +312,13 @@ LTABS, LENTS, PIXA = 0x3C00, 0x3D00, 0x3E00         # the line tables, entries, 
 
 SUBS = 0xA100                                     # the shared routines
 TXPA, TXNA, TYPA, TYNA, SQL, SQH, SHL, SHH = (0xA800 + 0x100 * k for k in range(8))
-STARTA, OFF26, TIDYT, MUL6, SPAWNA, THT = 0xB000, 0xB140, 0xB150, 0xB170, 0xB180, 0xB200
+STARTA, OFFT, TIDYT, SPAWNA, THT = 0xB000, 0xB168, 0xB150, 0xB180, 0xBC00   # THT: 64 bytes per s
 BITY = ROWHI + 0xC0
 # RAM
 VEC = 0x4800                                       # cols (18), P (6), stars (6 each)
 PADDR, STARS = VEC + 18, VEC + 24
-VXYZ, VCODE, VSX, VSY, VIS = 0x4880, 0x48C0, 0x48D0, 0x48E0, 0x48F0
-TC, SPK, STK, THR = 0x4920, 0x4921, 0x4922, 0x4930
+VXYZ, VCODE, VSX, VSY, VIS = 0x4A00, 0x4AB0, 0x4AD0, 0x4AF0, 0x4B10   # up to 28 vertices, 20 faces
+TC, SPK, STK, THR = 0x4B80, 0x4B81, 0x4B82, 0x4B30
 # registers
 # Array ops (ADM, SBM, ...) need the two runs' first registers equal in their low 3 bits,
 # so temporaries are picked to match: TK(r) is the bank-1 pair that lines up with r.
@@ -478,11 +497,11 @@ def emit_motion(a, sl, keys):
     """Own turn, own motion, speed, keys, tidying, respawn."""
     a.ldw(1, VEC)
     a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x37, ireg=1, bank1=False)
-    for (p, q), n in zip(((0, 1), (1, 2)), SHIP_TURN):
+    for (p, q), n in TURNS:
         for i in range(3):
             t = TK(col(p, i)); ld16(a, t, col(q, i)); asrn(a, t, n); a.subm0(col(p, i), t, 2)
             t = TK(col(q, i)); ld16(a, t, col(p, i)); asrn(a, t, n); a.addm0(col(q, i), t, 2)
-    for i in range(3):
+    for i in range(3 if MOVE is not None else 0):
         t = TK(0x32 + 2 * i)
         a.movrr(t, col(2, i) + 1); a.ld(t + 1, 0); a.bit_i(t, 0x80); a.jmp(f"mv{i}", cc="NZ")
         a.ld(t + 1, 0xFF); a.label(f"mv{i}")
@@ -518,7 +537,7 @@ def emit_motion(a, sl, keys):
     a.movrr0(0x1C, T); a.ldw(1, TC); a.st_io(0x1C, 1, 0)
     # respawn
     a.ldw(1, PADDR); a.ldm(0x10, 0x15, ireg=1, bank1=False)
-    for reg, lo, span in ((0x15, 120, 47), (0x11, 93, 70), (0x13, 93, 70)):
+    for reg, lo, span in ((0x15, 128 + ZLO, ZHI - ZLO), (0x11, 93, 70), (0x13, 93, 70)):
         a.movrr(T, reg); a.xr(T, 0x80); a.sb(T, lo); a.jmp("resp", cc="C"); a.sb(T, span); a.jmp("resp", cc="C", neg=True)
     a.jmp("noresp")
     a.label("resp")
@@ -537,6 +556,7 @@ def emit_render(a, lab, vb, nb):
         for j in range(3): a.movrr(M[3 * i + j], col(j, i) + 1)
     ship.emit_chain_bytes(a)
     for k, _ in enumerate(vb):
+        a.brk(600)
         a.ldw(1, DATA + 168 * k); a.cal(lab["matgo"])
         for acc in ACCS: ship.emit_unpack(a, acc)
         a.ldw(1, PADDR)
@@ -549,6 +569,7 @@ def emit_render(a, lab, vb, nb):
             for acc in ACCS: a.stm(acc + 2 * i, acc + 2 * i + 1, ireg=2)
     a.ld(0x6E, 0); a.ld(0x6F, 0xFF)
     for v in range(len(VERTS)):
+        a.brk(100)
         loadw(a, VXYZ + 6 * v); a.cal("outcode")
         a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
         a.an(CODER, 0xFF); a.jmp(f"pi{v}", cc="NZ")
@@ -562,6 +583,7 @@ def emit_render(a, lab, vb, nb):
         a.movrr0(0x26, CODER); a.ldw(2, VCODE); a.st_io(0x26, 2, v)
     a.an(0x6E, 16); a.jmp("stars", cc="NZ"); a.an(0x6F, 0xFF); a.jmp("stars", cc="NZ")
     # faces: e = M^T q (the matrix registers again: the vertex stage used them)
+    a.brk(900)
     a.ldw(1, VEC)
     a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x31, ireg=1, bank1=False)
     for i in range(3):
@@ -596,10 +618,12 @@ def emit_render(a, lab, vb, nb):
         a.movrr0(T0, m); a.swp(T0); a.an0(T0, 0xF0); a.st_io(T0, 0, off_l)
     a.ldw(0, CHAINZ)
     for j in range(3): put(E[j] + 1, 6 * j + 3, 6 * j + 5)
-    a.movrr0(0x10, 0x6A); a.ldw(1, OFF26); a.ld_ro(T, 0x10, ireg=1)          # this s's thresholds to THR
-    a.ld(0x78, THT >> 8); a.movrr0(0x38, T); a.sb(T, -(26) & 0xFF); a.ld(0x79, THT >> 8); a.movrr0(0x39, T)
+    a.movrr0(0x10, 0x6A); a.ldw(1, OFFT); a.ld_ro(T, 0x10, ireg=1)           # this s's thresholds to THR
+    a.ldw(1, OFFT + 9); a.ld_ro(T + 1, 0x10, ireg=1); a.movrr0(0x11, T + 1); a.movrr(0x78, 0x11); a.movrr(0x79, 0x11)
+    a.movrr0(0x38, T); a.sb(T, -(2 * len(NORMS)) & 0xFF); a.movrr0(0x39, T)
     a.ldw(2, THR - 1); a.bup()
     for k, _ in enumerate(nb):
+        a.brk(400)
         a.ldw(1, DATA + 168 * (len(vb) + k)); a.cal(lab["zgo"])
         ship.emit_unpack(a, ACCS[2])
         for i in range(min(4, len(NORMS) - 4 * k)):
@@ -611,15 +635,20 @@ def emit_render(a, lab, vb, nb):
             a.bit_i(lo + 1, 0x80); a.jmp(f"nv{f}", cc="NZ"); a.st_imm(2, 0xFF, "w")
             a.label(f"nv{f}")
     # edges
-    a.ldw(1, VIS); a.ldm(0x50, 0x57, ireg=1); a.ldm(0x5B, 0x5F, ireg=1)
-    flag = lambda f: 0x50 + f if f < 8 else 0x5B + f - 8
+    FL = list(range(0x20, 0x30)) + list(range(0x34, 0x38))     # bank 0: the line code leaves these alone
+    assert len(NORMS) <= len(FL)
+    a.ldw(1, VIS)
+    for k in range(0, len(NORMS), 8):
+        r = FL[k:k + 8][:len(NORMS) - k]; a.ldm(r[0], r[-1], ireg=1, bank1=False)
     for e, (va, vb_, f1, f2) in enumerate(EDGES):
-        a.an(flag(f1), 0xFF); a.jmp(f"dr{e}", cc="NZ")
-        a.an(flag(f2), 0xFF); a.jmp(f"sk{e}", cc="NZ", neg=True)
+        a.brk(40)
+        a.an0(FL[f1], 0xFF); a.jmp(f"dr{e}", cc="NZ")
+        a.an0(FL[f2], 0xFF); a.jmp(f"sk{e}", cc="NZ", neg=True)
         a.label(f"dr{e}")
         a.ld0(0x30, va); a.ld0(0x31, vb_); a.cal("edge")
         a.label(f"sk{e}")
     # stars
+    a.brk(200)
     a.label("stars")
     a.ld(0x6F, STARS & 0xFF); a.ld(0x6E, NSTARS)
     a.label("sl")
@@ -640,10 +669,34 @@ def emit_render(a, lab, vb, nb):
     a.sb(0x6F, -6 & 0xFF); a.sb(0x6E, 1); a.jmp("sl", cc="NZ")
 
 
+class Segs:
+    """The main code spread over free ROM ranges: brk(room) jumps on to the next range when fewer
+    than room bytes are left in this one. One label table serves them all; a jump costs 3 bytes."""
+    RANGES = [(CODE, 0x9FD0), (0x3000, 0x3900), (0xA560, TXPA)]
+
+    def __init__(self):
+        self.asms = [Asm(self.RANGES[0][0])]
+        self.labels = self.asms[0].labels
+
+    def __getattr__(self, name): return getattr(self.asms[-1], name)
+
+    def brk(self, room):
+        cur = self.asms[-1]
+        if cur._here() + room + 3 > self.RANGES[len(self.asms) - 1][1]:
+            nxt = Asm(self.RANGES[len(self.asms)][0]); nxt.labels = self.labels
+            cur.jmp(nxt.org); self.asms.append(nxt)
+
+    def blobs(self):
+        out = []
+        for (org, end), b in zip(self.RANGES, self.asms):
+            code_ = b.assemble(); assert org + len(code_) <= end, hex(org + len(code_)); out.append((org, code_))
+        return out
+
+
 def build_code(w, keys=None, loop=True):
     lab = ship.misc().labels
     vb, nb = ship.batches(VERTS), ship.batches(NORMS)
-    a = Asm(CODE)
+    a = Segs()
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     for k in range(8): a.ld(0x70 + k, 0)
@@ -662,6 +715,7 @@ def build_code(w, keys=None, loop=True):
     a.label("A")
     emit_motion(a, None, keys)
     emit_render(a, lab, vb, nb)
+    a.brk(300)
     a.label("lcd")
     a.ldm_fill(0x70, 0x77, 0)
     for half in (0, 1):
@@ -684,9 +738,10 @@ def build_code(w, keys=None, loop=True):
 def tables():
     sq = [n * n // 4 for n in range(256)]
     bl = lambda x: x.bit_length()
-    th = bytearray(1)
+    th = bytearray(64 * 9)
+    assert 2 * len(NORMS) < 64
     for s_ in range(9):
-        for t in TH[s_]: th += bytes((t & 0xFF, (t >> 8) & 0xFF))
+        th[64 * s_ + 1:64 * s_ + 1 + 2 * len(NORMS)] = b"".join(bytes((t & 0xFF, (t >> 8) & 0xFF)) for t in TH[s_])
     spawn = bytearray(128)
     for k, (cs, P) in enumerate(SPAWNS):
         e = b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for v in cs + [P] for c in v)
@@ -699,18 +754,17 @@ def tables():
             (SQL, bytes(v & 0xFF for v in sq)), (SQH, bytes(v >> 8 for v in sq)),
             (SHL, bytes(max(0, bl(x) - 6) for x in range(256))), (SHH, bytes(bl(x) + 2 for x in range(256))),
             (STARTA, bytes(star)), (SPAWNA, bytes(spawn)), (THT, bytes(th)),
-            (OFF26, bytes(26 * k for k in range(9))),
+            (OFFT, bytes((THT + 64 * k) & 0xFF for k in range(9)) + bytes((THT + 64 * k) >> 8 for k in range(9))),
             (TIDYT, b"".join(bytes((6 * ca, 6 * cb, op == "norm", 0)) for op, ca, cb in TIDY)),
-            (MUL6, bytes(6 * v for v in range(len(VERTS)))), (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
+            (BITY, bytes(L.BIT[y & 7] for y in range(64))), (PIXA, PIX)]
 
 
 def build(w, keys=None, loop=True, name="rom-flight"):
     a, data = build_code(w, keys, loop)
     la = line_code(); lcode = la.assemble()
-    code_ = a.assemble()
-    assert CODE + len(code_) <= 0x9FD0, hex(CODE + len(code_))
+    segs = a.blobs(); ncode = sum(len(c) for _, c in segs)
     sb_ = subs(); sub = sb_.assemble()
-    assert SUBS + len(sub) <= TXPA, hex(SUBS + len(sub))
+    assert SUBS + len(sub) <= Segs.RANGES[2][0], hex(SUBS + len(sub))
     rows = bytes((FB >> 8) + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64))
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
@@ -718,11 +772,11 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     XR.wipe(rom1)
     XR.place(rom1, [(MISC, ship.misc().assemble())] + mat.pages() +
-             [(CODE, code_), (SUBS, sub), (ROWHI, rows), (DATA, b"".join(data)),
+             segs + [(SUBS, sub), (ROWHI, rows), (DATA, b"".join(data)),
               (LINE, lcode), (LTABS, L.tables()), (LENTS, L.entries(la.labels))] + tables())
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return dst, a.labels, len(code_), len(sub)
+    return dst, a.labels, ncode, len(sub)
 
 
 def run(dst, labels, extra_env=None, shot=True):
@@ -774,8 +828,8 @@ def keys_at(k):
             KEYS["down"] | KEYS["right"] if 400 <= k < 430 else 0)
 
 
-if __name__ == "__main__" and sys.argv[1:2] != ["model"]:
-    print(f"ship: {len(VERTS)} vertices, {len(FACES)} faces, {len(EDGES)} edges; {NSTARS} stars")
+if __name__ == "__main__" and "model" not in sys.argv[1:]:
+    print(f"{OBJ}: {len(VERTS)} vertices, {len(FACES)} faces, {len(EDGES)} edges; {NSTARS} stars")
     w, states, drifts = World(), [], []
     for k in range(600):
         states.append(w.copy()); w.step(keys_at(k)); drifts.append(drift(w.cols))
@@ -794,8 +848,9 @@ if __name__ == "__main__" and sys.argv[1:2] != ["model"]:
     print(f"code {ncode} bytes, routines {nsub} bytes")
     dst, _, _, _ = build(World())
     print(f"looping ROM: {os.path.relpath(dst, ROOT)}")
-    if sys.argv[1:] == ["gif"]:
-        print("gif frames:", record_gif(os.path.join(HERE, "flight.gif"), GIF_SCRIPT))
+    if "gif" in sys.argv[1:]:
+        gif = "flight.gif" if OBJ == "ship" else "flight-station.gif"
+        print("gif frames:", record_gif(os.path.join(HERE, gif), GIF_SCRIPT))
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["model"]:
