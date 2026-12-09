@@ -809,7 +809,8 @@ def emit_motion(a, sl, keys):
         base = VEC + 24 * k
         for (p, q), n in o.TURNS:
             assert q == p + 1
-            a.ldw(1, base + 6 * p); a.ldw(2, base + 6 * p - 1); a.ld0(0x1B, n); a.cal("turn")
+            assert n > 4
+            a.ldw(1, base + 6 * p); a.ldw(2, base + 6 * p - 1); a.ld0(0x1B, n - 4); a.cal("turn")
         if o.MOVE is None: continue
         a.ldw(1, base)
         a.ldm(0x20, 0x27, ireg=1, bank1=False); a.ldm(0x28, 0x2F, ireg=1, bank1=False); a.ldm(0x30, 0x37, ireg=1, bank1=False)
@@ -870,19 +871,25 @@ def emit_star_motion(a):
         a.movrr0(0x10, r); a.movrr(t, 0x10); a.xr(t, 0x80); a.swp(t); a.an(t, 0x0F); a.sb(t, 8)
     def add(r, neg=False):                          # r +-= t
         a.movrr0(0x10, t); (a.subrr if neg else a.addrr)(r, 0x10)
+    AK = 0x57                                       # bank 1: the turn keys held
+    a.movrr0(0x10, KEYR); a.movrr(AK, 0x10)
+    a.an(AK, KEYS["left"] | KEYS["right"] | KEYS["up"] | KEYS["down"])
     a.ldw(1, STARS); a.ldw(2, STARS - 1); a.ld(CNT, NSTARS)
     a.label("stl")
     a.ldm(X, X + 3, ireg=1)
+    a.an(AK, 0xFF); a.jmp("sxd", cc="NZ", neg=True)    # no turn keys: skip all four tests
     a.bit_i(KEYR, KEYS["left"]); a.jmp("sxl", cc="NZ"); asr4(Y); add(X); asr4(X); add(Y, True); a.label("sxl")
     a.bit_i(KEYR, KEYS["right"]); a.jmp("sxr", cc="NZ"); asr4(Y); add(X, True); asr4(X); add(Y); a.label("sxr")
     a.bit_i(KEYR, KEYS["up"]); a.jmp("sxu", cc="NZ"); a.sb(Y, SPITCH); a.label("sxu")
     a.bit_i(KEYR, KEYS["down"]); a.jmp("sxd", cc="NZ"); a.sb(Y, -SPITCH & 0xFF); a.label("sxd")
-    a.movrr0(0x10, X + 2); a.movrr0(0x11, F); a.movrr(t, 0x11); a.andrr(t, 0x10); a.jmp("sxs", cc="NZ", neg=True)
+    a.movrr0(0x10, X + 2); a.movrr0(0x11, F); a.movrr(t, 0x11); a.andrr(t, 0x10); a.jmp("sxn", cc="NZ", neg=True)
     for r in (X, Y):                                # stream: r += sign(r) (|r| >> 3)
         a.movrr0(0x10, r); a.movrr(t, 0x10); a.bit_i(t, 0x80); a.jmp(f"sp{r:x}", cc="NZ")
         a.cmp(t); a.rod(t); a.rod(t); a.rod(t); a.an(t, 0x1F); a.cmp(t); a.jmp(f"sa{r:x}")
         a.label(f"sp{r:x}"); a.rod(t); a.rod(t); a.rod(t); a.an(t, 0x1F)
         a.label(f"sa{r:x}"); add(r)
+    a.jmp("sxs")
+    a.label("sxn"); a.an(AK, 0xFF); a.jmp("snx", cc="NZ", neg=True)   # not moved: it can't have left
     a.label("sxs")                                  # off screen: -96 <= x < 96, -64 <= y < 64
     a.movrr0(0x10, X); a.movrr(t, 0x10); a.xr(t, 0x80); a.sb(t, 32); a.jmp("srs", cc="C"); a.sb(t, 192); a.jmp("srs", cc="C", neg=True)
     a.movrr0(0x10, Y); a.movrr(t, 0x10); a.xr(t, 0x80); a.sb(t, 64); a.jmp("srs", cc="C"); a.sb(t, 128); a.jmp("srs", cc="C", neg=True)
@@ -898,10 +905,10 @@ def emit_star_motion(a):
 
 def emit_turn(a):
     """Minsky turn of columns c, c + 1 (I1 at column c, I2 one before): a -= b >> n; b += a >> n
-    on each row, n in bank 0 $1B."""
+    on each row, n - 4 in bank 0 $1B (n > 4: a nibble shift, then single bits)."""
     A_, B_, t = 0x20, 0x28, 0x40
     def shift():
-        a.movrr(0x4C, 0x1B)
+        asrn(a, t, 4); a.movrr(0x4C, 0x1B)
         lab = f"tsh{next(_lab)}"; a.label(lab)
         asrn(a, t, 1); a.sb(0x4C, 1); a.jmp(lab, cc="NZ")
     a.label("turn"); a.ld(CNT, 3)
