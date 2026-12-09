@@ -782,3 +782,20 @@ The code (CODE, $8800) shrank from 4,045 to 2,777 bytes for the ship, 4,752 to 3
 5,500 to 3,744 for both, which leaves 2,350 bytes free in the largest build. The loops cost about 3-4% (a
 median frame of 115k cycles for the ship and 228k for both, from 111k and 221k). All three modes are still
 pixel-exact.
+
+### 8-bit stars
+
+The stars made a fixed 24 divisions a frame (65% of all divisions in the ship-only mode). They are
+points at a great distance, so they are now faked in screen space with no division:
+
+- **State:** each star is 4 bytes: sx, sy (signed, half-pixels from the centre, Y up), its depth
+  class as a flag bit, and a spare byte. The pixel is (48 + sx >> 1, 31 - sy >> 1).
+- **Roll:** the same Minsky pair (>> 4) as the 3D vectors, on the bytes. Rolling the camera rolls
+  the screen, so this matches the 3D version.
+- **Pitch:** sy moves by 6 half-pixels, since one Minsky step (1/16 rad) is 3 pixels at F = 48.
+- **Flying forward:** each of 4 depth classes has an 8-bit accumulator that adds (4 speed) >> class
+  a frame. When it overflows, that class's stars stream outwards: s += sign(s) (|s| >> 3). Near
+  classes overflow often and far ones rarely, which gives the parallax.
+- **Respawn:** a star that leaves the screen comes back near the centre from a 32-entry table.
+- **Cost:** about 11-12k cycles a frame less in every mode (median 104k for the ship, 167k for the
+  station, 216k for both). The code grows by about 320 bytes. All three modes are still pixel-exact.
