@@ -823,3 +823,48 @@ each object now has a straight-line face routine instead:
 - **ROM:** about 50 bytes a face. The emulator fetches instructions below $1800 from the CPU's
   internal ROM, so code can't go in the free low area; the ship's face routines sit at $38C0 and
   the station's in the main code. The normals' batches are no longer in ROM.
+
+## Solid rendering, clipped up close (model)
+
+`solid.py` is a Python model of solid rendering for the docking demo. Like
+`examples/solids`, it draws into an edge-flag buffer filled by a running xor
+along each row. Unlike them, it is clipped for close-ups:
+
+```bash
+python3 examples/space/solid.py
+```
+
+**What each edge draws:**
+- A visible black face's edge is a **boundary**: one toggle per row.
+- An edge whose two sides would look the same is a **line**: two toggles per
+  row, one pixel thick. That covers a white face against the background, two
+  white faces, and two black faces (the line shows white).
+- The slot is a **decal**: a boundary polygon on the front face, which inverts
+  it.
+
+**Clipping:**
+- **Near plane.** Faces are clipped in 3D before projecting. The cut adds a
+  boundary edge, so a black face stays closed.
+- **Top and bottom.** Off-screen rows are skipped. The first visible row's x
+  comes from one division, and the pixels are the same as for the unclipped
+  edge.
+- **Right.** Toggles past column 95 are dropped, because the row's xor has
+  already finished.
+- **Left.** Each row starts outside at column 0, so every boundary crossing to
+  the left of the screen still flips it. Off-left boundary rows toggle column 0
+  instead, as one bit mask per band. A line's two toggles would cancel there,
+  so they're dropped.
+
+**The slot's inside.** The slot is an inside-out box, with its normals
+pointing inwards. It's drawn in place of the decal while the camera is within
+its cross-section, where all of it shows through the mouth.
+
+**Checking it.** The model is checked against a per-pixel parity fill of the
+clipped, projected black faces. It covers a fly-in to the slot and into it,
+the hull off the left, off the top and through the near plane, and the ship
+close up. The worst run of wrong pixels in any row is 2, which is edge
+rounding; a fill leak would run to the edge of the screen.
+
+The model walks every row of an edge. Native code would jump over the
+off-left and off-right stretches with one division each, at the row where
+x crosses 0 or 95.
