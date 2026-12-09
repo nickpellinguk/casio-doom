@@ -91,7 +91,7 @@ def div128(a, z):
 
 
 def pix(t): return (48 * t + 64) >> 7
-_SOLID = "station" in sys.argv[1:]                  # (solid drawing: inside points unclamped, as p16 gives them)
+_SOLID = True                  # (solid drawing: inside points unclamped, as p16 gives them)
 TXP = bytes(min(255 if _SOLID else 95, 48 + pix(t)) for t in range(256))
 TXN = bytes(max(0, 48 - pix(t)) for t in range(256))
 TYP = bytes(max(0, 32 - pix(t)) for t in range(256))
@@ -316,6 +316,10 @@ STATION_SPAWNS = [  # the front (docking) face towards the player, a little aske
 ]
 
 
+SHIP3 = [(0, 0, 62), (-10, 14, 6), (10, 14, 6), (-58, 0, -22), (58, 0, -22), (-16, 10, -34),
+         (16, 10, -34), (-16, -8, -34), (16, -8, -34), (-10, -10, 2), (10, -10, 2)]   # as solid.py's
+
+
 class Obj:
     """One kind of object: its model, how it moves, where it starts."""
     def __init__(self, kind):
@@ -326,6 +330,8 @@ class Obj:
             front = next(f for f, (n, _) in enumerate(F) if n == (0, 0, 60))
             V += ST.SLOT
             E = E + [(24 + i, 24 + (i + 1) % 4, front, front) for i in range(4)]
+        elif _SOLID:                            # the solid ship: three strips across the top and the bottom
+            V = list(SHIP3); F, E = ship.hull(V)
         else:
             V, F, E = ship.VERTS, ship.FACES, ship.EDGES
         self.VERTS, self.FACES, self.EDGES, self.NORMS = V, F, E, [n for n, _ in F]
@@ -520,7 +526,7 @@ def draw_obj(fb, o, cols, P):
 # are clipped only at the near plane, by the same bisection as the wireframe's clip, from the end in
 # front (so either face gets the same point); every point in front projects to 16-bit screen
 # coordinates, and the walk clips to the screen per row (columns left of the screen go to column 0).
-SOLID = MODE == "station"
+SOLID = True
 import solid as SD
 
 
@@ -552,7 +558,11 @@ def face_colours(o):
             k = max(range(len(ref)), key=lambda f: np.array(n) @ ref[f][1])
             out.append(ref[k][2])
         return out
-    return [False] * len(o.FACES)
+    out = []                                    # as solid.ship(): the middle strip black on top, white below
+    for n, _ in o.FACES:
+        n = np.array(n, float) / np.linalg.norm(n); middle = abs(n[0]) < .1
+        out.append(bool(middle) if n[1] > .2 else bool(not middle) if n[1] < -.2 else False)
+    return out
 
 
 for _o in OBJS: _o.BLACK = face_colours(_o)
@@ -871,9 +881,9 @@ def emit_clip(a, line_entry):
 # ---------------------------------------------------------------- the solid drawing, natively
 # draw_solid step for step. SOLC: the routines. VXL.. (RAM): each vertex's 16-bit screen point, at
 # the same low byte as its VCODE entry. CUTN, CUTP: per face, the near-plane cuts so far (2 points).
-SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180)            # p16, ncut; the edge pass; the walker; its fast rows
-SOLE = (0x3880, 0xA800, 0xBC00, 0x3400)
-SOLT = [0x3100 + 0x80 * k for k in range(len(OBJS))]   # per object: EACT (a byte per edge), FBLK (per face)
+SOLC = (0x36F0, 0xA520, 0xB8A0, 0x3180 if MODE != "both" else 0x9E00)   # p16, ncut; the edge pass; the walker; its fast rows
+SOLE = (0x3880, 0xA800, 0xBC00, 0x3400 if MODE != "both" else 0x9FD0)
+SOLT = [(0x3100 if MODE != "both" else 0x2A00) + 0x50 * k for k in range(len(OBJS))]   # per object: EACT (a byte per edge), FBLK (per face)
 VXL, VXH, VYL, VYH = 0x4DB0, 0x4DD0, 0x4DF0, 0x4E10
 CUTN, CUTP = 0x4C00, 0x4C20
 PX, PY = 0x64, 0x6C                                 # bank 1: p16's point
@@ -901,7 +911,7 @@ def solid_tables():
     out = []
     for k, o in enumerate(OBJS):
         t = bytes(edge_act(o, e) for e in range(len(o.EDGES))) + bytes(int(b) for b in o.BLACK)
-        assert len(t) <= 0x80
+        assert len(t) <= 0x50
         out.append((SOLT[k], t))
     return out
 
@@ -1858,7 +1868,7 @@ def build(w, keys=None, loop=True, name="rom-flight"):
     la = line_code(); lcode = la.assemble()
     code_ = a.assemble(); ncode = len(code_); faces = a.faces.assemble()
     assert FACEC + len(faces) <= LTABS, hex(FACEC + len(faces))
-    assert CODE + ncode <= 0x9FD0, hex(CODE + ncode)
+    assert CODE + ncode <= (0x9E00 if MODE == "both" else 0x9FD0), hex(CODE + ncode)
     sb_ = subs(); sub = sb_.assemble(); clipc = sb_.clip.assemble(); solc = [b.assemble() for b in sb_.sol]
     for o, e, c in zip(SOLC, SOLE, solc): assert o + len(c) <= e, (hex(o), hex(o + len(c)))
     assert CLIPC + len(clipc) <= DESC, hex(CLIPC + len(clipc))

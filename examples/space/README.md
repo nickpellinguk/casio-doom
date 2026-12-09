@@ -910,3 +910,27 @@ buffer, filled by a running xor along each row as it goes to the LCD.
 - **ROM.** The routines take about 1.9 KB, in four free gaps: `p16` and the near cut at $36F0, the
   edge pass at $A520, the walker at $B8A0 and the fast rows at $3180. The tables are at $3100.
   Ship and both modes are unchanged, and still wireframe.
+
+### The solid three-strip ship (all modes)
+
+Every mode now draws solid. The flight ship is `solid.py`'s three-strip ship: 11 vertices,
+15 faces and 24 edges. Its colours follow the same rule: black down the middle of the top, white
+down the middle of the bottom. It goes through the same routines as the station, with its own
+`EACT`/`FBLK` tables found through its descriptor.
+
+- **Checks.**
+  - The ship's 67 flight frames are pixel-exact.
+  - 20 close-ups are pixel-exact: tumbled, near the camera and through the near plane.
+  - Both mode's 67 frames and 78 dock cases are pixel-exact.
+  - `solid_check.py` (any mode) compares the model with parity fills. The worst run of wrong
+    pixels is 4: two neighbouring narrow strips, each one pixel off from rounding.
+- **Cycles (median / max):**
+
+  | Mode | Median | Max |
+  |---|---|---|
+  | Ship | 132,768 | 237,760 |
+  | Station | 197,982 | 303,326 |
+  | Both | 263,464 | 336,378 |
+
+- **ROM in both mode.** The fast rows move to $9E00 (the main code must end before them) and the
+  edge tables to $2A00, beside the ship's low-ROM data.
