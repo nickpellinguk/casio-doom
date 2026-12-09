@@ -1,0 +1,496 @@
+# Space engine for the NM-320
+
+An original wireframe space-flight engine for the Casio fx-7000G / FX-8000G, built to
+see whether the core of an early-1980s 3D space game can run on this very different
+8-bit CPU. `PLAN.md` has the plan and lists which techniques were learned from where.
+
+## Milestone 1: the maths kernel
+
+`kernel.py` builds and checks the kernel: it generates NM-320 code and runs it on the
+emulator. The code loops over test cases stored in ROM and writes its answers to RAM.
+The script then checks every answer against Python and times the loop.
+
+```bash
+python3 examples/space/kernel.py
+```
+
+| Routine | What it computes | Cases | Exact | Cycles | Time at ~0.91 MHz |
+|---|---|---|---|---|---|
+| `mul` | signed 8 × 8 → 16 | 120 | yes | ~285 | 315 µs |
+| `mul`, biased inputs | the same, inputs stored as value+128 | 120 | yes | ~235 | 260 µs |
+| `dot3`, biased inputs | 16-bit dot product of two signed 3-vectors | 62 | yes | ~790 | 870 µs |
+| `recip` | 1/z for z = 128…32767, as an 8-bit mantissa and a shift | 66 | yes | ~555 (with up to 7 shifts) | 610 µs |
+
+The cycle figures leave out the test loop's own cost, about 64 cycles per case. `recip`
+is exact against its definition, and its relative error against the true 1/z is at most
+0.55%.
+
+### How the multiply works
+
+The multiply uses quarter squares: a·b = ⌊(a+b)²/4⌋ − ⌊(a−b)²/4⌋. The inputs are
+biased by 128, so both table indices come straight out of 8-bit arithmetic with no sign
+handling:
+
+- a′+b′ gives the index for (a+b), with the carry as bit 8;
+- a′−b′+256 gives the index for (a−b), with "no borrow" as bit 8.
+
+The table holds 512 16-bit entries in 1 KB of external ROM. Ship models in ROM and the
+orientation matrix in RAM can be stored biased, which is where the faster variant comes
+from.
+
+### What the profile shows
+
+Almost every NM-320 instruction here costs about 10 cycles. A register-offset table read
+costs 18. The two table lookups (page select, then low and high bytes) are about
+two-thirds of the multiply. A branch-free page select worked out on paper comes to
+about the same cost, so the multiply stays as it is for now.
+
+### Against the 6502
+
+A 2 MHz 6502 does a shift-and-add 8 × 8 multiply in very roughly 60–75 µs. With log
+tables, as the more advanced versions of that era's space games used, it takes about
+20–30 µs. Our multiply takes about 260 µs, so it is **about 4–10× slower per multiply**.
+Most of that gap is the clock: the NM-320 runs at about 0.91 MHz here against the
+6502's 2 MHz.
+
+The plan's budget of ~175 multiplies per ship would take about 45 ms per ship. That
+would allow roughly 15–20 fps for one ship with nothing else, and too little for several
+ships. So milestone 2 has to multiply less, not faster.
+
+## SIMD multiplies: four lanes in one register run
+
+The NM-320's array instructions work through a run of up to 8 registers in one
+instruction, at 6 + 4n cycles. A run of 8 registers holds **four 16-bit lanes**, so one
+ROUM doubles four numbers and one ADM adds four. `simd.py` builds multiplies on that:
+
+- **Shared multiplier.** Each lane holds a different value, and all four are multiplied
+  by the same m, top bit first (Horner): acc = 2·acc + (lanes if this bit of m is set).
+  The vertex transform always has this shape: one matrix entry times the same
+  coordinate of four vertices.
+- **A whole matrix row in one pass.** The three terms of a row share each shift:
+  acc = 2·acc + Σⱼ (lane j if bit b of |mⱼ| is set). One pass gives x·m₀ + y·m₁ + z·m₂
+  for four vertices.
+- **No lane crosses into its neighbour.** Coordinates are stored as x+128 (0…255). A
+  negative mⱼ flips lane j to its complement with one XRM, because
+  m·x = |m|·(255−x′) − 127|m|. So lanes only ever grow, and stay below 32 768 before
+  each shift (|m| ≤ 64 is a unit vector).
+- **The constant left over** (128m or 127|m| per term) depends only on the row. It is
+  worked out once per row per frame and subtracted at the end.
+
+```bash
+python3 examples/space/simd.py
+```
+
+| Pass | Multiplies | Cases | Exact | Cycles | Per multiply |
+|---|---|---|---|---|---|
+| `mul4`: one m × four values | 4 | 63 | yes | 654 | 164 |
+| `row4`: one matrix row · four vertices | 12 | 63 | yes | 1295 | **108** |
+| scalar quarter-square multiply (above) | 1 | 120 | yes | ~235 | 235 |
+
+The row setup (|mⱼ|, signs, the constant) is done once per row per frame, not per
+vertex, so its cost is spread across every vertex of every ship.
+
+A 12-vertex ship needs 3 passes for each of the 3 rows, about 11.7 k cycles, against
+25 k with the scalar multiply.
+
+### Where the remaining time goes, and what comes next
+
+In a `row4` pass:
+
+| Part | Cycles |
+|---|---|
+| Testing 21 bits (BIT plus a jump) | ~420 |
+| Adds (ADM, about half the bits) | ~380 |
+| Shifts (ROUM) | ~230 |
+| Clearing, the constant, flips | the rest |
+
+Two ways to cut the bit tests:
+
+- **Eight vertices per test.** Two accumulators of four lanes each share every bit
+  test. That needs 48 bank-0 registers for lanes. Estimate: about 80 cycles per
+  multiply.
+- **Code generated per row.** NM-320 code can run from RAM. Once per row per frame,
+  write out the straight-line ROUM/ADM sequence for that row's bits, with no tests and
+  no jumps. Then call it once per batch. About 80 bytes of RAM per row. Estimate:
+  about 60 cycles per multiply.
+
+## The pass written into RAM
+
+`gen.py` takes the bit tests out of the pass. NM-320 code can run from RAM, so once per
+row per frame a generator walks the row's bits and writes the pass into RAM as
+straight-line code:
+
+- one clear, plus a carry clear;
+- one ROUM per bit;
+- one ADM for each set bit;
+- four constant subtractions, then RTN.
+
+Each batch of four vertices is then just a CAL into RAM.
+
+To keep the generator cheap:
+
+- **Both forms of the lanes are kept.** Each batch holds x′ and its complement, so a
+  negative term needs no flip.
+- **The sign is chosen once per row.** The ADM encodings for the two forms differ only
+  in their middle byte, so the row setup keeps that byte in a register and the
+  generator writes it with one store.
+- **Bits are tested by shifting.** The generator shifts |mⱼ| left with BIU (4 cycles)
+  and branches on the carry, instead of using BIT.
+
+```bash
+python3 examples/space/gen.py
+```
+
+| | Cycles | Per multiply |
+|---|---|---|
+| Pass (CAL into RAM), one row · four vertices | 695 | **58** |
+| Generating a row's pass, once per row per frame | ~1000 | |
+| Tests | 64 cases, all exact | |
+
+The generated pass is at most 100 bytes of RAM per row.
+
+| Way of doing the vertex transform | 12 vertices | 16 vertices |
+|---|---|---|
+| Scalar multiply | ~25 k | ~34 k |
+| SIMD, bit tests in the pass | ~11.7 k | ~15.5 k |
+| SIMD, pass written into RAM (generation included) | **~9.3 k** | **~11.4 k** |
+
+Generating a row costs about the same as the time it saves in 1.7 passes. So it wins
+from two batches (8 vertices) up, and the bigger the ship, the bigger the win.
+
+## General-purpose SIMD multiply by nibble
+
+**This is the maths starting point for the engine.** `nibble.py` multiplies a run of
+four 16-bit lanes by any 8-bit m, signed or unsigned. The lanes may be signed, and
+nothing is tied to a vector size or an angle range.
+
+### Lanes as one big integer
+
+A run of 8 registers is one 64-bit number, N = x₀ + x₁·2¹⁶ + x₂·2³² + x₃·2⁴⁸.
+
+- **Exact arithmetic.** ADM, SBM, ROUM and DIUM on the run are exact arithmetic on N,
+  modulo 2⁶⁴. So any sequence of them computes m·N exactly.
+- **Each lane comes out right** whenever its own result fits in 16 bits.
+- **Crossings cancel.** A carry or borrow that crosses a lane boundary part-way through
+  is undone by the arithmetic that follows.
+- **Reading lanes out.** Only when the lanes are read out separately does each negative
+  lane hand its borrow back (add 1 to the lane above). `unpack` does this in ~107
+  cycles. Packed results can go straight into the next SIMD operation.
+
+### The multiply: acc = m·X
+
+1. **Five forms of X.** X is kept in bank 0 as X, 2X, 4X, 8X and 16X. They are built
+   once per multiplicand (~900 cycles including the load) and reused for every m it
+   meets.
+2. **The high-nibble routine** sets acc = H·X with the fewest ADM/SBMs of the five
+   forms, shifts the run up a nibble (one DIUM), and jumps to the low-nibble routine.
+3. **The low-nibble routine** adds L·X the same way and returns.
+4. **Each routine is the shortest possible**, found by exhaustive search: at most 2
+   terms for a signed high nibble, 3 for the others.
+
+### Layout: a 16-byte stride, so no tables
+
+Each group of 16 routines fills one page, 16 bytes apart. So the routine for a nibble
+is found directly from m:
+
+- the high routine starts at page + (m & $F0);
+- the low routine starts at page + 16·(m & $0F), which is a nibble swap and an AND.
+
+The dispatch, per multiply, is two moves, two ANDs, a 4-cycle nibble swap and a CAL to
+a trampoline that makes the indirect jump.
+
+### Signed m: no nibble shift
+
+For a signed m, X is kept in seven forms instead of five: X, 2X, 4X … 64X. These fill all
+56 general bank-0 registers, so the two jump bytes live in the low bytes of the unused
+V1/V2 index registers.
+
+- **The high routine builds 16H·X directly** from 16X, 32X and 64X, so it needs no
+  DIUM. For example −8 = −64−64 and 7 = 64+32+16, at most 3 terms.
+- **The saving.** Across all 16 values that is only 2 more terms than before, and it
+  drops a 38-cycle DIUM from 15 of them.
+
+### Unsigned m: as before
+
+The unsigned high page keeps clear, terms (from X…16X), then DIUM, because 15·16 can't be
+made cheaply from 16X, 32X and 64X. The two unsigned routines that need three terms
+(11 and 13) finish in an 18-byte spill area.
+
+### Building the forms
+
+The forms are built through a RAM copy of X: one LDM per form, then shifts.
+
+- **DIUM** multiplies by 16 and leaves carry clear.
+- **ROUM** multiplies by 2. It adds through the carry, so it needs a 10-cycle carry
+  clear first, unless a DIUM has just cleared it.
+
+```bash
+python3 examples/space/nibble.py
+```
+
+| m | Forms | 4-lane multiplies | Exact (packed and unpacked) | Cycles | Per lane | Building the forms (incl. test loads) |
+|---|---|---|---|---|---|---|
+| signed −128…127, lanes ±255 | 7 | 99 | yes | **260** | **65** | ~1240 per X |
+| unsigned 0…255, lanes ±128 | 5 | 99 | yes | 292 | 73 | ~930 per X |
+
+The two extra forms cost about 310 cycles per multiplicand and save about 29 per signed
+multiply. A caller that applies only a few multipliers to each X can build just the five
+forms (`emit_forms(a, 5)`) and use the unsigned page with sign handling.
+
+How the cost of a 4-lane signed multiply came down:
+
+| Version | Cycles |
+|---|---|
+| First version, with jump tables | 365 |
+| Pages set once, nibbles built straight into I0 | 315 |
+| 16-byte stride, no tables | 289 |
+| High routine from 16X/32X/64X, no DIUM | **260** |
+
+### Tried and set aside: chaining the routines through the return stack
+
+The idea:
+
+- Each routine is just its terms plus RTN.
+- The caller pushes the chain of routine addresses below its own return address, so each
+  RTN pops the next routine.
+- One clear and one DIUM would serve a whole dot product.
+
+Why it doesn't pay for a single multiply: any deeper CAL overwrites the chain slots, so
+all six chain bytes have to be rewritten every time, about 85 cycles. Worth revisiting
+for dot products.
+
+## Dot products, chained through the return stack
+
+`dot.py` computes acc = m₀·X₀ + m₁·X₁ + m₂·X₂ for four 16-bit lanes, with the mⱼ signed
+bytes. The nibble routines are chained through the return stack: each routine ends in
+RTN, which pops the next routine.
+
+- **Expanded vectors.** Each Xⱼ is kept as its seven forms X, 2X … 64X, 56 bytes. For a
+  ship's vertices these are model constants and sit in ROM.
+- **The chain.** Bank 0 holds one vector's forms at a time, so the chain is:
+
+  LOAD, H(m₀), L(m₀), LOAD, H(m₁), L(m₁), LOAD, H(m₂), L(m₂), EXIT
+
+  - LOAD pulls the next seven runs through a post-incrementing pointer.
+  - H adds 16H·X straight from 16X/32X/64X.
+  - L adds L·X from X…16X.
+  - Every routine is the fewest terms, then RTN.
+- **No clear or shift inside the chain.** The accumulator is cleared once per dot
+  product, and nothing in the chain shifts it.
+- **The chain buffer.** It is 20 bytes of RAM. Its constant bytes (pages, LOAD, EXIT)
+  are written once. Per dot product only the six routine low bytes are written, straight
+  from the nibbles (16-byte stride).
+- **Entry and exit.** The entry saves SP, points SP at the buffer and RTNs into it. EXIT
+  restores SP, and its RTN returns to the caller.
+
+```bash
+python3 examples/space/dot.py
+```
+
+| | |
+|---|---|
+| Dot products (3 terms × 4 lanes) | 30, all exact |
+| Cycles per dot product | **1833** (611 per 4-lane multiply-add, 153 per lane) |
+| ROM | two 16-routine pages (244 and 247 bytes), plus 42 bytes of entry/LOAD/EXIT |
+| RAM | the 20-byte chain buffer |
+
+Where the cycles go, per dot product:
+
+| Part | Cycles |
+|---|---|
+| Loading the forms (3 × 7 runs of 8 bytes) | ~1000 |
+| The nibble routines' adds, subtracts and RTNs | ~465 |
+| Writing the chain's six low bytes, and the CAL | ~250 |
+| Entry (clear, save SP) and exit | ~110 |
+
+The arithmetic is now cheap: about 155 cycles per term for both nibbles. Loading the
+forms is over half the time, because bank 0 holds one vector's forms at a time.
+
+## A matrix times four vectors
+
+`mat.py` computes a 3×3 matrix (signed bytes) times four vectors at once. The chain runs
+column by column, so each Xⱼ's forms are loaded once and used for all three rows:
+
+```
+LOAD, H0, L0, H1, L1, H2, L2   (column 0)   … columns 1 and 2 …   EXIT
+```
+
+- **Accumulators.** Each row has its own accumulator in bank 1 ($48, $50, $60).
+- **Routine pages.** Each row has its own high and low page, so there are six pages.
+- **The chain.** It is 44 bytes of RAM. Only its 18 routine low bytes are written per product.
+
+```bash
+python3 examples/space/mat.py
+```
+
+| | |
+|---|---|
+| Products (3×3 matrix × 4 vectors) | 24, all 72 rows exact |
+| Cycles per product | **3327** (1109 per row, 370 per 4-lane multiply-add, 92 per lane) |
+| ROM | six pages of about 245 bytes, plus 48 bytes |
+| Compared with three separate dot products | 5499 cycles; this is 40% fewer |
+
+That is 36 signed 8×16-bit multiply-adds in 3327 cycles.
+
+## Milestone 2: one tumbling ship
+
+![The ship tumbling on the emulated fx-7000G](ship.gif)
+
+`ship.py` draws an original 9-vertex ship as a hidden-line wireframe, entirely on the
+NM-320. Each frame:
+
+1. **Turn.** The three axis vectors (16-bit, 1.0 = $7000) turn by two Minsky rotations of
+   1/16 rad. The matrix bytes are their high bytes. A Python run of 5000 frames stays
+   within 4% of orthonormal, so this milestone needs no tidying.
+2. **Chain.** The matrix's routine bytes are written into the `mat.py` chain once per
+   frame, plus a 6-byte chain for the depth row alone.
+3. **Vertices**, four per CAL through the matrix. They are then projected through one
+   4 KB table, P[z][x] = x·F/(D+z), indexed by the lanes' high bytes.
+4. **Faces**, four normals per CAL through the depth-row chain. A face is visible when its
+   view depth is below a per-face threshold, so the test is correct under perspective.
+5. **Edges** are drawn if either face is visible, by `lines.py` (next section).
+6. **LCD.** The buffer streams out 8 bytes at a time and is cleared behind. The line cells
+   already write the LCD's bit order, so nothing is reordered.
+
+The Python model takes the same integer steps. Its frames match the emulator's LCD
+pixel for pixel.
+
+```bash
+python3 examples/space/ship.py
+```
+
+Add `gif` to also record the GIF.
+
+| Frame | Cycles | fps (at 910 k cycles/s) | First version |
+|---|---|---|---|
+| 0 | 50,486 | 18.0 | 60,488 |
+| 7 | 61,340 | 14.8 | 74,574 |
+| 40 | 53,592 | 17.0 | 64,586 |
+| 111 | 53,706 | 16.9 | 64,700 |
+| 250 | 49,604 | 18.3 | 59,572 |
+| 399 | 58,764 | 15.5 | 71,038 |
+
+Where frame 40's cycles go:
+
+| Part | Cycles | First version |
+|---|---|---|
+| Sending to the LCD, with the clear | 17,832 | 22,248 |
+| Line drawing | 13,712 | 20,310 |
+| Matrix chains (3 vertex batches, 4 normal batches) | ~13,800 | ~13,800 |
+| Unpacking and projecting the vertices | 3,040 | 3,040 |
+| Turning the axes and writing the chains | 2,224 | 2,224 |
+| Edge selection | 1,570 | 1,570 |
+| Face tests | 1,426 | 1,426 |
+
+### Line drawing: walks through precompiled cells
+
+The first line routine was an ordinary Bresenham loop. It did a read, OR and write of RAM
+for every pixel, plus a loop count and a branch: 96 cycles a pixel. `lines.py` replaces
+it.
+
+- **The block.** A line works on an 8-byte block of the frame buffer held in registers
+  $00–$07. Memory is read with one LDM and written with one STM per block.
+- **The cells.** There is one precompiled cell per (register j, row k of the band). Where
+  the code is running *is* the pixel position. A cell is three instructions:
+  `OR R_j,bit_k`, the Bresenham subtract, and a conditional jump. It falls through to
+  the next cell along the major axis, so **every pixel costs 30 cycles**.
+- **No cost for a minor step.** The step's `ERR += major` is deferred into a second grid
+  of cells. Those cells add (major − minor) instead, and there a carry means "no step".
+  So a step costs no extra instructions.
+  - The first grid is laid out along the major axis.
+  - The second is laid out along the diagonal.
+  - Each grid's usual successor is its fall-through.
+- **No end test per pixel.**
+  - Mostly-horizontal lines enter their first block part-way in (Duff's device), so the
+    line ends exactly at a block end. The block count is the only test.
+  - Mostly-vertical lines are counted in bands. The last band is walked to its bottom,
+    then the rows past the end are masked off.
+- **Setup is one path per quadrant.** Each path is fixed for a quadrant and major axis,
+  so it has no direction tests.
+  - The entry cell comes from two table reads. Row k of each x-major grid starts its own
+    page, with cell j at byte 9j.
+  - The rest of those pages holds the diagonal chains and the stubs.
+- **The LCD's bit order is free.** Each cell's OR immediate is its row's bit in the LCD's
+  own order (3,2,1,0,7,6,5,4). The buffer goes to the LCD as it is, which saves the
+  3,000 cycles of nibble swaps per frame.
+
+Frame 40, lines: 13,712 cycles for 11 lines and 154 pixels (it was 20,310):
+
+| Part | Cycles |
+|---|---|
+| Cells (30 a pixel, incl. a few rows walked past the ends) | 4,990 |
+| Setup (~450 a line) | 4,938 |
+| Block and band changes | 3,076 |
+| Masking the last band of mostly-vertical lines | 708 |
+
+Across 18 sampled frames, line drawing averages 17,776 cycles, down from 26,208 (−32%).
+The pixels themselves now cost a third of what they did. This ship's lines are short,
+about 15 pixels, so per-line costs are now the larger share.
+
+The code is 7.2 KB, in the free CPU $1800–$3BFF window, plus 0.8 KB of tables.
+
+## Unrolled into ROM: the model's coordinates baked into code
+
+(A specialised alternative, kept for comparison.)
+
+A ship's vertex coordinates never change; only its rotation matrix does. `unroll.py`
+turns the SIMD around:
+
+- **Lanes hold a matrix column.** The four lanes of a run hold column j of the matrix
+  (m₀ⱼ, m₁ⱼ, m₂ⱼ) and a spare.
+- **Each vertex is a ROM routine.** It is straight-line code computing
+  x·col₀ + y·col₁ + z·col₂, with the bits of x, y and z fixed in the code: one ROUM per
+  bit, one ADM per set bit. That gives all three output coordinates at once, with no
+  bit tests and nothing generated per frame.
+- **Signs are fixed in the code too.** Columns are kept in RAM in two forms, m+64 and
+  64−m (both 0…128). The routine for a negative coordinate adds the second form. Either
+  way the leftover is K = 64(|x|+|y|+|z|), a constant of the vertex.
+- **The constant costs nothing.** The lanes start at (B−K)/2ˢ, loaded from ROM, where
+  S is the vertex's shift count. So every result comes out as its true value plus one
+  fixed bias B. B is chosen per model: a multiple of 64 and at least the model's largest
+  K. A single LDM therefore replaces the clear and all the constant subtractions.
+- **Per ship per frame**, the columns are loaded with six LDMs (~230 cycles). The engine
+  keeps each ship's matrix in RAM in that form.
+
+```bash
+python3 examples/space/unroll.py
+```
+
+| Coordinates | Vertices | Exact | Per vertex | Per multiply |
+|---|---|---|---|---|
+| Random, −127…127 | 43 | yes | 704 | 78 |
+| Designed: 0, 8, 16, 24 … 96 | 40 | yes | 456 | 51 |
+| The same model stored at 1/8 scale: 0, 1, 2 … 12 | 42 | yes | **335** | **37** |
+
+The model's 1/8 scale goes back in for free at the perspective step.
+
+### All the approaches so far, for a 12-vertex ship
+
+| Approach | Cycles per frame |
+|---|---|
+| Scalar quarter-square multiply | ~25 k |
+| SIMD, bit tests at run time | ~11.7 k |
+| SIMD, pass generated into RAM each frame | ~9.3 k |
+| **Unrolled in ROM, designed model at 1/8 scale** | **~4.3 k** (including loading the columns) |
+
+ROM cost: about 3 bytes × (ROUMs + ADMs) + 5 bytes of code, plus 8 bytes of starting
+lanes, per vertex. That is about 40 bytes per vertex.
+
+The same trick fits everything that multiplies by a model constant:
+
+- **Face normals for back-face culling.** A constant normal · a variable view vector.
+- **Ship-to-ship geometry** taken from model data.
+
+### Speed-up for milestone 2: product palettes
+
+A ship model uses only a handful of distinct coordinate values, for example ±8, ±16,
+±24 and ±40. So once per frame, for each of the 9 matrix entries, we can compute its
+product with each value in the model's coordinate palette.
+
+- That costs 9 × (palette size) multiplies per ship, whatever its vertex count.
+- Each vertex is then 9 table reads and 6 additions, with no multiplies.
+- For a 12-vertex ship with a 4-value palette (the sign is free), that is 36 multiplies
+  instead of 108.
+
+This trick only works because the ship designs are our own: we can choose their
+coordinates.
