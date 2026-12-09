@@ -30,8 +30,9 @@ Per frame, all on the calculator:
    to the screen edge, so there is no clipping in 3D. Edges with both ends beyond one plane
    are skipped, and so (for now) are edges with a far end. A ship with a vertex behind the
    near plane is not drawn.
-5. Stars. Each star's outcode is checked; a star that has left the view comes back from a
-   table, far away. Each is projected like a vertex and plotted.
+5. Stars. Faked in screen space with bytes: (sx, sy) in half-pixels and a depth class. Roll turns
+   them by the same Minsky pair as the 3D vectors, pitch shifts them, and flying forward streams
+   them outwards by |s| >> 3 whenever their class's speed accumulator overflows. No division.
 
 The Python model follows the same integer steps, so the LCD is compared pixel for pixel.
 
@@ -343,21 +344,52 @@ class Obj:
 OBJS = [Obj(k) for k in {"ship": ["ship"], "station": ["station"], "both": ["ship", "station"]}[MODE]]
 MAIN = len(OBJS) - 1                                # the station when there is one: drawn last, docked with
 
+# The stars are faked in screen space, 8 bits: (sx, sy) in half-pixels from the centre (Y up), and a
+# depth class c. Each class has an accumulator: (4 speed) >> c a frame; when it overflows, that class's
+# stars stream outwards by |s| >> 3. Roll is the same Minsky pair as the 3D vectors; pitch moves sy by
+# SPITCH (one Minsky step, 1/16 rad, is 3 pixels at F = 48).
+SPITCH, NCLS = 6, 4
 rng = random.Random(3)
-STARTAB = []
+STARTAB = []                                        # new stars: near the centre, far away
 for _ in range(32):
-    z = rng.randint(4000, 9000)
-    STARTAB.append([int(rng.uniform(-0.95, 0.95) * z), int(rng.uniform(-0.62, 0.62) * z), z])
+    STARTAB.append([rng.choice((-1, 1)) * rng.randint(8, 28), rng.choice((-1, 1)) * rng.randint(6, 20), rng.randrange(NCLS)])
+
+
+def asr4b(v): return v >> 4                        # signed byte >> 4 (floor)
+
+
+def stream(v): return v + (abs(v) >> 3) * (1 if v >= 0 else -1)
+
+
+def star_step(stars, sacc, keys, speed, stark):
+    """Keys, streaming, respawn for the 8-bit stars; returns the new respawn index."""
+    flags = []
+    for c in range(NCLS):
+        sacc[c] += (4 * speed) >> c
+        flags.append(sacc[c] >= 256); sacc[c] &= 0xFF
+    for k, st in enumerate(stars):
+        x, y, c = st
+        if keys & KEYS["left"]: x = x + asr4b(y); y = y - asr4b(x)
+        if keys & KEYS["right"]: x = x - asr4b(y); y = y + asr4b(x)
+        if keys & KEYS["up"]: y -= SPITCH
+        if keys & KEYS["down"]: y += SPITCH
+        if flags[c]: x, y = stream(x), stream(y)
+        assert -128 <= x < 128 and -128 <= y < 128
+        if not (-96 <= x < 96 and -64 <= y < 64):
+            x, y, c = STARTAB[stark]; stark = (stark + 1) % len(STARTAB)
+        st[:] = [x, y, c]
+    return stark
+
+
+def star_pixel(st): return 48 + (st[0] >> 1), 31 - (st[1] >> 1)
 
 
 class World:
     def __init__(self):
         self.bodies = [[[c[:] for c in o.SPAWNS[0][0]], o.SPAWNS[0][1][:], 1] for o in OBJS]   # cols, P, next spawn
         rs = random.Random(7)
-        self.stars = []
-        for k in range(NSTARS):
-            z = rs.randint(600, 9000)
-            self.stars.append([int(rs.uniform(-0.9, 0.9) * z), int(rs.uniform(-0.6, 0.6) * z), z])
+        self.stars = [[rs.randint(-90, 90), rs.randint(-60, 60), rs.randrange(NCLS)] for _ in range(NSTARS)]
+        self.sacc = [0] * NCLS
         self.stark = 0
         self.frame = 0
         self.speed = SPEED
@@ -371,14 +403,14 @@ class World:
     def copy(self):
         w = World.__new__(World)
         w.bodies = [[[c[:] for c in cs], P[:], sp] for cs, P, sp in self.bodies]
-        w.stars = [s[:] for s in self.stars]
+        w.stars = [s[:] for s in self.stars]; w.sacc = self.sacc[:]
         w.stark, w.frame, w.speed = self.stark, self.frame, self.speed
         w.seq, w.shown = self.seq, self.shown
         w.respt, w.msg, w.docked = self.respt, self.msg, self.docked
         return w
 
     def vectors(self):
-        return [v for cs, P, _ in self.bodies for v in cs + [P]] + self.stars
+        return [v for cs, P, _ in self.bodies for v in cs + [P]]
 
     def respawn(self, k=MAIN):
         o, b = OBJS[k], self.bodies[k]
@@ -412,7 +444,7 @@ class World:
                     c[q][i] = s16(c[q][i] + asr(c[p][i], n))
             for i in range(3 if o.MOVE is not None else 0):                 # along the nose
                 P[i] = s16(P[i] + asr(c[2][i] >> 8, o.MOVE))
-        for v in [b[1] for b in self.bodies] + self.stars:                  # the player's speed
+        for v in [b[1] for b in self.bodies]:                               # the player's speed
             v[2] = s16(v[2] - self.speed)
         for key, (a, b), sgn in (("left", (0, 1), -1), ("right", (0, 1), 1),
                                  ("up", (1, 2), 1), ("down", (1, 2), -1)):
@@ -422,6 +454,7 @@ class World:
                         v[a] = s16(v[a] - asr(v[b], 4)); v[b] = s16(v[b] + asr(v[a], 4))
                     else:
                         v[a] = s16(v[a] + asr(v[b], 4)); v[b] = s16(v[b] - asr(v[a], 4))
+        self.stark = star_step(self.stars, self.sacc, keys, self.speed, self.stark)
         if keys & KEYS["fast"] and self.speed < SMAX: self.speed += 2        # the throttle
         if keys & KEYS["slow"] and self.speed >= 2: self.speed -= 2
         for b in self.bodies: tidy(b[0], self.frame % 6)
@@ -429,10 +462,6 @@ class World:
             X, Y, Z = ((v >> 8) for v in self.bodies[k][1])                 # high bytes, signed
             if Z < o.ZLO or Z >= o.ZHI or not -35 <= X < 35 or not -35 <= Y < 35:
                 self.respawn(k)
-        for k, s in enumerate(self.stars):
-            if code(s):
-                self.stars[k] = STARTAB[self.stark][:]
-                self.stark = (self.stark + 1) % len(STARTAB)
         self.frame += 1
 
     def draw(self):
@@ -445,7 +474,7 @@ class World:
                 else: ST.text(fb, "DOCKED", 36, 17); ST.text(fb, f"TOTAL {self.docked % 100:02d}", 32, 33)
             return fb
         for s in self.stars:
-            x, y = project(s)
+            x, y = star_pixel(s)
             fb[y, x] = 1
         if DOCKING:
             ST.text(fb, "RESPAWN" if self.msg else DOCK_NAMES[dock_state(self.cols, self.P, self.speed)], TX0, 57)
@@ -511,12 +540,13 @@ RIX, SEGT = 0xBEA0, 0x3000
 CLIPC = 0x3400                                     # the 3D clip's code (rarely run)                         # per sequence frame: segments' address, 4 count; the segments
 BITY = ROWHI + 0xC0
 # RAM
-VEC = 0x4800                                       # per object cols (18) and P (6); then the stars (6 each)
+VEC = 0x4800                                       # per object cols (18) and P (6); then the stars (4 each)
 STARS = VEC + 24 * len(OBJS)
 SPKS = (0x4B81, 0x4B87)                            # each object's next spawn (32 k)
 CUR, DESCN = 0x4BC0, 19                            # the descriptor of the object being drawn
 VXYZ, VCODE, VSX, VSY, VIS = 0x4A00, 0x4AB0, 0x4AD0, 0x4AF0, 0x4B10   # up to 28 vertices, 20 faces
 TC, STK, THR = 0x4B80, 0x4B82, 0x4B30
+SACC = 0x4B90                                      # the star classes' accumulators (NCLS)
 SPDA, DOCKE, SEQA, RESPA, DOCKN = 0x4B83, 0x4B88, 0x4B84, 0x4B85, 0x4B86
 CLG, CLB, CLM, CLI, CLA, CLE = 0x4BA0, 0x4BA6, 0x4BAC, 0x4BB2, 0x4BB8, 0x4BBC   # the 3D clip's points                       # the speed; e (3 x 2 bytes) and s for the dock check
 assert VXYZ & 0xFF == 0 and (VCODE & 0xFF) + 32 <= 0x100
@@ -791,7 +821,7 @@ def emit_motion(a, sl, keys):
         a.ldw(2, base - 1)
         a.stm(0x20, 0x27, ireg=2, bank1=False); a.stm(0x28, 0x2F, ireg=2, bank1=False); a.stm(0x30, 0x37, ireg=2, bank1=False)
     a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(0x44, 0x10); a.ld(0x45, 0)
-    for z, step, cnt in ((VEC + 22, 24, len(OBJS)), (STARS + 4, 6, NSTARS)):    # speed: each P's Z, each star's
+    for z, step, cnt in ((VEC + 22, 24, len(OBJS)),):                          # speed: each P's Z
         a.ldw(1, z); a.ldw(2, z - 1); a.ld(CNT, cnt)
         a.label(f"spd{step}")
         a.ldm(0x24, 0x25, ireg=1, bank1=False); a.subm0(0x24, 0x44, 2); a.stm(0x24, 0x25, ireg=2, bank1=False)
@@ -804,6 +834,7 @@ def emit_motion(a, sl, keys):
         a.bit_i(KEYR, KEYS[key]); a.jmp(f"k{key}", cc="NZ")
         a.ldw(1, VEC + 2 * p); a.ldw(2, VEC + 2 * p - 1); a.cal("kt+" if sgn > 0 else "kt-")
         a.label(f"k{key}")
+    emit_star_motion(a)
     # the throttle: +-2 a frame, 0 to SMAX
     a.bit_i(KEYR, KEYS["fast"]); a.jmp("tfast", cc="NZ")
     a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(T, 0x10); a.sb(T, SMAX); a.jmp("tfast", cc="C", neg=True)
@@ -823,6 +854,46 @@ def emit_motion(a, sl, keys):
     a.movrr(T, 0x1C); a.sb(T, 0xFC); a.sb(T, 24); a.jmp("tcw", cc="C", neg=True); a.sb(T, 0xE8); a.label("tcw")
     a.movrr0(0x1C, T); a.ldw(1, TC); a.st_io(0x1C, 1, 0)
     for k, o in enumerate(OBJS): emit_respawn(a, k, o)
+
+
+def emit_star_motion(a):
+    """star_step: the class flags, then per star keys, streaming and respawn (bytes: sx, sy, flag, 0)."""
+    F, V = 0x56, 0x54                               # bank 1: the class flags; (4 speed) >> c
+    a.ldw(1, SPDA); a.ld_io(0x10, 1, 0); a.movrr(V, 0x10); a.biu(V); a.biu(V); a.ld(F, 0)
+    a.ldw(1, SACC); a.ldw(2, SACC - 1); a.ld(CNT, NCLS)
+    a.label("scl")                                  # class c's carry into F: class 0 ends in bit NCLS - 1
+    a.ldm(0x55, 0x55, ireg=1); a.movrr0(0x10, V); a.addrr(0x55, 0x10); a.rou(F)
+    a.stm(0x55, 0x55, ireg=2); a.rod(V); a.an(V, 0x7F)
+    a.sb(CNT, 1); a.jmp("scl", cc="NZ")
+    X, Y, t = 0x50, 0x51, 0x55
+    def asr4(r):                                    # t <- r >> 4, signed
+        a.movrr0(0x10, r); a.movrr(t, 0x10); a.xr(t, 0x80); a.swp(t); a.an(t, 0x0F); a.sb(t, 8)
+    def add(r, neg=False):                          # r +-= t
+        a.movrr0(0x10, t); (a.subrr if neg else a.addrr)(r, 0x10)
+    a.ldw(1, STARS); a.ldw(2, STARS - 1); a.ld(CNT, NSTARS)
+    a.label("stl")
+    a.ldm(X, X + 3, ireg=1)
+    a.bit_i(KEYR, KEYS["left"]); a.jmp("sxl", cc="NZ"); asr4(Y); add(X); asr4(X); add(Y, True); a.label("sxl")
+    a.bit_i(KEYR, KEYS["right"]); a.jmp("sxr", cc="NZ"); asr4(Y); add(X, True); asr4(X); add(Y); a.label("sxr")
+    a.bit_i(KEYR, KEYS["up"]); a.jmp("sxu", cc="NZ"); a.sb(Y, SPITCH); a.label("sxu")
+    a.bit_i(KEYR, KEYS["down"]); a.jmp("sxd", cc="NZ"); a.sb(Y, -SPITCH & 0xFF); a.label("sxd")
+    a.movrr0(0x10, X + 2); a.movrr0(0x11, F); a.movrr(t, 0x11); a.andrr(t, 0x10); a.jmp("sxs", cc="NZ", neg=True)
+    for r in (X, Y):                                # stream: r += sign(r) (|r| >> 3)
+        a.movrr0(0x10, r); a.movrr(t, 0x10); a.bit_i(t, 0x80); a.jmp(f"sp{r:x}", cc="NZ")
+        a.cmp(t); a.rod(t); a.rod(t); a.rod(t); a.an(t, 0x1F); a.cmp(t); a.jmp(f"sa{r:x}")
+        a.label(f"sp{r:x}"); a.rod(t); a.rod(t); a.rod(t); a.an(t, 0x1F)
+        a.label(f"sa{r:x}"); add(r)
+    a.label("sxs")                                  # off screen: -96 <= x < 96, -64 <= y < 64
+    a.movrr0(0x10, X); a.movrr(t, 0x10); a.xr(t, 0x80); a.sb(t, 32); a.jmp("srs", cc="C"); a.sb(t, 192); a.jmp("srs", cc="C", neg=True)
+    a.movrr0(0x10, Y); a.movrr(t, 0x10); a.xr(t, 0x80); a.sb(t, 64); a.jmp("srs", cc="C"); a.sb(t, 128); a.jmp("srs", cc="C", neg=True)
+    a.jmp("snx")
+    a.label("srs")                                  # a new star from STARTA (4 bytes each), STK steps by 4
+    a.ldw(0, STK); a.ld_io(0x38, 0, 0); a.ld(0x78, STARTA >> 8); a.ldm(X, X + 3, ireg=0)
+    a.ldw(0, STK); a.ld_io(0x10, 0, 0); a.movrr(t, 0x10); a.sb(t, -4 & 0xFF); a.an(t, 0x7F)
+    a.movrr0(0x10, t); a.st_io(0x10, 0, 0)
+    a.label("snx")
+    a.stm(X, X + 3, ireg=2)
+    a.sb(CNT, 1); a.jmp("stl", cc="NZ")
 
 
 def emit_turn(a):
@@ -847,7 +918,7 @@ def emit_keyturn(a):
     kt+: a -= b >> 4; b += a >> 4. kt-: a += b >> 4; b -= a >> 4."""
     for sgn in "+-":
         ops = (a.subm0, a.addm0) if sgn == "+" else (a.addm0, a.subm0)
-        a.label(f"kt{sgn}"); a.ld(CNT, 4 * len(OBJS) + NSTARS)
+        a.label(f"kt{sgn}"); a.ld(CNT, 4 * len(OBJS))
         a.label(f"ktl{sgn}")
         a.ldm(W, W + 3, ireg=1, bank1=False)
         t = TK(W); ld16(a, t, W + 2); asrn(a, t, 4); ops[0](W, t, 2)
@@ -1042,23 +1113,16 @@ def emit_frame(a):
         a.cal("obj")
     # stars
     a.label("stars")
-    a.ld(0x6F, STARS & 0xFF); a.ld(0x6E, NSTARS)
+    a.ldw(2, STARS); a.ld(0x6E, NSTARS)
     a.label("sl")
-    a.movrr0(0x39, 0x6F); a.ld(0x79, STARS >> 8)
-    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
-    a.an(CODER, 0xFF); a.jmp("so", cc="NZ", neg=True)
-    a.ldw(1, STK); a.ld_io(0x10, 1, 0)
-    a.movrr(T, 0x10); a.movrr0(0x39, T); a.ld(0x79, STARTA >> 8)
-    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False)
-    a.movrr0(0x3A, 0x6F); a.ld(0x7A, STARS >> 8); a.sbw(2, 1); a.stm(W, W + 5, ireg=2, bank1=False)
-    a.sb(T, -8 & 0xFF); a.movrr0(0x10, T); a.ldw(1, STK); a.st_io(0x10, 1, 0)
-    a.label("so")
-    a.cal("project")
+    a.ldm(SX, SY, ireg=2); a.adw(2, 2)                  # x = 48 + sx >> 1, y = 31 - sy >> 1
+    a.xr(SX, 0x80); a.rod(SX); a.an(SX, 0x7F); a.sb(SX, 16)
+    a.xr(SY, 0x80); a.rod(SY); a.an(SY, 0x7F); a.cmp(SY); a.sb(SY, -95 & 0xFF)
     a.movrr0(0x10, SY); a.ldw(1, ROWHI); a.ld_ro(0x78, 0x10, ireg=1)
     a.ldw(1, BITY); a.ld_ro(SC, 0x10, ireg=1)
     a.sb(SX, -8 & 0xFF); a.movrr0(0x38, SX)
     a.ld_io(0x15, 0, 0); a.orm0(0x15, SC, 1); a.st_io(0x15, 0, 0)
-    a.sb(0x6F, -6 & 0xFF); a.sb(0x6E, 1); a.jmp("sl", cc="NZ")
+    a.sb(0x6E, 1); a.jmp("sl", cc="NZ")
     if DOCKING: emit_dock(a)
 
 
@@ -1189,8 +1253,12 @@ def emit_seq(a):
 INITA = 0x2770                                     # the starting world's vectors (ROM, written per build)
 
 
-def init_vectors(w):
-    return b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for v in w.vectors() for c in v)
+def star_bytes(st): return bytes((st[0] & 0xFF, st[1] & 0xFF, 1 << (NCLS - 1 - st[2]), 0))
+
+
+def init_vectors(w):                               # the vectors, then the stars
+    return (b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for v in w.vectors() for c in v) +
+            b"".join(star_bytes(st) for st in w.stars))
 
 
 def build_code(w, keys=None, loop=True):
@@ -1205,11 +1273,12 @@ def build_code(w, keys=None, loop=True):
     a.sb(0x47, 1); a.jmp("clr", cc="NZ")
     a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp("clb", cc="NZ")
     ship.emit_chains_init(a, lab)
-    n = 6 * len(w.vectors())                            # the world's vectors, from INITA
+    n = len(init_vectors(w))                            # the world's vectors and stars, from INITA
     a.ldw(0, INITA - 1); a.ldw(1, INITA - 1 + n); a.ldw(2, VEC - 1); a.bup()
     a.ldw(2, TC); a.st_imm(2, 4 * (w.frame % 6), "w")
     for k, b in enumerate(w.bodies): a.ldw(2, SPKS[k]); a.st_imm(2, 32 * b[2], "w")
-    a.ldw(2, STK); a.st_imm(2, 8 * w.stark, "w")
+    a.ldw(2, STK); a.st_imm(2, 4 * w.stark, "w")
+    for c in range(NCLS): a.ldw(2, SACC + c); a.st_imm(2, w.sacc[c], "w")
     a.ldw(2, SPDA); a.st_imm(2, w.speed, "w")
     a.ldw(2, SEQA); a.st_imm(2, w.seq, "w")
     a.ldw(2, RESPA); a.st_imm(2, w.respt, "w")
@@ -1279,10 +1348,7 @@ def tables():
         per += [(A["SPAWNA"], bytes(spawn)), (T_, bytes(th)),
                 (A["OFFT"], bytes((T_ + 64 * j) & 0xFF for j in range(9)) + bytes((T_ + 64 * j) >> 8 for j in range(9))),
                 (A["EDGT"], bytes(x for e in o.EDGES for x in e)), (DESC + 32 * k, descriptor(k, o))]
-    star = bytearray(256)
-    for k, v in enumerate(STARTAB):
-        assert code(v) == 0
-        star[8 * k:8 * k + 6] = b"".join(bytes((c & 0xFF, (c >> 8) & 0xFF)) for c in v)
+    star = b"".join(star_bytes(v) for v in STARTAB)
     return [(TXPA, TXP), (TXNA, TXN), (TYPA, TYP), (TYNA, TYN),
             (SQL, bytes(v & 0xFF for v in sq)), (SQH, bytes(v >> 8 for v in sq)),
             (SHL, bytes(max(0, bl(x) - 6) for x in range(256))), (SHH, bytes(bl(x) + 2 for x in range(256))),
