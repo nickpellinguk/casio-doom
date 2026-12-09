@@ -1562,7 +1562,7 @@ if __name__ == "__main__" and "model" not in sys.argv[1:]:
     print(f"cycles: min {cs[0]:,}, median {cs[len(cs) // 2]:,}, max {cs[-1]:,}; "
           f"fps at 910 kHz: {910000 / cs[-1]:.1f} .. {910000 / cs[len(cs) // 2]:.1f} .. {910000 / cs[0]:.1f}")
     print(f"code {ncode} bytes, routines {nsub} bytes")
-    dst, _, _, _ = build(World())
+    dst, _, _, _ = build(World(), name=f"rom-flight-{MODE}")
     print(f"looping ROM: {os.path.relpath(dst, ROOT)}")
     if "gif" in sys.argv[1:]:
         gif = {"ship": "flight.gif", "station": "flight-station.gif", "both": "flight-both.gif"}[MODE]
