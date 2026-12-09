@@ -609,8 +609,8 @@ python3 examples/bounce/bounce.py            # build out/rom-bounce, check frame
 
 `examples/solids/` draws checkered solids live on the calculator, in machine
 code from the external ROM: nothing is pre-rendered. They tumble in yaw, tilt
-and roll at about 11 frames a second for the octahedron, 9 for the
-cuboctahedron and 6 for the rhombicuboctahedron.
+and roll at about 12.7 frames a second for the octahedron, 10.9 for the
+cuboctahedron and 8.2 for the rhombicuboctahedron.
 
 A 1-bit screen can't shade, so the solids are checkered instead: faces
 alternate black and white, which works on any solid with four faces at every
@@ -623,11 +623,19 @@ background.
   each into a sum of sines of angles like a + b - c, so the whole matrix is
   about 30 lookups in a quarter-scale sine table, and adds. Vertices are sums
   of rotated axes, and a face is visible when its normal points at you.
-- **Edge flags.** The picture is the oversize silhouette filled black, xor
-  the visible white faces. Each edge toggles one pixel per row in a buffer;
-  a running xor along each row fills it as it streams to the LCD, 8 bytes at a
-  time. Vertex rows snap to pixel centres, so an edge needs just one division
-  for its slope, and parallel edges often share it.
+- **Edge flags.** Each edge toggles pixels in a buffer, and a running xor
+  along each row fills it as it streams to the LCD, 8 bytes at a time. Every
+  edge separates a black face from a white one and is drawn once:
+  - a visible black face's edge toggles one pixel per row, so the fill paints
+    the black faces;
+  - a white face's silhouette edge toggles two pixels per row, so it fills as a
+    line: the rim where white meets the background. A steep edge toggles at x
+    and x + 2 (a 2-pixel line); a shallow one where its run along the row starts
+    and where it steps to the next row.
+- **No division.** The edges are walked by Bresenham, with a routine for each
+  octant. The error is kept biased by the edge's height, so adding |dx| sets
+  carry exactly when x must step. A black face seen almost edge-on counts as
+  hidden, and its white neighbours' rims draw it as a line.
 - **Solids from their normals.** A solid is its vertices and face normals; the
   faces, edges and black and white colouring are worked out from those.
 
