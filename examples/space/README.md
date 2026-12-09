@@ -683,5 +683,24 @@ there is no own motion. Both objects use the same code.
   state) are all pixel-exact. The station computes e even when nothing is drawn, so the status still
   updates; the ship skips that as before.
 
+### Fly-through and DOCKED
+
+- **Trigger:** a frame whose check says DOCKED sets the sequence counter `SEQ` ($4B84) to 1; CRASH
+  sets it to 64. While `SEQ` is non-zero, the frame skips flight and draws the sequence instead.
+- **Docking (frames 1-39):** frames 1-14 show the slot's rectangle rushing outwards, three nested
+  copies at once, clipped to the screen. Each frame's segments are in a ROM table (`RIX`, `SEGT` at
+  $A580), and each segment goes through the same line code as the edges. Frames 15-39 show
+  "DOCKED", centred.
+- **Crash (frames 64-83):** "CRASH", centred.
+- **End:** the next spawn, with the throttle back at its starting speed.
+- **Pacing:** a sequence frame costs only a few thousand cycles, so each one waits in a 16 x 256 loop
+  to take about as long as a flight frame.
+- **Beside the station:** a camera that passes beside the hull (|c_x| or |c_y| over 64 model units)
+  now reads OFF AXIS, not CRASH.
+- **Checks:** 11 extra test frames cover the sequence, including both ends where it respawns. Every
+  dock case also checks that the calculator's `SEQ` in RAM equals the model's.
+- **Recording:** `python3 flight.py station gif` also records `flight-dock.gif`. It starts on the
+  axis at speed 12, with the spin timed to come round level as the camera reaches the slot.
+
 - Known gap: close in, edges with a vertex beyond the projection range ("far") are skipped, so
   the near side of the drum loses lines. Clipping those lines comes next.
