@@ -266,7 +266,8 @@ class World:
         for c in codes: orc |= c; andc &= c
         if orc & 16 or andc: return fb
         vis, _ = faces_visible(self.cols, self.P)
-        pts = [project_ext(v) for v in V]
+        pts = [(lambda p: (p[0] + L.OX, p[1] + L.OY))(project(v)) if not c else project_ext(v)
+               for v, c in zip(V, codes)]
         for va, vb, f1, f2 in EDGES:
             if not (vis[f1] or vis[f2]): continue
             if codes[va] & codes[vb] or pts[va] is None or pts[vb] is None: continue
@@ -308,7 +309,7 @@ T, TX, TY = 0x46, 0x44, 0x42                        # bank 1 pairs: scratch, x t
 SX, SY, Q, CNT, R, CODER, SC = 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4F, 0x45
 MA, MB, MS, MP = 0x5B, 0x5C, 0x5D, 0x5E             # the multiply
 TK = lambda r: 0x40 + (r & 7)
-CCA, CCB = 0x32, 0x33                              # bank 0: the edge's end codes
+CCA, CCB = L.CA, L.CB                              # bank 0: the edge's end codes (0: on screen)
 Z2 = 0x2C                                          # bank 0: 2 Z (lines up with R)
 QH = 0x4E                                          # bank 1: the quotient's high bit
 VC = 0x08                                          # bank 0: the vertex codes in the edge stage
@@ -550,8 +551,12 @@ def emit_render(a, lab, vb, nb):
     for v in range(len(VERTS)):
         loadw(a, VXYZ + 6 * v); a.cal("outcode")
         a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+        a.an(CODER, 0xFF); a.jmp(f"pi{v}", cc="NZ")
+        a.cal("project"); a.sb(SX, -L.OX & 0xFF); a.sb(SY, -L.OY & 0xFF); a.jmp(f"ps{v}")   # inside: the 7-step division
+        a.label(f"pi{v}")
         a.bit_i(CODER, 16); a.jmp(f"np{v}", cc="NZ", neg=True)        # behind the near plane: no projection
-        a.cal("projx"); a.ldw(2, VSX); a.movrr0(0x26, SX); a.st_io(0x26, 2, v)
+        a.cal("projx")
+        a.label(f"ps{v}"); a.ldw(2, VSX); a.movrr0(0x26, SX); a.st_io(0x26, 2, v)
         a.movrr0(0x26, SY); a.st_io(0x26, 2, v + VSY - VSX)
         a.label(f"np{v}")
         a.movrr0(0x26, CODER); a.ldw(2, VCODE); a.st_io(0x26, 2, v)

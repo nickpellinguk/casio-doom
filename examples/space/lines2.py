@@ -208,6 +208,7 @@ def tables():
 # ---------------------------------------------------------------- the setup
 
 XA, YA, XB, YB = 0x18, 0x19, 0x1A, 0x1B          # bank 0: the end points (inputs), offset coordinates
+CA, CB = 0x1C, 0x1D                               # bank 0: 0 promises that end is on screen (else: test it)
 OX, OY = 80, 96                                   # screen (x, y) = (X - OX, Y - OY)
 # setup registers, bank 1 (the cells' own are set last)
 PA, QA, PB, QB, AMJ, AMN, U, V = range(0x60, 0x68)
@@ -286,17 +287,22 @@ def emit_setup(a, tabs, ents):
             a.cmp(AMN); a.ld(DN, 8)
             a.label(p + "d")
             a.movrr(ERR, AMJ0); a.clc(); a.rod(ERR)                                # amaj / 2
+            Cs, Ce = (CA, CB) if not sw else (CB, CA)
             # case A: the start on screen
+            a.an0(Cs, 0xFF); a.jmp(p + "a", cc="NZ", neg=True)
             a.movrr(TT, Ps); a.sb(TT, LO); a.sb(TT, LN); a.jmp(p + "b", cc="C", neg=True)
             a.movrr(TT, Qs); a.sb(TT, LOn); a.sb(TT, LNn); a.jmp(p + "b", cc="C", neg=True)
+            a.label(p + "a")
             a.movrr(U, Ps); a.sb(U, LO); a.movrr(V, Qs); a.sb(V, LOn)
             a.movrr0(S1, U); a.ld(CNTP, LN - 1); a.subrr(CNTP, S1)               # to the edge
             mov1(a, SVN, DN)
             a.jmp(f"ls_m{ym}p")
             # case B: the end on screen
             a.label(p + "b")
+            a.an0(Ce, 0xFF); a.jmp(p + "e", cc="NZ", neg=True)
             a.movrr(TT, Pe); a.sb(TT, LO); a.sb(TT, LN); a.jmp(p + "c", cc="C", neg=True)
             a.movrr(TT, Qe); a.sb(TT, LOn); a.sb(TT, LNn); a.jmp(p + "c", cc="C", neg=True)
+            a.label(p + "e")
             a.movrr0(S1, ERR); a.movrr(ERR, AMJ0); a.subrr(ERR, S1); a.sb(ERR, 1)
             a.movrr(U, Pe); a.sb(U, LO); a.movrr(V, Qe); a.sb(V, LOn)
             a.movrr0(S1, U); a.movrr(CNTP, S1)
@@ -508,6 +514,8 @@ def build(lines, name="rom-lines2", ends=False):
     for p in lines:
         if ends:
             for r, v in zip((XA, YA, XB, YB), p): a.ld0(r, v)
+            on = lambda x, y: OX <= x < OX + 96 and OY <= y < OY + 64
+            a.ld0(CA, 0 if on(p[0], p[1]) else 1); a.ld0(CB, 0 if on(p[2], p[3]) else 1)
             a.cal(eng.labels["line"])
         else:
             emit_line(a, p, eng.labels)

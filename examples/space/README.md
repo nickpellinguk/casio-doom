@@ -468,9 +468,11 @@ ship's three axis vectors, its position P, and the stars. Each frame:
    - 99.0% of face tests agree with exact geometry. The rest are faces seen almost
      edge-on.
 5. **Edges.** There is no clipping in 3D (see "Lines that clip themselves" below).
-   - Every vertex in front of the near plane is projected, off screen too. The division
-     gets two more quotient bits, and a vertex more than 120 pixels from the centre is
-     marked far.
+   - A vertex inside the view takes the 7-step division, as before. Any other vertex in
+     front of the near plane is projected too, off screen: its division gets two more
+     quotient bits, and a vertex more than 120 pixels from the centre is marked far.
+   - An inside vertex's pixel is always on screen (the tables clamp it), so its outcode
+     of 0 tells the line setup that end needs no test.
    - An edge with both ends beyond one plane is skipped, and so, for now, is an edge with
      a far end.
    - The others go to `lines2.py` in offset coordinates (x + 80, y + 96, all in a byte),
@@ -495,9 +497,9 @@ python3 examples/space/flight.py
 
 | Frames (67 checked) | Cycles | fps (at 910 k cycles/s) | With bisection clipping |
 |---|---|---|---|
-| No ship on screen (stars only) | 63,002 | 14.4 | 58,690 |
-| Median | 104,920 | 8.7 | 93,344 |
-| Worst | 116,692 | 7.8 | 133,264 |
+| No ship on screen (stars only) | 63,182 | 14.4 | 58,690 |
+| Median | 102,728 | 8.9 | 93,344 |
+| Worst | 113,342 | 8.0 | 133,264 |
 
 Where the cycles went with bisection clipping (before `lines2.py`):
 
@@ -549,9 +551,9 @@ edge. `clipline.py` is its model and `lines2.py` the NM-320 code.
 | Code | 7.2 KB | 3.9 KB (cells 2.0 KB, setup 1.9 KB) |
 | Tables | 0.6 KB | 0.8 KB (with the 320-byte projection table) |
 | Off-screen ends | clipped in 3D by bisection | drawn from the on-screen part |
-| A one-pixel line | 554 cycles | 1,048 cycles |
-| Horizontal, 96 pixels | 50.6 cycles a pixel | 57.4 |
-| 45°-ish, shallow / steep | 60.1 / 59.4 | 77.5 / 92.8 |
+| A one-pixel line | 554 cycles | 1,004 cycles |
+| Horizontal, 96 pixels | 50.6 cycles a pixel | 55.3 |
+| 45°-ish, shallow / steep | 60.1 / 59.4 | 75.4 / 90.1 |
 
 Tested against the model: 24,000 lines through the cells, and 3,600 random line ends
 through the setup (many far off screen), with every pixel matching. Flight's 67 frames
@@ -559,12 +561,12 @@ match the model pixel for pixel.
 
 Frames with clipping got faster, and the worst frame dropped from 133 k to 117 k cycles.
 The median rose from 93 k to 105 k cycles, for three reasons:
-- the setup costs about 500 cycles more per line;
-- the extended projection costs about 4 k cycles a frame;
+- the setup costs about 450 cycles more per line;
+- off-screen vertices take the longer division (inside ones no longer do);
 - the nibble swap costs about 3.5 k cycles a frame.
 
-The setup is the next thing to tighten: it spends most of its time moving values between
-the register banks.
+The setup runs about 90 instructions for a one-pixel line, against about 50 for the old
+one, and much of that is moving values between the two register banks.
 
 ### What flight costs, and what to try next
 
