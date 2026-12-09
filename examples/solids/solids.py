@@ -15,8 +15,8 @@ A vertex's screen position is then a sum of +- entries; a face is visible when i
 Picture: one edge-flag buffer, filled by a running xor along each row as it streams to the LCD.
 Every edge parts a black face from a white one and is drawn once. A visible black face's edge
 toggles one pixel per row, so the fill paints the black faces; a white face's silhouette edge is a
-line drawn by two toggles per row (a steep one 2 pixels wide, a shallow one as the run along the
-row), the rim where white meets the background. Walkers specialised by octant step x by Bresenham,
+line one pixel thick, drawn by two toggles per row (a steep one's pixel, a shallow one's run along
+the row), the rim where white meets the background. Walkers specialised by octant step x by Bresenham,
 with no division. A black face nearly edge-on counts as hidden, so its white neighbours' rims draw
 it as a line.
 
@@ -247,14 +247,14 @@ def edge(buf, A_, B_):
 
 def rim(buf, A_, B_):
     """A white face's silhouette edge, drawn as a line by two toggles per row: steep (|dx| <= n),
-    at x(r) and x(r) + 2; shallow, where the row's run starts and where it steps to the next row
+    at x(r) and x(r) + 1; shallow, where the row's run starts and where it steps to the next row
     (x(r), x(r + 1), each + 1 going left); level, the ends of the one run."""
     n, adx, sx, rows = walk(A_, B_)
     if n == 0:
         lo, hi = sorted((A_[0] >> 8, B_[0] >> 8)); r = A_[1] >> 8
         toggle(buf, r, lo); toggle(buf, r, hi + 1); return
     for r, a_, b_ in rows:
-        if adx <= n: toggle(buf, r, a_); toggle(buf, r, a_ + 2)
+        if adx <= n: toggle(buf, r, a_); toggle(buf, r, a_ + 1)
         else: o = sx < 0; toggle(buf, r, a_ + o); toggle(buf, r, b_ + o)
 
 
@@ -460,7 +460,7 @@ def emit_edge(a):
 
     walker("R", lambda k: (tog(X, k), steep(k, "R")))
     walker("S", lambda k: (tog(X, k), shallow(k, "S")))
-    walker("Q", lambda k: (tog(X, k), a.sb(X, 0xFE), tog(X, k), a.sb(X, 2), steep(k, "Q")))
+    walker("Q", lambda k: (tog(X, k), a.sb(X, 0xFF), tog(X, k), a.sb(X, 1), steep(k, "Q")))
     walker("P", lambda k: (tog(X, k), shallow(k, "P"), tog(X, k)))
     for k in range(8):                                        # level: one run, lo .. hi
         a.label(f"H{k}"); tog(XA, k); tog(X, k); a.jmp("wdone")

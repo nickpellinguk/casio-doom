@@ -629,9 +629,9 @@ background.
   - a visible black face's edge toggles one pixel per row, so the fill paints
     the black faces;
   - a white face's silhouette edge toggles two pixels per row, so it fills as a
-    line: the rim where white meets the background. A steep edge toggles at x
-    and x + 2 (a 2-pixel line); a shallow one where its run along the row starts
-    and where it steps to the next row.
+    line: the rim where white meets the background. The line is one pixel
+    thick: a steep edge toggles at x and x + 1, a shallow one where its run
+    along the row starts and where it steps to the next row.
 - **No division.** The edges are walked by Bresenham, with a routine for each
   octant. The error is kept biased by the edge's height, so adding |dx| sets
   carry exactly when x must step. A black face seen almost edge-on counts as
