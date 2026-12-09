@@ -94,7 +94,7 @@ def pix(t): return (48 * t + 64) >> 7
 _SOLID = True                  # (solid drawing: inside points unclamped, as p16 gives them)
 TXP = bytes(min(255 if _SOLID else 95, 48 + pix(t)) for t in range(256))
 TXN = bytes(max(0, 48 - pix(t)) for t in range(256))
-TYP = bytes(max(0, 32 - pix(t)) for t in range(256))
+TYP = bytes((32 - pix(t)) & 0xFF if _SOLID else max(0, 32 - pix(t)) for t in range(256))
 TYN = bytes(min(255 if _SOLID else 63, 32 + pix(t)) for t in range(256))
 
 
@@ -501,7 +501,11 @@ def draw_obj(fb, o, cols, P):
     for v in o.VERTS:
         acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
         V.append([s16(asr(a, o.VSH) + p) for a, p in zip(acc, P)])
-    codes = [code(v) for v in V]
+    def scode(v):                                   # behind: 16; else the screen bits of its point
+        if code(v) & 16: return code(v)             # behind: the full outcode, so its side bits still cull
+        x, y = proj16(v)
+        return (1 if x > 95 else 2 if x < 0 else 0) | (4 if y < 0 else 8 if y > 63 else 0)
+    codes = [scode(v) for v in V]
     andc = 0xFF
     for c in codes: andc &= c
     if andc: return
@@ -574,7 +578,11 @@ def draw_solid(buf, o, cols, P):
     for v in o.VERTS:
         acc = [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
         V.append([s16(asr(a, o.VSH) + p) for a, p in zip(acc, P)])
-    codes = [code(v) for v in V]
+    def scode(v):                                   # behind: 16; else the screen bits of its point
+        if code(v) & 16: return code(v)             # behind: the full outcode, so its side bits still cull
+        x, y = proj16(v)
+        return (1 if x > 95 else 2 if x < 0 else 0) | (4 if y < 0 else 8 if y > 63 else 0)
+    codes = [scode(v) for v in V]
     andc = 0xFF
     for c in codes: andc &= c
     if andc: return
@@ -924,13 +932,22 @@ def emit_solid(ac, ab, aa, ad):
     # p16: W (Z >= 256) -> PX, PY: t = |X| 128 / Z (whole part by subtraction, then 7 bits by div),
     # pix = (3 t + 4) >> 3, x = 48 +- pix, y = 32 -+ pix
     a.label("p16")
-    for c, out, base, sub_if_pos in ((0, PX, 48, False), (2, PY, 32, True)):
+    for c, out, base, sub_if_pos, tp, tn in ((0, PX, 48, False, TXPA, TXNA), (2, PY, 32, True, TYPA, TYNA)):
         ld16(a, R, W + c); a.ld(SC, 0); a.bit_i(R + 1, 0x80); a.jmp(f"p6p{c}", cc="NZ")
         a.cmpm(R, R + 1); a.ld(SC, 1)
         a.label(f"p6p{c}"); a.ld(QH, 0)
         a.label(f"p6i{c}"); a.tsbm(R, W + 4, 2); a.jmp(f"p6f{c}", cc="C")
         a.subm(R, W + 4, 2); a.sb(QH, -(1) & 0xFF); a.jmp(f"p6i{c}")
         a.label(f"p6f{c}"); a.cal("div")
+        a.an(QH, 0xFF); a.jmp(f"p6w{c}", cc="NZ")      # t < 128: the projection tables, as inside
+        a.movrr0(0x26, Q); a.an(SC, 0xFF); a.jmp(f"p6t{c}", cc="NZ")
+        a.ldw(1, tp); a.jmp(f"p6u{c}")
+        a.label(f"p6t{c}"); a.ldw(1, tn)
+        a.label(f"p6u{c}"); a.ld_ro(out, 0x26, ireg=1); a.ld(out + 1, 0)
+        if c:                                       # 32 - pix can go below 0
+            a.bit_i(out, 0x80); a.jmp(f"p6e{c}", cc="NZ"); a.ld(out + 1, 0xFF)
+        a.jmp(f"p6e{c}")
+        a.label(f"p6w{c}")
         U = 0x54
         a.movrr0(0x14, Q); a.movrr(U, 0x14); a.biu(U); a.movrr0(0x14, QH); a.movrr(U + 1, 0x14)
         a.rod(U + 1); a.rod(U)                       # t = QH 128 + Q
@@ -1431,20 +1448,31 @@ def emit_render(a, lab):
     cur(a, VC6, D_VC6); cur(a, VCV, D_VCV)                                         # last vertex first
     a.label("vl")
     a.movrr0(0x39, VC6); a.ld(0x79, VXYZ >> 8)                                    # I1 <- VXYZ + 6v
-    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
-    a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
-    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)                                   # I2 <- VCODE + v
-    a.movrr0(0x26, CODER); a.st_io(0x26, 2, 0)
-    if SOLID:                                       # every vertex in front: its 16-bit point
+    if SOLID:                                       # near plane only; the screen bits from the 16-bit point
+        a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False)
+        t_z(a); a.jmp("vcb", cc="NZ", neg=True)
+        a.cal("outcode"); a.jmp("vcs")             # behind: the full outcode, so its side bits still cull
+        a.label("vcb")
+        a.cal("p16"); a.ld(CODER, 0)
+        for r, lim, lo_bit, hi_bit in ((PX, 96, 2, 1), (PY, 64, 4, 8)):
+            a.movrr0(0x26, r + 1); a.movrr(T, 0x26); a.an(T, 0xFF); a.jmp(f"vc0{r}", cc="NZ", neg=True)
+            a.an(T, 0x80); a.jmp(f"vcn{r}", cc="NZ")
+            or1(a, CODER, hi_bit); a.jmp(f"vcd{r}")
+            a.label(f"vcn{r}"); or1(a, CODER, lo_bit); a.jmp(f"vcd{r}")
+            a.label(f"vc0{r}"); a.movrr0(0x26, r); a.movrr(T, 0x26); a.sb(T, lim); a.jmp(f"vcd{r}", cc="C")
+            or1(a, CODER, hi_bit)
+            a.label(f"vcd{r}")
+        a.label("vcs")
+        a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+        a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8); a.st_io(0x26, 2, 0)
         a.bit_i(CODER, 16); a.jmp("vnp", cc="NZ", neg=True)
-        a.an(CODER, 0xFF); a.jmp("vp6", cc="NZ")
-        a.cal("project"); a.movrr0(0x26, SX); a.movrr(PX, 0x26); a.movrr0(0x26, SY); a.movrr(PY, 0x26)   # inside: tables
-        a.ld(PX + 1, 0); a.ld(PY + 1, 0); a.jmp("vp7")
-        a.label("vp6"); a.cal("p16")
-        a.label("vp7")
-        a.movrr0(0x3A, VCV); a.ld(0x7A, VXL >> 8)
+        a.ld(0x7A, VXL >> 8)
         for r, off in ((PX, 0), (PX + 1, 0x20), (PY, 0x40), (PY + 1, 0x60)): a.movrr0(0x26, r); a.st_io(0x26, 2, off)
         a.jmp("vnp")
+    a.ldm_io(WZ2, WZ2 + 1, 1, 4); a.ldm(W, W + 5, ireg=1, bank1=False); a.cal("outcode")
+    a.movrr0(0x26, CODER); a.orrr(0x6E, 0x26); a.andrr(0x6F, 0x26)
+    a.movrr0(0x3A, VCV); a.ld(0x7A, VCODE >> 8)
+    a.movrr0(0x26, CODER); a.st_io(0x26, 2, 0)
     a.an(CODER, 0xFF); a.jmp("vpi", cc="NZ")
     a.cal("project"); a.sb(SX, -L.OX & 0xFF); a.sb(SY, -L.OY & 0xFF); a.jmp("vps")   # inside: the 7-step division
     a.label("vpi")
