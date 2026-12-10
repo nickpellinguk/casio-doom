@@ -29,7 +29,8 @@ HOLO_PASS, BRIDGE_PASS = OPEN + 28, OPEN + 46               # when each reaches 
 DROP0, LAND, CAR_PASS = OPEN + 51, OPEN + 58, OPEN + 67            # the car: starts falling, lands, passes us
 SWERVE = (OPEN + 55, OPEN + 75)                             # camx out and back
 TEAR = [(OPEN - 8, OPEN), (OPEN + 80, OPEN + 88)]
-END = OPEN + 88
+HANG = OPEN + 80                              # from here the street stops: the picture hangs, torn
+END = OPEN + 112
 
 
 def project(p, pan, camx):
@@ -122,6 +123,7 @@ def halo(img):
 def frames():
     out = []
     rng = np.random.default_rng(7)
+    held = [0]*8
     for n in range(END):
         # the swerve: camx eases out to the right and back; heading (pan) and wheel lead it
         a, b = SWERVE
@@ -140,7 +142,12 @@ def frames():
         tear = [0]*8
         if any(t0 <= n < t1 for t0, t1 in TEAR):
             tear = [int(v) for v in rng.integers(-12, 13, 8) * (rng.random(8) < 0.6)]
-        out.append(dict(bg=n % 4, pan=pan, camx=camx, pose=pose, sway=sway, layer=layer,
+        elif n >= HANG:                        # hung: the last tear holds, a band twitching now and then
+            tear = list(held)
+            if n % 6 == 0: held[int(rng.integers(8))] = int(rng.integers(-12, 13))
+            if n % 9 == 4: tear = [v + int(rng.integers(-3, 4)) for v in tear]
+        if n == TEAR[1][1] - 1: held = list(tear)
+        out.append(dict(bg=(n if n < HANG else HANG) % 4, pan=pan, camx=camx, pose=pose, sway=sway, layer=layer,
                         tear=tear, title=n < OPEN))
     return out
 
