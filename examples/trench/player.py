@@ -8,8 +8,11 @@ Per frame the ROM streams one 2D transform per ring: a roll angle a and the ring
      scales (half-width, height above the eye, depth below it) and two for the offset; then
      the four corners of the U, as 16-bit screen points, into RAM;
   2. panels: for every filled panel (walls and floor alternate, on opposite beats), its four
-     edges go through the space engine's clipped edge walker (examples/space, `sw`) as
-     boundaries: one toggle per row into the edge-flag frame buffer;
+     edges are walked as boundaries into the edge-flag frame buffer. Rows are unrolled by their
+     place in the 8-row band: each ORs its bit into an accumulator, and the column's byte is
+     toggled once, when the column moves or the band ends. Edges off screen are clamped: left of
+     it is column 0 (the fill's xor from the left makes that exact), right of it is dropped; a
+     whole edge off the right is skipped, one off the left is a column-0 run;
   3. fill: the running xor along each row as the frame goes to the LCD (flight.py's `lcdf`).
 
 Integer arithmetic throughout, mirrored by `reference()`, so frames are checked pixel for pixel.
@@ -239,20 +242,11 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.movrr(0x57, 0x1E); a.movrr0(0x16, 0x57)
     a.label("t_eg")
     a.movrr0(0x12, 0x50); a.movrr(0x54, 0x12)                   # n (bank 0), the row count
-    a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2); a.ldw(2, FL.BITY); a.ld_ro(0x55, 0x16, ireg=2)
+    a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2)
     a.bit_i(0x51, 0x80); a.jmp("t_rp", cc="NZ"); a.cmp(0x51)
-    # rows: err counts down from n - 1 by |dx|; each borrow is a column step (err += n)
-    for sx, tag in ((-1, "t_rm"), (1, "t_rp")):
-        a.label(tag); a.movrr0(0x13, 0x51); a.movrr(0x51, 0x12); a.sb(0x51, 1)
-        row = tag + "r"
-        a.label(row)
-        a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, 0)
-        a.subrr(0x51, 0x13); a.jmp(tag + "k0", cc="C", neg=True)
-        a.label(tag + "w"); a.ad(0x38, sx & 0xFF); a.addrr(0x51, 0x12); a.jmp(tag + "w", cc="C", neg=True)
-        a.label(tag + "k0")
-        a.shr(0x55, 1); a.jmp(tag + "k", cc="NZ"); a.ld(0x55, 0x80); a.sb(0x78, -1 & 0xFF)
-        a.label(tag + "k"); a.sb(0x54, 1); a.jmp(row, cc="NZ")
-        a.rtn()
+    for k in ("fm", "fp"):
+        if k == "fp": a.label("t_rp")
+        a.movrr0(0x13, 0x51); a.movrr(0x51, 0x12); a.sb(0x51, 1); enter(a, k)
     a.label("t_slow")
     emit_clamp(a)
     a.label("t_ret"); a.rtn()
@@ -305,6 +299,19 @@ def emit_clamp(a):
     a.label("g_a"); a.movrr(0x40, 0x18); a.movrr(0x41, 0x19); a.movrr(0x42, 0x1A); a.movrr(0x43, 0x1B)
     a.an(0x4A, 0xFF); a.jmp("g_t", cc="NZ"); a.an(0x4B, 0xFF); a.jmp("t_ret", **Z)    # level: nothing
     a.label("g_t")
+    # the whole edge right of the screen: nothing; left of it: column 0 only (no err, no division)
+    a.movrr0(0x10, 0x40); a.movrr0(0x11, 0x41); a.movrr0(0x14, 0x48); a.movrr0(0x15, 0x49)
+    a.movrr(0x60, 0x14); a.movrr(0x61, 0x15); a.addm(0x60, 0x10, 2)        # xb' = xt + D
+    a.ld(0x4F, 0)
+    for lo, hi, tag in ((0x40, 0x41, "g_wa"), (0x60, 0x61, "g_wb")):        # both >= 96: nothing
+        a.bit_i(hi, 0x80); a.jmp("g_wl", cc="NZ", neg=True)
+        a.an(hi, 0xFF); a.jmp(tag, cc="NZ")
+        a.movrr0(0x14, lo); a.movrr(0x57, 0x14); a.sb(0x57, 96); a.jmp("g_wd", cc="C")
+        a.label(tag)
+    a.rtn()
+    a.label("g_wl")                                                         # both < 0: column 0
+    a.bit_i(0x41, 0x80); a.jmp("g_wd", cc="NZ"); a.bit_i(0x61, 0x80); a.jmp("g_wd", cc="NZ"); a.ld(0x4F, 1)
+    a.label("g_wd")
     a.ld(0x4E, 0); a.bit_i(0x49, 0x80); a.jmp("g_s", cc="NZ"); a.cmpm(0x48, 0x49); a.ld(0x4E, 1)   # |dx|, sx
     a.label("g_s")
     a.movrr0(0x13, 0x48); a.movrr0(0x02, 0x48); a.ld0(0x03, 0)              # |dx| (< 256)
@@ -327,6 +334,7 @@ def emit_clamp(a):
     a.an(0x60, 0xFF); a.jmp("t_ret", **Z)
     a.movrr0(0x14, 0x60); a.movrr(0x57, 0x14); a.sb(0x57, 64); a.jmp("g_nb", **NC); a.movrr(0x54, 0x14)
     a.label("g_nb")
+    a.an(0x4F, 0xFF); a.jmp("g_c0n", cc="NZ")
     a.movrr(0x6C, 0x10); a.cmp(0x6C); a.ld(0x6D, 0)                         # k = -yt
     a.movrr0(0x10, 0x48); a.ld0(0x11, 0); a.ld0(0x12, 0); a.ld0(0x13, 0)
     a.cal("mu16"); a.cal("dv32")                                            # q, rem = k |dx| / N
@@ -338,8 +346,9 @@ def emit_clamp(a):
     a.movrr0(0x1A, 0x6A); a.movrr0(0x1B, 0x6B); a.subm(0x5A, 0x1A, 2)       # e = N - 1 - rem
     a.movrr0(0x13, 0x48); a.movrr0(0x12, 0x4A); a.ld0(0x16, 0)
     a.label("g_x")
+    a.an(0x4F, 0xFF); a.jmp("g_c0go", cc="NZ")
     a.movrr0(0x14, 0x5A); a.movrr(0x51, 0x14)                               # 8-bit e
-    a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2); a.ldw(2, FL.BITY); a.ld_ro(0x55, 0x16, ireg=2)
+    a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2); a.ldw(2, FL.BITY); a.ld_ro(0x5D, 0x16, ireg=2)
     a.movrr0(0x14, 0x40)
     for W in (8, 16):
         a.label(f"g_x{W}")
@@ -348,17 +357,22 @@ def emit_clamp(a):
         a.an(0x41, 0xFF); a.jmp(f"g{W}R", cc="NZ")
         a.movrr(0x57, 0x14); a.sb(0x57, 96); a.jmp(f"g{W}R", **NC)
         a.movrr0(0x38, 0x40); a.ad(0x38, 8)
-        a.an(0x4E, 0xFF); a.jmp(f"g{W}mr", cc="NZ"); a.jmp(f"g{W}pr")
+        a.an(0x4E, 0xFF); a.jmp(f"g{W}mE", cc="NZ")
+        if W == 8: enter(a, "up")
+        else: a.jmp(f"g{W}pr")
+        a.label(f"g{W}mE")
+        if W == 8: enter(a, "um")
+        else: a.jmp(f"g{W}mr")
         a.label(f"g{W}L"); a.ld0(0x38, 8)
-        a.an(0x4E, 0xFF); a.jmp("g_c0r", cc="NZ")
+        a.an(0x4E, 0xFF); a.jmp("g_c0go", cc="NZ")
         a.movrr(0x56, 0x14); a.cmp(0x56); a.jmp(f"g{W}pPr")                 # d = -x
         a.label(f"g{W}R")
         a.an(0x4E, 0xFF); a.jmp("t_ret", **Z)
         a.movrr(0x56, 0x14); a.sb(0x56, 95); a.jmp(f"g{W}mPr")              # d = x - 95
     def nxt(tag, row):
-        a.shr(0x55, 1); a.jmp(tag, cc="NZ"); a.ld(0x55, 0x80); a.sb(0x78, -1 & 0xFF)
+        a.shr(0x5D, 1); a.jmp(tag, cc="NZ"); a.ld(0x5D, 0x80); a.sb(0x78, -1 & 0xFF)
         a.label(tag); a.sb(0x54, 1); a.jmp(row, cc="NZ"); a.rtn()
-    def tog(): a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, 0)
+    def tog(): a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x5D, 1); a.st_io(0x15, 0, 0)
     for W in (8, 16):
         sub = (lambda: a.subrr(0x51, 0x13)) if W == 8 else (lambda: a.subm(0x5A, 0x02, 2))
         add = (lambda: a.addrr(0x51, 0x12)) if W == 8 else (lambda: a.addm(0x5A, 0x0A, 2))
@@ -383,8 +397,59 @@ def emit_clamp(a):
             add(); a.jmp(t + "w", **NC); a.jmp(t + "k")
     a.label("g_c0k"); a.ld0(0x38, 8); nxt("g_c0k2", "g_c0r")
     a.label("g_c0r"); tog(); a.jmp("g_c0k2x")
-    a.label("g_c0k2x"); a.shr(0x55, 1); a.jmp("g_c0k3", cc="NZ"); a.ld(0x55, 0x80); a.sb(0x78, -1 & 0xFF)
+    a.label("g_c0k2x"); a.shr(0x5D, 1); a.jmp("g_c0k3", cc="NZ"); a.ld(0x5D, 0x80); a.sb(0x78, -1 & 0xFF)
     a.label("g_c0k3"); a.sb(0x54, 1); a.jmp("g_c0r", cc="NZ"); a.rtn()
+
+    # the common case, 8-bit err starting on screen: the unrolled rows, a bound check per column step
+    for sx, t in ((1, "up"), (-1, "um")):
+        def onstep(j, t=t, sx=sx):
+            a.ad(0x38, sx & 0xFF); a.movrr(0x57, 0x38)
+            if sx > 0: a.sb(0x57, 104); a.jmp("t_ret", cc="NZ", neg=True)
+            else: a.sb(0x57, 7); a.jmp(f"{t}{j}c", cc="NZ", neg=True)
+        rows_loop(a, t, lambda: a.subrr(0x51, 0x13), lambda: a.addrr(0x51, 0x12), onstep, toggle=True, flush_on_step=True)
+        if sx < 0:
+            for j in range(8): a.label(f"{t}{j}c"); a.ld0(0x38, 8); a.jmp(f"c0{j}n")      # off the left: column 0
+    a.label("g_c0n"); a.ld0(0x16, 0)
+    a.label("g_c0go"); a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2); a.ld0(0x38, 8); enter(a, "c0")
+    rows_loop(a, "c0", None, None, None, toggle=True, flush_on_step=False)
+    for sx, k in ((-1, "fm"), (1, "fp")):
+        rows_loop(a, k, lambda: a.subrr(0x51, 0x13), lambda: a.addrr(0x51, 0x12), lambda j, sx=sx: a.ad(0x38, sx & 0xFF), toggle=True, flush_on_step=True)
+
+
+ACC = 0x55                                       # bank 1: this band's rows still to toggle in the current column
+KINDS = ["fp", "fm", "up", "um", "c0"]
+
+
+def enter(a, k):
+    """Jump into loop k at row position y & 7 (bank 0 $16 = the row), the accumulator empty."""
+    a.movrr(0x57, 0x16); a.an(0x57, 7); a.movrr0(0x14, 0x57); a.ld(ACC, 0)
+    a.ldw(1, ADDR["JT"] + 16*KINDS.index(k)); a.ld_ro(0x4C, 0x14, ireg=1); a.movrr0(0x15, 0x4C)
+    a.ldw(1, ADDR["JT"] + 16*KINDS.index(k) + 8); a.ld_ro(0x4D, 0x14, ireg=1)
+    a.ijmp(0x15, 0x4D)
+
+
+def flush(a):
+    a.ld_io(0x15, 0, 0); a.xrm0(0x15, ACC, 1); a.st_io(0x15, 0, 0); a.ld(ACC, 0)
+
+
+def rows_loop(a, t, sub, add, step, toggle, flush_on_step):
+    """Rows unrolled by position in the band (bit 0x80 >> j): each row ORs its bit into ACC; the column's
+    byte is toggled once, when the column moves or the band ends. Labels t{j} (row), t{j}w (a column
+    step), t{j}n (the row done)."""
+    for j in range(8):
+        a.label(f"{t}{j}")
+        if toggle: FL.or1(a, ACC, 0x80 >> j)
+        if sub:
+            sub(); a.jmp(f"{t}{j}n", cc="C", neg=True)
+            if flush_on_step: flush(a)
+            a.label(f"{t}{j}w"); step(j); add(); a.jmp(f"{t}{j}w", cc="C", neg=True)
+        a.label(f"{t}{j}n"); a.sb(0x54, 1); a.jmp(f"{t}x", cc="NZ", neg=True)
+        if j == 7:
+            if toggle: flush(a)
+            a.sb(0x78, -1 & 0xFF); a.jmp(f"{t}0")
+    a.label(f"{t}x")
+    if toggle: a.ld_io(0x15, 0, 0); a.xrm0(0x15, ACC, 1); a.st_io(0x15, 0, 0)
+    a.rtn()
 
 
 EL = edge_lists()
@@ -424,7 +489,9 @@ def build(stop_after=None, name="rom-trench", delays=None):
     datas.update({f"S{n}": s for n, s in enumerate(st)})
     # code first (its size), then the data into free ROM
     for k in datas: ADDR.setdefault(k, 0)
-    for _ in range(2):
+    datas["JT"] = bytes(16*len(KINDS)); ADDR.setdefault("JT", 0)
+    for it in range(3):
+        if it: datas["JT"] = b"".join(bytes(a.labels[f"{k}{j}"] & 0xFF for j in range(8)) + bytes(a.labels[f"{k}{j}"] >> 8 for j in range(8)) for k in KINDS)
         a = Asm(CODE); a.labels.update({k: v for k, v in labs.items() if k not in ("A", "B")})
         emit(a, NFR, stop_after, delays); code = a.assemble()
         keep = [(k0 + 0x4000, b"\0"*(k1 - k0)) for k0, k1 in XR.KEEP]
@@ -452,7 +519,7 @@ def bench(dst, labels, script, mark=False):
     return subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
 
 
-FPS = 4.0                         # steady: the slowest frame fits
+FPS = 4.5                         # steady: the slowest frame fits
 
 
 def marks(delays):
