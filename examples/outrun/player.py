@@ -19,8 +19,8 @@ import road as R, car as C
 
 ROOT = Kn.ROOT
 HOOK, CODE = Kn.HOOK, 0x8000
-BG = 0x0000                       # 4 frames x 8 bands x 96 bytes, two bands a page (at +0 and +128)
-DELTA = [(0x1000, 0x3000), (0x8400, 0x9FD0), (0xA0A0, 0xB120), (0xB140, 0xC000)]   # free ROM for the frames' deltas
+BG = 0x0000                       # 4 frames x 8 bands x 96 bytes, packed
+DELTA = [(0x0C00, 0x3000), (0x8400, 0x9FD0), (0xA0A0, 0xB120), (0xB140, 0xC000)]   # free ROM for the frames' deltas
 FTL, FTH, BGL, BGH = 0x3000, 0x3100, 0x3200, 0x3300   # frame -> delta address; (f*8 + band) -> bg band address
 BUF = 0x4100                      # RAM: the band being built, columns at +1..+96
 TT = 0x3600                       # the title: mask and ink for bands 0-3 (768 bytes)
@@ -71,12 +71,12 @@ def title_table():
 
 def tables():
     bgs, imgs, ph = frames()
-    bg = bytearray(0x1000)
+    bg = bytearray(4*8*96)
     bgl, bgh = bytearray(32), bytearray(32)
     for f in range(4):
         B = bands(bgs[f])
         for b in range(8):
-            adr = BG + (f*4 + b//2)*0x100 + (b % 2)*0x80
+            adr = BG + (f*8 + b)*96                                      # packed: 96 bytes a band
             bg[adr - BG:adr - BG + 96] = bytes(B[b])
             bgl[f*8 + b], bgh[f*8 + b] = adr & 0xFF, adr >> 8
     chunks = []; ftl, fth = bytearray(), bytearray()
@@ -218,7 +218,7 @@ def run(nframes):
     shot = os.path.join(ROOT, "out", "outrun.pgm")
     env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
     sc = os.path.join(ROOT, "out", "outrun.txt")
-    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nwait {300 + nframes*60}\nscale 1\nshot {shot}\n")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nwait {1000 + nframes*90}\nscale 1\nshot {shot}\n")
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
     cyc = [int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")]
     return cyc, D.read_pgm(shot), imgs, cs, ns
@@ -226,7 +226,7 @@ def run(nframes):
 
 if __name__ == "__main__":
     ok = True
-    for n in (0, 33, 34, 45, 58, 62, 70, 90, 110, 127, 139):
+    for n in (0, 27, 28, 48, 60, 74, 88, 94, 100, 130, 156, 168):
         cyc, got, imgs, cs, ns = run(n)
         want = shown(imgs)[n % len(imgs)]
         diff = int((np.array(got) != np.asarray(want)).sum())
