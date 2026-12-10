@@ -6,11 +6,11 @@
   pose    the wheel: 0 left, 1 centre, 2 right;   sway: the cockpit's offset (-2..2)
   layer   the gags, in screen coordinates for this window (-1 transparent, 0 white, 1 black)
   tear    per band, an extra column offset for the glitch (city and cockpit both)
-  title   True: CASIOPUNK 2077 laid over the top
+  title   True: CASIOPUNK 2077 laid over the top (the opening)
 
 The gags move toward the camera at the road's speed, PZ/4 a frame: a CASIO hologram we drive
 through, a bridge we pass under, and a car that falls out of the sky into our lane, which we swerve
-round. Then the picture tears and the title comes up.
+round. It opens on the title, which the glitch tears away, and ends on another tear.
 """
 import math, os, sys
 import numpy as np
@@ -24,11 +24,12 @@ W, H = 96, 64
 V = C.PZ/4                                    # road speed, units a frame
 
 # timeline (frames)
-HOLO_PASS, BRIDGE_PASS = 26, 44               # when each reaches the camera
-DROP0, LAND, CAR_PASS = 49, 56, 65            # the car: starts falling, lands, passes us
-SWERVE = (53, 73)                             # camx out and back
-TEAR = (76, 86)
-END = 112
+OPEN = 28                                     # title, then torn away
+HOLO_PASS, BRIDGE_PASS = OPEN + 28, OPEN + 46               # when each reaches the camera
+DROP0, LAND, CAR_PASS = OPEN + 51, OPEN + 58, OPEN + 67            # the car: starts falling, lands, passes us
+SWERVE = (OPEN + 55, OPEN + 75)                             # camx out and back
+TEAR = [(OPEN - 8, OPEN), (OPEN + 80, OPEN + 88)]
+END = OPEN + 88
 
 
 def project(p, pan, camx):
@@ -50,11 +51,14 @@ def solid(img, Vt, F, pan, camx, edge=1):
 
 
 def hologram(img, z, pan, camx, n):
-    """CASIO in big letters on a plane across the street at depth z: white pixels in a flickering
-    checker, with every third row dropped (scan lines)."""
-    if z < 0.35: return
-    s = "CASIO"; k = 0.3                     # world size of a font pixel
-    w = (4*len(s) - 1)*k; x0, y0 = -w/2, 2.4
+    """CASIO in big block letters on a gantry-sized plane across the street at depth z: scan-line
+    stripes inside a black outline, so they read against the lit windows. As we pass through it, the
+    screen goes to stripes for a moment."""
+    if z < 0.1: return
+    if z < 0.9:                                # inside it: the whole view in scan lines
+        img[:] = 1; img[(np.arange(H) % 2 == n % 2)] = 0; return
+    s = "CASIO"; k = 0.4                       # world size of a font pixel
+    w = (4*len(s) - 1)*k; x0, y0 = -w/2, 2.2
     ys, xs = np.mgrid[0:H, 0:W]
     X = (xs + 0.5 - (W/2 - pan))*z/C.FOCAL + camx
     Y = C.CAM - (ys + 0.5 - C.HORIZON)*z/C.FOCAL
@@ -66,9 +70,14 @@ def hologram(img, z, pan, camx, n):
         for r in range(5):
             for c in range(3):
                 if g[3*r + c] == "1": on |= ok & (gx == 4*i + c) & (gy == r)
-    if n % 5 == 3: on &= (xs + ys) % 2 == 0            # a flicker now and then
-    on &= ys % 3 != (n % 3)
-    img[on] = 0
+    if not on.any(): return
+    d = on.copy()
+    for _ in range(2 if z < 8 else 1):         # black outline
+        e = d.copy(); e[1:] |= d[:-1]; e[:-1] |= d[1:]; e[:, 1:] |= d[:, :-1]; e[:, :-1] |= d[:, 1:]; d = e
+    img[d] = 1
+    lit = on & ((ys % 2 == n % 2) | (z > 10))  # far off: solid; nearer: scan lines that crawl
+    if n % 7 == 5: lit &= xs % 4 != 0          # a glitch now and then
+    img[lit] = 0
 
 
 def bridge(img, z, pan, camx):
@@ -129,10 +138,10 @@ def frames():
         falling_car(layer, n, pan, camx)
         if (layer == 1).any(): halo(layer)
         tear = [0]*8
-        if TEAR[0] <= n < TEAR[1]:
+        if any(t0 <= n < t1 for t0, t1 in TEAR):
             tear = [int(v) for v in rng.integers(-12, 13, 8) * (rng.random(8) < 0.6)]
         out.append(dict(bg=n % 4, pan=pan, camx=camx, pose=pose, sway=sway, layer=layer,
-                        tear=tear, title=n >= TEAR[1] - 3))
+                        tear=tear, title=n < OPEN))
     return out
 
 
@@ -166,7 +175,11 @@ def compose(s):
         band = np.where(ck >= 0, ck, band)
         out[rows] = band
     if s["title"]:
-        t = title_layer(); out = np.where(t >= 0, t, out)
+        t = title_layer()
+        for b in range(8):                     # the tear rips the title too
+            rows = slice(8*b, 8*b + 8)
+            tb = t[rows][:, np.clip(np.arange(W) - 2*s["tear"][b], 0, W - 1)]
+            out[rows] = np.where(tb >= 0, tb, out[rows])
     return out
 
 
@@ -184,7 +197,7 @@ if __name__ == "__main__":
     imgs = [compose(s) for s in S]
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "scene-model.gif")
     ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in imgs]
-    ims[0].save(out, save_all=True, append_images=ims[1:], duration=[80]*(len(ims) - 1) + [2000], loop=0)
+    ims[0].save(out, save_all=True, append_images=ims[1:], duration=80, loop=0)
     cols = 8; rows = (len(imgs) + cols - 1)//cols
     sheet = Image.new("L", (cols*100, rows*68), 128)
     for i, f in enumerate(imgs): sheet.paste(Image.fromarray(np.where(f, 40, 200).astype(np.uint8)), ((i % cols)*100, (i//cols)*68))
