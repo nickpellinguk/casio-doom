@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Native playback of the stunt over the road loop, from external ROM.
 
-Frame n shows background frame n % 4 with car frame n's delta XORed in. Per band: copy the
+Frame n shows background frame phase[n] (n % 4 while cruising, slowing to a stop after the crash) with car frame n's delta XORed in. Per band: copy the
 background band (ROM) into a RAM buffer, XOR in this frame's runs for the band, stream to the LCD.
 
 Delta stream, per frame, per band: a run count, then per run: start column (as the store
@@ -23,9 +23,10 @@ BG = 0x0000                       # 4 frames x 8 bands x 96 bytes, two bands a p
 DELTA = 0x1000                    # the delta stream, up to $2FFF
 FTL, FTH, BGL, BGH = 0x3000, 0x3100, 0x3200, 0x3300   # frame -> delta address; (f*8 + band) -> bg band address
 BUF = 0x4100                      # RAM: the band being built, columns at +1..+96
+BGF = 0x3500                      # per-frame background frame x 8
 DLY = 0x3400                      # per-frame delay counts
 FPS = 12.5                        # steady playback rate at 910 kHz
-TAIL = 8                          # empty-road frames after the stunt before it loops
+TAIL = 12                         # frames held on the stopped road, the car at rest, before it loops
 
 
 def bit(w): return (0x8 >> (w % 4)) << (4*(w // 4))
@@ -43,15 +44,14 @@ def bands(img):
 def frames():
     bgs = [np.array(R.frame(f)) for f in range(4)]
     S = C.states()
-    imgs = [C.composite(n, C.car_frame(s), bgs) for n, s in enumerate(S)]
-    imgs += [bgs[(len(S) + k) % 4] for k in range(TAIL)]
-    n = len(imgs)
-    if n % 4: imgs += [bgs[(n + k) % 4] for k in range(4 - n % 4)]           # loop on a whole bg cycle
-    return bgs, imgs
+    ph = C.phases(S, TAIL)
+    imgs = [C.composite(f, C.car_frame(s), bgs) for s, f in zip(S, ph)]
+    imgs += [C.composite(f, C.car_frame(S[-1]), bgs) for f in ph[len(S):]]  # stopped: the car at rest, held
+    return bgs, imgs, ph
 
 
 def tables():
-    bgs, imgs = frames()
+    bgs, imgs, ph = frames()
     bg = bytearray(0x1000)
     bgl, bgh = bytearray(32), bytearray(32)
     for f in range(4):
@@ -63,7 +63,7 @@ def tables():
     stream = bytearray(); ftl, fth = bytearray(), bytearray()
     for n, img in enumerate(imgs):
         adr = DELTA + len(stream); ftl.append(adr & 0xFF); fth.append(adr >> 8)
-        d = bands(img) ^ bands(bgs[n % 4])
+        d = bands(img) ^ bands(bgs[ph[n]])
         for b in range(8):
             runs, c = [], 0
             while c < 96:
@@ -76,7 +76,8 @@ def tables():
             stream.append(len(runs))
             for c, r in runs: stream += bytes([(BUF & 0xFF) + c, len(r)]) + bytes(r)
     assert DELTA + len(stream) <= 0x3000, hex(len(stream))
-    return imgs, dict(bg=bytes(bg), bgl=bytes(bgl), bgh=bytes(bgh), stream=bytes(stream), ftl=bytes(ftl), fth=bytes(fth))
+    bgf = bytes(8*f for f in ph)
+    return imgs, dict(bgf=bgf, bg=bytes(bg), bgl=bytes(bgl), bgh=bytes(bgh), stream=bytes(stream), ftl=bytes(ftl), fth=bytes(fth))
 
 
 def emit(a, nfr, stop_after=None, delays=None):
@@ -87,9 +88,7 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.label("frame"); a.label("A")
     a.ldw(1, FTL); a.ld_ro(0x50, 0x10, ireg=1); a.ldw(1, FTH); a.ld_ro(0x51, 0x10, ireg=1)
     a.movrr0(0x38, 0x50); a.movrr0(0x1E, 0x51); a.movrr(0x78, 0x1E)  # I0 = this frame's deltas
-    a.movrr(0x57, 0x10); a.an(0x57, 3)
-    for _ in range(3): a.clc(); a.rou(0x57)
-    a.movrr0(0x11, 0x57)                                            # 8 * (n & 3)
+    a.ldw(1, BGF); a.ld_ro(0x57, 0x10, ireg=1); a.movrr0(0x11, 0x57)  # 8 * this frame's background
     a.ld0(0x19, 0)
     a.label("band")
     nb, b1 = Kn.L("nb"), Kn.L("b1")
@@ -147,7 +146,7 @@ def build(stop_after=None, name="rom-outrun", delays=None):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     X.wipe(rom1)
     X.place(rom1, [(CODE, code), (BG, tb["bg"]), (DELTA, tb["stream"]), (FTL, tb["ftl"]), (FTH, tb["fth"]),
-                   (BGL, tb["bgl"]), (BGH, tb["bgh"]), (DLY, bytes(delays))])
+                   (BGL, tb["bgl"]), (BGH, tb["bgh"]), (DLY, bytes(delays)), (BGF, tb["bgf"])])
     rom1[HOOK:HOOK+3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return a.labels, dst, imgs, len(code), len(tb["stream"])
@@ -190,7 +189,7 @@ def run(nframes):
 
 if __name__ == "__main__":
     ok = True
-    for n in (0, 1, 2, 30, 40, 59):
+    for n in (0, 1, 2, 30, 40, 59, 66, 79):
         cyc, got, imgs, cs, ns = run(n)
         want = imgs[n % len(imgs)]
         diff = int((np.array(got) != np.asarray(want)).sum())
