@@ -254,7 +254,7 @@ def emit(a, nfr, stop_after=None, delays=None):
         a.label(tag + "k"); a.sb(0x54, 1); a.jmp(row, cc="NZ")
         a.rtn()
     a.label("t_slow")
-    a.label("t_pre"); a.ld(0x59, SIDE); a.cal("radj"); a.ld(FL.MODE_, 0); a.label("t_sw"); a.cal("sw"); a.label("t_aft")
+    emit_clamp(a)
     a.label("t_ret"); a.rtn()
     a.label("t_ep2")
     # fill and show (flight's lcdf): the running xor along each row, clearing as it goes
@@ -288,6 +288,103 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.label("t_nw"); a.ldw(2, EPV + 5); a.stm(0x44, 0x44, ireg=2)
     a.jmp("A")
     a.label("t_halt"); a.jmp("t_halt")
+
+
+def emit_clamp(a):
+    """Edges with an end off screen (16-bit): SD.boundary step for step. Rows are cut to the screen (one
+    k |dx| / n division when the edge starts above it); a column left of the screen is column 0, right of
+    it nothing. x walks three stretches: off one side (a count d of column steps to the edge), on screen
+    (the lean rows, with a bound check per column step), then column 0 or done. n >= 256: 16-bit err."""
+    Z = dict(cc="NZ", neg=True); NC = dict(cc="C", neg=True)
+    a.movrr(0x4A, 0x1E); a.movrr(0x4B, 0x1F); a.subm(0x4A, 0x1A, 2)          # N = yb - ya
+    a.movrr(0x48, 0x1C); a.movrr(0x49, 0x1D); a.subm(0x48, 0x18, 2)          # D = xb - xa
+    a.bit_i(0x4B, 0x80); a.jmp("g_a", cc="NZ")
+    a.cmpm(0x4A, 0x4B); a.cmpm(0x48, 0x49)                                   # B on top: a column on (radj)
+    a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D); a.adm_i(0x40, 0x41, 1); a.movrr(0x42, 0x1E); a.movrr(0x43, 0x1F)
+    a.jmp("g_t")
+    a.label("g_a"); a.movrr(0x40, 0x18); a.movrr(0x41, 0x19); a.movrr(0x42, 0x1A); a.movrr(0x43, 0x1B)
+    a.an(0x4A, 0xFF); a.jmp("g_t", cc="NZ"); a.an(0x4B, 0xFF); a.jmp("t_ret", **Z)    # level: nothing
+    a.label("g_t")
+    a.ld(0x4E, 0); a.bit_i(0x49, 0x80); a.jmp("g_s", cc="NZ"); a.cmpm(0x48, 0x49); a.ld(0x4E, 1)   # |dx|, sx
+    a.label("g_s")
+    a.movrr0(0x13, 0x48); a.movrr0(0x02, 0x48); a.ld0(0x03, 0)              # |dx| (< 256)
+    a.movrr0(0x12, 0x4A); a.movrr0(0x0A, 0x4A); a.movrr0(0x0B, 0x4B)        # N
+    a.movrr0(0x10, 0x42); a.movrr0(0x11, 0x43)                              # yt (bank 0)
+    a.bit_i(0x43, 0x80); a.jmp("g_n", **Z)
+    a.an(0x43, 0xFF); a.jmp("t_ret", cc="NZ")
+    a.movrr(0x57, 0x10); a.sb(0x57, 64); a.jmp("t_ret", **NC)               # below the screen
+    a.ld(0x57, 64); a.subrr(0x57, 0x10); a.movrr0(0x11, 0x57); a.movrr(0x54, 0x11)   # rows = min(N, 64 - yt)
+    a.an(0x4B, 0xFF); a.jmp("g_r0", cc="NZ")
+    a.movrr(0x57, 0x12); a.subrr(0x57, 0x11); a.jmp("g_r0", **NC); a.movrr(0x54, 0x12)
+    a.label("g_r0")
+    a.movrr0(0x16, 0x42)
+    a.movrr(0x5A, 0x0A); a.movrr(0x5B, 0x0B); a.ld0(0x1A, 1); a.ld0(0x1B, 0); a.subm(0x5A, 0x1A, 2)   # e = N - 1
+    a.jmp("g_x")
+    a.label("g_n")                                                          # above the screen
+    a.movrr(0x60, 0x0A); a.movrr(0x61, 0x0B); a.addm(0x60, 0x10, 2)         # bottom = yt + N
+    a.bit_i(0x61, 0x80); a.jmp("t_ret", **Z)
+    a.ld(0x54, 64); a.an(0x61, 0xFF); a.jmp("g_nb", cc="NZ")
+    a.an(0x60, 0xFF); a.jmp("t_ret", **Z)
+    a.movrr0(0x14, 0x60); a.movrr(0x57, 0x14); a.sb(0x57, 64); a.jmp("g_nb", **NC); a.movrr(0x54, 0x14)
+    a.label("g_nb")
+    a.movrr(0x6C, 0x10); a.cmp(0x6C); a.ld(0x6D, 0)                         # k = -yt
+    a.movrr0(0x10, 0x48); a.ld0(0x11, 0); a.ld0(0x12, 0); a.ld0(0x13, 0)
+    a.cal("mu16"); a.cal("dv32")                                            # q, rem = k |dx| / N
+    a.movrr0(0x10, 0x68); a.ld0(0x11, 0)
+    a.an(0x4E, 0xFF); a.jmp("g_qm", cc="NZ"); a.addm(0x40, 0x10, 2); a.jmp("g_qe")
+    a.label("g_qm"); a.subm(0x40, 0x10, 2)
+    a.label("g_qe")
+    a.movrr(0x5A, 0x0A); a.movrr(0x5B, 0x0B); a.ld0(0x1A, 1); a.ld0(0x1B, 0); a.subm(0x5A, 0x1A, 2)
+    a.movrr0(0x1A, 0x6A); a.movrr0(0x1B, 0x6B); a.subm(0x5A, 0x1A, 2)       # e = N - 1 - rem
+    a.movrr0(0x13, 0x48); a.movrr0(0x12, 0x4A); a.ld0(0x16, 0)
+    a.label("g_x")
+    a.movrr0(0x14, 0x5A); a.movrr(0x51, 0x14)                               # 8-bit e
+    a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2); a.ldw(2, FL.BITY); a.ld_ro(0x55, 0x16, ireg=2)
+    a.movrr0(0x14, 0x40)
+    for W in (8, 16):
+        a.label(f"g_x{W}")
+        if W == 8: a.an(0x4B, 0xFF); a.jmp("g_x16", cc="NZ")
+        a.bit_i(0x41, 0x80); a.jmp(f"g{W}L", **Z)
+        a.an(0x41, 0xFF); a.jmp(f"g{W}R", cc="NZ")
+        a.movrr(0x57, 0x14); a.sb(0x57, 96); a.jmp(f"g{W}R", **NC)
+        a.movrr0(0x38, 0x40); a.ad(0x38, 8)
+        a.an(0x4E, 0xFF); a.jmp(f"g{W}mr", cc="NZ"); a.jmp(f"g{W}pr")
+        a.label(f"g{W}L"); a.ld0(0x38, 8)
+        a.an(0x4E, 0xFF); a.jmp("g_c0r", cc="NZ")
+        a.movrr(0x56, 0x14); a.cmp(0x56); a.jmp(f"g{W}pPr")                 # d = -x
+        a.label(f"g{W}R")
+        a.an(0x4E, 0xFF); a.jmp("t_ret", **Z)
+        a.movrr(0x56, 0x14); a.sb(0x56, 95); a.jmp(f"g{W}mPr")              # d = x - 95
+    def nxt(tag, row):
+        a.shr(0x55, 1); a.jmp(tag, cc="NZ"); a.ld(0x55, 0x80); a.sb(0x78, -1 & 0xFF)
+        a.label(tag); a.sb(0x54, 1); a.jmp(row, cc="NZ"); a.rtn()
+    def tog(): a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, 0)
+    for W in (8, 16):
+        sub = (lambda: a.subrr(0x51, 0x13)) if W == 8 else (lambda: a.subm(0x5A, 0x02, 2))
+        add = (lambda: a.addrr(0x51, 0x12)) if W == 8 else (lambda: a.addm(0x5A, 0x0A, 2))
+        for sx in (1, -1):
+            t = f"g{W}{'p' if sx > 0 else 'm'}"
+            a.label(t + "r"); tog()
+            sub(); a.jmp(t + "k", **NC)
+            a.label(t + "w"); a.ad(0x38, sx & 0xFF)
+            a.movrr(0x57, 0x38)
+            if sx > 0: a.sb(0x57, 104); a.jmp("t_ret", **Z)
+            else: a.sb(0x57, 7); a.jmp("g_c0k", **Z)
+            add(); a.jmp(t + "w", **NC)
+            a.label(t + "k"); nxt(t + "k2", t + "r")
+            # off one side: d column steps to the edge (left: column 0 toggled meanwhile)
+            a.label(t + "Pr")
+            if sx > 0: tog()
+            sub(); a.jmp(t + "Pk", **NC)
+            a.label(t + "Pw"); a.sb(0x56, 1); a.jmp(t + "Pe", **Z); add(); a.jmp(t + "Pw", **NC)
+            a.label(t + "Pk"); nxt(t + "Pk2", t + "Pr")
+            a.label(t + "Pe")
+            if sx < 0: a.ld0(0x38, 103)
+            add(); a.jmp(t + "w", **NC); a.jmp(t + "k")
+    a.label("g_c0k"); a.ld0(0x38, 8); nxt("g_c0k2", "g_c0r")
+    a.label("g_c0r"); tog(); a.jmp("g_c0k2x")
+    a.label("g_c0k2x"); a.shr(0x55, 1); a.jmp("g_c0k3", cc="NZ"); a.ld(0x55, 0x80); a.sb(0x78, -1 & 0xFF)
+    a.label("g_c0k3"); a.sb(0x54, 1); a.jmp("g_c0r", cc="NZ"); a.rtn()
 
 
 EL = edge_lists()
