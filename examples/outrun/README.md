@@ -28,7 +28,7 @@ on its roof and skids on down the road as the scroll brakes to a stop. Native, f
 | Deltas | 104 frames (92 stunt + 12 held at rest), 10.7 KB, spread over the free ROM regions |
 | Title | 768 bytes |
 | Code | 382 bytes |
-| Frame cost before padding | 26k-39k cycles |
+| Frame cost before padding | 30k-48k cycles (the title frames are the dearest) |
 
 `python3 player.py` builds `out/rom-outrun` and checks frames against the model (all pixel-exact);
 `python3 player.py gif` also records `outrun.gif` on the emulator.
