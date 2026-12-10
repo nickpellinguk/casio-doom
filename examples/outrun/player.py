@@ -207,12 +207,12 @@ def record_gif(path=os.path.join(HERE, "outrun.gif"), ms=80, loops=1):
     rec = os.path.join(ROOT, "out", "outrun-rec"); os.makedirs(rec, exist_ok=True)
     for f in os.listdir(rec): os.remove(os.path.join(rec, f))
     sc = os.path.join(ROOT, "out", "outrun-rec.txt")
-    open(sc, "w").write(f"wait 2500\npress AC\nscale 3\nwait 200\nrecord {rec} {ms}\nwait {round(len(imgs)*loops*1000/FPS)}\nrecord off\n")
+    open(sc, "w").write(f"wait 2500\npress AC\nscale 3\nwait 200\nrecord {rec} 20\nwait {round(len(imgs)*(loops + 1)*1000/FPS)}\nrecord off\n")
     subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True,
                    env=dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}"))
     fr = [Image.open(os.path.join(rec, f)).convert("L") for f in sorted(os.listdir(rec))]
     want = np.asarray(imgs[0]).astype(bool)                       # start the loop on the stunt's first frame
     k = next(i for i, f in enumerate(fr) if ((np.asarray(f)[1::3, 1::3] < 128) == want).all())
-    fr = fr[k:] + fr[:k]
+    fr = fr[k::ms // 20][:round(len(imgs)*loops*1000/FPS/ms)]     # 20 ms samples -> one every ms
     fr[0].save(path, save_all=True, append_images=fr[1:], duration=ms, loop=0)
     return len(fr)
