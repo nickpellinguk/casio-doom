@@ -20,9 +20,10 @@ import road as R, car as C
 ROOT = Kn.ROOT
 HOOK, CODE = Kn.HOOK, 0x8000
 BG = 0x0000                       # 4 frames x 8 bands x 96 bytes, two bands a page (at +0 and +128)
-DELTA = 0x1000                    # the delta stream, up to $2FFF
+DELTA = [(0x1000, 0x3000), (0x8400, 0x9FD0), (0xA0A0, 0xB120), (0xB140, 0xC000)]   # free ROM for the frames' deltas
 FTL, FTH, BGL, BGH = 0x3000, 0x3100, 0x3200, 0x3300   # frame -> delta address; (f*8 + band) -> bg band address
 BUF = 0x4100                      # RAM: the band being built, columns at +1..+96
+TT = 0x3600                       # the title: mask and ink for bands 0-3 (768 bytes)
 BGF = 0x3500                      # per-frame background frame x 8
 DLY = 0x3400                      # per-frame delay counts
 FPS = 12.5                        # steady playback rate at 910 kHz
@@ -50,6 +51,24 @@ def frames():
     return bgs, imgs, ph
 
 
+def shown(imgs):
+    """What the screen shows: the title laid over the opening frames (the player adds it natively)."""
+    t = C.title_layer()
+    return [np.where(t >= 0, t, im) if n < C.TITLE else np.asarray(im) for n, im in enumerate(imgs)]
+
+
+def title_table():
+    """Bands 0-3, per 8-column group: 8 mask bytes (keep the background) then 8 ink bytes."""
+    t = C.title_layer()
+    assert (t[32:] < 0).all()
+    m, ink = bands((t >= 0).astype(int)), bands((t == 1).astype(int))
+    out = bytearray()
+    for b in range(4):
+        for g in range(12):
+            out += bytes(~m[b, 8*g:8*g + 8] & 0xFF) + bytes(ink[b, 8*g:8*g + 8])
+    return bytes(out)
+
+
 def tables():
     bgs, imgs, ph = frames()
     bg = bytearray(0x1000)
@@ -60,9 +79,9 @@ def tables():
             adr = BG + (f*4 + b//2)*0x100 + (b % 2)*0x80
             bg[adr - BG:adr - BG + 96] = bytes(B[b])
             bgl[f*8 + b], bgh[f*8 + b] = adr & 0xFF, adr >> 8
-    stream = bytearray(); ftl, fth = bytearray(), bytearray()
+    chunks = []; ftl, fth = bytearray(), bytearray()
     for n, img in enumerate(imgs):
-        adr = DELTA + len(stream); ftl.append(adr & 0xFF); fth.append(adr >> 8)
+        stream = bytearray()
         d = bands(img) ^ bands(bgs[ph[n]])
         for b in range(8):
             runs, c = [], 0
@@ -75,9 +94,13 @@ def tables():
             assert len(runs) < 256
             stream.append(len(runs))
             for c, r in runs: stream += bytes([(BUF & 0xFF) + c, len(r)]) + bytes(r)
-    assert DELTA + len(stream) <= 0x3000, hex(len(stream))
+        chunks.append(bytes(stream))
+    regions = [list(r) for r in DELTA]; placed = []                    # first fit, frame by frame
+    for ch in chunks:
+        r = next(r for r in regions if r[1] - r[0] >= len(ch))
+        placed.append((r[0], ch)); ftl.append(r[0] & 0xFF); fth.append(r[0] >> 8); r[0] += len(ch)
     bgf = bytes(8*f for f in ph)
-    return imgs, dict(bgf=bgf, bg=bytes(bg), bgl=bytes(bgl), bgh=bytes(bgh), stream=bytes(stream), ftl=bytes(ftl), fth=bytes(fth))
+    return imgs, dict(tt=title_table(), bgf=bgf, bg=bytes(bg), bgl=bytes(bgl), bgh=bytes(bgh), deltas=placed, ftl=bytes(ftl), fth=bytes(fth))
 
 
 def emit(a, nfr, stop_after=None, delays=None):
@@ -89,6 +112,7 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.ldw(1, FTL); a.ld_ro(0x50, 0x10, ireg=1); a.ldw(1, FTH); a.ld_ro(0x51, 0x10, ireg=1)
     a.movrr0(0x38, 0x50); a.movrr0(0x1E, 0x51); a.movrr(0x78, 0x1E)  # I0 = this frame's deltas
     a.ldw(1, BGF); a.ld_ro(0x57, 0x10, ireg=1); a.movrr0(0x11, 0x57)  # 8 * this frame's background
+    a.ld(0x5C, TT & 0xFF); a.ld(0x5D, TT >> 8)                      # the title's mask and ink: next band's
     a.ld0(0x19, 0)
     a.label("band")
     nb, b1 = Kn.L("nb"), Kn.L("b1")
@@ -97,6 +121,12 @@ def emit(a, nfr, stop_after=None, delays=None):
     D.gfx_cmd(a, 0); a.jmp(nb)
     a.label(b1); D.gfx_cmd(a, 1)
     a.label(nb)
+    nt = Kn.L("nt")                                                 # $16 = 1: lay the title over this band
+    a.ld0(0x16, 0)
+    a.movrr(0x57, 0x10); a.sb(0x57, C.TITLE); a.jmp(nt, cc="C", neg=True)
+    a.movrr(0x57, 0x19); a.an(0x57, 0x04); a.jmp(nt, cc="NZ")
+    a.ld0(0x16, 1)
+    a.label(nt)
     # background band -> BUF
     a.movrr(0x57, 0x11); a.addrr(0x57, 0x19); a.movrr0(0x14, 0x57)
     a.ldw(1, BGL); a.ld_ro(0x5A, 0x14, ireg=1); a.ldw(1, BGH); a.ld_ro(0x5B, 0x14, ireg=1)
@@ -118,7 +148,14 @@ def emit(a, nfr, stop_after=None, delays=None):
     # BUF -> LCD
     a.label("send")
     a.ldw(1, BUF + 1); a.ld(0x47, 12)
+    a.movrr(0x57, 0x16); a.an(0x57, 1); a.jmp("sd", cc="NZ", neg=True)
+    a.movrr0(0x3A, 0x5C); a.movrr0(0x1E, 0x5D); a.movrr(0x7A, 0x1E)  # I2 = title data
+    a.label("st"); a.ldm(0x48, 0x4F, ireg=1); a.ldm(0x00, 0x07, ireg=2, bank1=False); a.ldm(0x08, 0x0F, ireg=2, bank1=False)
+    a.andm(0x48, 0x00); a.orm(0x48, 0x08); a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp("st", cc="NZ")
+    a.movrr(0x5C, 0x3A); a.movrr0(0x1E, 0x7A); a.movrr(0x5D, 0x1E)
+    a.jmp("nxb")
     a.label("sd"); a.ldm(0x48, 0x4F, ireg=1); a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp("sd", cc="NZ")
+    a.label("nxb")
     a.ad(0x19, 1); a.movrr(0x57, 0x19); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
     a.label("B")
     if stop_after is not None:
@@ -145,11 +182,11 @@ def build(stop_after=None, name="rom-outrun", delays=None):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     X.wipe(rom1)
-    X.place(rom1, [(CODE, code), (BG, tb["bg"]), (DELTA, tb["stream"]), (FTL, tb["ftl"]), (FTH, tb["fth"]),
-                   (BGL, tb["bgl"]), (BGH, tb["bgh"]), (DLY, bytes(delays)), (BGF, tb["bgf"])])
+    X.place(rom1, [(CODE, code), (BG, tb["bg"]), (FTL, tb["ftl"]), (FTH, tb["fth"]),
+                   (BGL, tb["bgl"]), (BGH, tb["bgh"]), (DLY, bytes(delays)), (BGF, tb["bgf"]), (TT, tb["tt"])] + tb["deltas"])
     rom1[HOOK:HOOK+3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return a.labels, dst, imgs, len(code), len(tb["stream"])
+    return a.labels, dst, imgs, len(code), sum(len(c) for _, c in tb["deltas"])
 
 
 def marks(n, delays):
@@ -189,9 +226,9 @@ def run(nframes):
 
 if __name__ == "__main__":
     ok = True
-    for n in (0, 1, 2, 30, 40, 59, 66, 79):
+    for n in (0, 1, 2, 33, 34, 54, 64, 83, 90, 103):
         cyc, got, imgs, cs, ns = run(n)
-        want = imgs[n % len(imgs)]
+        want = shown(imgs)[n % len(imgs)]
         diff = int((np.array(got) != np.asarray(want)).sum())
         ok &= diff == 0
         print(f"frame {n:3d}: pixel diffs {diff}   cycles {cyc[-1] if cyc else None}")
@@ -211,7 +248,7 @@ def record_gif(path=os.path.join(HERE, "outrun.gif"), ms=80, loops=1):
     subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True,
                    env=dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}"))
     fr = [Image.open(os.path.join(rec, f)).convert("L") for f in sorted(os.listdir(rec))]
-    want = np.asarray(imgs[0]).astype(bool)                       # start the loop on the stunt's first frame
+    want = np.asarray(shown(imgs)[0]).astype(bool)                       # start the loop on the stunt's first frame
     k = next(i for i, f in enumerate(fr) if ((np.asarray(f)[1::3, 1::3] < 128) == want).all())
     fr = fr[k::ms // 20][:round(len(imgs)*loops*1000/FPS/ms)]     # 20 ms samples -> one every ms
     fr[0].save(path, save_all=True, append_images=fr[1:], duration=ms, loop=0)

@@ -119,7 +119,7 @@ def ramp(img, z):
 
 # ---------------- the stunt path ----------------
 Z0 = 2.8                      # the car's distance ahead of the camera while it cruises
-CRUISE, APPROACH = 16, 10     # frames
+CRUISE, APPROACH = 40, 10     # frames
 SKID, STOP = 20, 6           # skid frames; frames for the road to stop
 VREL = 0.0                    # the car keeps pace with the camera on the road
 
@@ -166,6 +166,32 @@ def car_frame(s):
     d = m.copy()
     d[1:] |= m[:-1]; d[:-1] |= m[1:]; d[:, 1:] |= m[:, :-1]; d[:, :-1] |= m[:, 1:]
     img[d & ~m] = 0
+    return img
+
+
+TITLE = 34                    # frames the title stays up, over the cruise
+
+
+def title_layer():
+    """GRAND THEFT CASIO in the sky: black blocky letters (the 3x5 font scaled up), a white halo."""
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "space"))
+    from station import FONT
+    img = np.zeros((H, W), int) - 1
+    def word(s, k, y, ink=1):
+        w = (4*len(s) - 1)*k; x0 = (W - w)//2
+        for i, ch in enumerate(s):
+            g = FONT[ch]
+            for r in range(5):
+                for c in range(3):
+                    if g[3*r + c] == "1": img[y + k*r:y + k*r + k, x0 + k*(4*i + c):x0 + k*(4*i + c) + k] = ink
+    word("GRAND THEFT", 2, 2)
+    m = img >= 0
+    d = m.copy()
+    d[1:] |= m[:-1]; d[:-1] |= m[1:]; d[:, 1:] |= m[:, :-1]; d[:, :-1] |= m[:, 1:]
+    img[d & ~m] = 0
+    img[13:32] = 1                                        # CASIO: white on a black plate
+    word("CASIO", 3, 15, ink=0)
     return img
 
 
