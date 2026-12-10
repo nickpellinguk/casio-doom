@@ -119,7 +119,7 @@ def ramp(img, z):
 
 # ---------------- the stunt path ----------------
 Z0 = 2.8                      # the car's distance ahead of the camera while it cruises
-CRUISE, APPROACH = 40, 10     # frames
+CRUISE, APPROACH = 30, 10     # frames
 SKID, STOP = 20, 6           # skid frames; frames for the road to stop
 VREL = 0.0                    # the car keeps pace with the camera on the road
 
@@ -134,6 +134,9 @@ def states():
         k = CRUISE + n
         x = 0.3*math.sin(CRUISE*0.3) + (-0.35 - 0.3*math.sin(CRUISE*0.3))*min(1, n/6)
         out.append(dict(pos=(x, 0, Z0), roll=0, yaw=0, ramp=None, **e))
+    # the helicopter: it roars in over us, pulls ahead, takes an RPG and spins down onto the road
+    for e in heli_attack():
+        out.append(dict(pos=(-0.35, 0, Z0), roll=0, yaw=0, ramp=None, **e))
     # the ramp slides in from far away (the road moves towards us at PZ/4 a frame)
     v = R.PZ/4
     rz = Z0 + v*APPROACH
@@ -186,6 +189,65 @@ def attack():
     return out
 
 
+def heli_mesh():
+    """A helicopter, nose along +z: black cabin with a white windscreen, tail boom and fin, skids."""
+    V, F = [], []
+    def add(v, f):
+        o = len(V); V.extend(v); F.extend([([o + i for i in q], k) for q, k in f])
+    v, f = box(-0.35, 0.35, 0.3, 0.9, -0.5, 0.6, 'k')
+    f = [(q, 'b' if q == (1, 5, 7, 3) else k) for q, k in f]       # the +z face: windscreen
+    add(v, f)
+    add(*box(-0.07, 0.07, 0.6, 0.74, -1.7, -0.5, 'k'))            # tail boom
+    add(*box(-0.03, 0.03, 0.6, 1.1, -1.75, -1.55, 'k'))           # fin
+    for sx in (-0.32, 0.32):
+        add(*box(sx - 0.04, sx + 0.04, 0.02, 0.09, -0.55, 0.7, 'k'))   # skids
+    return np.array(V, float), F
+
+
+HELI = heli_mesh()
+HFLY, HROCKET, HBOOM, HFALL = 14, 7, 4, 14
+
+
+def heli_attack():
+    out = []
+    a = 0.0
+    for n in range(HFLY):                                # in from behind, overhead, out ahead to the right
+        t = (n + 1)/HFLY; a += 1.1
+        out.append(dict(heli=((-0.3 + 1.5*t, 2.6 - 0.5*t, 0.6 + 6.4*t**0.8), 0.15*t, a, -0.25*(1 - t))))
+    hp = np.array([1.2, 2.1, 7.0])
+    r0 = np.array([-0.35, 0.85, Z0])
+    for n in range(HROCKET):                             # it hovers; the rocket climbs to it
+        t = (n + 1)/HROCKET; a += 1.1
+        p = r0 + (hp + np.array([0, 0.3, -0.7]) - r0)*t
+        out.append(dict(heli=(tuple(hp), 0.15, a, 0.0), rocket=tuple(p), trail=[tuple(r0 + (p - r0)*f) for f in (0.35, 0.65)]))
+    for n in range(HBOOM):
+        a += 0.9
+        out.append(dict(heli=(tuple(hp + np.array([0, -0.1*n, 0])), 0.15 + 0.4*n, a, 0.1*n), boom=((hp[0], hp[1] + 0.4, hp[2] - 0.9), (0.9, 1.5, 1.9, 1.4)[n])))
+    y, z, yaw = hp[1] - 0.4, hp[2], 1.75
+    for n in range(1, HFALL + 1):                        # spins down, hits the road, the wreck slides past
+        yaw += 0.6; y = max(0.0, y - 0.05*n); z -= R.PZ/4*0.3; x = hp[0] + 2.2*(n/HFALL)**2
+        e = dict(heli=((x, y, z), yaw, None, 0.3))
+        if y == 0.0 and "hit" not in out[-1]: e["boom"] = ((x, 0.5, z - 0.6), 1.0); e["hit"] = True
+        elif "hit" in out[-1]: e["hit"] = True
+        out.append(e)
+    return out
+
+
+def draw_heli(img, p, yaw, rotor, roll):
+    p = np.array(p, float)
+    Rm = rot(roll, yaw, 0)
+    draw_solid(img, HELI[0], HELI[1], p, Rm)
+    if rotor is not None:                                # two blades, a thin black bar each
+        hub = p + Rm @ np.array([0, 1.0, 0])
+        for k in range(2):
+            a = rotor + k*math.pi/2
+            d = Rm @ np.array([math.cos(a), 0, math.sin(a)])*1.3
+            P = np.array([hub - d, hub + d])
+            if (P[:, 2] > 0.4).all():
+                S = project(P)
+                for o in (0, 1): line(img, S[0] + (0, o), S[1] + (0, o))
+
+
 def blast(img, p, r):
     """A star burst at p, radius r (world units): white with a black outline and a black core."""
     pts = []
@@ -218,6 +280,9 @@ def car_frame(s):
         ep, epitch = np.array(s["enemy"][0], float), s["enemy"][1]
         Re = rot(0, math.pi*0.0, epitch)
         items.append((ep[2], lambda: draw_solid(img, ENEMY[0] - c, ENEMY[1], ep + Re @ c, Re)))
+    if "heli" in s:
+        hp = s["heli"]
+        items.append((hp[0][2], lambda: draw_heli(img, *hp)))
     if "boom" in s: items.append((s["boom"][0][2] - 1, lambda: blast(img, s["boom"][0], s["boom"][1])))
     if "rocket" in s:
         for q in s["trail"]: items.append((q[2], lambda q=q: dot(img, q, 0.08)))
@@ -230,7 +295,7 @@ def car_frame(s):
     return img
 
 
-TITLE = 34                    # frames the title stays up, over the cruise
+TITLE = 28                    # frames the title stays up, over the cruise
 
 
 def title_layer():
