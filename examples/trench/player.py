@@ -32,7 +32,7 @@ import trench as T
 
 ROOT = FL.ROOT
 CODE = 0x8800
-NRING = 15                       # the closing ring at the camera, then 14
+NRING = 11                       # the closing ring at the camera, then 10
 Z0 = 0.35                        # the closing ring's depth
 NFR = 192                        # frames in the loop
 PT, EPV = 0x5000, 0x5100         # RAM: ring corners (16 bytes a ring); the edge pointer and count
@@ -54,8 +54,14 @@ def slot_tables():
         for i, z in enumerate(zs(ph)):
             KW[ph*16 + i] = round(T.FOCAL*T.TW/(2*z)); KT[ph*16 + i] = round(T.FOCAL*TOP/(2*z))
             KD[ph*16 + i] = round(T.FOCAL*BOT/(2*z)); KO[ph*16 + i] = round(T.FOCAL/z)
-    for k in (KW, KT, KD, KO): assert max(k) <= 127        # the multiply's operands are signed bytes
+    for k in (KW, KT, KD, KO): assert max(k) <= 127        # 7-bit multipliers / lanes
     return bytes(KW), bytes(KT), bytes(KD), bytes(KO)
+
+
+def centre_tables(KO):
+    """bx = (KO (ox + 128)) >> 4 + 48 - 8 KO,  by = 30 + 8 KO - (KO (oy + 128)) >> 4  (16-bit constants)."""
+    bxc = [(48 - 8*k) & 0xFFFF for k in KO]; byc = [(30 + 8*k) & 0xFFFF for k in KO]
+    return (bytes(v & 0xFF for v in bxc), bytes(v >> 8 for v in bxc), bytes(v & 0xFF for v in byc), bytes(v >> 8 for v in byc))
 
 
 TRIG = bytes(round(64*math.sin(2*math.pi*t/256)) & 0xFF for t in range(256 + 64))
@@ -114,8 +120,10 @@ def corners(n):
     pts = []
     for i, (a, ox, oy) in enumerate(rings):
         s, c = sb(TRIG[a]), sb(TRIG[a + 64]); k = ph*16 + i
-        Ax, Ay, Tc, Ts, Dc, Ds = ((K[k]*v) >> 5 for K, v in ((KW, c), (KW, s), (KT, c), (KT, s), (KD, c), (KD, s)))
-        bx, by = 48 + ((KO[k]*sb(ox & 0xFF)) >> 4), 30 - ((KO[k]*sb(oy & 0xFF)) >> 4)
+        sg = lambda v, K: ((K*abs(v)) >> 5) * (1 if v >= 0 else -1)   # lanes: |c| K, shifted, sign after
+        Ax, Ay, Tc, Ts, Dc, Ds = (sg(v, K[k]) for K, v in ((KW, c), (KW, s), (KT, c), (KT, s), (KD, c), (KD, s)))
+        bx = ((KO[k]*((ox & 0xFF) ^ 0x80)) >> 4) + 48 - 8*KO[k]
+        by = 30 + 8*KO[k] - ((KO[k]*((oy & 0xFF) ^ 0x80)) >> 4)
         pts.append([(bx - Ax - Ts, by + Ay - Tc), (bx - Ax + Ds, by + Ay + Dc),
                     (bx + Ax + Ds, by - Ay + Dc), (bx + Ax - Ts, by - Ay - Tc)])
     return par, pts
@@ -162,17 +170,41 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.ldw(1, TRIGA + 64); a.ld_ro(0x44, 0x14, ireg=1)           # cos
     for r, base in ((0x45, KWA), (0x46, KTA), (0x47, KDA), (0x48, KOA)):
         a.ldw(1, base); a.ld_ro(r, 0x30, ireg=1)
-    # bank 0, grouped by what they add to: x terms = 0 mod 8 (dst $60), y terms = 2 mod 8 (dst $62)
-    AX, AY, TC, TS, DC, DS, BX, BY = 0x00, 0x02, 0x0A, 0x08, 0x22, 0x20, 0x28, 0x2A
-    for dst, ra, rb, sh in ((AX, 0x45, 0x44, 5), (AY, 0x45, 0x43, 5), (TC, 0x46, 0x44, 5), (TS, 0x46, 0x43, 5),
-                            (DC, 0x47, 0x44, 5), (DS, 0x47, 0x43, 5), (BX, 0x48, 0x41, 4), (BY, 0x48, 0x42, 4)):
-        FL.emit_mulr(a, ra, rb)
-        for _ in range(sh):                                    # MP >>= sh, arithmetic
-            a.movrr0(0x13, FL.MP + 1); a.movrr(0x58, 0x13); a.rou(0x58); a.rod(FL.MP + 1); a.rod(FL.MP)
-        a.movrr0(dst, FL.MP); a.movrr0(dst + 1, FL.MP + 1)
-    # bx = 48 + ox', by = 30 - oy'
-    a.ld(0x60, 48); a.ld(0x61, 0); a.addm(0x60, BX, 2); a.movrr0(BX, 0x60); a.movrr0(BX + 1, 0x61)
-    a.ld(0x62, 30); a.ld(0x63, 0); a.subm(0x62, BY, 2); a.movrr0(BY, 0x62); a.movrr0(BY + 1, 0x63)
+    # Products by temporal SIMD: four 16-bit lanes in the run $60-$67, times one 7-bit multiplier m,
+    # Horner from the top bit: acc = 2 acc (+ lanes if the bit is set). The lanes stay non-negative and
+    # below 2^15, so ROUM and ADM never carry across a lane.
+    def horner(m, tag):
+        a.ldm_fill(0x60, 0x67, 0)
+        for b in range(6, -1, -1):
+            st, nx = f"{tag}s{b}", f"{tag}n{b}"
+            a.bit_i(m, 1 << b); a.jmp(st, cc="NZ", neg=True)        # bit set: Z
+            a.roum(0x60, 0x67); a.jmp(nx)
+            a.label(st); a.roum(0x60, 0x67); a.addm(0x60, 0x00, 8)
+            a.label(nx)
+    # bank 0 terms, grouped by what they add to: x terms 0 mod 8 (dst $60), y terms 2 mod 8 (dst $62)
+    AX, AY, TC, TS, DC, DS, BX, BY = 0x18, 0x1A, 0x0A, 0x08, 0x22, 0x20, 0x28, 0x2A
+    # pass 1: KO x (ox + 128, oy + 128) -> bx, by
+    a.xr(0x41, 0x80); a.xr(0x42, 0x80)
+    for k in range(8): a.ld0(k, 0)
+    a.movrr0(0x00, 0x41); a.movrr0(0x02, 0x42)
+    horner(0x48, "t_ho")
+    a.didm(0x61, 0x60); a.didm(0x63, 0x62)                      # >> 4, each lane
+    a.ldw(1, ADDR["BXL"]); a.ld_ro(0x68, 0x30, ireg=1); a.ldw(1, ADDR["BXH"]); a.ld_ro(0x69, 0x30, ireg=1)
+    a.movrr0(BX, 0x68); a.movrr0(BX + 1, 0x69); a.addm(0x60, BX, 2); a.movrr0(BX, 0x60); a.movrr0(BX + 1, 0x61)
+    a.ldw(1, ADDR["BYL"]); a.ld_ro(0x6A, 0x30, ireg=1); a.ldw(1, ADDR["BYH"]); a.ld_ro(0x6B, 0x30, ireg=1)
+    a.movrr0(BY, 0x62); a.movrr0(BY + 1, 0x63); a.subm(0x6A, BY, 2); a.movrr0(BY, 0x6A); a.movrr0(BY + 1, 0x6B)
+    # passes 2 and 3: |c|, |s| x (KW, KT, KD) -> (K |v|) >> 5 as the high byte of acc << 3, then the sign
+    for k in range(8): a.ld0(k, 0)
+    a.movrr0(0x00, 0x45); a.movrr0(0x02, 0x46); a.movrr0(0x04, 0x47)
+    for v, dsts, tag in ((0x44, (AX, TC, DC), "t_hc"), (0x43, (AY, TS, DS), "t_hs")):
+        a.ld(0x4F, 0); a.bit_i(v, 0x80); a.jmp(f"{tag}p", cc="NZ"); a.cmp(v); a.ld(0x4F, 1)
+        a.label(f"{tag}p")
+        horner(v, tag)
+        for _ in range(3): a.roum(0x60, 0x67)
+        for j, d in enumerate(dsts):
+            a.movrr0(0x14, 0x61 + 2*j); a.movrr(0x6C, 0x14); a.ld(0x6D, 0)
+            a.an(0x4F, 1); a.jmp(f"{tag}q{j}", cc="NZ", neg=True); a.cmpm(0x6C, 0x6D)
+            a.label(f"{tag}q{j}"); a.movrr0(d, 0x6C); a.movrr0(d + 1, 0x6D)
     for (sx, tb) in CORN:                                       # x = bx +- Ax (- Ts | + Ds), y = by -+ Ay (- Tc | + Dc)
         for k, r in enumerate((BX, BX + 1, BY, BY + 1)): a.movrr(0x60 + k, r)
         (a.addm if sx > 0 else a.subm)(0x60, AX, 2)
@@ -181,22 +213,50 @@ def emit(a, nfr, stop_after=None, delays=None):
         (a.subm if tb > 0 else a.addm)(0x62, TC if tb > 0 else DC, 2)
         a.stm(0x60, 0x63, ireg=2)
     a.ad(0x30, 1); a.movrr(0x57, 0x31); a.sb(0x57, 1); a.movrr0(0x31, 0x57); a.jmp("t_ring", cc="NZ")
-    # the edge list for this parity
-    n0, n1 = len(EL[0]), len(EL[1])
+    # the edges, unrolled per parity: each end's corner straight from its RAM address, then t_draw
     a.movrr(0x57, 0x32); a.an(0x57, 1); a.jmp("t_ep1", cc="NZ")
-    a.ld(0x44, ELA & 0xFF); a.ld(0x45, ELA >> 8); a.ld(0x46, n0); a.jmp("t_ep2")
-    a.label("t_ep1"); e1 = ELA + 2*n0; a.ld(0x44, e1 & 0xFF); a.ld(0x45, e1 >> 8); a.ld(0x46, n1)
-    a.label("t_ep2"); a.ldw(2, EPV - 1); a.stm(0x44, 0x46, ireg=2)
-    a.label("t_edge")
-    a.ldw(1, EPV); a.ldm(0x44, 0x45, ireg=1)
-    a.movrr0(0x39, 0x44); a.movrr0(0x1E, 0x45); a.movrr(0x79, 0x1E)
-    a.ldm(0x46, 0x47, ireg=1)                                   # offsets of A, B
-    a.movrr(0x44, 0x39); a.movrr0(0x1E, 0x79); a.movrr(0x45, 0x1E); a.ldw(2, EPV - 1); a.stm(0x44, 0x45, ireg=2)
-    a.movrr0(0x39, 0x46); a.ld(0x79, PT >> 8); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
-    a.movrr0(0x39, 0x47); a.ld(0x79, PT >> 8); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
+    for par in (0, 1):
+        if par: a.label("t_ep1")
+        for oa, ob in EL[par]:
+            a.ldw(2, PT + oa); a.ldm(0x18, 0x1B, ireg=2, bank1=False)
+            a.ldw(2, PT + ob); a.ldm(0x1C, 0x1F, ireg=2, bank1=False)
+            a.cal("t_draw")
+        a.jmp("t_ep2")
+    a.label("t_draw")
+    # fast path: both ends on screen (bytes, x < 96, y <= 64): a plain Bresenham, one toggle per row
+    a.movrr(0x57, 0x19); a.orrr(0x57, 0x1B); a.orrr(0x57, 0x1D); a.orrr(0x57, 0x1F); a.jmp("t_slow", cc="NZ")
+    for r, lim in ((0x1A, 65), (0x1E, 65), (0x18, 96), (0x1C, 96)):
+        a.movrr(0x57, r); a.sb(0x57, lim); a.jmp("t_slow", cc="C", neg=True)
+    assert SIDE == 1                                            # radj: an edge running up is the right-hand one
+    a.movrr(0x50, 0x1E); a.subrr(0x50, 0x1A); a.jmp("t_ret", cc="NZ", neg=True)     # n = yb - ya; level: nothing
+    a.jmp("t_bup", cc="C")
+    a.movrr(0x51, 0x1C); a.subrr(0x51, 0x18)                    # A on top: dx = xb - xa
+    a.movrr(0x57, 0x18); a.movrr0(0x38, 0x57); a.ad(0x38, 8)
+    a.movrr(0x57, 0x1A); a.movrr0(0x16, 0x57); a.jmp("t_eg")
+    a.label("t_bup"); a.cmp(0x50)                               # B on top: n = ya - yb, dx = xa - xb, a column on
+    a.movrr(0x51, 0x18); a.subrr(0x51, 0x1C)
+    a.movrr(0x57, 0x1C); a.movrr0(0x38, 0x57); a.ad(0x38, 9)
+    a.movrr(0x57, 0x1E); a.movrr0(0x16, 0x57)
+    a.label("t_eg")
+    a.movrr0(0x12, 0x50); a.movrr(0x54, 0x12)                   # n (bank 0), the row count
+    a.ldw(2, FL.ROWHI); a.ld_ro(0x78, 0x16, ireg=2); a.ldw(2, FL.BITY); a.ld_ro(0x55, 0x16, ireg=2)
+    a.bit_i(0x51, 0x80); a.jmp("t_rp", cc="NZ"); a.cmp(0x51)
+    # rows: err counts down from n - 1 by |dx|; each borrow is a column step (err += n)
+    for sx, tag in ((-1, "t_rm"), (1, "t_rp")):
+        a.label(tag); a.movrr0(0x13, 0x51); a.movrr(0x51, 0x12); a.sb(0x51, 1)
+        row = tag + "r"
+        a.label(row)
+        a.ld_io(0x15, 0, 0); a.xrm0(0x15, 0x55, 1); a.st_io(0x15, 0, 0)
+        a.subrr(0x51, 0x13); a.jmp(tag + "k0", cc="C", neg=True)
+        a.label(tag + "w"); a.ad(0x38, sx & 0xFF); a.addrr(0x51, 0x12); a.jmp(tag + "w", cc="C", neg=True)
+        a.label(tag + "k0")
+        a.shr(0x55, 1); a.jmp(tag + "k", cc="NZ"); a.ld(0x55, 0x80); a.sb(0x78, -1 & 0xFF)
+        a.label(tag + "k"); a.sb(0x54, 1); a.jmp(row, cc="NZ")
+        a.rtn()
+    a.label("t_slow")
     a.label("t_pre"); a.ld(0x59, SIDE); a.cal("radj"); a.ld(FL.MODE_, 0); a.label("t_sw"); a.cal("sw"); a.label("t_aft")
-    a.ldw(1, EPV + 2); a.ldm(0x46, 0x46, ireg=1); a.sb(0x46, 1); a.ldw(2, EPV + 1); a.stm(0x46, 0x46, ireg=2)
-    a.an(0x46, 0xFF); a.jmp("t_edge", cc="NZ")
+    a.label("t_ret"); a.rtn()
+    a.label("t_ep2")
     # fill and show (flight's lcdf): the running xor along each row, clearing as it goes
     a.ldm_fill(0x70, 0x77, 0)
     a.ldw(0, FL.FB + 8); a.ldw(2, FL.FB + 7)
@@ -262,7 +322,8 @@ def build(stop_after=None, name="rom-trench", delays=None):
     st = stream()
     el = bytes(x for lst in EL for e in lst for x in e)
     if delays is None: delays = pace()
-    datas = dict(KW=KW, KT=KT, KD=KD, KO=KO, TRIG=TRIG, EL=el, DLY=bytes(delays), FTL=bytes(NFR), FTH=bytes(NFR))
+    BXL, BXH, BYL, BYH = centre_tables(KO)
+    datas = dict(KW=KW, KT=KT, KD=KD, KO=KO, BXL=BXL, BXH=BXH, BYL=BYL, BYH=BYH, TRIG=TRIG, EL=el, DLY=bytes(delays), FTL=bytes(NFR), FTH=bytes(NFR))
     datas.update({f"S{n}": s for n, s in enumerate(st)})
     # code first (its size), then the data into free ROM
     for k in datas: ADDR.setdefault(k, 0)
@@ -294,7 +355,7 @@ def bench(dst, labels, script, mark=False):
     return subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
 
 
-FPS = 2.75                        # steady: the slowest frame fits
+FPS = 4.0                         # steady: the slowest frame fits
 
 
 def marks(delays):
