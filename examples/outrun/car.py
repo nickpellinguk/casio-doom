@@ -109,12 +109,28 @@ def draw_solid(img, V, F, pos, Rm):
         for i in range(len(idx)): line(img, pts[i], pts[(i + 1) % len(idx)])
 
 
+def clip_near(q, zn=0.5):
+    """Clip a 3D polygon to z >= zn (Sutherland-Hodgman)."""
+    out = []
+    for i in range(len(q)):
+        a, b = q[i], q[(i + 1) % len(q)]
+        if a[2] >= zn: out.append(a)
+        if (a[2] >= zn) != (b[2] >= zn):
+            t = (zn - a[2])/(b[2] - a[2]); out.append(a + (b - a)*t)
+    return np.array(out)
+
+
 def ramp(img, z):
-    """A wedge ramp on the road, its near edge at depth z: white top, black outline."""
+    """A wedge ramp on the road, its near edge at depth z: black like the road, white edges, so it
+    reads but costs only its outline. Clipped at the camera, so it can slide under us."""
     V = np.array([(-0.7, 0, z), (0.7, 0, z), (0.7, 0, z + 1.6), (-0.7, 0, z + 1.6),
                   (0.7, 0.5, z + 1.6), (-0.7, 0.5, z + 1.6)])
-    F = [([0, 1, 4, 5], 'b'), ([1, 2, 4], 'b'), ([3, 0, 5], 'b')]
-    draw_solid(img, V, F, np.zeros(3), np.eye(3))
+    for idx in ([1, 2, 4], [3, 0, 5], [0, 1, 4, 5]):              # sides, then the slope in front
+        q = clip_near(V[idx])
+        if len(q) < 3: continue
+        S = project(q)
+        fill_poly(img, S, 1)
+        for i in range(len(S)): line(img, S[i], S[(i + 1) % len(S)], 0)
 
 
 # ---------------- the stunt path ----------------
@@ -150,7 +166,7 @@ def states():
         y = 0.5 + 2.6*t - 2.9*t*t            # up then down onto the roof
         z = Z0 + 1.2*t
         out.append(dict(pos=(0.25*t, max(y, 0.5*(1 - t)), z), roll=-2*math.pi*t*0.5 - math.pi*0.5*t, yaw=0.15*t,
-                        pitch=-0.25*math.sin(math.pi*t), ramp=None))
+                        pitch=-0.25*math.sin(math.pi*t), ramp=rz - R.PZ/4*n))
     # on its roof, skidding: the camera brakes hard (the road's scroll eases to a stop) while the car
     # slides on, slowing more gently, so it draws away and comes to rest further down the road
     last = out[-1]; z = last["pos"][2]; x = last["pos"][0]; yaw = last["yaw"]
@@ -270,7 +286,7 @@ def dot(img, p, size):
 
 def car_frame(s):
     img = np.zeros((H, W), int) - 1                      # -1 = transparent
-    if s.get("ramp") is not None and s["ramp"] > Z0 - 1.0: ramp(img, s["ramp"])
+    if s.get("ramp") is not None and s["ramp"] + 1.6 > 0.5: ramp(img, s["ramp"])
     c = np.array([0, 0.3, 0])                            # cars turn about their middles
     items = []                                           # (depth, draw), drawn far to near
     p = np.array(s["pos"], float)

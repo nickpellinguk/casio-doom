@@ -13,7 +13,8 @@ on its roof and skids on down the road as the scroll brakes to a stop. Native, f
   halo, drawn over the road for 157 frames. The rival is the same car in negative (black body,
   white glass); the rocket is a dot with two smoke puffs, the blast a 16-point star. The
   helicopter is a black cabin with a white windscreen, tail boom, fin and skids, and a two-blade
-  rotor drawn as thick lines (`stunt-model.gif`). After the landing the camera
+  rotor drawn as thick lines. The ramp is black like the road with white edges (so it costs only
+  its outline), clipped at the camera so it slides under the car and out of view after the jump (`stunt-model.gif`). After the landing the camera
   brakes: the background steps a quarter period a frame at its speed, easing to a stop in about
   5 frames, while the car slides on more slowly and comes to rest further down the road.
 - **`player.py`**, the native player. Car frame *n* is locked to the background frame shown
@@ -30,7 +31,7 @@ on its roof and skids on down the road as the scroll brakes to a stop. Native, f
 | | |
 |---|---|
 | Background | 4 frames x 768 bytes, packed |
-| Deltas | 169 frames (157 stunt + 12 held at rest), 23.4 KB, spread over the free ROM regions |
+| Deltas | 169 frames (157 stunt + 12 held at rest), 23.7 KB, spread over the free ROM regions |
 | Title | 768 bytes |
 | Code | 382 bytes |
 | Frame cost before padding | 30k-50k cycles (the blast frames are the dearest) |
