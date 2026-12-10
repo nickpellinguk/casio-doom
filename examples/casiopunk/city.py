@@ -1,4 +1,7 @@
-"""Night city background: 4 looping frames, 96 x 64, 1 = black.
+"""Night city background: 4 looping frames, WIDE x 64, 1 = black.
+
+Rendered WIDE = 128 columns so the player can pan a 96-column window up to +-MARGIN columns: a
+small turn of the camera, for swerving round things in the road.
 
 Driving down a canyon of towers at night. The walls are grids of windows, some lit (white); neon
 signs jut out from the walls; the road is black with white dashes. Everything repeats with period
@@ -8,6 +11,7 @@ window pattern and the signs, which differ per side.
 import numpy as np
 
 HORIZON, FOCAL = 22, 56
+WIDE, MARGIN = 128, 16
 CAM = 1.0                  # eye height
 HALF = 2.0                 # street half-width (wall to wall)
 PZ = 4.0
@@ -24,7 +28,7 @@ def lit(side, iz, iy):
     return ((h >> 3) % 7) < 3
 
 
-def frame(f, W=96, H=64):
+def frame(f, W=WIDE, H=64):
     shift = PZ*f/4
     img = np.ones((H, W), int)                        # black sky
     best = np.full((H, W), np.inf)
@@ -81,10 +85,14 @@ def frame(f, W=96, H=64):
 if __name__ == "__main__":
     import sys
     from PIL import Image
-    fr = [frame(f) for f in range(4)]
+    fr = [frame(f)[:, MARGIN:MARGIN + 96] for f in range(4)]
     out = sys.argv[1] if len(sys.argv) > 1 else "city-model.gif"
     ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in fr]
     ims[0].save(out, save_all=True, append_images=(ims[1:] + ims)*4, duration=120, loop=0)
-    sheet = Image.new("L", (4*292, 192), 128)
-    for i, im in enumerate(ims): sheet.paste(im, (i*292, 0))
-    sheet.save(out.replace(".gif", ".png"))
+    wide = Image.fromarray(np.where(frame(0), 40, 200).astype(np.uint8)).resize((WIDE*3, 192), Image.NEAREST)
+    wide.save(out.replace(".gif", "-wide.png"))
+
+
+def window(img, pan):
+    """The 96 columns on screen, panned -MARGIN..MARGIN (positive: looking right)."""
+    return np.asarray(img)[:, MARGIN + pan:MARGIN + pan + 96]
