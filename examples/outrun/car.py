@@ -127,7 +127,7 @@ def states():
     """Per frame: dict(pos, roll, yaw, pitch, ramp z or None)."""
     out = []
     for n in range(CRUISE):
-        out.append(dict(pos=(0.35*math.sin(n*0.45), 0, Z0), roll=0.06*math.cos(n*0.45), yaw=-0.12*math.cos(n*0.45), ramp=None))
+        out.append(dict(pos=(0.3*math.sin(n*0.3), 0, Z0), roll=0.025*math.cos(n*0.3), yaw=-0.06*math.cos(n*0.3), ramp=None))
     # the ramp slides in from far away (the road moves towards us at PZ/4 a frame)
     v = R.PZ/4
     rz = Z0 + v*APPROACH
@@ -141,12 +141,12 @@ def states():
         y = 0.5 + 2.6*t - 2.9*t*t            # up then down onto the roof
         z = Z0 + 1.2*t
         out.append(dict(pos=(0.25*t, max(y, 0.5*(1 - t)), z), roll=-2*math.pi*t*0.5 - math.pi*0.5*t, yaw=0.15*t,
-                        pitch=-0.25*math.sin(math.pi*t), ramp=rz - v*n))
+                        pitch=-0.25*math.sin(math.pi*t), ramp=None))
     # on its roof, skidding: it slows, so it falls behind the camera's pace... no: we pass it?  It drops away
     # ahead of us only if it moves faster; a crash slows it, so it would come towards us.  Keep the
     # camera braking too: the car slides on, slowly drawing ahead, spinning.
     last = out[-1]
-    for n in range(1, 18):
+    for n in range(1, 13):
         out.append(dict(pos=(0.25 + 0.03*n, 0.42, last["pos"][2] + 0.6*n**1.3), roll=math.pi, yaw=0.15 + 0.22*n,
                         pitch=0, ramp=None))
     return out
