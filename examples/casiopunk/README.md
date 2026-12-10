@@ -1,0 +1,37 @@
+# Casiopunk 2077
+
+A 1-bit calculator parody of a neon city drive, seen from a cybernetic cockpit. It is original art: no characters, logos or art from any game.
+
+![Casiopunk on the emulator](casiopunk.gif)
+
+[Play it in the emulator](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-casiopunk&title=Casiopunk%202077)
+
+## The sequence
+
+1. **CASIOPUNK 2077** comes up, and a glitch tears it away.
+2. You drive through a giant scan-line CASIO hologram.
+3. You pass under an urban bridge.
+4. A car falls out of the sky and you swerve round it.
+5. The picture tears and hangs, frozen, before the loop starts again.
+
+## How it's built
+
+| File | What it does |
+|---|---|
+| `city.py` | Night city: 4 looping frames, 128 columns wide so the 96-column view can pan ±16 columns. |
+| `cockpit.py` | Cockpit overlay in 3 wheel poses, drawn 100 columns wide so it can sway ±2. |
+| `scene.py` | The model: the per-frame pan, pose, sway, gags, glitch-tear offsets and title. |
+| `player.py` | Native player. Builds `out/rom-casiopunk` and checks frames pixel-exact against the model. |
+
+Each frame, each 8-row band goes through these steps:
+
+1. **City.** The player copies 96 bytes of the city band into RAM. The start address is the pan plus that band's tear, so panning and tearing cost nothing. The copy is ANDed with the cockpit mask on the way.
+2. **Gags.** It XORs in the frame's delta runs for the hologram, bridge and car.
+3. **Title.** On title frames, it lays the torn title over bands 0–3.
+4. **Output.** It ORs in the cockpit ink as it streams the band to the LCD.
+
+The figures:
+
+- 140 frames at a steady 11.5 fps, paced to about 79,000 cycles each.
+- Deltas: 13.6 KB.
+- Code: 466 bytes.
