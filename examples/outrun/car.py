@@ -119,7 +119,8 @@ def ramp(img, z):
 
 # ---------------- the stunt path ----------------
 Z0 = 2.8                      # the car's distance ahead of the camera while it cruises
-CRUISE, APPROACH = 16, 10     # frames
+CRUISE, APPROACH = 40, 10     # frames
+SKID, STOP = 20, 6           # skid frames; frames for the road to stop
 VREL = 0.0                    # the car keeps pace with the camera on the road
 
 
@@ -142,13 +143,13 @@ def states():
         z = Z0 + 1.2*t
         out.append(dict(pos=(0.25*t, max(y, 0.5*(1 - t)), z), roll=-2*math.pi*t*0.5 - math.pi*0.5*t, yaw=0.15*t,
                         pitch=-0.25*math.sin(math.pi*t), ramp=None))
-    # on its roof, skidding: it slows, so it falls behind the camera's pace... no: we pass it?  It drops away
-    # ahead of us only if it moves faster; a crash slows it, so it would come towards us.  Keep the
-    # camera braking too: the car slides on, slowly drawing ahead, spinning.
-    last = out[-1]
-    for n in range(1, 13):
-        out.append(dict(pos=(0.25 + 0.03*n, 0.42, last["pos"][2] + 0.6*n**1.3), roll=math.pi, yaw=0.15 + 0.22*n,
-                        pitch=0, ramp=None))
+    # on its roof, skidding: the camera brakes hard (the road's scroll eases to a stop) while the car
+    # slides on, slowing more gently, so it draws away and comes to rest further down the road
+    last = out[-1]; z = last["pos"][2]; x = last["pos"][0]; yaw = last["yaw"]
+    for n in range(1, SKID + 1):
+        cam, car = max(0.0, 1 - n/STOP), 0.88**n
+        z += (car - cam)*R.PZ/4; x += 0.03*car; yaw += 0.25*car
+        out.append(dict(pos=(x, 0.42, z), roll=math.pi, yaw=yaw, pitch=0, ramp=None, cam=cam))
     return out
 
 
@@ -168,8 +169,43 @@ def car_frame(s):
     return img
 
 
-def composite(n, layer, bgs):
-    bg = np.array(bgs[n % 4])
+TITLE = 34                    # frames the title stays up, over the cruise
+
+
+def title_layer():
+    """GRAND THEFT CASIO in the sky: black blocky letters (the 3x5 font scaled up), a white halo."""
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "space"))
+    from station import FONT
+    img = np.zeros((H, W), int) - 1
+    def word(s, k, y, ink=1):
+        w = (4*len(s) - 1)*k; x0 = (W - w)//2
+        for i, ch in enumerate(s):
+            g = FONT[ch]
+            for r in range(5):
+                for c in range(3):
+                    if g[3*r + c] == "1": img[y + k*r:y + k*r + k, x0 + k*(4*i + c):x0 + k*(4*i + c) + k] = ink
+    word("GRAND THEFT", 2, 2)
+    m = img >= 0
+    d = m.copy()
+    d[1:] |= m[:-1]; d[:-1] |= m[1:]; d[:, 1:] |= m[:, :-1]; d[:, :-1] |= m[:, 1:]
+    img[d & ~m] = 0
+    img[13:32] = 1                                        # CASIO: white on a black plate
+    word("CASIO", 3, 15, ink=0)
+    return img
+
+
+def phases(S, extra=0):
+    """Background frame per stunt frame (+ extra frames held at the end): a quarter period a frame
+    at the camera's speed, easing to a stop as it brakes after the landing."""
+    out, ph = [], 0.0
+    for s in S:
+        out.append(int(ph) % 4); ph += s.get("cam", 1.0)
+    return out + [out[-1]]*extra
+
+
+def composite(f, layer, bgs):
+    bg = np.array(bgs[f])
     return np.where(layer >= 0, layer, bg)
 
 
@@ -179,9 +215,9 @@ if __name__ == "__main__":
     bgs = [R.frame(f) for f in range(4)]
     S = states()
     fr = []; nd = []
-    for n, s in enumerate(S):
-        c = composite(n, car_frame(s), bgs)
-        d = c ^ np.array(bgs[n % 4])
+    for n, (s, f) in enumerate(zip(S, phases(S))):
+        c = composite(f, car_frame(s), bgs)
+        d = c ^ np.array(bgs[f])
         fr.append(c); nd.append(int(d.sum()))
         # transitions in the delta's columns: a rough cost
     print(len(fr), "frames; delta pixels max", max(nd))
