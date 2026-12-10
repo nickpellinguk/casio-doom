@@ -214,7 +214,7 @@ def title_layer():
 
 
 def hacked_layer():
-    """The end card: YOU'VE BEEN / H4X0RED! in white on a black plate, rows 20-47."""
+    """The end card: YOU'VE BEEN / HACKED! in white on a black plate, rows 20-47."""
     img = np.full((H, W), -1, int)
     def word(t, k, y):
         w = (4*len(t) - 1)*k; x0 = (W - w)//2
@@ -224,7 +224,7 @@ def hacked_layer():
                 for c in range(3):
                     if g[3*r + c] == "1": img[y + k*r:y + k*r + k, x0 + k*(4*i + c):x0 + k*(4*i + c) + k] = 0
     img[21:47] = 1; img[20] = 0; img[47] = 0
-    word("YOU'VE BEEN", 2, 23); word("H4X0RED!", 2, 35)
+    word("YOU'VE BEEN", 2, 23); word("HACKED!", 2, 35)
     return img
 
 
