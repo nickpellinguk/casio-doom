@@ -35,10 +35,13 @@ TTW = 96 + 2*RT                   # 144
 TTL = MASK + 3*8*128              # the title's 4 band rows, after the cockpit's 24
 FTL, FTH, DLY = 0x3600, 0x3700, 0x3800
 HK = 0x8400                       # the end card's 4 band rows (bands 2-5), ink at + INK
-ZERO = 0x2000 + (TTL - MASK) + 4*TTW  # 96 zero bytes: 'no cockpit ink' once the title has it
-DELTA = [(TTL + 4*TTW, 0x2000), (ZERO + 96, FTL),
+ZERO = 0x2000 + (TTL - MASK) + 4*TTW  # == CLEAR + INK; 96 zero bytes: 'no cockpit ink' once the title has it
+CLEAR = TTL + 4*TTW               # 128 x $FF: a black city band, and (ink at + INK = ZERO) a see-through cockpit
+DELTA = [(CLEAR + 128, 0x2000), (ZERO + 128, FTL),
          (HK + 4*96, HK + INK), (HK + INK + 4*96, 0x9FD0), (0xA0A0, 0xB120), (0xB140, 0xC000)]
 BUF = 0x4100
+HPAGE = 0xA1                      # the melt's 16 rows of 96, one at the start of each page $A1..$B0
+MELT0 = 140                       # first melt frame
 FPS = 11.5                        # steady: the slowest frame (driving through the hologram) fits
 
 
@@ -56,6 +59,20 @@ def overlay_rows(layer, pad):
     """A layer (-1/0/1) padded `pad` columns each side by repeating its edges -> (mask, ink) bands."""
     L = np.pad(layer, ((0, 0), (pad, pad)), mode="edge")
     return ~bands((L >= 0).astype(int)) & 0xFF, bands((L == 1).astype(int))
+
+
+def encode(d):
+    """A band's XOR bytes -> run count, then (BUF + c, len, bytes) per run."""
+    runs, c = [], 0
+    while c < 96:
+        if d[c]:
+            e = c
+            while e < 96 and (d[e] or (e + 2 < 96 and d[e + 1] and d[e + 2])): e += 1
+            runs.append((c, d[c:e])); c = e
+        else: c += 1
+    out = bytearray([len(runs)])
+    for c, r in runs: out += bytes([(BUF & 0xFF) + c, len(r)]) + bytes(r)
+    return bytes(out)
 
 
 def tables():
@@ -86,8 +103,17 @@ def tables():
     ov_used = ov_hk + [(MASK, bytes(ov[:TTL - MASK + 4*TTW])), (MASK + INK, bytes(ov[INK:INK + TTL - MASK + 4*TTW]))]
 
     want = [S.compose(s) for s in st]
+    m0 = next(n for n, s in enumerate(st) if s.get("melt") is not None)
+    assert m0 == MELT0 and all(s.get("melt") is not None for s in st[m0:])
+    F = bands(want[m0 - 1]).astype(int)               # the picture that melts
+    Fp = np.vstack([np.full((1, 96), 0xFF), F])       # F[-1]: black
+    hrows = []                                        # row i = 2b+1-q: the band b byte at q 4-row steps down
+    for i in range(16):
+                                                      # i odd: F[(i-1)/2]; i even: F[i/2] << 4 | F[i/2 - 1] >> 4
+        if i % 2: hrows.append(bytes(F[(i - 1)//2].astype(np.uint8)))
+        else: hrows.append(bytes((((F[i//2] << 4) | (Fp[i//2] >> 4)) & 0xFF).astype(np.uint8)))
     chunks = []
-    for n, s in enumerate(st):
+    for n, s in enumerate(st[:m0]):
         stream = bytearray()
         for b in range(8):
             rows = slice(8*b, 8*b + 8)
@@ -108,22 +134,24 @@ def tables():
             cm = ck[s["pose"], b] + RC + j
             ta = tt[b] + RT - 2*s["tear"][b] if s["title"] and b < 4 else hk[b] if s["hacked"] and 2 <= b < 6 else 0
             stream += bytes([ca & 0xFF, ca >> 8, cm & 0xFF, cm >> 8, ta & 0xFF, ta >> 8])
-            runs, c = [], 0
-            while c < 96:
-                if d[c]:
-                    e = c
-                    while e < 96 and (d[e] or (e + 2 < 96 and d[e + 1] and d[e + 2])): e += 1
-                    runs.append((c, d[c:e])); c = e
-                else: c += 1
-            stream.append(len(runs))
-            for c, r in runs: stream += bytes([(BUF & 0xFF) + c, len(r)]) + bytes(r)
+            stream += encode(d)
         chunks.append(bytes(stream))
+    for q in S.melt.steps: chunks.append(bytes(q))    # melt frames: their 48 step counts
     regions = [list(r) for r in DELTA]; placed = []; ftl, fth = bytearray(), bytearray()
-    for ch in chunks:
-        r = next(r for r in regions if r[1] - r[0] >= len(ch))
-        placed.append((r[0], ch)); ftl.append(r[0] & 0xFF); fth.append(r[0] >> 8); r[0] += len(ch)
+    regions = [r for r in regions if r[0] != 0xA0A0]
+    regions += [[0x3900, 0x4000], [0xA0A0, HPAGE*256]]        # blank firmware ROM; around the melt rows:
+    regions += [[(HPAGE + i)*256 + 96, (HPAGE + i + 1)*256 if i < 15 else 0xB120] for i in range(16)]
+    order = sorted(range(len(chunks)), key=lambda i: -len(chunks[i]))   # biggest first, into the tightest gap
+    at = {}
+    for i in order:
+        r = min((r for r in regions if r[1] - r[0] >= len(chunks[i])), key=lambda r: r[1] - r[0])
+        at[i] = r[0]; r[0] += len(chunks[i])
+    chunks = [(at[i], ch) for i, ch in enumerate(chunks)]
+    for adr, ch in chunks:
+        placed.append((adr, ch)); ftl.append(adr & 0xFF); fth.append(adr >> 8)
     cityb = b"".join(bytes(city[f][b]) for f in range(4) for b in range(8))
-    return want, dict(city=cityb, ov=ov_used, deltas=placed, ftl=bytes(ftl), fth=bytes(fth))
+    hr = [((HPAGE + i)*256, hrows[i]) for i in range(16)]
+    return want, dict(city=cityb, ov=ov_used + hr, deltas=placed, ftl=bytes(ftl), fth=bytes(fth))
 
 
 def emit(a, nfr, stop_after=None, delays=None):
@@ -135,6 +163,7 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.ldw(1, FTL); a.ld_ro(0x50, 0x10, ireg=1); a.ldw(1, FTH); a.ld_ro(0x51, 0x10, ireg=1)
     a.movrr0(0x38, 0x50); a.movrr0(0x1E, 0x51); a.movrr(0x78, 0x1E)  # I0 = this frame's stream
     a.ld0(0x19, 0)
+    a.movrr(0x57, 0x10); a.sb(0x57, MELT0); a.jmp("melt", cc="C", neg=True)
     a.label("band")
     nb, b1 = Kn.L("nb"), Kn.L("b1")
     a.movrr(0x57, 0x19); a.an(0x57, 0x03); a.jmp(nb, cc="NZ")
@@ -187,6 +216,7 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp("sd", cc="NZ")
     a.ad(0x19, 1); a.movrr(0x57, 0x19); a.an(0x57, 0x08); a.jmp("band", cc="NZ", neg=True)
     a.label("B")
+    a.label("paced")
     if stop_after is not None:
         a.sb(0x6E, 1); a.jmp("go", cc="C", neg=True); a.sb(0x6D, 1); a.jmp("halt", cc="C")
         a.label("go")
@@ -198,6 +228,33 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.ad(0x10, 1); a.movrr(0x57, 0x10); a.sb(0x57, nfr); a.jmp("frame", cc="NZ")
     a.ld0(0x10, 0); a.jmp("frame")
     a.label("halt"); a.jmp("halt")
+    # the melt: band b, column pair p, q = steps[p] -> row 2b+1-q of the melt table, page HPAGE + row
+    # (black if < 0). Four pairs (8 columns) a pass: steps by ldm, bytes by ldm_ro, one LCD write.
+    a.label("melt")
+    a.ld0(0x15, 1); a.ld0(0x3A, 0)
+    a.label("mband")
+    nb, b1 = Kn.L("mnb"), Kn.L("mb1")
+    a.movrr(0x57, 0x19); a.an(0x57, 0x03); a.jmp(nb, cc="NZ")
+    a.movrr(0x57, 0x19); a.an(0x57, 0x04); a.jmp(b1, cc="NZ")
+    D.gfx_cmd(a, 0); a.jmp(nb)
+    a.label(b1); D.gfx_cmd(a, 1)
+    a.label(nb)
+    a.movrr0(0x38, 0x50); a.movrr0(0x1E, 0x51); a.movrr(0x78, 0x1E)    # I0 = this frame's steps
+    for j in range(4): a.ld0(0x20 + 2*j, 2*j)
+    a.ld(0x47, 12)
+    a.label("mg")
+    a.ldm(0x58, 0x5B, ireg=0)
+    for j in range(4):
+        blk, out = Kn.L("mk"), Kn.L("mo")
+        a.movrr0(0x17, 0x58 + j); a.movrr(0x5C, 0x15); a.subrr(0x5C, 0x17); a.jmp(blk, cc="C")
+        a.movrr0(0x18, 0x5C); a.ad(0x18, HPAGE); a.movrr(0x7A, 0x18)
+        a.ldm_ro(0x48 + 2*j, 0x20 + 2*j, 2, ireg=2); a.jmp(out)
+        a.label(blk); a.ld(0x48 + 2*j, 0xFF); a.ld(0x49 + 2*j, 0xFF)
+        a.label(out); a.ad(0x20 + 2*j, 8)
+    a.stlem(0x48, 0x4F, DAT)
+    a.sb(0x47, 1); a.jmp("mg", cc="NZ")
+    a.ad(0x15, 2); a.ad(0x19, 1); a.movrr(0x57, 0x19); a.an(0x57, 0x08); a.jmp("mband", cc="NZ", neg=True)
+    a.jmp("B")
 
 
 _T = None
@@ -218,7 +275,7 @@ def build(stop_after=None, name="rom-casiopunk", delays=None):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     X.wipe(rom1)
     X.place(rom1, [(CODE, code), (CITY, tb["city"]), (FTL, tb["ftl"]), (FTH, tb["fth"]),
-                   (DLY, bytes(delays)), (ZERO, bytes(96))] + tb["ov"] + tb["deltas"])
+                   (DLY, bytes(delays)), (ZERO, bytes(128)), (CLEAR, b"\xff"*128)] + tb["ov"] + tb["deltas"])
     rom1[HOOK:HOOK+3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
     return a.labels, dst, want, len(code), sum(len(c) for _, c in tb["deltas"])
@@ -274,7 +331,7 @@ def record_gif(path=os.path.join(HERE, "casiopunk.gif"), ms=80):
 
 if __name__ == "__main__":
     ok = True
-    for n in (0, 22, 28, 40, 60, 64, 66, 69, 80, 86, 95, 108, 111, 118, 125, 133, 139):
+    for n in (0, 22, 28, 40, 60, 64, 66, 69, 80, 86, 95, 108, 111, 118, 125, 133, 139, 140, 141, 143, 145, 149, 152, 157):
         cyc, got, want, cs, ns = run(n)
         diff = int((np.array(got) != np.asarray(want[n % len(want)])).sum())
         ok &= diff == 0

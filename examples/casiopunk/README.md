@@ -13,7 +13,7 @@ A 1-bit calculator parody of a neon city drive, seen from a cybernetic cockpit. 
 3. A giant billboard face watches you go by, eyes following you, and winks.
 4. You pass under an urban bridge.
 5. A car falls out of the sky and you swerve round it.
-6. The picture tears and hangs, frozen, under a flickering YOU'VE BEEN HACKED! card, before the loop starts again.
+6. The picture tears and hangs, frozen, under a flickering YOU'VE BEEN HACKED! card, then melts to black, column by column, Doom-style, before the loop starts again.
 
 ## How it's built
 
@@ -33,6 +33,8 @@ Each frame, each 8-row band goes through these steps:
 
 The figures:
 
-- 140 frames at a steady 11.5 fps, paced to about 79,000 cycles each.
-- Deltas: 15.1 KB.
-- Code: 466 bytes.
+- 159 frames at a steady 11.5 fps, paced to about 79,000 cycles each.
+- Deltas: 15.2 KB, plus 0.8 KB of melt steps.
+- Code: 724 bytes.
+
+The melt is done natively. The last picture is stored once as 16 rows: each band, and each band nibble-shifted half a band down, one row a page. For every column pair, the calculator looks up how many 4-row steps it has fallen this frame, and copies two bytes from the right row. That takes 1.5 KB instead of the 6.7 KB the melt frames would take as deltas.

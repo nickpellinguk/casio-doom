@@ -195,6 +195,9 @@ def frames():
         if n == TEAR[1][1] - 1: held = list(tear)
         out.append(dict(bg=(n if n < HANG else HANG) % 4, pan=pan, camx=camx, pose=pose, sway=sway, layer=layer,
                         tear=tear, title=n < OPEN, hacked=n >= TEAR[1][1] + 2 and (n % 8 != 5)))
+    if not _BG: preload()
+    last = compose(out[-1])
+    for img in melt(last): out.append(dict(out[-1], melt=img, hacked=False))
     return out
 
 
@@ -228,9 +231,33 @@ def hacked_layer():
     return img
 
 
+MELT_W = 2                                     # columns melt in pairs
+
+
+def melt(img):
+    """The screen-melt wipe to black: each column pair slides down from its own random start,
+    speeding up, until every column has gone. Returns the frames, ending all black."""
+    rng = np.random.default_rng(2077)
+    nc = W//MELT_W
+    y = np.zeros(nc, int); y[0] = -int(rng.integers(0, 12))
+    for c in range(1, nc): y[c] = int(np.clip(y[c - 1] + rng.integers(-2, 3), -11, 0))
+    frames, steps = [], []
+    while True:
+        y = np.where(y < 0, y + 2, y + np.minimum(np.maximum(y, 1)//2 + 2, 9))   # Doom-ish: start late, accelerate
+        f = np.ones((H, W), int)
+        for c in range(nc):
+            d = 4*(max(0, y[c])//4)               # in 4-row steps: half a byte, cheap on the calculator
+            if d < H: f[d:, MELT_W*c:MELT_W*(c + 1)] = img[:H - d, MELT_W*c:MELT_W*(c + 1)]
+        frames.append(f); steps.append([min(17, max(0, v)//4) for v in y])
+        if (y >= H).all(): break
+    melt.steps = steps + [steps[-1]]*3             # per frame, per column pair: how many 4-row steps down
+    return frames + [frames[-1]]*3
+
+
 def compose(s):
     """The screen for a frame state, as the native player will build it."""
     import cockpit as K
+    if s.get("melt") is not None: return s["melt"]
     out = np.zeros((H, W), int)
     bg = C.frame(s["bg"]) if s["bg"] not in _BG else _BG[s["bg"]]
     for b in range(8):
