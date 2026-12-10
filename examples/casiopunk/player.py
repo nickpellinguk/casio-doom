@@ -34,9 +34,10 @@ RT = 24                           # title rows padded RT each side (it tears twi
 TTW = 96 + 2*RT                   # 144
 TTL = MASK + 3*8*128              # the title's 4 band rows, after the cockpit's 24
 FTL, FTH, DLY = 0x3600, 0x3700, 0x3800
+HK = 0x8400                       # the end card's 4 band rows (bands 2-5), ink at + INK
 ZERO = 0x2000 + (TTL - MASK) + 4*TTW  # 96 zero bytes: 'no cockpit ink' once the title has it
 DELTA = [(TTL + 4*TTW, 0x2000), (ZERO + 96, FTL),
-         (0x8400, 0x9FD0), (0xA0A0, 0xB120), (0xB140, 0xC000)]
+         (HK + 4*96, HK + INK), (HK + INK + 4*96, 0x9FD0), (0xA0A0, 0xB120), (0xB140, 0xC000)]
 BUF = 0x4100
 FPS = 11.5                        # steady: the slowest frame (driving through the hologram) fits
 
@@ -77,7 +78,12 @@ def tables():
         a = TTL - MASK + b*TTW
         ov[a:a + TTW] = bytes(m[b]); ov[INK + a:INK + a + TTW] = bytes(k[b])
         tt[b] = TTL + b*TTW
-    ov_used = [(MASK, bytes(ov[:TTL - MASK + 4*TTW])), (MASK + INK, bytes(ov[INK:INK + TTL - MASK + 4*TTW]))]
+    hk = {}
+    h = S.hacked_layer(); assert (h[:16] < 0).all() and (h[48:] < 0).all()
+    m, k = overlay_rows(h, 0)
+    ov_hk = [(HK, b"".join(bytes(m[b]) for b in range(2, 6))), (HK + INK, b"".join(bytes(k[b]) for b in range(2, 6)))]
+    for b in range(2, 6): hk[b] = HK + (b - 2)*96
+    ov_used = ov_hk + [(MASK, bytes(ov[:TTL - MASK + 4*TTW])), (MASK + INK, bytes(ov[INK:INK + TTL - MASK + 4*TTW]))]
 
     want = [S.compose(s) for s in st]
     chunks = []
@@ -95,10 +101,12 @@ def tables():
             if s["title"] and b < 4:
                 tl = S.title_layer()[rows][:, np.clip(np.arange(96) - 2*s["tear"][b], 0, 95)]
                 vis &= tl < 0
+            if s["hacked"] and 2 <= b < 6:
+                vis &= S.hacked_layer()[rows] < 0
             d = bands(np.vstack([np.zeros((8*b, 96), int), (pre ^ base) & vis, np.zeros((56 - 8*b, 96), int)]))[b]
             ca = CITY + (s["bg"]*8 + b)*128 + C.MARGIN + off
             cm = ck[s["pose"], b] + RC + j
-            ta = tt[b] + RT - 2*s["tear"][b] if s["title"] and b < 4 else 0
+            ta = tt[b] + RT - 2*s["tear"][b] if s["title"] and b < 4 else hk[b] if s["hacked"] and 2 <= b < 6 else 0
             stream += bytes([ca & 0xFF, ca >> 8, cm & 0xFF, cm >> 8, ta & 0xFF, ta >> 8])
             runs, c = [], 0
             while c < 96:
@@ -266,7 +274,7 @@ def record_gif(path=os.path.join(HERE, "casiopunk.gif"), ms=80):
 
 if __name__ == "__main__":
     ok = True
-    for n in (0, 22, 28, 40, 54, 56, 70, 80, 86, 95, 108, 111, 115, 139):
+    for n in (0, 22, 28, 40, 60, 64, 66, 69, 80, 86, 95, 108, 111, 118, 125, 133, 139):
         cyc, got, want, cs, ns = run(n)
         diff = int((np.array(got) != np.asarray(want[n % len(want)])).sum())
         ok &= diff == 0

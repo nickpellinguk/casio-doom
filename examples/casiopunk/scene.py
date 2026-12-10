@@ -19,13 +19,15 @@ sys.path[:0] = [HERE, os.path.join(HERE, os.pardir, "outrun"), os.path.join(HERE
 import city as C
 import car as OC
 from station import FONT
+FONT = dict(FONT, V="101101101101010", M="101111111101101", **{"'": "010010000000000", "!": "010010010000010"})
 
 W, H = 96, 64
 V = C.PZ/4                                    # road speed, units a frame
 
 # timeline (frames)
 OPEN = 28                                     # title, then torn away
-HOLO_PASS, BRIDGE_PASS = OPEN + 28, OPEN + 46               # when each reaches the camera
+HOLO_PASS, BRIDGE_PASS = OPEN + 28, OPEN + 46
+BOARD = OPEN + 41                             # the billboard face reaches the camera's plane               # when each reaches the camera
 DROP0, LAND, CAR_PASS = OPEN + 51, OPEN + 58, OPEN + 67            # the car: starts falling, lands, passes us
 SWERVE = (OPEN + 55, OPEN + 75)                             # camx out and back
 TEAR = [(OPEN - 8, OPEN), (OPEN + 80, OPEN + 88)]
@@ -79,6 +81,49 @@ def hologram(img, z, pan, camx, n):
     lit = on & ((ys % 2 == n % 2) | (z > 10))  # far off: solid; nearer: scan lines that crawl
     if n % 7 == 5: lit &= xs % 4 != 0          # a glitch now and then
     img[lit] = 0
+
+
+TW, TH = 30, 36                                # the billboard's picture, in texels
+
+
+def face(n):
+    """The giant face on the billboard (1 black, 0 white): a portrait in white lines on black, eyes
+    following the camera as we pass, a slow blink, and a wink as we go by."""
+    t = np.ones((TH, TW), int)
+    t[0, :] = t[-1, :] = 0; t[:, 0] = t[:, -1] = 0       # the screen's frame
+    ys, xs = np.mgrid[0:TH, 0:TW] + 0.5
+    cx, cy = TW/2, 19
+    r = ((xs - cx)/11)**2 + ((ys - cy)/14)**2
+    t[(r < 1) & (r > 0.78)] = 0                           # head
+    hair = (ys < 12) & (r < 1.25) & (((xs*2 + ys) % 5) < 1.4)
+    t[hair & (ys < cy)] = 0                               # hair, in strands
+    z = BOARD - n                                         # frames to go: the eyes turn as we close
+    look = int(np.clip(round(3 - z/3), 0, 3))             # pupils slide right (toward us)
+    for side, ex in ((-1, cx - 5), (1, cx + 5)):
+        shut = (n % 23 == 11) or (side == 1 and z <= 2)   # a blink; then a wink, right eye
+        if shut: t[18, int(ex) - 3:int(ex) + 3] = 0; continue
+        e = ((xs - ex)/3.6)**2 + ((ys - 18)/2.0)**2
+        t[e < 1] = 0                                      # eye white
+        t[(abs(xs - (ex - 1.5 + look)) < 1.2) & (abs(ys - 18) < 1.4)] = 1   # pupil
+        t[14, int(ex) - 3:int(ex) + 3] = 0                # brow
+    t[20:25, int(cx)] = 0; t[25, int(cx) - 1:int(cx) + 2] = 0             # nose
+    m = 3 if z > 2 else 4                                 # mouth: a smile, wider for the wink
+    for dx in range(-m, m + 1): t[29 - (1 if abs(dx) == m else 0), int(cx) + dx] = 0
+    return t
+
+
+def billboard(img, z, pan, camx, n):
+    """A giant screen on the left-hand towers, facing down the street, at depth z."""
+    if z < 0.6: return
+    x0, x1, y0, y1 = -4.4, -0.8, -0.4, 3.9
+    ys, xs = np.mgrid[0:H, 0:W]
+    X = (xs + 0.5 - (W/2 - pan))*z/C.FOCAL + camx
+    Y = C.CAM - (ys + 0.5 - C.HORIZON)*z/C.FOCAL
+    on = (X >= x0) & (X < x1) & (Y >= y0) & (Y < y1)
+    if not on.any(): return
+    tx = np.clip(((X - x0)/(x1 - x0)*TW).astype(int), 0, TW - 1)
+    ty = np.clip(((y1 - Y)/(y1 - y0)*TH).astype(int), 0, TH - 1)
+    img[on] = face(n)[ty[on], tx[on]]
 
 
 def bridge(img, z, pan, camx):
@@ -136,6 +181,7 @@ def frames():
         if n < a: pan = int(round(3*math.sin(n*0.25))); sway = int(round(math.sin(n*0.25)))
         layer = np.full((H, W), -1, int)
         hologram(layer, (HOLO_PASS - n)*V, pan, camx, n)
+        billboard(layer, (BOARD - n)*V, pan, camx, n)
         bridge(layer, (BRIDGE_PASS - n)*V, pan, camx)
         falling_car(layer, n, pan, camx)
         if (layer == 1).any(): halo(layer)
@@ -148,7 +194,7 @@ def frames():
             if n % 9 == 4: tear = [v + int(rng.integers(-3, 4)) for v in tear]
         if n == TEAR[1][1] - 1: held = list(tear)
         out.append(dict(bg=(n if n < HANG else HANG) % 4, pan=pan, camx=camx, pose=pose, sway=sway, layer=layer,
-                        tear=tear, title=n < OPEN))
+                        tear=tear, title=n < OPEN, hacked=n >= TEAR[1][1] + 2 and (n % 8 != 5)))
     return out
 
 
@@ -167,6 +213,21 @@ def title_layer():
     return img
 
 
+def hacked_layer():
+    """The end card: YOU'VE BEEN / H4X0RED! in white on a black plate, rows 20-47."""
+    img = np.full((H, W), -1, int)
+    def word(t, k, y):
+        w = (4*len(t) - 1)*k; x0 = (W - w)//2
+        for i, ch in enumerate(t):
+            g = FONT[ch]
+            for r in range(5):
+                for c in range(3):
+                    if g[3*r + c] == "1": img[y + k*r:y + k*r + k, x0 + k*(4*i + c):x0 + k*(4*i + c) + k] = 0
+    img[21:47] = 1; img[20] = 0; img[47] = 0
+    word("YOU'VE BEEN", 2, 23); word("H4X0RED!", 2, 35)
+    return img
+
+
 def compose(s):
     """The screen for a frame state, as the native player will build it."""
     import cockpit as K
@@ -181,11 +242,12 @@ def compose(s):
         ck = K.LAYERS[s["pose"]][rows][:, np.clip(np.arange(W) + K.PAD - s["sway"] + s["tear"][b], 0, K.W - 1)]
         band = np.where(ck >= 0, ck, band)
         out[rows] = band
-    if s["title"]:
-        t = title_layer()
+    if s["title"] or s.get("hacked"):
+        t = title_layer() if s["title"] else hacked_layer()
         for b in range(8):                     # the tear rips the title too
             rows = slice(8*b, 8*b + 8)
-            tb = t[rows][:, np.clip(np.arange(W) - 2*s["tear"][b], 0, W - 1)]
+            sh = 2*s["tear"][b] if s["title"] else 0             # the end card sits still on the torn picture
+            tb = t[rows][:, np.clip(np.arange(W) - sh, 0, W - 1)]
             out[rows] = np.where(tb >= 0, tb, out[rows])
     return out
 
