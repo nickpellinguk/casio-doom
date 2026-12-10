@@ -2,13 +2,15 @@
 
 ![The stunt on the emulator](outrun.gif)
 
-It opens on the title, **GRAND THEFT CASIO**, over the road. A car cruises down a palm-lined road under a striped sunset sun, hits a ramp, barrel-rolls, lands
+It opens on the title, **GRAND THEFT CASIO**, over the road. A car cruises down a palm-lined road under a striped sunset sun. A rival car comes up ahead; an
+RPG streaks into it, it blows up and tumbles end over end back over your car. Then you hit a ramp, barrel-rolls, lands
 on its roof and skids on down the road as the scroll brakes to a stop. Native, from external ROM, a steady 12.5 fps.
 
 - **`road.py`**, the background: ray-cast in Python, everything along the road repeating with
   period PZ and moving PZ/4 a frame, so 4 frames loop (`road-model.gif`).
 - **`car.py`**, the stunt: a low-poly car, white with black glass and tyres and a 1-pixel white
-  halo, drawn over the road for 92 frames (`stunt-model.gif`). After the landing the camera
+  halo, drawn over the road for 128 frames. The rival is the same car in negative (black body,
+  white glass); the rocket is a dot with two smoke puffs, the blast a 16-point star (`stunt-model.gif`). After the landing the camera
   brakes: the background steps a quarter period a frame at its speed, easing to a stop in about
   5 frames, while the car slides on more slowly and comes to rest further down the road.
 - **`player.py`**, the native player. Car frame *n* is locked to the background frame shown
@@ -25,10 +27,10 @@ on its roof and skids on down the road as the scroll brakes to a stop. Native, f
 | | |
 |---|---|
 | Background | 4 frames x 768 bytes |
-| Deltas | 104 frames (92 stunt + 12 held at rest), 10.7 KB, spread over the free ROM regions |
+| Deltas | 140 frames (128 stunt + 12 held at rest), 17.3 KB, spread over the free ROM regions |
 | Title | 768 bytes |
 | Code | 382 bytes |
-| Frame cost before padding | 30k-48k cycles (the title frames are the dearest) |
+| Frame cost before padding | 30k-50k cycles (the blast frames are the dearest) |
 
 `python3 player.py` builds `out/rom-outrun` and checks frames against the model (all pixel-exact);
 `python3 player.py gif` also records `outrun.gif` on the emulator.

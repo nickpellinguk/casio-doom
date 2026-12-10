@@ -226,7 +226,7 @@ def run(nframes):
 
 if __name__ == "__main__":
     ok = True
-    for n in (0, 1, 2, 33, 34, 54, 64, 83, 90, 103):
+    for n in (0, 33, 34, 45, 58, 62, 70, 90, 110, 127, 139):
         cyc, got, imgs, cs, ns = run(n)
         want = shown(imgs)[n % len(imgs)]
         diff = int((np.array(got) != np.asarray(want)).sum())
