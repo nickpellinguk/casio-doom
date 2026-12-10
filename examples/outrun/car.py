@@ -129,6 +129,11 @@ def states():
     out = []
     for n in range(CRUISE):
         out.append(dict(pos=(0.3*math.sin(n*0.3), 0, Z0), roll=0.025*math.cos(n*0.3), yaw=-0.06*math.cos(n*0.3), ramp=None))
+    # the hit: a rival car comes up ahead, an RPG streaks into it, it blows up and tumbles back over us
+    for n, e in enumerate(attack()):
+        k = CRUISE + n
+        x = 0.3*math.sin(CRUISE*0.3) + (-0.35 - 0.3*math.sin(CRUISE*0.3))*min(1, n/6)
+        out.append(dict(pos=(x, 0, Z0), roll=0, yaw=0, ramp=None, **e))
     # the ramp slides in from far away (the road moves towards us at PZ/4 a frame)
     v = R.PZ/4
     rz = Z0 + v*APPROACH
@@ -153,15 +158,71 @@ def states():
     return out
 
 
+# the rival: the same car in negative (black body, white glass and tyres)
+ENEMY = (MESH[0], [(q, {'b': 'k', 'w': 'b', 'k': 'b'}[k]) for q, k in MESH[1]])
+EZ0, EX = 6.5, 1.0              # where the rival is hit; its lane
+APPROACH_E, ROCKET, BOOM, TUMBLE = 12, 6, 4, 14
+
+
+def attack():
+    """Per frame of the hit: the rival (pos, pitch), the rocket (pos), the blast (pos, radius)."""
+    out = []
+    for n in range(APPROACH_E):                          # the rival draws in from the distance
+        t = (n + 1)/APPROACH_E
+        out.append(dict(enemy=((EX, 0, 16 - (16 - EZ0)*t), 0.0)))
+    r0 = np.array([-0.35, 0.85, Z0])                       # launched from our roof
+    for n in range(ROCKET):
+        t = (n + 1)/ROCKET
+        p = r0 + (np.array([EX, 0.35, EZ0 - 0.9]) - r0)*t
+        out.append(dict(enemy=((EX, 0, EZ0), 0.0), rocket=tuple(p), trail=[tuple(r0 + (p - r0)*f) for f in (0.35, 0.65)]))
+    for n in range(BOOM):                                # the blast; the rival starts to lift
+        out.append(dict(enemy=((EX, 0.15*n, EZ0 - 0.2*n), -0.25*n), boom=((EX, 0.5, EZ0 - 0.9), (0.8, 1.4, 1.8, 1.3)[n])))
+    y0, z0 = 0.45, EZ0 - 0.6
+    for n in range(1, TUMBLE + 1):                       # thrown back at us, end over end, over our car
+        t = n/TUMBLE
+        z = z0 - (z0 - 0.2)*t
+        y = y0 + 2.2*t - 0.5*t*t
+        out.append(dict(enemy=((EX - 1.3*t, y, z), -1.0 - 2.4*math.pi*t)))
+    return out
+
+
+def blast(img, p, r):
+    """A star burst at p, radius r (world units): white with a black outline and a black core."""
+    pts = []
+    for k in range(16):
+        a = 2*math.pi*k/16; rr = r if k % 2 == 0 else r*0.5
+        pts.append((p[0] + rr*math.cos(a), p[1] + rr*math.sin(a), p[2]))
+    S = project(np.array(pts))
+    fill_poly(img, S, 0)
+    for i in range(16): line(img, S[i], S[(i + 1) % 16])
+    c = project(np.array(p)); rc = R.FOCAL*r*0.25/p[2]
+    fill_poly(img, np.array([(c[0] + rc*math.cos(a), c[1] + rc*math.sin(a)) for a in np.linspace(0, 2*math.pi, 9)[:-1]]), 1)
+
+
+def dot(img, p, size):
+    c = project(np.array(p)); r = max(1, round(R.FOCAL*size/p[2]))
+    x0, y0 = int(c[0]) - r//2, int(c[1]) - r//2
+    img[max(0, y0 - 1):max(0, y0 + r + 1), max(0, x0 - 1):max(0, x0 + r + 1)] = 0
+    img[max(0, y0):max(0, y0 + r), max(0, x0):max(0, x0 + r)] = 1
+
+
 def car_frame(s):
     img = np.zeros((H, W), int) - 1                      # -1 = transparent
     if s.get("ramp") is not None and s["ramp"] > Z0 - 1.0: ramp(img, s["ramp"])
-    V, F = MESH
+    c = np.array([0, 0.3, 0])                            # cars turn about their middles
+    items = []                                           # (depth, draw), drawn far to near
     p = np.array(s["pos"], float)
     Rm = rot(s.get("roll", 0), s.get("yaw", 0), s.get("pitch", 0))
-    # the car turns about its own centre: lift the mesh so the roll is round its middle
-    c = np.array([0, 0.3, 0])
-    draw_solid(img, V - c, F, p + Rm @ c, Rm)
+    items.append((p[2], lambda: draw_solid(img, MESH[0] - c, MESH[1], p + Rm @ c, Rm)))
+    if "enemy" in s:
+        ep, epitch = np.array(s["enemy"][0], float), s["enemy"][1]
+        Re = rot(0, math.pi*0.0, epitch)
+        items.append((ep[2], lambda: draw_solid(img, ENEMY[0] - c, ENEMY[1], ep + Re @ c, Re)))
+    if "boom" in s: items.append((s["boom"][0][2] - 1, lambda: blast(img, s["boom"][0], s["boom"][1])))
+    if "rocket" in s:
+        for q in s["trail"]: items.append((q[2], lambda q=q: dot(img, q, 0.08)))
+        items.append((s["rocket"][2], lambda: dot(img, s["rocket"], 0.13)))
+    for _, f in sorted(items, key=lambda t: -t[0]): f()
     m = img >= 0                                          # a white halo round the silhouette
     d = m.copy()
     d[1:] |= m[:-1]; d[:-1] |= m[1:]; d[:, 1:] |= m[:, :-1]; d[:, :-1] |= m[:, 1:]
