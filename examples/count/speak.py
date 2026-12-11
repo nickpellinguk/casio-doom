@@ -76,6 +76,31 @@ def fit(seq, n):
     return [seq[min(len(seq) - 1, i * len(seq) // n)] for i in range(n)]
 
 
+SPRITE = {"th": "ee", "n": "ee", "sh": "oh", "r": "oo"}   # the sprite mouth's smaller set
+
+
+def animate(bot):
+    """Animator's rules for readable lips: the sprite set only; no shape shorter than 2 frames (a
+    1-frame flicker merges into its neighbour, but m/b/p closures steal a frame instead, so they
+    always land); and every shape shown 1 frame before its sound."""
+    bot = [SPRITE.get(v, v) for v in bot]
+    runs = []
+    for v in bot:
+        if runs and runs[-1][0] == v: runs[-1][1] += 1
+        else: runs.append([v, 1])
+    i = 0
+    while i < len(runs):
+        v, n = runs[i]
+        if n == 1:
+            if v == "mm" and i + 1 < len(runs) and runs[i + 1][1] > 2:
+                runs[i][1] += 1; runs[i + 1][1] -= 1
+            elif i > 0:
+                runs[i - 1][1] += 1; del runs[i]; continue
+        i += 1
+    out = [v for v, n in runs for _ in range(n)]
+    return out[1:] + out[-1:]
+
+
 def timeline_for(text):
     """Without a 'bpm:' header, each word takes its natural length. With one, every line is one bar
     (or 'beats: N' bars of N beats) and its words are stretched to fit; '|' inside a line marks beat
@@ -114,7 +139,7 @@ def timeline_for(text):
             if len(top) - last_blink > 24: top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
     bot += ["smile"] * 18 + ["neutral"] * 6; top += ["squint"] * 16 + ["neutral"] * 8
     top[-6:-3] = ["half", "blink", "half"]
-    return top, bot
+    return top, animate(bot)
 
 
 if __name__ == "__main__":

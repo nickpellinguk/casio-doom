@@ -41,3 +41,12 @@ beat boundaries to pin words to beats.
 Teeth are drawn by the converter, not dithered: the render writes a mask of visible teeth, and
 only the four front upper teeth are drawn, as a single pixel row along their biting edge (2 px
 teeth, 1 px gaps, centred on the midline); the rest of the mouth stays black.
+
+## Sprite mouth
+
+For lip reading, the mouth is drawn rather than rendered (`blender/mouth.py`, `blender/export_sprites.py`):
+the render keeps the jaw, cheeks and chin, but an oval around the mouth is cleared to smooth dithered
+skin and one of ten pixel-art mouths is drawn on it (closed, pressed, f, ee, eh, ah, oh, oo, smile,
+sad), each a clearly different width and height, with four 1-pixel teeth under a black lip line.
+`speak.py` applies the animator's rules on top: the sprite set only, no shape shorter than two frames,
+m/b/p closures always land, and each shape shows one frame ahead of its sound.
