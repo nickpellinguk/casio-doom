@@ -117,7 +117,7 @@ def render(f, m, L, P, thresh=None):
     g = abstract(g, imp, P["smooth"])
     g = np.clip(g + P["gain"] * imp * (g - cv2.GaussianBlur(g, (0, 0), 4)), 0, 1)
     v, ib = shrink(g, imp, P["extreme"])
-    fig = cv2.resize(mm, (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    fig = cv2.resize(np.asarray(mm, np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
     t = otsu(v[fig]) if thresh is None and fig.any() else (thresh or 0.5)
     out = (v < t + P["bias"] * ib) & fig                           # True = black; features lean dark
     if L is not None:                                              # skin: its own threshold, so only features go dark
