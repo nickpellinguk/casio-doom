@@ -24,10 +24,10 @@ BASE = dict(k=6, black=(0, 1), dither=(), smooth=5, grey=True, bg_level=2, bg_th
             bg_window=24, bg_open=5, bg_area=120, grey_level=2, eps=1.5,
             dark_L=70, hair_b=150, rim_rows=40, eye_open=0.18, mic=True,
             shade_sigma=2.0, shade_pct=40, feat_r=4, eye_pct=35, mouth_pct=35, nose_pct=30, feat_cover=0.25,
-            hl_pct=85, hl_cover=0.4,
+            hl_pct=85, hl_cover=0.4, hl_sigma=2.0, hl_area=60, eye_grow=3, brow_grow=4, mouth_grow=2,
             features=["brow_r", "brow_l", "nose", "mouth", "dimple_r", "dimple_l"])
 SHOTS = {
-    1: dict(style="rules", bg_level=2),            # close-up, window
+    1: dict(style="traced", hl_pct=80),            # close-up, window
 }
 
 
@@ -198,6 +198,88 @@ def ruled(f, m, L, bg_ps, off, S, mic_box):
     return img
 
 
+BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46]
+BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]
+NOSTRIL_R = [98, 64, 240, 75, 59]
+NOSTRIL_L = [327, 294, 460, 305, 289]
+
+
+def valley(sm, region, x0, x1, smooth=5):
+    """Trace a dark line across a region: for each column from x0 to x1, the darkest row inside the
+    region; the rows are median-smoothed. -> polyline (working px) or None."""
+    pts = []
+    for x in range(int(np.floor(x0)), int(np.ceil(x1)) + 1):
+        if x < 0 or x >= sm.shape[1]: continue
+        ys = np.flatnonzero(region[:, x])
+        if len(ys): pts.append((x, ys[np.argmin(sm[ys, x])]))
+    if len(pts) < 4: return None
+    p = np.array(pts, float)
+    k = min(smooth, len(p) // 2 * 2 - 1)
+    if k >= 3: p[:, 1] = ndi.median_filter(p[:, 1], k, mode="nearest")
+    return p
+
+
+def polyline(img, p, value=True, k=4):
+    t = np.zeros(img.shape, np.uint8)
+    cv2.polylines(t, [np.round(p / k * 16).astype(np.int32)], False, 1, 1, cv2.LINE_8, shift=4)
+    img[t.astype(bool)] = value
+
+
+def traced(f, m, L, bg_ps, off, S, mic_box):
+    """No hatching: skin and light clothes white, hair and dark clothes black, the figure outlined.
+    Traced from the picture as lines: eyes, brows and mouth (the darkest row in each column across the
+    feature's landmark region), nostrils (each one's darkest spot), and the hair's highlights (bright
+    ridges inside the hair, thinned to one-pixel white lines)."""
+    from skimage.morphology import skeletonize, remove_small_objects
+    lab = cv2.cvtColor(cv2.GaussianBlur(f, (3, 3), 0), cv2.COLOR_RGB2LAB).astype(float)
+    Lc, Bc = lab[..., 0], lab[..., 2]
+    m = cv2.medianBlur(m.astype(np.uint8) * 255, 7) > 127
+    ov = np.zeros(m.shape, bool)
+    if L is not None:
+        o8 = np.zeros(m.shape, np.uint8); cv2.fillPoly(o8, [np.round(FC.oval(L)).astype(np.int32)], 1); ov = o8.astype(bool)
+    dark = ((Lc < S["dark_L"]) & ~ov) | (Bc > S["hair_b"])
+    dark = ndi.binary_opening(ndi.binary_fill_holes(ndi.binary_closing(dark & m, disc(5))), disc(3)) & m
+    sm_ = lambda x: cv2.resize(x.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+    img = np.zeros((H, W), bool)
+    fig = sm_(m) > 0.5
+    if not fig.any(): return img
+    D = sm_(dark) > 0.5
+    img |= D
+    img |= fig & ~ndi.binary_erosion(fig, np.ones((3, 3)), border_value=1)        # outline
+    # hair highlights: white ridges (white top-hat), thinned, long ones only
+    hair = dark & (Bc > S["hair_b"] - 6)
+    hs = ndi.gaussian_filter(Lc, S["hl_sigma"])
+    band = hair & (hs > (np.percentile(hs[hair], S["hl_pct"]) if hair.sum() > 50 else 999))
+    band = remove_small_objects(ndi.binary_opening(band, disc(1)), S["hl_area"])
+    ridge = skeletonize(band)                                                       # each sheen band's centre line
+    hl = sm_(ndi.binary_dilation(ridge, disc(1))) > 0.2
+    img &= ~(hl & D)
+    if L is not None:
+        sm = ndi.gaussian_filter(Lc, 1.0)
+        lines = []
+        for up, lo_ in ((FC.FEATURES["eye_r_upper"], FC.FEATURES["eye_r_lower"]), (FC.FEATURES["eye_l_upper"], FC.FEATURES["eye_l_lower"])):
+            r = roi(L, up + lo_, S["eye_grow"], m.shape)
+            xs = L[up, 0]; lines.append(valley(sm, r, xs.min(), xs.max()))
+        for b in (BROW_R, BROW_L):
+            r = roi(L, b, S["brow_grow"], m.shape)
+            xs = L[b, 0]; lines.append(valley(sm, r, xs.min(), xs.max()))
+        r = roi(L, MOUTH, S["mouth_grow"], m.shape)
+        lines.append(valley(sm, r, L[61, 0], L[291, 0]))
+        for p in lines:
+            if p is not None: polyline(img, p, True)
+        for nidx in (NOSTRIL_R, NOSTRIL_L):
+            r = roi(L, nidx, 2, m.shape) & m
+            if r.sum() < 4: continue
+            ys, xs = np.nonzero(r); k = np.argmin(sm[ys, xs])
+            img[min(H - 1, int(ys[k] / K)), min(W - 1, int(xs[k] / K))] = True
+    if mic_box is not None:                                                         # outline only for now
+        x0, y0, x1, y1 = mic_box
+        r = np.zeros((H, W), bool); r[y0:y1 + 1, x0:x1 + 1] = True
+        img &= ~ndi.binary_dilation(r, np.ones((3, 3)))
+        img |= r & ~ndi.binary_erosion(r, np.ones((3, 3)))
+    return img
+
+
 def mic_box(f, m):
     """The mic head: the biggest neutral mid-grey blob in the matte -> screen box (x0, y0, x1, y1)."""
     lab = cv2.cvtColor(cv2.GaussianBlur(f, (5, 5), 0), cv2.COLOR_RGB2LAB).astype(int)
@@ -225,8 +307,8 @@ def run(n, clip, fps, out="out/shots", over=None, tag=""):
     lat = ndi.binary_closing(ndi.binary_opening(lat, np.ones((o, o))), np.ones((o, o)))
     lat &= ~ndi.binary_dilation(hole, disc(4))                               # never seen: leave it white
     bg = CP.trace(lat, S["eps"], S["bg_area"])
-    if S.get("style") in ("cartoon", "rules"):
-        fn = cartoon if S["style"] == "cartoon" else ruled
+    if S.get("style") in ("cartoon", "rules", "traced"):
+        fn = {"cartoon": cartoon, "rules": ruled, "traced": traced}[S["style"]]
         LM = FC.landmarks(fr[idx])
         print("landmarks found in", int((~np.isnan(LM[:, 0, 0])).sum()), "of", len(idx), "frames")
         arches = ARCHES.get(n, [])
