@@ -147,6 +147,7 @@ k = iod / 0.093
 light('key', 22 * k * k, (-side * 0.85 + fwd * 0.45 + up * 0.45) * k, 0.4 * k)
 light('fill', 6 * k * k, (side * 0.7 + fwd * 0.6 + up * 0.02) * k, 0.6 * k)
 light('rim', 12 * k * k, (side * 0.4 - fwd * 0.6 + up * 0.37) * k, 0.3 * k)
+light('bounce', 3.5 * k * k, (fwd * 0.7 - up * 0.5) * k, 0.3 * k)   # reflector under the chin: lifts the shadow below the lower lip
 
 def both(u, w): return {f'{u.format("left")}': w, f'{u.format("right")}': w}
 TOP = {   # brows, eyes: everything above the split line
