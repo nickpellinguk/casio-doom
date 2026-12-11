@@ -55,6 +55,67 @@ def word_frames(word):
     return out
 
 
+VOWEL = {"AA": "ah", "AE": "eh", "AH": "ah", "AO": "oh", "AW": "ah", "AY": "ah", "EH": "eh", "ER": "oo",
+         "EY": "eh", "IH": "ee", "IY": "ee", "OW": "oh", "OY": "oh", "UH": "oo", "UW": "oo"}
+CUE = {"M": "mm", "B": "mm", "P": "mm", "F": "f", "V": "f"}     # consonants a lip reader must see
+
+
+def syllables(word):
+    """One entry per syllable: (onset cue or None, vowel shape, coda cue or None, stressed).
+    Only m/b/p and f/v survive as consonants; a w onset rounds the vowel; unstressed 'uh' is eh."""
+    ph = phones(word); out = []; onset = []
+    for p in ph:
+        base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
+        if st:
+            v = "eh" if base == "AH" and st == "0" else VOWEL[base]
+            if "W" in onset and v in ("ah", "eh"): v = "oh"
+            cue = next((CUE[c] for c in onset if c in CUE), None)
+            out.append([cue, v, None, st == "1"]); onset = []
+        else: onset.append(base)
+    if out:                                            # trailing consonants: the last syllable's coda
+        out[-1][2] = next((CUE[c] for c in onset if c in CUE), None)
+    return out
+
+
+def plan(toks):
+    """Items (shape, fixed frames or None, vowel weight, mood) for a beat's tokens."""
+    items = []
+    for tok in toks:
+        if tok == ",": items.append(("neutral", None, 1, None)); continue
+        mood = "raise" if tok.startswith("*") else "frown" if tok.startswith("^") else "neutral"
+        w = tok.strip("*^").lower()
+        for part in SPELL.get(w, w).split():
+            for on, v, coda, st in syllables(part):
+                if on: items.append((on, 2, 0, mood))
+                items.append((v, None, 3 if st else 2, mood))
+                if coda: items.append((coda, 2, 0, mood))
+    return items
+
+
+def allocate(items, n):
+    """Spread n frames over the items, every shape at least 2 frames: cues keep 2, vowels share the
+    rest by weight. If the beat is too short, pauses go first, then unstressed vowels, then cues."""
+    if not items: return ["neutral"] * n, ["neutral"] * n
+    items = list(items)
+    def need(it): return 2 * len(it)
+    for drop in (lambda it: it[0] == "neutral" and it[1] is None,       # pauses
+                 lambda it: it[1] is None and it[2] == 2,               # unstressed vowels
+                 lambda it: it[1] is not None):                         # consonant cues, last resort
+        while need(items) > n and any(drop(it) for it in items):
+            items.pop(max(i for i, it in enumerate(items) if drop(it)))
+    while need(items) > n and len(items) > 1: items.pop()
+    vs = [i for i, it in enumerate(items) if it[1] is None]
+    lens = [2] * len(items); spare = n - 2 * len(items)
+    tw = sum(items[i][2] for i in vs) or 1; acc = 0.0; done = 0
+    for i in vs:
+        acc += spare * items[i][2] / tw; k = round(acc) - done; done += k; lens[i] += k
+    if not vs: lens[-1] += spare
+    lens[-1] += n - sum(lens)
+    bot = [it[0] for it, k in zip(items, lens) for _ in range(k)]
+    top = [it[3] or "neutral" for it, k in zip(items, lens) for _ in range(k)]
+    return bot[:n], top[:n]
+
+
 def tokens_frames(toks, top_prev="neutral"):
     """Natural-length mouth (bot) and brow (top) frames for a list of tokens."""
     bot, top = [], []
@@ -79,6 +140,9 @@ def fit(seq, n):
 SPRITE = {"th": "ee", "n": "ee", "sh": "oh", "r": "oo"}   # the sprite mouth's smaller set
 
 
+PLANNED = False
+
+
 def animate(bot):
     """Animator's rules for readable lips: the sprite set only; no shape shorter than 2 frames (a
     1-frame flicker merges into its neighbour, but m/b/p closures steal a frame instead, so they
@@ -88,7 +152,7 @@ def animate(bot):
     for v in bot:
         if runs and runs[-1][0] == v: runs[-1][1] += 1
         else: runs.append([v, 1])
-    i = 0
+    i = len(runs) if PLANNED else 0
     while i < len(runs):
         v, n = runs[i]
         if n == 1:
@@ -113,7 +177,9 @@ def timeline_for(text):
         elif l.strip(): lines.append(l.strip())
     tok = lambda s: re.findall(r"[\^*]?[\w'’]+[*]?|,", s.replace("’", "'"))
     bot, top = ["neutral"] * 10, ["neutral"] * 10
+    global PLANNED
     if "bpm" in opts:
+        PLANNED = True
         fpb = C.FPS * 60 / opts["bpm"]; beats = int(opts.get("beats", 4))
         t0 = len(bot) + opts.get("offset", 0) * C.FPS
         bot += ["neutral"] * (round(t0) - len(bot)); top += ["neutral"] * (round(t0) - len(top))
@@ -127,9 +193,8 @@ def timeline_for(text):
                 if segs[0].strip() == "": segs, spans = segs[1:], spans[1:]
                 spans[-1] += max(0, beats - sum(spans))
             for sg, sp in zip(segs, spans):
-                b_, t_ = tokens_frames(tok(sg))
                 end = round(t0 + (beat + sp) * fpb); n = end - len(bot)
-                bot += fit(b_, n) if b_ else ["neutral"] * n; top += fit(t_, n) if t_ else ["neutral"] * n
+                b_, t_ = allocate(plan(tok(sg)), n); bot += b_; top += t_
                 beat += sp
             if len(top) >= 4 and top[-4] == "neutral": top[-4:-1] = ["half", "blink", "half"]
     else:
