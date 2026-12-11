@@ -39,4 +39,15 @@ top: each line then takes exactly one bar, its words stretched to fit, and `|` i
 beat boundaries to pin words to beats.
 
 Teeth are drawn by the converter, not dithered: the render writes a mask of visible teeth, and
-those pixels become a row of 2-pixel teeth with 1-pixel gaps, aligned to the face's midline.
+only the four front upper teeth are drawn, as a single pixel row along their biting edge (2 px
+teeth, 1 px gaps, centred on the midline); the rest of the mouth stays black.
+
+## Sprite mouth
+
+For lip reading, the mouth is drawn rather than rendered (`blender/mouth.py`, `blender/export_sprites.py`):
+the render keeps the jaw, cheeks and chin, but an oval around the mouth is cleared to smooth dithered
+skin and one of the pixel-art mouths is drawn on it: the 15 visemes of Meta's Oculus Lipsync set
+(sil, PP, FF, TH, DD, kk, CH, SS, nn, RR, aa, E, ih, oh, ou), plus smile and sad, each a clearly different width and height, with four 1-pixel teeth under a black lip line.
+`speak.py` maps each ARPAbet phoneme to its Meta viseme, one shape per sound, fitted to the beat
+(sounds dropped least-visible first: kk, DD, nn, SS, then unstressed vowels), each shape shown one
+frame ahead of its sound.

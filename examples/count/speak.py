@@ -55,6 +55,65 @@ def word_frames(word):
     return out
 
 
+# ARPAbet -> Meta (Oculus Lipsync) visemes. Meta's reference names the groups by example sounds:
+# PP p b m | FF f v | TH th | DD t d | kk k g | CH ch j sh | SS s z | nn n l | RR r |
+# aa (car) | E (bed) | ih (tip) | oh (toe) | ou (book). Diphthongs are their two vowels; w rounds (ou),
+# y is ih; h has no shape of its own and takes the next sound's.
+META = {"AA": ["aa"], "AE": ["aa"], "AH": ["aa"], "AO": ["oh"], "AW": ["aa", "ou"], "AY": ["aa", "ih"],
+        "EH": ["E"], "ER": ["RR"], "EY": ["E", "ih"], "IH": ["ih"], "IY": ["ih"], "OW": ["oh", "ou"],
+        "OY": ["oh", "ih"], "UH": ["ou"], "UW": ["ou"],
+        "B": ["PP"], "M": ["PP"], "P": ["PP"], "F": ["FF"], "V": ["FF"], "TH": ["TH"], "DH": ["TH"],
+        "T": ["DD"], "D": ["DD"], "K": ["kk"], "G": ["kk"], "NG": ["kk"], "CH": ["CH"], "JH": ["CH"],
+        "SH": ["CH"], "ZH": ["CH"], "S": ["SS"], "Z": ["SS"], "N": ["nn"], "L": ["nn"], "R": ["RR"],
+        "W": ["ou"], "Y": ["ih"], "HH": [None]}
+VOWELS = {"aa", "E", "ih", "oh", "ou"}
+
+
+def plan(toks):
+    """(viseme, vowel weight or 0 for a consonant, stressed vowel?, mood) per sound."""
+    items = []
+    for tok in toks:
+        if tok == ",": items.append(("sil", 1, False, None)); continue
+        mood = "raise" if tok.startswith("*") else "frown" if tok.startswith("^") else "neutral"
+        w = tok.strip("*^").lower(); seq = []
+        for part in SPELL.get(w, w).split():
+            for p in phones(part):
+                base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
+                for k, v in enumerate(META[base]):
+                    seq.append((v, (3 if st == "1" else 2) if st and k == 0 else (1 if st else 0), st == "1", mood))
+        for i, it in enumerate(seq):                   # h takes the next sound's shape
+            if it[0] is None: seq[i] = (next((x[0] for x in seq[i:] if x[0]), "sil"),) + it[1:]
+        items += seq
+    return items
+
+
+def allocate(items, n):
+    """One frame per sound at least; vowels share the rest by weight. Neighbours of the same viseme
+    merge. If the beat is too short, sounds are dropped in Meta's least-visible-first order:
+    kk, DD, nn, SS, then unstressed vowels."""
+    if not items: return ["sil"] * n, ["neutral"] * n
+    items = list(items); merged = []
+    for it in items:
+        if merged and merged[-1][0] == it[0]: m = merged[-1]; merged[-1] = (m[0], m[1] + it[1], m[2] or it[2], m[3])
+        else: merged.append(it)
+    items = merged
+    for vis in (["sil"], ["kk"], ["DD"], ["nn"], ["SS"]):
+        while len(items) > n and any(it[0] in vis for it in items):
+            items.pop(max(i for i, it in enumerate(items) if it[0] in vis))
+    while len(items) > n and any(it[0] in VOWELS and not it[2] for it in items):
+        items.pop(max(i for i, it in enumerate(items) if it[0] in VOWELS and not it[2]))
+    items = items[:n]
+    lens = [1] * len(items); spare = n - len(items)
+    ws = [it[1] for it in items]; tw = sum(ws) or 1; acc = 0.0; done = 0
+    for i, w in enumerate(ws):
+        if not w: continue
+        acc += spare * w / tw; k = round(acc) - done; done += k; lens[i] += k
+    lens[-1] += n - sum(lens)
+    bot = [it[0] for it, k in zip(items, lens) for _ in range(k)]
+    top = [it[3] or "neutral" for it, k in zip(items, lens) for _ in range(k)]
+    return bot, top
+
+
 def tokens_frames(toks, top_prev="neutral"):
     """Natural-length mouth (bot) and brow (top) frames for a list of tokens."""
     bot, top = [], []
@@ -76,6 +135,33 @@ def fit(seq, n):
     return [seq[min(len(seq) - 1, i * len(seq) // n)] for i in range(n)]
 
 
+SPRITE = {"th": "ee", "n": "ee", "sh": "oh", "r": "oo"}   # the sprite mouth's smaller set
+
+
+PLANNED = False
+
+
+def animate(bot):
+    """Animator's rules for readable lips: the sprite set only; no shape shorter than 2 frames (a
+    1-frame flicker merges into its neighbour, but m/b/p closures steal a frame instead, so they
+    always land); and every shape shown 1 frame before its sound."""
+    runs = []
+    for v in bot:
+        if runs and runs[-1][0] == v: runs[-1][1] += 1
+        else: runs.append([v, 1])
+    i = len(runs) if PLANNED else 0
+    while i < len(runs):
+        v, n = runs[i]
+        if n == 1:
+            if v == "mm" and i + 1 < len(runs) and runs[i + 1][1] > 2:
+                runs[i][1] += 1; runs[i + 1][1] -= 1
+            elif i > 0:
+                runs[i - 1][1] += 1; del runs[i]; continue
+        i += 1
+    out = [v for v, n in runs for _ in range(n)]
+    return out[1:] + out[-1:]
+
+
 def timeline_for(text):
     """Without a 'bpm:' header, each word takes its natural length. With one, every line is one bar
     (or 'beats: N' bars of N beats) and its words are stretched to fit; '|' inside a line marks beat
@@ -88,10 +174,12 @@ def timeline_for(text):
         elif l.strip(): lines.append(l.strip())
     tok = lambda s: re.findall(r"[\^*]?[\w'’]+[*]?|,", s.replace("’", "'"))
     bot, top = ["neutral"] * 10, ["neutral"] * 10
+    global PLANNED
     if "bpm" in opts:
+        PLANNED = True
         fpb = C.FPS * 60 / opts["bpm"]; beats = int(opts.get("beats", 4))
         t0 = len(bot) + opts.get("offset", 0) * C.FPS
-        bot += ["neutral"] * (round(t0) - len(bot)); top += ["neutral"] * (round(t0) - len(top))
+        bot += ["sil"] * (round(t0) - len(bot)); top += ["neutral"] * (round(t0) - len(top))
         beat = 0
         for line in lines:
             segs = [x for x in line.split("|")]
@@ -102,19 +190,19 @@ def timeline_for(text):
                 if segs[0].strip() == "": segs, spans = segs[1:], spans[1:]
                 spans[-1] += max(0, beats - sum(spans))
             for sg, sp in zip(segs, spans):
-                b_, t_ = tokens_frames(tok(sg))
                 end = round(t0 + (beat + sp) * fpb); n = end - len(bot)
-                bot += fit(b_, n) if b_ else ["neutral"] * n; top += fit(t_, n) if t_ else ["neutral"] * n
+                b_, t_ = allocate(plan(tok(sg)), n); bot += b_; top += t_
                 beat += sp
             if len(top) >= 4 and top[-4] == "neutral": top[-4:-1] = ["half", "blink", "half"]
     else:
         last_blink = -99
         for line in lines:
-            b_, t_ = tokens_frames(tok(line)); bot += b_ + ["neutral"] * 5; top += t_ + ["neutral"] * 5
+            its = plan(tok(line)); b_, t_ = allocate(its, sum(1 + it[1] for it in its))
+            bot += b_ + ["sil"] * 5; top += t_ + ["neutral"] * 5
             if len(top) - last_blink > 24: top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
     bot += ["smile"] * 18 + ["neutral"] * 6; top += ["squint"] * 16 + ["neutral"] * 8
     top[-6:-3] = ["half", "blink", "half"]
-    return top, bot
+    return top, animate(bot)
 
 
 if __name__ == "__main__":
