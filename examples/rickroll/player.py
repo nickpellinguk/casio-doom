@@ -12,6 +12,7 @@ from the stream instead (IY); it stores them back (so both pointers advance), an
 A delay loop, timed in the emulator, holds the frame rate.
 
     python3 examples/rickroll/player.py CLIP [--fps 20] [rick.py framing options]
+    python3 examples/rickroll/player.py FRAMES.npz [--fps 20]      96x64 frames made elsewhere (toon.py)
 builds out/rom-rick, checks frames against the model pixel for pixel and records out/rick-casio.gif.
 """
 import argparse, os, subprocess, sys
@@ -152,7 +153,8 @@ if __name__ == "__main__":
     ap.add_argument("--y0", type=int, default=40); ap.add_argument("--white", type=float, default=75)
     ap.add_argument("--gamma", type=float, default=1.0); ap.add_argument("--hyst", type=float, default=0.25)
     a = ap.parse_args()
-    g = R.grey(a.clip, a.fps, a.y0, a.x0, a.cw); pix = R.dither(R.levels(g, a.white, a.gamma, a.hyst))
+    if a.clip.endswith(".npz"): pix = np.load(a.clip)["frames"].astype(bool)        # e.g. toon.py --npz
+    else: pix = R.dither(R.levels(R.grey(a.clip, a.fps, a.y0, a.x0, a.cw), a.white, a.gamma, a.hyst))
     fbs = [pack(p) for p in pix]; n = len(fbs)
 
     # pixel checks: stop after frame k (k = 0 is the first decoded frame), screenshot, compare
