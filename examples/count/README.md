@@ -15,8 +15,8 @@ and records `count.gif` from the emulator.
 ## Pipeline (`blender/`)
 
 1. `render_mh.py`: generates a clean-shaven, symmetric adult head with MPFB2 (MakeHuman for Blender),
-   adds simple eyeballs and painted brows, and renders each top and bottom expression (built from
-   MakeHuman's FACS-style expression units) in Cycles with a perspective camera at 0.8 m, on a
+   adds simple eyeballs, painted brows and darker lips, and modelled teeth and a tongue that follow the jaw, and renders each top and bottom expression (built from
+   MakeHuman's FACS-style expression units) in Cycles with a perspective camera at 0.8 m (framed from brows to chin, split just under the eyes), on a
    transparent background.
    `blender -b --python render_mh.py -- OUTDIR SAMPLES [top_x bot_y ...]` (MPFB2 installed as an extension)
 2. `convert.py`: edge-aware 1-bit conversion: bilateral smoothing, local contrast, a tone curve shared

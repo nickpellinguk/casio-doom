@@ -32,6 +32,37 @@ p.inputs['Base Color'].default_value = (0.55, 0.42, 0.36, 1); p.inputs['Roughnes
 p.inputs['Subsurface Weight'].default_value = 0.15; p.inputs['Subsurface Radius'].default_value = (0.01, 0.004, 0.002)
 body.data.materials.clear(); body.data.materials.append(skin)
 
+# teeth and tongue, modelled here (MakeHuman's helper teeth are only rough proxies) and placed from the lips:
+# basemesh vertex 1 of the lower lip's inner edge (491) carries the jaw, so the lower teeth and tongue follow it
+import bmesh
+def mat(name, col, rough, emit=0.0):
+    m = bpy.data.materials.new(name); m.use_nodes = True; pb = m.node_tree.nodes['Principled BSDF']
+    pb.inputs['Base Color'].default_value = col; pb.inputs['Roughness'].default_value = rough
+    if emit: pb.inputs['Emission Color'].default_value = col; pb.inputs['Emission Strength'].default_value = emit
+    return m
+LIP_Z, LIP_Y = 1.5683, -0.1640                       # where the lips meet, and the lip front, at rest
+def arch(name, front_y, edge_z, height, r, span, m):
+    """A curved strip of teeth: front at front_y, biting edge at edge_z, extending height (+ up, - down)."""
+    bm = bmesh.new(); cy = front_y + r; rows = []
+    for k in range(25):
+        t = math.radians(-span + 2 * span * k / 24)
+        x, y = r * math.sin(t), cy - r * math.cos(t)
+        rows.append((bm.verts.new((x, y, edge_z)), bm.verts.new((x, y, edge_z + height))))
+    for (a0, a1), (b0, b1) in zip(rows, rows[1:]): bm.faces.new((a0, b0, b1, a1))
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    o = bpy.data.objects.new(name, me); sc.collection.objects.link(o); me.materials.append(m)
+    so = o.modifiers.new('thick', 'SOLIDIFY'); so.thickness = 0.002; so.offset = 0
+    o.modifiers.new('sub', 'SUBSURF').levels = 1
+    return o
+teeth_m = mat('teeth', (0.92, 0.9, 0.84, 1), 0.25, 0.4)
+upper = arch('upper_teeth', LIP_Y + 0.0115, LIP_Z - 0.0045, 0.012, 0.024, 62, teeth_m)
+lower = arch('lower_teeth', LIP_Y + 0.0135, LIP_Z - 0.0025, -0.009, 0.022, 58, teeth_m)
+bpy.ops.mesh.primitive_uv_sphere_add(radius=1, location=(0, LIP_Y + 0.034, LIP_Z - 0.0075))
+tongue = bpy.context.object; tongue.scale = (0.016, 0.017, 0.005); tongue.data.materials.append(mat('tongue', (0.4, 0.17, 0.16, 1), 0.45, 0.05))
+bpy.ops.object.shade_smooth()
+JAW_V = 491
+tongue_rest = tongue.location.copy()
+
 def group_centre(name):
     gi = body.vertex_groups[name].index
     for m in body.modifiers: m.show_viewport = False
@@ -70,6 +101,7 @@ eL, eR = eyes; iod = (eL - eR).length; mid = (eL + eR) / 2
 for m in body.modifiers: m.show_viewport = False
 ev = body.evaluated_get(bpy.context.evaluated_depsgraph_get()); me = ev.to_mesh()
 ca = body.data.color_attributes.new('brow', 'FLOAT_COLOR', 'POINT')
+la = body.data.color_attributes.new('lip', 'FLOAT_COLOR', 'POINT')
 for v in me.vertices:
     q = body.matrix_world @ v.co; w = 0.0
     for c in eyes:
@@ -78,19 +110,29 @@ for v in me.vertices:
             arc = 0.33 - 0.12 * ((abs(dx) - 0.05) / 0.40) ** 2
             w = max(w, max(0.0, 1 - abs(dz - arc) / 0.09))
     w = min(1.0, w * 1.6); ca.data[v.index].color = (w, w, w, 1)
+    lx = q.x / 0.025; lw = 0.0                         # lips: a lens around the lip line, darker than skin
+    if abs(lx) < 1 and q.y < LIP_Y + 0.012:
+        h = math.sqrt(1 - lx * lx); dz = q.z - LIP_Z
+        half = (0.0075 if dz > 0 else 0.0095) * (0.35 + 0.65 * h)
+        lw = max(0.0, min(1.0, (1 - abs(dz) / half) * 6))
+    la.data[v.index].color = (lw, lw, lw, 1)
 ev.to_mesh_clear()
 for m in body.modifiers: m.show_viewport = True
 nt = skin.node_tree; at = nt.nodes.new('ShaderNodeAttribute'); at.attribute_name = 'brow'
 mix = nt.nodes.new('ShaderNodeMix'); mix.data_type = 'RGBA'
 mix.inputs['A'].default_value = p.inputs['Base Color'].default_value[:]; mix.inputs['B'].default_value = (0.03, 0.02, 0.015, 1)
-nt.links.new(at.outputs['Fac'], mix.inputs['Factor']); nt.links.new(mix.outputs['Result'], p.inputs['Base Color'])
+nt.links.new(at.outputs['Fac'], mix.inputs['Factor'])
+la_n = nt.nodes.new('ShaderNodeAttribute'); la_n.attribute_name = 'lip'
+mix2 = nt.nodes.new('ShaderNodeMix'); mix2.data_type = 'RGBA'; mix2.inputs['B'].default_value = (0.17, 0.07, 0.07, 1)
+nt.links.new(mix.outputs['Result'], mix2.inputs['A']); nt.links.new(la_n.outputs['Fac'], mix2.inputs['Factor'])
+nt.links.new(mix2.outputs['Result'], p.inputs['Base Color'])
 fwd = mathutils.Vector((0, -1, 0)); up = mathutils.Vector((0, 0, 1))
 DIST = float(os.environ.get('MH_DIST', '0.8'))      # camera distance in metres (MakeHuman is life-size)
-SPLIT = float(os.environ.get('MH_SPLIT', '0.42'))    # split line, in IODs below the eye centres
+SPLIT = float(os.environ.get('MH_SPLIT', '0.6'))    # split line, in IODs below the eye centres
 FACE_C = mid - up * SPLIT * iod                      # the split line lands on the image centre row (32 of 64)
 print('MH eyes', mid, 'iod', iod)
 cam_d = bpy.data.cameras.new('cam'); cam_d.clip_start = 0.01; cam_d.clip_end = 100
-cam_d.sensor_fit = 'HORIZONTAL'; cam_d.sensor_width = 36; cam_d.lens = 36 * DIST / (3.0 * iod)
+cam_d.sensor_fit = 'HORIZONTAL'; cam_d.sensor_width = 36; cam_d.lens = 36 * DIST / (float(os.environ.get('MH_WIDTH', '3.4')) * iod)
 cam = bpy.data.objects.new('cam', cam_d); sc.collection.objects.link(cam); sc.camera = cam
 tl = math.radians(8); view = (fwd * math.cos(tl) + up * math.sin(tl)).normalized()
 cam.location = FACE_C + view * DIST
@@ -126,7 +168,7 @@ BOT = {   # nose, mouth: everything below it
     'smile': {'mouth-corner-puller': 0.9, 'mouth-upward-retraction': 0.3},
     'sad': {'mouth-depression': 0.7},
     'eh': {'mouth-open': 0.45, 'mouth-retraction': 0.35},
-    'f': {'mouth-compression': 0.35, 'mouth-retraction': 0.4, 'mouth-depression': 0.3},
+    'f': {'mouth-eversion': 0.7, 'mouth-upward-retraction': 0.6, 'mouth-open': 0.05},
     'sneer': {**both('nose-{}-elevation', 0.6), 'mouth-elevation': 0.4},
 }
 jobs = []
@@ -139,4 +181,8 @@ for n, d in jobs:
     for kb in body.data.shape_keys.key_blocks:
         if '-' in kb.name and os.path.exists(os.path.join(UNITS, kb.name + '.target.gz')): kb.value = 0
     for t, w in d.items(): body.data.shape_keys.key_blocks[t].value = w
+    kb = body.data.shape_keys.key_blocks; jaw = mathutils.Vector()
+    for k in kb[1:]:
+        if k.value and k.name in d: jaw += k.value * (k.data[JAW_V].co - kb[0].data[JAW_V].co)
+    lower.location = jaw; tongue.location = tongue_rest + jaw
     sc.render.filepath = f'{OUT}/{n}.png'; bpy.ops.render.render(write_still=True)
