@@ -34,9 +34,10 @@ NOSE = [64, 98, 97, 2, 326, 327, 294, 48, 278]
 MOUTH = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
 
 PRESETS = {
+    "flat8": dict(mag=1.2, smooth=0.6, gain=1.2, extreme=0.5, bias=0.06, flat=8),
+    "flat16": dict(mag=1.2, smooth=0.6, gain=1.2, extreme=0.5, bias=0.06, flat=16),
+    "flat28": dict(mag=1.2, smooth=0.6, gain=1.2, extreme=0.5, bias=0.06, flat=28),
     "subtle": dict(mag=1.2, smooth=0.6, gain=1.2, extreme=0.5, bias=0.06),
-    "medium": dict(mag=1.4, smooth=0.8, gain=2.0, extreme=0.75, bias=0.10),
-    "strong": dict(mag=1.6, smooth=1.0, gain=3.0, extreme=1.0, bias=0.14),
 }
 
 
@@ -107,6 +108,12 @@ def render(f, m, L, P, thresh=None):
     g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
     imp = importance(L, m, g.shape)
     g, (imp, mm) = magnify(g, L, P["mag"], (imp, m))
+    if L is not None and P.get("flat"):                            # take the lighting out of the face only
+        ov = np.zeros(g.shape, np.uint8); cv2.fillPoly(ov, [np.round(FC.oval(L)).astype(np.int32)], 1)
+        wf = cv2.GaussianBlur(ov.astype(np.float32), (0, 0), 6)
+        illum = cv2.GaussianBlur(g, (0, 0), P["flat"])
+        flat = np.clip(g / np.maximum(illum, 0.05) * np.median(g[ov > 0]), 0, 1)
+        g = wf * flat + (1 - wf) * g
     g = abstract(g, imp, P["smooth"])
     g = np.clip(g + P["gain"] * imp * (g - cv2.GaussianBlur(g, (0, 0), 4)), 0, 1)
     v, ib = shrink(g, imp, P["extreme"])
