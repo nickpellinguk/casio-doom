@@ -28,6 +28,10 @@ The MakeHuman base mesh and expression targets are CC0.
 
 ## Speaking any text
 
+![speak](speak.gif)
+
+A rap verse at 98 BPM, recorded straight from the emulator (every frame checked against the model).
+
 `python3 speak.py SCRIPT.txt [OUT.gif]` makes the face say a text file, one line at a time:
 words go through the CMU pronouncing dictionary (`pip install pronouncing`) to phonemes, then to
 mouth shapes (mm, f, th, n, ee, eh, ah, oh, oo, r, sh), each held for a few frames at 12 fps.
