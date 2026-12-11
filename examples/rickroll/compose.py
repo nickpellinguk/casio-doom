@@ -44,7 +44,7 @@ def fill(ps, off=(0, 0), w=W, h=H):
     return m.astype(bool)
 
 
-def mosaic(fr, ms, cam):
+def mosaic(fr, ms, cam, with_hole=False):
     """-> (mosaic grey, per-frame offset of the frame's top-left in it, in working px)."""
     pos = -np.cumsum(cam, axis=0); pos -= pos.min(0)
     ox, oy = np.ceil(pos.max(0)).astype(int) + 1
@@ -63,7 +63,7 @@ def mosaic(fr, ms, cam):
         filled = cv2.inpaint(np.nan_to_num(p, nan=p[~hole].mean() if (~hole).any() else 200).astype(np.uint8),
                              hole.astype(np.uint8), 5, cv2.INPAINT_TELEA).astype(np.float32)
         p = np.where(hole, filled, p)
-    return p, pos
+    return (p, pos, hole) if with_hole else (p, pos)
 
 
 def bg_shapes(p, thresh):
