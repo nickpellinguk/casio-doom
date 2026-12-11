@@ -180,6 +180,7 @@ TOP = {   # brows, eyes: everything above the split line
     'frown': {**both('eyebrows-{}-down', 0.9), **both('eye-{}-slit', 0.3)},
     'worry': both('eyebrows-{}-inner-up', 0.9),
     'squint': both('eye-{}-slit', 0.8),
+    'glad': both('eye-{}-slit', 0.2),                # a real smile narrows the eyes only a little
 }
 BOT = {   # nose, mouth: everything below it
     'neutral': {},
@@ -188,7 +189,7 @@ BOT = {   # nose, mouth: everything below it
     'oo': {'mouth-pursing': 0.8, 'mouth-protusion': 0.5, '_teeth': (0.005, -0.004)},
     'ee': {'mouth-retraction': 0.8, 'mouth-open': 0.15},
     'mm': {'mouth-compression': 0.7},
-    'smile': {'mouth-corner-puller': 0.9, 'mouth-upward-retraction': 0.3},
+    'smile': {'mouth-corner-puller': 0.45, 'mouth-upward-retraction': 0.1},
     'sad': {'mouth-depression': 0.7},
     'eh': {'mouth-open': 0.45, 'mouth-retraction': 0.35},
     'f': {'mouth-eversion': 0.7, 'mouth-upward-retraction': 0.6, 'mouth-open': 0.05},

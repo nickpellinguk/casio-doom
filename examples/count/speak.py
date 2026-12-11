@@ -79,7 +79,8 @@ def plan(toks):
         for part in SPELL.get(w, w).split():
             for p in phones(part):
                 base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
-                for k, v in enumerate(META[base]):
+                vis = ["E"] if base == "AH" and st == "0" else META[base]   # unstressed uh (a, the) is half-open
+                for k, v in enumerate(vis):
                     seq.append((v, (3 if st == "1" else 2) if st and k == 0 else (1 if st else 0), st == "1", mood))
         for i, it in enumerate(seq):                   # h takes the next sound's shape
             if it[0] is None: seq[i] = (next((x[0] for x in seq[i:] if x[0]), "sil"),) + it[1:]
@@ -200,7 +201,7 @@ def timeline_for(text):
             its = plan(tok(line)); b_, t_ = allocate(its, sum(1 + it[1] for it in its))
             bot += b_ + ["sil"] * 5; top += t_ + ["neutral"] * 5
             if len(top) - last_blink > 24: top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
-    bot += ["smile"] * 18 + ["neutral"] * 6; top += ["squint"] * 16 + ["neutral"] * 8
+    bot += ["smile"] * 18 + ["neutral"] * 6; top += ["glad"] * 16 + ["neutral"] * 8
     top[-6:-3] = ["half", "blink", "half"]
     return top, animate(bot)
 
@@ -212,7 +213,7 @@ if __name__ == "__main__":
     C.timeline = lambda: (top, bot)
     labels, dst, *_ = C.build(stop_after=1, delay=0)
     draw = C.bench("wait 2500\npress AC\nwait 500\n", labels, dst)
-    C.DELAY = max(1, min(255, round((910000 / C.FPS - draw) / (20 * 256))))
+    C.DELAY = C.timing()
     ok = True
     for n in range(0, len(top), max(1, len(top) // 5)):
         labels, dst, *_ = C.build(stop_after=n, delay=0)
@@ -221,14 +222,7 @@ if __name__ == "__main__":
         got = C.np.array(C.D.read_pgm(shot), bool); d = int((got != C.model(top[n], bot[n])).sum()); ok &= d == 0
         print(f"frame {n:3d} ({top[n]}/{bot[n]}): pixel diffs {d}")
     labels, dst, cs, ds, nh, runs = C.build()
-    rec = os.path.join(C.ROOT, "out", "speak-rec"); os.makedirs(rec, exist_ok=True)
-    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
-    ms = round(1000 / C.FPS)
-    C.bench(f"wait 2500\npress AC\nwait 300\nrecord {rec} {ms}\nwait {int(len(top) * 1000 / C.FPS)}\nrecord off\n", labels, dst)
-    from PIL import Image
-    fr = sorted(os.listdir(rec))
-    ims = [Image.fromarray(C.np.where(C.np.array(C.D.read_pgm(os.path.join(rec, f)), bool), 40, 200).astype(C.np.uint8))
-           .resize((96 * 4, 64 * 4), Image.NEAREST) for f in fr]
-    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=ms, loop=0)
+    frames, rok = C.record(top, bot, labels, dst, "speak-rec"); ok &= rok
+    C.save_gif(frames, gif); fr = frames
     print(f"code {cs} bytes, {nh} halves = {ds} bytes, {len(runs)} runs = {5 * len(runs)} bytes, "
           f"{len(top)} frames ({len(top) / C.FPS:.1f} s); all exact: {ok}; recorded {len(fr)} -> {gif}")

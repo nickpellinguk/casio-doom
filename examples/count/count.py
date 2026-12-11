@@ -56,7 +56,7 @@ def timeline():
     put(starts[3] + 7, blink)
     put(starts[6] + 9, blink)
     put(starts[9] - 1, ["raise"] * 10)             # "ten!"
-    put(starts[9] + 12, ["squint"] * 16)           # pleased with himself, through the smile
+    put(starts[9] + 12, ["glad"] * 16)           # pleased with himself, through the smile
     put(len(top) - 5, blink)
     return top, bot
 
@@ -123,9 +123,13 @@ def build(stop_after=None, delay=None):
             a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stlem(0x48, 0x4F, DAT)
         a.sb(0x46, 1); a.jmp(lp, cc="NZ")
     a.label("B")
-    if delay:
-        a.ld(0x44, delay); a.label("dl"); a.ld(0x45, 0xFF); a.label("di")
+    coarse, fine = delay if isinstance(delay, tuple) else (delay, 0)
+    if coarse:
+        a.ld(0x44, coarse); a.label("dl"); a.ld(0x45, 0xFF); a.label("di")
         a.sb(0x45, 1); a.jmp("di", cc="NZ"); a.sb(0x44, 1); a.jmp("dl", cc="NZ")
+    if fine:                                       # trims the frame to the exact rate
+        a.ld(0x45, fine); a.label("df"); a.sb(0x45, 1); a.jmp("df", cc="NZ")
+    a.label("E")
     if stop_after is not None:
         a.sb(0x6E, 1); a.jmp("halt", cc="C")
     a.sb(0x6D, 1); a.jmp("frame", cc="NZ")
@@ -154,10 +158,50 @@ def bench(script, labels, dst):
     return next((int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")), None)
 
 
+def timing():
+    """(coarse, fine) delay giving exactly FPS: frame time is measured in the emulator, not estimated."""
+    def frame(d):
+        labels, dst, *_ = build(stop_after=None, delay=d)
+        return bench("wait 2500\npress AC\nwait 500\n", dict(labels, B=labels["E"]), dst)
+    target = 910000 / FPS
+    base = frame((1, 0)); per = frame((2, 0)) - base
+    coarse = int((target - base) // per) + 1
+    while coarse > 1 and frame((coarse, 0)) > target: coarse -= 1
+    t0 = frame((coarse, 0)); step = (frame((coarse, 101)) - t0) / 100
+    fine = max(0, min(255, round((target - t0) / step) + 1))
+    print(f"frame {t0 + (fine - 1) * step:.0f} cycles (target {target:.0f}): delay {coarse}+{fine}")
+    return (coarse, fine)
+
+
+def record(top, bot, labels, dst, name, every=20):
+    """Record the running demo finely (fxbench takes whole ms), then take the sample from the middle of
+    each true 1/FPS frame, lined up with timeline frame 0 by matching samples to the model."""
+    rec = os.path.join(ROOT, "out", name); os.makedirs(rec, exist_ok=True)
+    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
+    span = len(top) * 1000 / FPS
+    bench(f"wait 2500\npress AC\nrecord {rec} {every}\nwait {int(2 * span) + 2000}\nrecord off\n", labels, dst)
+    fr = [np.array(D.read_pgm(os.path.join(rec, f)), bool) for f in sorted(os.listdir(rec))]
+    fr = [g[::g.shape[0] // 64, ::g.shape[1] // 96] for g in fr]
+    M = [model(t, b) for t, b in zip(top, bot)]
+    def pick(s): return [int(round((s + (i + 0.5) * 1000 / FPS) / every)) for i in range(len(M))]
+    def score(s): return sum((fr[k] == m).all() for k, m in zip(pick(s), M) if k < len(fr))
+    best = max(range(0, int(len(fr) * every - span), every // 4 or 1), key=score)
+    got = [fr[k] for k in pick(best)]; hits = score(best)
+    print(f"recording lined up at {best} ms: {hits}/{len(M)} frames match the model exactly")
+    return got, hits == len(M)
+
+
+def save_gif(frames, gif):
+    from PIL import Image
+    ims = [Image.fromarray(np.where(g, 40, 200).astype(np.uint8)).resize((96 * 4, 64 * 4), Image.NEAREST) for g in frames]
+    tc = [round(i * 100 / FPS) for i in range(len(ims) + 1)]   # GIF delays are centiseconds: round the running time
+    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=[10 * (b - a) for a, b in zip(tc, tc[1:])], loop=0)
+
+
 if __name__ == "__main__":
     labels, dst, *_ = build(stop_after=1, delay=0)
     draw = bench("wait 2500\npress AC\nwait 500\n", labels, dst)
-    DELAY = max(1, min(255, round((910000 / FPS - draw) / (20 * 256))))
+    DELAY = timing()
     print(f"draw {draw} cycles a frame; delay {DELAY} for {FPS} fps")
     top, bot = timeline(); ok = True
     for n in (0, 7, 25, 60, 110):
@@ -167,15 +211,7 @@ if __name__ == "__main__":
         got = np.array(D.read_pgm(shot), bool); diff = int((got != model(top[n], bot[n])).sum()); ok &= diff == 0
         print(f"frame {n:3d} ({top[n]}/{bot[n]}): pixel diffs {diff}")
     labels, dst, cs, ds, nh, runs = build()
-    rec = os.path.join(ROOT, "out", "count-rec"); os.makedirs(rec, exist_ok=True)
-    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
-    ms = round(1000 / FPS)
-    bench(f"wait 2500\npress AC\nwait 300\nrecord {rec} {ms}\nwait {int(len(top) * 1000 / FPS)}\nrecord off\n", labels, dst)
-    from PIL import Image
-    fr = sorted(os.listdir(rec))
-    ims = [Image.fromarray(np.where(np.array(D.read_pgm(os.path.join(rec, f)), bool), 40, 200).astype(np.uint8))
-           .resize((96 * 4, 64 * 4), Image.NEAREST) for f in fr]
-    gif = os.path.join(HERE, "count.gif")
-    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=ms, loop=0)
+    frames, rok = record(top, bot, labels, dst, "count-rec"); ok &= rok
+    gif = os.path.join(HERE, "count.gif"); save_gif(frames, gif); fr = frames
     print(f"code {cs} bytes, {nh} halves = {ds} bytes, {len(runs)} runs = {5 * len(runs)} bytes, "
           f"{len(top)} frames ({len(top) / FPS:.1f} s); all exact: {ok}; recorded {len(fr)} -> {gif}")
