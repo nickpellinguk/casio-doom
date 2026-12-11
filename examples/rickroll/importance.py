@@ -104,10 +104,16 @@ def otsu(v):
     return bt
 
 
-def skin(f, m):
-    """Skin by colour (YCrCb box), inside the figure, cleaned up."""
+def skin(f, m, hmax=None, L=None, chin=None):
+    """Skin by colour (YCrCb box), inside the figure, cleaned up.
+    hmax: also require HSV hue <= hmax (OpenCV 0-180 scale), to drop ginger hair.
+    chin: with landmarks, drop skin more than chin x face height below the chin (collar, jacket)."""
     y, cr, cb = cv2.split(cv2.cvtColor(f, cv2.COLOR_RGB2YCrCb))
     s = (cr > 138) & (cr < 172) & (cb > 85) & (cb < 128) & (y > 50) & (m > 0.5)
+    if hmax is not None:
+        hh = cv2.cvtColor(f, cv2.COLOR_RGB2HSV)[..., 0]; s &= (hh <= hmax) | (hh >= 170)
+    if chin is not None and L is not None:
+        fh = L[152, 1] - L[10, 1]; s[int(max(0, L[152, 1] + chin * fh)):] = False
     s = cv2.morphologyEx(s.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     s = cv2.morphologyEx(s, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(s)
@@ -115,18 +121,21 @@ def skin(f, m):
     return keep[lab]
 
 
-def face_region(f, m, L):
+def face_region(f, m, L, P={}):
     """Where the lighting is taken out: skin by colour, plus the landmark face oval when there is one."""
-    r = skin(f, m)
+    r = skin(f, m, P.get("hmax"), L, P.get("chin"))
     if L is not None:
         ov = np.zeros(r.shape, np.uint8); cv2.fillPoly(ov, [np.round(FC.oval(L)).astype(np.int32)], 1)
+        if P.get("near") is not None:                              # only skin within a margin of the face oval
+            k = int(P["near"] * (L[152, 1] - L[10, 1])) * 2 + 1
+            r &= cv2.dilate(ov, np.ones((k, k), np.uint8)) > 0
         r |= ov > 0
     return r
 
 
 def render(f, m, L, P, thresh=None):
     g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
-    region = face_region(f, m, L) if P.get("flat") else None
+    region = face_region(f, m, L, P) if P.get("flat") else None
     imp = importance(L, m, g.shape)
     g, (imp, mm) = magnify(g, L, P["mag"], (imp, m))
     if region is not None and region.sum() > 100:                  # take the lighting out of the skin only
@@ -139,7 +148,11 @@ def render(f, m, L, P, thresh=None):
     g = np.clip(g + P["gain"] * imp * (g - cv2.GaussianBlur(g, (0, 0), 4)), 0, 1)
     v, ib = shrink(g, imp, P["extreme"])
     fig = cv2.resize(np.asarray(mm, np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
-    t = otsu(v[fig]) if thresh is None and fig.any() else (thresh or 0.5)
+    sel = fig
+    if region is not None:                                         # threshold hair and clothes on their own
+        fr_ = cv2.resize(region.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.3
+        if (fig & ~fr_).sum() > 50: sel = fig & ~fr_
+    t = otsu(v[sel]) if thresh is None and sel.any() else (thresh or 0.5)
     out = (v < t + P["bias"] * ib) & fig                           # True = black; features lean dark
     if L is not None or region is not None:                        # skin: its own threshold, so only features go dark
         if region is not None: ov = region.astype(np.uint8)
