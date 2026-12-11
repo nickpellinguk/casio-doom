@@ -23,9 +23,11 @@ BAY = np.tile(np.array([[0, 2], [3, 1]]), (H // 2, W // 2))
 BASE = dict(k=6, black=(0, 1), dither=(), smooth=5, grey=True, bg_level=2, bg_thresh=4, bg_sigma=3,
             bg_window=24, bg_open=5, bg_area=120, grey_level=2, eps=1.5,
             dark_L=70, hair_b=150, rim_rows=40, eye_open=0.18, mic=True,
+            shade_sigma=2.0, shade_pct=40, feat_r=4, eye_pct=35, mouth_pct=35, nose_pct=30, feat_cover=0.25,
+            hl_pct=85, hl_cover=0.4,
             features=["brow_r", "brow_l", "nose", "mouth", "dimple_r", "dimple_l"])
 SHOTS = {
-    1: dict(style="cartoon", bg_level=2),            # close-up, window
+    1: dict(style="rules", bg_level=2),            # close-up, window
 }
 
 
@@ -122,6 +124,80 @@ def cartoon(f, m, L, bg_ps, off, S, mic_box):
     return img
 
 
+def roi(L, idxs, grow, shape):
+    """Filled polygon of landmarks idxs, grown by grow working pixels."""
+    r = np.zeros(shape, np.uint8)
+    cv2.fillPoly(r, [np.round(cv2.convexHull(L[idxs].astype(np.float32))[:, 0]).astype(np.int32)], 1)
+    return ndi.binary_dilation(r.astype(bool), disc(grow)) if grow else r.astype(bool)
+
+
+EYE_R = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246]
+EYE_L = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466]
+NOSTRILS = [64, 98, 97, 2, 326, 327, 294, 278, 48, 115, 220, 45, 4, 275, 440, 344]
+MOUTH = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
+
+
+def ruled(f, m, L, bg_ps, off, S, mic_box):
+    """The rules: lit skin white, shaded skin 2x2 hatch; eyes, nostrils and mouth traced black from the
+    picture (landmarks only say where to look); hair black with its highlights traced white; other
+    dark clothes black, light clothes white; a black outline and a white ring round the figure."""
+    lab = cv2.cvtColor(cv2.GaussianBlur(f, (3, 3), 0), cv2.COLOR_RGB2LAB).astype(float)
+    Lc, Bc = lab[..., 0], lab[..., 2]
+    m = cv2.medianBlur(m.astype(np.uint8) * 255, 7) > 127
+    ov = np.zeros(m.shape, bool)
+    if L is not None:
+        o8 = np.zeros(m.shape, np.uint8); cv2.fillPoly(o8, [np.round(FC.oval(L)).astype(np.int32)], 1); ov = o8.astype(bool)
+    # hair and dark clothes: dark or ginger, outside the face (inside it, only ginger counts)
+    dark = ((Lc < S["dark_L"]) & ~ov) | (Bc > S["hair_b"])
+    dark = ndi.binary_opening(ndi.binary_fill_holes(ndi.binary_closing(dark & m, disc(5))), disc(3)) & m
+    warm = (lab[..., 1] > 134) & ~dark & m
+    skin = ndi.binary_opening(ndi.binary_fill_holes(ndi.binary_closing(warm | (ov & m & ~dark), disc(4))), disc(3)) & m & ~dark
+    light = m & ~dark & ~skin                                                 # collar, shirt
+    # shaded skin: below the shot's skin threshold, smoothed into shapes
+    sl = ndi.gaussian_filter(Lc, S["shade_sigma"])
+    shade = skin & (sl < (np.percentile(sl[skin], S["shade_pct"]) if skin.sum() > 50 else 0))
+    shade = ndi.binary_opening(shade, disc(3))
+    # features: dark against the surrounding skin, inside landmark regions
+    feat = np.zeros(m.shape, bool)
+    if L is not None:
+        sm = ndi.gaussian_filter(Lc, 1.0)
+        th = ndi.grey_closing(sm, footprint=disc(S["feat_r"])) - sm
+        feat = []                                                             # chosen at screen size below
+        for idxs, grow, pct in ((EYE_R, 2, S["eye_pct"]), (EYE_L, 2, S["eye_pct"]),
+                                 (MOUTH, 2, S["mouth_pct"]), (NOSTRILS, 1, S["nose_pct"])):
+            feat.append((roi(L, idxs, grow, m.shape) & m & ~dark, pct))
+    # hair highlights: the brightest of the dark region, traced white
+    hs = ndi.gaussian_filter(Lc, 1.0)
+    hair = dark & (Bc > S["hair_b"] - 6)                                      # the ginger part of the dark region
+    hl = hair & (hs > (np.percentile(hs[hair], S["hl_pct"]) if hair.sum() > 50 else 999))
+    hl = ndi.binary_opening(hl, disc(1))
+
+    sm_ = lambda x: cv2.resize(x.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+    img = hatch_fill(CP.fill(bg_ps, -off), S["bg_level"])
+    fig = sm_(m) > 0.5
+    if fig.any():
+        img &= ~ndi.binary_dilation(fig, np.ones((3, 3)))
+        D = sm_(dark) > 0.5; Sh = sm_(shade) > 0.5; Hl = sm_(hl) > S["hl_cover"]
+        F = np.zeros((H, W), bool); ss = sm_(ndi.gaussian_filter(Lc, 1.0))
+        for r, pct in (feat if L is not None else []):                       # each feature region at screen size:
+            rs = sm_(r) > 0.3                                                 # its darkest pixels, traced black
+            if rs.sum() >= 2: F |= rs & (ss <= np.percentile(ss[rs], pct))
+            if os.environ.get("DBG"): print("feature region", int(r.sum()), int(rs.sum()), int(F.sum()))
+        body = D.copy()                                                       # black hair and clothes
+        body |= Sh & ~D & (BAY < 2) & ~ndi.binary_dilation(F, np.ones((3, 3)))   # shaded skin: hatch, kept off the features
+        body &= ~(Hl & D)                                                     # hair highlights white
+        body |= F                                                             # features black
+        img = np.where(fig, body, img)
+        img |= fig & ~ndi.binary_erosion(fig, np.ones((3, 3)), border_value=1) & ~(Hl & D)
+    if mic_box is not None:
+        x0, y0, x1, y1 = mic_box
+        r = np.zeros((H, W), bool); r[y0:y1 + 1, x0:x1 + 1] = True
+        img &= ~ndi.binary_dilation(r, np.ones((3, 3)))
+        inner = ndi.binary_erosion(r, np.ones((3, 3)))
+        img |= (r & ~inner) | (inner & (BAY < 2))
+    return img
+
+
 def mic_box(f, m):
     """The mic head: the biggest neutral mid-grey blob in the matte -> screen box (x0, y0, x1, y1)."""
     lab = cv2.cvtColor(cv2.GaussianBlur(f, (5, 5), 0), cv2.COLOR_RGB2LAB).astype(int)
@@ -149,11 +225,12 @@ def run(n, clip, fps, out="out/shots", over=None, tag=""):
     lat = ndi.binary_closing(ndi.binary_opening(lat, np.ones((o, o))), np.ones((o, o)))
     lat &= ~ndi.binary_dilation(hole, disc(4))                               # never seen: leave it white
     bg = CP.trace(lat, S["eps"], S["bg_area"])
-    if S.get("style") == "cartoon":
+    if S.get("style") in ("cartoon", "rules"):
+        fn = cartoon if S["style"] == "cartoon" else ruled
         LM = FC.landmarks(fr[idx])
         print("landmarks found in", int((~np.isnan(LM[:, 0, 0])).sum()), "of", len(idx), "frames")
         arches = ARCHES.get(n, [])
-        imgs = [cartoon(fr[i], ms[i], None if np.isnan(LM[j, 0, 0]) else LM[j], arches, np.round(pos[j] / K) * K, S,
+        imgs = [fn(fr[i], ms[i], None if np.isnan(LM[j, 0, 0]) else LM[j], arches, np.round(pos[j] / K) * K, S,
                         mic_box(fr[i], ms[i]) if S["mic"] else None) for j, i in enumerate(idx)]
     else:
         cent, labs = cluster(fr[idx], ms[idx], S)
