@@ -33,7 +33,7 @@ SHAPES = {
     "CH":      dict(w=13, h=4, curve=0, round=0.3, teeth=True, lip=1),      # ch j sh: lips flared, square
     "SS":      dict(w=22, h=2, curve=0, round=1.0, teeth=True, lip=1),      # s z: teeth together, spread
     "nn":      dict(w=18, h=3, curve=0, round=0.8, teeth=True, lip=1, tongue="up"),     # n l
-    "RR":      dict(w=11, h=3, curve=0, round=0.2, teeth=True, lip=1),      # r: corners in, small square, teeth
+    "RR":      dict(w=10, h=4, curve=0, round=0.3, teeth=False, lip=1),     # r: corners in, small rounded square
     "aa":      dict(w=18, h=8, curve=0, round=0.6, teeth=True, lip=1),      # car
     "E":       dict(w=20, h=5, curve=0, round=0.8, teeth=True, lip=1),      # bed
     "ih":      dict(w=22, h=3, curve=1, round=1.0, teeth=True, lip=1),      # tip
