@@ -171,6 +171,11 @@ BOT = {   # nose, mouth: everything below it
     'eh': {'mouth-open': 0.45, 'mouth-retraction': 0.35},
     'f': {'mouth-eversion': 0.7, 'mouth-upward-retraction': 0.6, 'mouth-open': 0.05},
     'sneer': {**both('nose-{}-elevation', 0.6), 'mouth-elevation': 0.4},
+    # '_tongue': extra tongue offset (y: - is forward, z: + is up) in metres
+    'th': {'mouth-open': 0.2, 'mouth-retraction': 0.3, '_tongue': (-0.010, 0.0075)},
+    'n': {'mouth-open': 0.25, 'mouth-retraction': 0.4, '_tongue': (-0.003, 0.0085)},
+    'sh': {'mouth-protusion': 0.6, 'mouth-open': 0.15, 'mouth-upward-retraction': 0.35},
+    'r': {'mouth-pursing': 0.5, 'mouth-open': 0.15},
 }
 jobs = []
 for spec in argv[2:] or [f'top_{n}' for n in TOP] + [f'bot_{n}' for n in BOT] + ['full_frown+sneer', 'full_raise+ah', 'full_squint+smile']:
@@ -181,9 +186,10 @@ for spec in argv[2:] or [f'top_{n}' for n in TOP] + [f'bot_{n}' for n in BOT] + 
 for n, d in jobs:
     for kb in body.data.shape_keys.key_blocks:
         if '-' in kb.name and os.path.exists(os.path.join(UNITS, kb.name + '.target.gz')): kb.value = 0
+    tg = d.get('_tongue', (0, 0)); d = {k: v for k, v in d.items() if k != '_tongue'}
     for t, w in d.items(): body.data.shape_keys.key_blocks[t].value = w
     kb = body.data.shape_keys.key_blocks; jaw = mathutils.Vector()
     for k in kb[1:]:
         if k.value and k.name in d: jaw += k.value * (k.data[JAW_V].co - kb[0].data[JAW_V].co)
-    lower.location = jaw; tongue.location = tongue_rest + jaw
+    lower.location = jaw; tongue.location = tongue_rest + jaw + mathutils.Vector((0, tg[0], tg[1]))
     sc.render.filepath = f'{OUT}/{n}.png'; bpy.ops.render.render(write_still=True)
