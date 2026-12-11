@@ -16,14 +16,16 @@ import argparse, os, sys
 import numpy as np, cv2
 from scipy import ndimage as ndi
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-import layers as LY, compose as CP
+import layers as LY, compose as CP, face as FC
 
 W, H, K = 96, 64, 4
 BAY = np.tile(np.array([[0, 2], [3, 1]]), (H // 2, W // 2))
 BASE = dict(k=6, black=(0, 1), dither=(), smooth=5, grey=True, bg_level=2, bg_thresh=4, bg_sigma=3,
-            bg_window=24, bg_open=5, bg_area=120, grey_level=2, eps=1.5)
+            bg_window=24, bg_open=5, bg_area=120, grey_level=2, eps=1.5,
+            dark_L=70, hair_b=150, rim_rows=40, eye_open=0.18, mic=True,
+            features=["brow_r", "brow_l", "nose", "mouth", "dimple_r", "dimple_l"])
 SHOTS = {
-    1: dict(bg_sigma=1.5, bg_window=6, bg_thresh=2, bg_open=3, bg_area=20, bg_level=1),   # close-up, window
+    1: dict(style="cartoon", bg_level=2),            # close-up, window
 }
 
 
@@ -66,6 +68,75 @@ def render(C, bg, off, S):
     return img
 
 
+def lancet(x0, x1, spring, apex, bottom=300, steps=10):
+    """A pointed (equilateral-ish) arch: sides x0, x1 from bottom up to spring, two arcs meeting at the apex."""
+    cx = (x0 + x1) / 2; hw = (x1 - x0) / 2; h = spring - apex
+    r = (hw * hw + h * h) / (2 * hw)                     # each arc's centre sits on the springing line
+    left = [(x0 + r * (1 - np.cos(t)), spring - r * np.sin(t)) for t in np.linspace(0, np.arcsin(h / r), steps)]
+    right = [(2 * cx - x, y) for x, y in left[::-1]]
+    return np.array([(x0, bottom)] + left + right + [(x1, bottom)], float)
+
+
+ARCHES = {      # working pixels (384 x 256), traced by eye from each shot's clean plate
+    1: [lancet(58, 128, 100, 42), lancet(160, 290, 110, 30), lancet(298, 362, 104, 48)],
+}
+
+
+def hatch_fill(mask, level=2):
+    return mask & (BAY < level)
+
+
+def cartoon(f, m, L, bg_ps, off, S, mic_box):
+    lab = cv2.cvtColor(cv2.GaussianBlur(f, (5, 5), 0), cv2.COLOR_RGB2LAB).astype(int)
+    Lc, A, Bc = lab[..., 0], lab[..., 1] - 128, lab[..., 2]
+    m = cv2.medianBlur(m.astype(np.uint8) * 255, 7) > 127
+    # background: hand-drawn arches, hatched
+    img = hatch_fill(CP.fill(bg_ps, -off), S["bg_level"])
+    fig = CP.fill(CP.trace(m, S["eps"], 60))
+    if fig.any():
+        img &= ~ndi.binary_dilation(fig, np.ones((3, 3)))                     # white ring
+        ov = np.zeros(m.shape, bool)
+        if L is not None:                                                     # inside the face oval only hair counts,
+            o8 = np.zeros(m.shape, np.uint8)                                  # not shadow
+            cv2.fillPoly(o8, [np.round(FC.oval(L)).astype(np.int32)], 1); ov = o8.astype(bool)
+        dark = ((Lc < S["dark_L"]) & ~ov) | (Bc > S["hair_b"])               # shadow, jacket, ginger
+        dark = ndi.binary_opening(ndi.binary_fill_holes(ndi.binary_closing(dark & m, disc(5))), disc(3))
+        blk = fig & CP.fill(CP.trace(dark, S["eps"], 60))
+        img |= blk
+        edge = fig & ~ndi.binary_erosion(fig, np.ones((3, 3)), border_value=1)
+        rim = blk & ~edge & ndi.binary_dilation(edge, np.ones((3, 3))) & (np.arange(H)[:, None] < S["rim_rows"])
+        img &= ~rim                                                           # backlight: a white line inside the hair edge
+        img |= edge
+        if L is not None:
+            eyes = []
+            for sd in "rl":
+                eyes += [f"eye_{sd}_upper"] + ([f"eye_{sd}_lower"] if FC.eye_open(L, sd) > S["eye_open"] else [])
+            img |= FC.draw(L, eyes + S["features"]) & fig
+    if mic_box is not None:                                                  # front layer: the mic
+        x0, y0, x1, y1 = mic_box
+        r = np.zeros((H, W), bool); r[y0:y1 + 1, x0:x1 + 1] = True
+        ring = ndi.binary_dilation(r, np.ones((3, 3)))
+        img &= ~ring
+        inner = ndi.binary_erosion(r, np.ones((3, 3)))
+        img |= (r & ~inner) | (inner & (BAY < 2))
+    return img
+
+
+def mic_box(f, m):
+    """The mic head: the biggest neutral mid-grey blob in the matte -> screen box (x0, y0, x1, y1)."""
+    lab = cv2.cvtColor(cv2.GaussianBlur(f, (5, 5), 0), cv2.COLOR_RGB2LAB).astype(int)
+    g = (np.hypot(lab[..., 1] - 128, lab[..., 2] - 128) < 13) & (lab[..., 0] > 45) & (lab[..., 0] < 200)
+    g = ndi.binary_closing(ndi.binary_opening(g, disc(2)), disc(4))
+    g[:int(g.shape[0] * 0.6)] = False                                   # the mic is low in the frame...
+    g &= ndi.binary_dilation(m, disc(8))                                # ...and on the singer
+    lab_, n = ndi.label(g)
+    if not n: return None
+    sz = ndi.sum(g, lab_, range(1, n + 1)); k = 1 + np.argmax(sz)
+    if sz[k - 1] < 400: return None
+    ys, xs = np.nonzero(lab_ == k)
+    return (int(xs.min() / K), int(ys.min() / K), int(round(xs.max() / K)), int(round(ys.max() / K)))
+
+
 def run(n, clip, fps, out="out/shots", over=None, tag=""):
     S = dict(BASE, **SHOTS.get(n, {}), **(over or {}))
     fr = LY.load(clip, fps); ms = np.load("out/layers/mattes.npy"); shot = LY.cuts(fr)
@@ -78,9 +149,16 @@ def run(n, clip, fps, out="out/shots", over=None, tag=""):
     lat = ndi.binary_closing(ndi.binary_opening(lat, np.ones((o, o))), np.ones((o, o)))
     lat &= ~ndi.binary_dilation(hole, disc(4))                               # never seen: leave it white
     bg = CP.trace(lat, S["eps"], S["bg_area"])
-    cent, labs = cluster(fr[idx], ms[idx], S)
-    print("clusters (L, a, b), dark to light:", [tuple(int(x) for x in c) for c in cent])
-    imgs = [render(classes(labs[j], ms[i], cent, S), bg, np.round(pos[j] / K) * K, S) for j, i in enumerate(idx)]
+    if S.get("style") == "cartoon":
+        LM = FC.landmarks(fr[idx])
+        print("landmarks found in", int((~np.isnan(LM[:, 0, 0])).sum()), "of", len(idx), "frames")
+        arches = ARCHES.get(n, [])
+        imgs = [cartoon(fr[i], ms[i], None if np.isnan(LM[j, 0, 0]) else LM[j], arches, np.round(pos[j] / K) * K, S,
+                        mic_box(fr[i], ms[i]) if S["mic"] else None) for j, i in enumerate(idx)]
+    else:
+        cent, labs = cluster(fr[idx], ms[idx], S)
+        print("clusters (L, a, b), dark to light:", [tuple(int(x) for x in c) for c in cent])
+        imgs = [render(classes(labs[j], ms[i], cent, S), bg, np.round(pos[j] / K) * K, S) for j, i in enumerate(idx)]
     os.makedirs(out, exist_ok=True)
     from PIL import Image
     ims = [Image.fromarray(np.where(x, 0, 255).astype(np.uint8)).resize((288, 192), Image.NEAREST) for x in imgs]
