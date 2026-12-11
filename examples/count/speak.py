@@ -55,30 +55,36 @@ def word_frames(word):
     return out
 
 
-VOWEL = {"AA": "ah", "AE": "eh", "AH": "ah", "AO": "oh", "AW": "ah", "AY": "ah", "EH": "eh", "ER": "oo",
+VOWEL = {"AA": "ah", "AE": "eh", "AH": "eh", "AO": "oh", "AW": "ah", "AY": "ah", "EH": "eh", "ER": "oo",
          "EY": "eh", "IH": "ee", "IY": "ee", "OW": "oh", "OY": "oh", "UH": "oo", "UW": "oo"}
-CUE = {"M": "mm", "B": "mm", "P": "mm", "F": "f", "V": "f"}     # consonants a lip reader must see
+# consonants a lip reader sees, as (shape, priority): closures and f last to be dropped, then the
+# rounded w, then the tongue-and-teeth n/t/d/l
+CUE = {"M": ("mm", 3), "B": ("mm", 3), "P": ("mm", 3), "F": ("f", 3), "V": ("f", 3),
+       "W": ("oo", 2), "N": ("ee", 1), "T": ("ee", 1), "D": ("ee", 1), "L": ("ee", 1)}
 
 
 def syllables(word):
-    """One entry per syllable: (onset cue or None, vowel shape, coda cue or None, stressed).
-    Only m/b/p and f/v survive as consonants; a w onset rounds the vowel; unstressed 'uh' is eh."""
-    ph = phones(word); out = []; onset = []
+    """One entry per syllable: (onset cues, vowel shape, coda cues, stressed); a cue is (shape, priority).
+    'One' is oo (w), eh (uh), ee (n)."""
+    ph = phones(word); out = []; cons = []
+    def cues(cs):
+        seen = []
+        for c in cs:
+            if c in CUE and (not seen or seen[-1][0] != CUE[c][0]): seen.append(CUE[c])
+        return seen
     for p in ph:
         base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
         if st:
-            v = "eh" if base == "AH" and st == "0" else VOWEL[base]
-            if "W" in onset and v in ("ah", "eh"): v = "oh"
-            cue = next((CUE[c] for c in onset if c in CUE), None)
-            out.append([cue, v, None, st == "1"]); onset = []
-        else: onset.append(base)
-    if out:                                            # trailing consonants: the last syllable's coda
-        out[-1][2] = next((CUE[c] for c in onset if c in CUE), None)
+            if out and len(cons) > 1:                  # split a consonant cluster: first to the coda
+                out[-1][2] = cues(cons[:1]); cons = cons[1:]
+            out.append([cues(cons), VOWEL[base], [], st == "1"]); cons = []
+        else: cons.append(base)
+    if out: out[-1][2] = cues(cons)
     return out
 
 
 def plan(toks):
-    """Items (shape, fixed frames or None, vowel weight, mood) for a beat's tokens."""
+    """Items (shape, priority or None for a vowel/pause, vowel weight, mood) for a beat's tokens."""
     items = []
     for tok in toks:
         if tok == ",": items.append(("neutral", None, 1, None)); continue
@@ -86,24 +92,31 @@ def plan(toks):
         w = tok.strip("*^").lower()
         for part in SPELL.get(w, w).split():
             for on, v, coda, st in syllables(part):
-                if on: items.append((on, 2, 0, mood))
+                items += [(sh, pr, 0, mood) for sh, pr in on]
                 items.append((v, None, 3 if st else 2, mood))
-                if coda: items.append((coda, 2, 0, mood))
+                items += [(sh, pr, 0, mood) for sh, pr in coda]
     return items
 
 
 def allocate(items, n):
     """Spread n frames over the items, every shape at least 2 frames: cues keep 2, vowels share the
-    rest by weight. If the beat is too short, pauses go first, then unstressed vowels, then cues."""
+    rest by weight. If the beat is too short, drop in order: pauses, n/t/d/l, unstressed vowels,
+    w, then closures and f."""
     if not items: return ["neutral"] * n, ["neutral"] * n
     items = list(items)
-    def need(it): return 2 * len(it)
-    for drop in (lambda it: it[0] == "neutral" and it[1] is None,       # pauses
-                 lambda it: it[1] is None and it[2] == 2,               # unstressed vowels
-                 lambda it: it[1] is not None):                         # consonant cues, last resort
-        while need(items) > n and any(drop(it) for it in items):
+    order = [lambda it: it[0] == "neutral" and it[1] is None and it[2] == 1,
+             lambda it: it[1] == 1, lambda it: it[1] is None and it[2] == 2,
+             lambda it: it[1] == 2, lambda it: it[1] == 3]
+    for drop in order:
+        while 2 * len(items) > n and any(drop(it) for it in items):
             items.pop(max(i for i, it in enumerate(items) if drop(it)))
-    while need(items) > n and len(items) > 1: items.pop()
+    while 2 * len(items) > n and len(items) > 1: items.pop()
+    merged = []                                        # neighbours of the same shape are one shape
+    for it in items:
+        if merged and merged[-1][0] == it[0]:
+            m = merged[-1]; merged[-1] = (m[0], m[1] if it[1] is None else it[1], m[2] + it[2], m[3])
+        else: merged.append(it)
+    items = merged
     vs = [i for i, it in enumerate(items) if it[1] is None]
     lens = [2] * len(items); spare = n - 2 * len(items)
     tw = sum(items[i][2] for i in vs) or 1; acc = 0.0; done = 0
