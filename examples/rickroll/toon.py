@@ -7,6 +7,10 @@ Per source frame (full resolution, colour):
   mic     grey (R ~ G ~ B, mid luma): thin vertical runs (the stand) and blobs (the head), drawn black last
   dark    luma < 70; the jacket is dark opened by a disc (thin shirt stripes drop out)
   shirt   the thin dark stripes, closed into a region, less jacket and skin
+Rick's silhouette is the biggest blob of all of these (and what touches it), holes filled; anything
+outside it is background. The background is a clean plate (the per-pixel median where Rick isn't), its
+darker shapes (the lattice) traced once and filled with a fixed 2x2 dither (--bglevel), and Rick sits on
+it inside a one-pixel white ring.
 Each region is traced (OpenCV contours, simplified to --eps source pixels), mapped to the 96x64 screen
 and filled even-odd, as an XOR fill would draw it. Drawing order: shirt stripes, jacket, hair, skin
 white with a one-pixel black outline, then dark features inside the face (eyes, brows, mouth).
@@ -65,6 +69,46 @@ def classes(f):
     return dict(skin=skin, hair=hair, jacket=jacket, shirt=shirt, feat=feat, mic=mic, luma=luma)
 
 
+def figure(c):
+    """Rick's silhouette: every class, closed, the biggest blob and anything touching it, holes filled.
+    The classes are cut to it, so specks of lattice that look like jacket or mic drop out."""
+    fig = ndi.binary_closing(c["jacket"] | c["hair"] | c["skin"] | c["shirt"] | c["mic"], disc(3))
+    lab, n = ndi.label(fig)
+    if n:
+        big = lab == (1 + np.argmax(ndi.sum(fig, lab, range(1, n + 1))))
+        keep = np.unique(lab[ndi.binary_dilation(big, disc(6)) & fig]); fig = np.isin(lab, keep[keep > 0])
+    fig = ndi.binary_fill_holes(fig)
+    for k in ("jacket", "hair", "skin", "shirt", "mic", "feat"): c[k] = c[k] & fig
+    c["fig"] = fig
+    return fig
+
+
+def plate(src, figs):
+    """The background with Rick taken out: per-pixel median of the frames where he isn't (grown by 10
+    pixels); where he always is, the mirror image (the window is near symmetric), else the nearest pixel."""
+    lum = 0.3 * src[..., 0] + 0.59 * src[..., 1] + 0.11 * src[..., 2]
+    m = np.array([ndi.binary_dilation(f, disc(14)) for f in figs])
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore"); p = np.nanmedian(np.where(m, np.nan, lum), axis=0)
+    hole = np.isnan(p)
+    mir = p[:, ::-1]                                                         # the window is near symmetric:
+    use = hole & ~np.isnan(mir); p[use] = mir[use]; hole = np.isnan(p)       # fill from the mirror image first
+    if hole.any():
+        idx = ndi.distance_transform_edt(hole, return_distances=False, return_indices=True)
+        p = p[tuple(idx)]
+    return np.maximum(p, np.percentile(p, 10))                               # leftovers of Rick no darker than lattice
+
+
+def background(p, y0, sw, eps, level, thresh):
+    """The plate's darker shapes (the lattice) as polygons, filled with a fixed 2x2 dither level."""
+    g = ndi.gaussian_filter(p, 2)
+    lat = ndi.binary_opening(g < ndi.gaussian_filter(g, 14) - thresh, disc(2))     # darker than its surroundings
+    ps = to_screen(polys(lat, eps), y0, sw)
+    bayer = np.tile(np.array([[0, 2], [3, 1]]), (H // 2, W // 2)) < level
+    return fill(ps) & bayer, ps
+
+
 def polys(mask, eps):
     cs, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
     out = []
@@ -91,11 +135,14 @@ def outline(m):
     return m & ~ndi.binary_erosion(m, np.ones((3, 3)), border_value=1)
 
 
-def render(c, y0, sw, eps, period):
-    P = {k: to_screen(polys(c[k], eps), y0, sw) for k in ("shirt", "jacket", "hair", "skin", "mic")}
+def render(c, y0, sw, eps, period, bg):
+    P = {k: to_screen(polys(c[k], eps), y0, sw) for k in ("fig", "shirt", "jacket", "hair", "skin", "mic")}
+    fig = fill(P["fig"])
+    halo = ndi.binary_dilation(fig, np.ones((3, 3)))                         # a white ring keeps him apart
+    base = bg & ~halo
     shirt, jacket, hair, skin, mic = (fill(P[k]) for k in ("shirt", "jacket", "hair", "skin", "mic"))
     rows = (np.arange(H) % period == 0)[:, None]
-    img = shirt & rows                                                       # True = black
+    img = (shirt & rows) | base                                              # True = black
     img |= jacket | hair
     img &= ~skin
     img |= outline(skin)
@@ -123,12 +170,18 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("clip"); ap.add_argument("--y0", type=int, default=40)
     ap.add_argument("--eps", type=float, default=2.5); ap.add_argument("--period", type=int, default=2)
+    ap.add_argument("--bglevel", type=int, default=2, help="lattice dither: 0..4 black pixels of 4")
+    ap.add_argument("--bgthresh", type=float, default=2, help="how much darker than its surroundings the lattice is")
     ap.add_argument("--sheet"); ap.add_argument("--npz"); ap.add_argument("--debug")
     a = ap.parse_args()
     src = frames(a.clip); sw = src.shape[2]
+    cs = [classes(f) for f in src]; figs = [figure(c) for c in cs]
+    P = plate(src, figs); bg, bgp = background(P, a.y0, sw, a.eps, a.bglevel, a.bgthresh)
+    print(f"background: {len(bgp)} polygons, {sum(map(len, bgp))} vertices (stored once)")
+    if a.debug: cv2.imwrite(a.debug.replace(".png", "-plate.png"), np.clip(P, 0, 255).astype(np.uint8))
     out = []; nvs = []; nps = []
-    for i, f in enumerate(src):
-        c = classes(f); img, nv, np_ = render(c, a.y0, sw, a.eps, a.period); out.append(img); nvs.append(nv); nps.append(np_)
+    for i, (f, c) in enumerate(zip(src, cs)):
+        img, nv, np_ = render(c, a.y0, sw, a.eps, a.period, bg); out.append(img); nvs.append(nv); nps.append(np_)
         if a.debug and i == len(src) // 2:
             m = np.full(f.shape, 255, np.uint8)
             for k, col in (("shirt", (0, 160, 0)), ("jacket", (0, 0, 0)), ("hair", (200, 80, 0)), ("skin", (255, 200, 160)), ("feat", (255, 0, 0)), ("mic", (0, 0, 255))):
