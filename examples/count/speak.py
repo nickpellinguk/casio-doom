@@ -55,83 +55,63 @@ def word_frames(word):
     return out
 
 
-VOWEL = {"AA": "ah", "AE": "eh", "AH": "eh", "AO": "oh", "AW": "ah", "AY": "ah", "EH": "eh", "ER": "oo",
-         "EY": "eh", "IH": "ee", "IY": "ee", "OW": "oh", "OY": "oh", "UH": "oo", "UW": "oo"}
-# consonants a lip reader sees, as (shape, priority): closures and f last to be dropped, then the
-# rounded w, then the tongue-and-teeth n/t/d/l
-CUE = {"M": ("mm", 3), "B": ("mm", 3), "P": ("mm", 3), "F": ("f", 3), "V": ("f", 3),
-       "W": ("oo", 2), "N": ("ee", 1), "T": ("ee", 1), "D": ("ee", 1), "L": ("ee", 1)}
-
-
-def syllables(word):
-    """One entry per syllable: (onset cues, vowel shape, coda cues, stressed); a cue is (shape, priority).
-    'One' is oo (w), eh (uh), ee (n)."""
-    ph = phones(word); out = []; cons = []
-    def cues(cs):
-        seen = []
-        for c in cs:
-            if c in CUE and (not seen or seen[-1][0] != CUE[c][0]): seen.append(CUE[c])
-        return seen
-    for p in ph:
-        base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
-        if st:
-            if out and len(cons) > 1:                  # split a consonant cluster: first to the coda
-                out[-1][2] = cues(cons[:1]); cons = cons[1:]
-            out.append([cues(cons), VOWEL[base], [], st == "1"]); cons = []
-        else: cons.append(base)
-    if out: out[-1][2] = cues(cons)
-    return out
+# ARPAbet -> Meta (Oculus Lipsync) visemes. Meta's reference names the groups by example sounds:
+# PP p b m | FF f v | TH th | DD t d | kk k g | CH ch j sh | SS s z | nn n l | RR r |
+# aa (car) | E (bed) | ih (tip) | oh (toe) | ou (book). Diphthongs are their two vowels; w rounds (ou),
+# y is ih; h has no shape of its own and takes the next sound's.
+META = {"AA": ["aa"], "AE": ["aa"], "AH": ["aa"], "AO": ["oh"], "AW": ["aa", "ou"], "AY": ["aa", "ih"],
+        "EH": ["E"], "ER": ["RR"], "EY": ["E", "ih"], "IH": ["ih"], "IY": ["ih"], "OW": ["oh", "ou"],
+        "OY": ["oh", "ih"], "UH": ["ou"], "UW": ["ou"],
+        "B": ["PP"], "M": ["PP"], "P": ["PP"], "F": ["FF"], "V": ["FF"], "TH": ["TH"], "DH": ["TH"],
+        "T": ["DD"], "D": ["DD"], "K": ["kk"], "G": ["kk"], "NG": ["kk"], "CH": ["CH"], "JH": ["CH"],
+        "SH": ["CH"], "ZH": ["CH"], "S": ["SS"], "Z": ["SS"], "N": ["nn"], "L": ["nn"], "R": ["RR"],
+        "W": ["ou"], "Y": ["ih"], "HH": [None]}
+VOWELS = {"aa", "E", "ih", "oh", "ou"}
 
 
 def plan(toks):
-    """Items (shape, priority or None for a vowel/pause, vowel weight, mood) for a beat's tokens."""
+    """(viseme, vowel weight or 0 for a consonant, stressed vowel?, mood) per sound."""
     items = []
     for tok in toks:
-        if tok == ",": items.append(("neutral", None, 1, None)); continue
+        if tok == ",": items.append(("sil", 1, False, None)); continue
         mood = "raise" if tok.startswith("*") else "frown" if tok.startswith("^") else "neutral"
-        w = tok.strip("*^").lower()
+        w = tok.strip("*^").lower(); seq = []
         for part in SPELL.get(w, w).split():
-            for on, v, coda, st in syllables(part):
-                items += [(sh, pr, 0, mood) for sh, pr in on]
-                items.append((v, None, 3 if st else 2, mood))
-                items += [(sh, pr, 0, mood) for sh, pr in coda]
+            for p in phones(part):
+                base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
+                for k, v in enumerate(META[base]):
+                    seq.append((v, (3 if st == "1" else 2) if st and k == 0 else (1 if st else 0), st == "1", mood))
+        for i, it in enumerate(seq):                   # h takes the next sound's shape
+            if it[0] is None: seq[i] = (next((x[0] for x in seq[i:] if x[0]), "sil"),) + it[1:]
+        items += seq
     return items
 
 
 def allocate(items, n):
-    """Spread n frames over the items, every shape at least 2 frames: cues keep 2, vowels share the
-    rest by weight. If the beat is too short, drop in order: pauses, n/t/d/l, unstressed vowels,
-    w, then closures and f."""
-    if not items: return ["neutral"] * n, ["neutral"] * n
-    items = list(items)
-    order = [lambda it: it[0] == "neutral" and it[1] is None and it[2] == 1,
-             lambda it: it[1] == 1, lambda it: it[1] is None and it[2] == 2,
-             lambda it: it[1] == 2, lambda it: it[1] == 3]
-    # one vowel may shrink to a single frame (the one after a w, which carries on its rounding)
-    def need(its): return 2 * len(its) - (1 if any(it[1] is None and it[0] != "neutral" for it in its) else 0)
-    for drop in order:
-        while need(items) > n and any(drop(it) for it in items):
-            items.pop(max(i for i, it in enumerate(items) if drop(it)))
-    while need(items) > n and len(items) > 1: items.pop()
-    merged = []                                        # neighbours of the same shape are one shape
+    """One frame per sound at least; vowels share the rest by weight. Neighbours of the same viseme
+    merge. If the beat is too short, sounds are dropped in Meta's least-visible-first order:
+    kk, DD, nn, SS, then unstressed vowels."""
+    if not items: return ["sil"] * n, ["neutral"] * n
+    items = list(items); merged = []
     for it in items:
-        if merged and merged[-1][0] == it[0]:
-            m = merged[-1]; merged[-1] = (m[0], m[1] if it[1] is None else it[1], m[2] + it[2], m[3])
+        if merged and merged[-1][0] == it[0]: m = merged[-1]; merged[-1] = (m[0], m[1] + it[1], m[2] or it[2], m[3])
         else: merged.append(it)
     items = merged
-    vs = [i for i, it in enumerate(items) if it[1] is None]
-    lens = [2] * len(items); spare = n - 2 * len(items)
-    if spare < 0 and vs:
-        short = next((i for i in vs if i and items[i - 1][1] == 2), vs[0])
-        lens[short] = 1; spare += 1; vs = [i for i in vs if i != short]
-    tw = sum(items[i][2] for i in vs) or 1; acc = 0.0; done = 0
-    for i in vs:
-        acc += spare * items[i][2] / tw; k = round(acc) - done; done += k; lens[i] += k
-    if not vs: lens[-1] += spare
+    for vis in (["sil"], ["kk"], ["DD"], ["nn"], ["SS"]):
+        while len(items) > n and any(it[0] in vis for it in items):
+            items.pop(max(i for i, it in enumerate(items) if it[0] in vis))
+    while len(items) > n and any(it[0] in VOWELS and not it[2] for it in items):
+        items.pop(max(i for i, it in enumerate(items) if it[0] in VOWELS and not it[2]))
+    items = items[:n]
+    lens = [1] * len(items); spare = n - len(items)
+    ws = [it[1] for it in items]; tw = sum(ws) or 1; acc = 0.0; done = 0
+    for i, w in enumerate(ws):
+        if not w: continue
+        acc += spare * w / tw; k = round(acc) - done; done += k; lens[i] += k
     lens[-1] += n - sum(lens)
     bot = [it[0] for it, k in zip(items, lens) for _ in range(k)]
     top = [it[3] or "neutral" for it, k in zip(items, lens) for _ in range(k)]
-    return bot[:n], top[:n]
+    return bot, top
 
 
 def tokens_frames(toks, top_prev="neutral"):
@@ -165,7 +145,6 @@ def animate(bot):
     """Animator's rules for readable lips: the sprite set only; no shape shorter than 2 frames (a
     1-frame flicker merges into its neighbour, but m/b/p closures steal a frame instead, so they
     always land); and every shape shown 1 frame before its sound."""
-    bot = [SPRITE.get(v, v) for v in bot]
     runs = []
     for v in bot:
         if runs and runs[-1][0] == v: runs[-1][1] += 1
@@ -200,7 +179,7 @@ def timeline_for(text):
         PLANNED = True
         fpb = C.FPS * 60 / opts["bpm"]; beats = int(opts.get("beats", 4))
         t0 = len(bot) + opts.get("offset", 0) * C.FPS
-        bot += ["neutral"] * (round(t0) - len(bot)); top += ["neutral"] * (round(t0) - len(top))
+        bot += ["sil"] * (round(t0) - len(bot)); top += ["neutral"] * (round(t0) - len(top))
         beat = 0
         for line in lines:
             segs = [x for x in line.split("|")]
@@ -218,7 +197,8 @@ def timeline_for(text):
     else:
         last_blink = -99
         for line in lines:
-            b_, t_ = tokens_frames(tok(line)); bot += b_ + ["neutral"] * 5; top += t_ + ["neutral"] * 5
+            its = plan(tok(line)); b_, t_ = allocate(its, sum(1 + it[1] for it in its))
+            bot += b_ + ["sil"] * 5; top += t_ + ["neutral"] * 5
             if len(top) - last_blink > 24: top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
     bot += ["smile"] * 18 + ["neutral"] * 6; top += ["squint"] * 16 + ["neutral"] * 8
     top[-6:-3] = ["half", "blink", "half"]

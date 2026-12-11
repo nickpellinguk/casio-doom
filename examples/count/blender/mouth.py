@@ -21,9 +21,24 @@ SHAPES = {
     "ee":      dict(w=24, h=3, curve=1, round=1.0, teeth=True, lip=1),
     "eh":      dict(w=20, h=5, curve=0, round=0.8, teeth=True, lip=1),
     "ah":      dict(w=18, h=8, curve=0, round=0.6, teeth=True, lip=1),
-    "oh":      dict(w=12, h=8, curve=0, round=0.5, teeth=False, lip=1),
     "oo":      dict(w=8,  h=5, curve=0, round=0.5, teeth=False, lip=1),
     "smile":   dict(w=26, h=2, curve=4, round=1.0, teeth=True, lip=1),
+    # Meta (Oculus Lipsync) viseme set: one sprite per published viseme
+    "sil":     dict(w=18, h=0, curve=0, round=1.0, teeth=False, lip=1),     # silence
+    "PP":      dict(w=16, h=0, curve=0, round=1.0, teeth=False, lip=2),     # p b m: lips pressed
+    "FF":      dict(w=18, h=2, curve=0, round=1.0, teeth=True, lip=1),      # f v: upper teeth on lower lip
+    "TH":      dict(w=18, h=4, curve=0, round=0.8, teeth=True, lip=1, tongue="front"),  # tongue between teeth
+    "DD":      dict(w=18, h=3, curve=0, round=0.8, teeth=True, lip=1, tongue="up"),     # t d: tongue up
+    "kk":      dict(w=18, h=5, curve=0, round=0.8, teeth=True, lip=1),      # k g: jaw part-open, tongue back
+    "CH":      dict(w=13, h=4, curve=0, round=0.3, teeth=True, lip=1),      # ch j sh: lips flared, square
+    "SS":      dict(w=22, h=2, curve=0, round=1.0, teeth=True, lip=1),      # s z: teeth together, spread
+    "nn":      dict(w=18, h=3, curve=0, round=0.8, teeth=True, lip=1, tongue="up"),     # n l
+    "RR":      dict(w=11, h=3, curve=0, round=0.2, teeth=True, lip=1),      # r: corners in, small square, teeth
+    "aa":      dict(w=18, h=8, curve=0, round=0.6, teeth=True, lip=1),      # car
+    "E":       dict(w=20, h=5, curve=0, round=0.8, teeth=True, lip=1),      # bed
+    "ih":      dict(w=22, h=3, curve=1, round=1.0, teeth=True, lip=1),      # tip
+    "oh":      dict(w=12, h=8, curve=0, round=0.5, teeth=False, lip=1),     # toe
+    "ou":      dict(w=8,  h=5, curve=0, round=0.5, teeth=False, lip=1),     # book
     "sad":     dict(w=18, h=0, curve=-3, round=1.0, teeth=False, lip=1),
 }
 
@@ -62,10 +77,18 @@ def sprite(shape, anchor=ANCHOR, size=(64, 96)):
             if (x - c) % 3 == 0 or x not in tops: continue
             y = tops[x] + 1
             if black[y, x] and black[y + 1, x]: white[y, x] = True
+    t = s.get("tongue")                                # tongue: a checker patch under the teeth
+    if t and s["h"] >= 3:
+        c = int(np.floor(cx - 0.5)); wd = 3 if t == "front" else 2
+        for x in range(c - wd, c + wd + 1):
+            if x not in tops: continue
+            y = tops[x] + (2 if t == "front" else 2)
+            for yy in range(y, y + (2 if t == "front" else 1)):
+                if black[yy, x] and (x + yy) % 2 == 0: white[yy, x] = True
     return black, white
 
 
-def zone(anchor=ANCHOR, size=(64, 96), rx=16, up=4, down=11):
+def zone(anchor=ANCHOR, size=(64, 96), rx=17, up=4, down=14):
     """The patch cleared to plain skin: an oval around the mouth, deeper below for the open jaw."""
     y0, cx = anchor; yy, xx = np.indices(size)
     dy = np.where(yy < y0, (yy - y0) / up, (yy - y0) / down)

@@ -16,8 +16,10 @@ res = {}
 def conv(f): return convert(grey(f'{d}/{f}', 1.0), eq, 5, bgmask=alpha(f'{d}/{f}') < 0.5, teeth=teeth_maps(f'{d}/{f}'))[0]
 for f in sorted(os.listdir(d)):
     if f.startswith('top_') and f.endswith('.png') and not f.endswith('_teeth.png'): res[f[:-4]] = conv(f)[:32]
+RENDER = {'sil': 'neutral', 'PP': 'mm', 'FF': 'f', 'TH': 'th', 'DD': 'n', 'kk': 'eh', 'CH': 'sh', 'SS': 'ee',
+          'nn': 'n', 'RR': 'r', 'aa': 'ah', 'E': 'eh', 'ih': 'ee', 'ou': 'oo'}   # render under each sprite (jaw, cheeks)
 for s in M.SHAPES:
-    src = f'bot_{s}.png' if os.path.exists(f'{d}/bot_{s}.png') else 'bot_neutral.png'
+    r = RENDER.get(s, s); src = f'bot_{r}.png' if os.path.exists(f'{d}/bot_{r}.png') else 'bot_neutral.png'
     res['bot_' + s] = M.apply(conv(src), tone, s, anchor)[32:]
 np.savez_compressed(out, **res); print(len(res), 'halves, anchor', anchor, '->', out)
 if len(sys.argv) > 3:
