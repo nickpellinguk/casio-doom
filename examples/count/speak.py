@@ -79,7 +79,8 @@ def plan(toks):
         for part in SPELL.get(w, w).split():
             for p in phones(part):
                 base, st = re.match(r"([A-Z]+)(\d?)", p).groups()
-                for k, v in enumerate(META[base]):
+                vis = ["E"] if base == "AH" and st == "0" else META[base]   # unstressed uh (a, the) is half-open
+                for k, v in enumerate(vis):
                     seq.append((v, (3 if st == "1" else 2) if st and k == 0 else (1 if st else 0), st == "1", mood))
         for i, it in enumerate(seq):                   # h takes the next sound's shape
             if it[0] is None: seq[i] = (next((x[0] for x in seq[i:] if x[0]), "sil"),) + it[1:]
