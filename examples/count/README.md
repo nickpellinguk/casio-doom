@@ -15,8 +15,8 @@ and records `count.gif` from the emulator.
 ## Pipeline (`blender/`)
 
 1. `render_mh.py`: generates a clean-shaven, symmetric adult head with MPFB2 (MakeHuman for Blender),
-   adds simple eyeballs and painted brows, and renders each top and bottom expression (built from
-   MakeHuman's FACS-style expression units) in Cycles with a perspective camera at 0.8 m, on a
+   adds simple eyeballs, painted brows and darker lips, and modelled teeth and a tongue that follow the jaw, and renders each top and bottom expression (built from
+   MakeHuman's FACS-style expression units) in Cycles with a perspective camera at 0.8 m (framed from brows to chin, split just under the eyes), on a
    transparent background.
    `blender -b --python render_mh.py -- OUTDIR SAMPLES [top_x bot_y ...]` (MPFB2 installed as an extension)
 2. `convert.py`: edge-aware 1-bit conversion: bilateral smoothing, local contrast, a tone curve shared
@@ -25,3 +25,18 @@ and records `count.gif` from the emulator.
 3. `export_halves.py OUTDIR halves.npz` writes the halves; `split_preview.py` makes contact sheets.
 
 The MakeHuman base mesh and expression targets are CC0.
+
+## Speaking any text
+
+`python3 speak.py SCRIPT.txt [OUT.gif]` makes the face say a text file, one line at a time:
+words go through the CMU pronouncing dictionary (`pip install pronouncing`) to phonemes, then to
+mouth shapes (mm, f, th, n, ee, eh, ah, oh, oo, r, sh), each held for a few frames at 12 fps.
+Mark a word `*word*` to raise the brows on it or `^word` to frown; commas pause briefly, lines
+pause longer, and the eyes blink in the pauses.
+
+To sing along with a recording, put `bpm: N` (and optionally `beats: N`, `offset: SECONDS`) at the
+top: each line then takes exactly one bar, its words stretched to fit, and `|` inside a line marks
+beat boundaries to pin words to beats.
+
+Teeth are drawn by the converter, not dithered: the render writes a mask of visible teeth, and
+those pixels become a row of 2-pixel teeth with 1-pixel gaps, aligned to the face's midline.

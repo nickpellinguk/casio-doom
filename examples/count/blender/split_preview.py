@@ -3,7 +3,7 @@ python3 -I split_preview.py DIR  ->  DIR/split_sheet.png, DIR/split.gif"""
 import os, sys, random, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image, ImageDraw
-from convert import alpha, grey, bilateral, gauss, equaliser, convert
+from convert import teeth_maps, alpha, grey, bilateral, gauss, equaliser, convert
 
 d = sys.argv[1]
 TOP = 'neutral blink half raise frown worry squint'.split()
@@ -14,7 +14,7 @@ gs0 = bilateral(g0); eq = equaliser(np.clip(gs0 + 1.2 * (gs0 - gauss(gs0, 3.0)),
 def frames(kind, names, rows):
     out = {}
     for n in names:
-        g = grey(f'{d}/{kind}_{n}.png', 1.0); bits, edge = convert(g, eq, 5, bgmask=alpha(f'{d}/{kind}_{n}.png') < 0.5)
+        g = grey(f'{d}/{kind}_{n}.png', 1.0); bits, edge = convert(g, eq, 5, bgmask=alpha(f'{d}/{kind}_{n}.png') < 0.5, teeth=teeth_maps(f'{d}/{kind}_{n}.png'))
         out[n] = dict(grey=g[rows], bits=bits[rows], edge=edge[rows])
     return out
 top, bot = frames('top', TOP, slice(0, 32)), frames('bot', BOT, slice(32, 64))
