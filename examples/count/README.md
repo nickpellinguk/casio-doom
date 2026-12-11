@@ -39,4 +39,5 @@ top: each line then takes exactly one bar, its words stretched to fit, and `|` i
 beat boundaries to pin words to beats.
 
 Teeth are drawn by the converter, not dithered: the render writes a mask of visible teeth, and
-those pixels become a row of 2-pixel teeth with 1-pixel gaps, aligned to the face's midline.
+only the four front upper teeth are drawn, as a single pixel row along their biting edge (2 px
+teeth, 1 px gaps, centred on the midline); the rest of the mouth stays black.

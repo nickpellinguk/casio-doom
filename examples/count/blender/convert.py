@@ -57,14 +57,16 @@ def teeth_maps(path):
     cov = lambda m: np.asarray(Image.fromarray((m * 255).astype(np.uint8)).resize((96, 64), Image.BOX)) / 255
     return cov(a > 230), cov((a > 110) & (a <= 230))
 
-def draw_teeth(out, maps, mid=47.5):
-    """Teeth as a pixel-aligned row: 2 px white, 1 px black gap, symmetric about the face's midline;
-    a black line where upper teeth meet lower."""
-    up, lo = maps; tooth = up + lo > 0.4; upper = up >= lo
-    xs = np.arange(out.shape[1]); gap = ((xs - (mid - 1.5)) % 3 == 0)[None, :]
-    out[tooth] = gap.repeat(out.shape[0], 0)[tooth]
-    meet = tooth & ~upper & np.vstack([np.zeros((1, out.shape[1]), bool), (tooth & upper)[:-1]])
-    out[meet] = True
+def draw_teeth(out, maps, centre=47, n=4):
+    """Only the four front upper teeth, as a single pixel row along their biting edge: 2 px white,
+    1 px black gap, the middle gap on the face's midline. Every other tooth pixel is mouth (black)."""
+    up, lo = maps; tooth = up + lo > 0.4
+    out[tooth] = True
+    half = (3 * n - 1) // 2                              # 4 teeth: 11 px, centre gap at `centre`
+    for x in range(centre - half, centre + half + 1):
+        if (x - centre) % 3 == 0: continue               # gap
+        rows = np.nonzero(up[:, x] > 0.4)[0]
+        if len(rows): out[rows.max(), x] = False         # the biting edge
     return out
 
 def convert(g, eq, levels=3, A=1.2, T=0.10, smooth=True, bgmask=None, teeth=None):
