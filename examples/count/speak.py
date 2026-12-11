@@ -29,7 +29,11 @@ SPELL = {"mcs": "em sees", "mc": "em see", "rockin'": "rocking", "'til": "till",
          "8": "eight", "9": "nine", "10": "ten"}
 
 
+MANUAL = {"re": "R IH0", "cs": "S IY1 Z"}           # word fragments split across beats
+
+
 def phones(word):
+    if word in MANUAL: return MANUAL[word].split()
     p = pronouncing.phones_for_word(word)
     if p: return p[0].split()
     if word.endswith("in'"): return phones(word[:-1] + "g")
