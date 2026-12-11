@@ -1,0 +1,27 @@
+# count
+
+A face counts from one to ten, natively on the fx-7000G at 12 fps.
+
+![count](count.gif)
+
+The head is split at row 32, where the LCD's two controller halves meet. Eyes and brows (top) and
+nose and mouth (bottom) are stored as separate 384-byte halves and paired freely per frame, so the
+eyes blink and emote on their own clock while the mouth talks: 14 halves (5,376 bytes) cover the
+whole performance, with 67 runs of 5 bytes and a 262-byte player.
+
+`python3 count.py` builds `out/rom-count`, checks sample frames against the model pixel for pixel,
+and records `count.gif` from the emulator.
+
+## Pipeline (`blender/`)
+
+1. `render_mh.py`: generates a clean-shaven, symmetric adult head with MPFB2 (MakeHuman for Blender),
+   adds simple eyeballs and painted brows, and renders each top and bottom expression (built from
+   MakeHuman's FACS-style expression units) in Cycles with a perspective camera at 0.8 m, on a
+   transparent background.
+   `blender -b --python render_mh.py -- OUTDIR SAMPLES [top_x bot_y ...]` (MPFB2 installed as an extension)
+2. `convert.py`: edge-aware 1-bit conversion: bilateral smoothing, local contrast, a tone curve shared
+   by every frame, crisp black/white on strong edges, a 2x2 ordered dither (5 tones) on smooth areas,
+   a white background, and the outline at the dither's own 50% level.
+3. `export_halves.py OUTDIR halves.npz` writes the halves; `split_preview.py` makes contact sheets.
+
+The MakeHuman base mesh and expression targets are CC0.
