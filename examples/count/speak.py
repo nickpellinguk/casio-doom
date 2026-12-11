@@ -230,6 +230,7 @@ if __name__ == "__main__":
     fr = sorted(os.listdir(rec))
     ims = [Image.fromarray(C.np.where(C.np.array(C.D.read_pgm(os.path.join(rec, f)), bool), 40, 200).astype(C.np.uint8))
            .resize((96 * 4, 64 * 4), Image.NEAREST) for f in fr]
-    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=ms, loop=0)
+    tc = [round(i * 100 / C.FPS) for i in range(len(ims) + 1)]   # GIF delays are centiseconds: round the running time, not each frame
+    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=[10 * (b - a) for a, b in zip(tc, tc[1:])], loop=0)
     print(f"code {cs} bytes, {nh} halves = {ds} bytes, {len(runs)} runs = {5 * len(runs)} bytes, "
           f"{len(top)} frames ({len(top) / C.FPS:.1f} s); all exact: {ok}; recorded {len(fr)} -> {gif}")
