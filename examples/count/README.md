@@ -33,3 +33,10 @@ words go through the CMU pronouncing dictionary (`pip install pronouncing`) to p
 mouth shapes (mm, f, th, n, ee, eh, ah, oh, oo, r, sh), each held for a few frames at 12 fps.
 Mark a word `*word*` to raise the brows on it or `^word` to frown; commas pause briefly, lines
 pause longer, and the eyes blink in the pauses.
+
+To sing along with a recording, put `bpm: N` (and optionally `beats: N`, `offset: SECONDS`) at the
+top: each line then takes exactly one bar, its words stretched to fit, and `|` inside a line marks
+beat boundaries to pin words to beats.
+
+Teeth are drawn by the converter, not dithered: the render writes a mask of visible teeth, and
+those pixels become a row of 2-pixel teeth with 1-pixel gaps, aligned to the face's midline.

@@ -41,22 +41,44 @@ def mat(name, col, rough, emit=0.0):
     if emit: pb.inputs['Emission Color'].default_value = col; pb.inputs['Emission Strength'].default_value = emit
     return m
 LIP_Z, LIP_Y = 1.5683, -0.1640                       # where the lips meet, and the lip front, at rest
+TOOTH_W, TOOTH_GAP = 0.0044, 0.0018                  # gaps exaggerated so each tooth survives at ~2 px
 def arch(name, front_y, edge_z, height, r, span, m):
-    """A curved strip of teeth: front at front_y, biting edge at edge_z, extending height (+ up, - down)."""
-    bm = bmesh.new(); cy = front_y + r; rows = []
-    for k in range(25):
-        t = math.radians(-span + 2 * span * k / 24)
-        x, y = r * math.sin(t), cy - r * math.cos(t)
-        rows.append((bm.verts.new((x, y, edge_z)), bm.verts.new((x, y, edge_z + height))))
-    for (a0, a1), (b0, b1) in zip(rows, rows[1:]): bm.faces.new((a0, b0, b1, a1))
+    """A row of separate teeth on an arc: front at front_y, biting edge at edge_z, extending height
+    (+ up, - down). The midline falls in a gap, between the two central incisors."""
+    bm = bmesh.new(); cy = front_y + r
+    w, g = TOOTH_W / r, TOOTH_GAP / r; k = 0
+    while True:
+        c = g / 2 + w / 2 + k * (w + g)
+        if math.degrees(c) > span: break
+        for sgn in (-1, 1):
+            rows = []
+            for j in range(5):
+                t = sgn * c + (j / 4 - 0.5) * w
+                x, y = r * math.sin(t), cy - r * math.cos(t)
+                tip = edge_z + (0.0006 if j in (0, 4) else 0) * (1 if height > 0 else -1)   # rounded corners
+                rows.append((bm.verts.new((x, y, tip)), bm.verts.new((x, y, edge_z + height))))
+            for (a0, a1), (b0, b1) in zip(rows, rows[1:]): bm.faces.new((a0, b0, b1, a1))
+        k += 1
     me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
     o = bpy.data.objects.new(name, me); sc.collection.objects.link(o); me.materials.append(m)
     so = o.modifiers.new('thick', 'SOLIDIFY'); so.thickness = 0.002; so.offset = 0
-    o.modifiers.new('sub', 'SUBSURF').levels = 1
     return o
-teeth_m = mat('teeth', (0.92, 0.9, 0.84, 1), 0.25, 0.4)
-upper = arch('upper_teeth', LIP_Y + 0.0115, LIP_Z - 0.0045, 0.012, 0.024, 62, teeth_m)
-lower = arch('lower_teeth', LIP_Y + 0.0135, LIP_Z - 0.0025, -0.009, 0.022, 58, teeth_m)
+# where teeth are visible goes to an AOV ('teeth': 1 upper, 0.5 lower), written per pose as OUT/<pose>_teeth.png,
+# so the 1-bit converter can redraw them as a pixel-aligned row of teeth
+_aov = bpy.context.view_layer.aovs.add(); _aov.name = 'teeth'; _aov.type = 'VALUE'
+def teeth_mat(v):
+    m = mat('teeth', (0.92, 0.9, 0.84, 1), 0.25, 0.4); nt = m.node_tree
+    ao = nt.nodes.new('ShaderNodeOutputAOV'); ao.aov_name = 'teeth'; ao.inputs['Value'].default_value = v
+    return m
+upper = arch('upper_teeth', LIP_Y + 0.0115, LIP_Z - 0.0045, 0.012, 0.024, 62, teeth_mat(1.0))
+lower = arch('lower_teeth', LIP_Y + 0.0135, LIP_Z - 0.0025, -0.009, 0.022, 58, teeth_mat(0.5))
+sc.use_nodes = True; ct = sc.node_tree
+rl = next(n for n in ct.nodes if n.type == 'R_LAYERS')
+fo = ct.nodes.new('CompositorNodeOutputFile'); fo.base_path = OUT
+fo.format.file_format = 'PNG'; fo.format.color_mode = 'BW'
+fo.format.color_management = 'OVERRIDE'; fo.format.view_settings.view_transform = 'Standard'
+fo.format.display_settings.display_device = 'sRGB'
+ct.links.new(rl.outputs['teeth'], fo.inputs[0])
 bpy.ops.mesh.primitive_uv_sphere_add(radius=1, location=(0, LIP_Y + 0.034, LIP_Z - 0.0075))
 tongue = bpy.context.object; tongue.scale = (0.016, 0.017, 0.005); tongue.data.materials.append(mat('tongue', (0.4, 0.17, 0.16, 1), 0.45, 0.05))
 bpy.ops.object.shade_smooth()
@@ -161,7 +183,7 @@ TOP = {   # brows, eyes: everything above the split line
 }
 BOT = {   # nose, mouth: everything below it
     'neutral': {},
-    'ah': {'mouth-open': 0.8},
+    'ah': {'mouth-open': 0.5},
     'oh': {'mouth-open': 0.4, 'mouth-pursing': 0.5},
     'oo': {'mouth-pursing': 0.8, 'mouth-protusion': 0.5},
     'ee': {'mouth-retraction': 0.8, 'mouth-open': 0.15},
@@ -192,4 +214,7 @@ for n, d in jobs:
     for k in kb[1:]:
         if k.value and k.name in d: jaw += k.value * (k.data[JAW_V].co - kb[0].data[JAW_V].co)
     lower.location = jaw; tongue.location = tongue_rest + jaw + mathutils.Vector((0, tg[0], tg[1]))
+    fo.file_slots[0].path = f'{n}_teeth_'
     sc.render.filepath = f'{OUT}/{n}.png'; bpy.ops.render.render(write_still=True)
+    src = f'{OUT}/{n}_teeth_{sc.frame_current:04d}.png'
+    if os.path.exists(src): os.replace(src, f'{OUT}/{n}_teeth.png')

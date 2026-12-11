@@ -1,3 +1,4 @@
+import os
 """Edge-aware 1-bit conversion: peaky contrast, crisp shapes on edges, ordered dither only on smooth areas.
 
   1. grey at 96x64 (area average of the 4x render)
@@ -48,7 +49,25 @@ def equaliser(g_ref, face):
     xs = np.sort(g_ref[face]); ys = np.linspace(0, 1, len(xs))
     return lambda g: np.interp(g, xs, ys)
 
-def convert(g, eq, levels=3, A=1.2, T=0.10, smooth=True, bgmask=None):
+def teeth_maps(path):
+    """Coverage (96 x 64) of visible upper and lower teeth, from the render's <pose>_teeth.png, or None."""
+    tp = path[:-4] + '_teeth.png'
+    if not os.path.exists(tp): return None
+    a = np.asarray(Image.open(tp).convert('L')).astype(float)
+    cov = lambda m: np.asarray(Image.fromarray((m * 255).astype(np.uint8)).resize((96, 64), Image.BOX)) / 255
+    return cov(a > 230), cov((a > 110) & (a <= 230))
+
+def draw_teeth(out, maps, mid=47.5):
+    """Teeth as a pixel-aligned row: 2 px white, 1 px black gap, symmetric about the face's midline;
+    a black line where upper teeth meet lower."""
+    up, lo = maps; tooth = up + lo > 0.4; upper = up >= lo
+    xs = np.arange(out.shape[1]); gap = ((xs - (mid - 1.5)) % 3 == 0)[None, :]
+    out[tooth] = gap.repeat(out.shape[0], 0)[tooth]
+    meet = tooth & ~upper & np.vstack([np.zeros((1, out.shape[1]), bool), (tooth & upper)[:-1]])
+    out[meet] = True
+    return out
+
+def convert(g, eq, levels=3, A=1.2, T=0.10, smooth=True, bgmask=None, teeth=None):
     gs = bilateral(g) if smooth else g
     lc = np.clip(gs + A * (gs - gauss(gs, 3.0)), 0, 1)
     t = eq(lc)
@@ -65,6 +84,7 @@ def convert(g, eq, levels=3, A=1.2, T=0.10, smooth=True, bgmask=None):
             n = near.copy(); n[1:] |= near[:-1]; n[:-1] |= near[1:]; n[:, 1:] |= near[:, :-1]; n[:, :-1] |= near[:, 1:]; near = n
         sil = edge & near & ~bgmask
         out[sil] = ~(np.tile(BAYER, (32, 48)) < 2)[sil]            # outline: the dither's own 50% level, same phase
+    if teeth is not None: draw_teeth(out, teeth)
     return out, edge
 
 if __name__ == '__main__':

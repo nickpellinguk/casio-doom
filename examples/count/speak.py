@@ -51,22 +51,63 @@ def word_frames(word):
     return out
 
 
+def tokens_frames(toks, top_prev="neutral"):
+    """Natural-length mouth (bot) and brow (top) frames for a list of tokens."""
+    bot, top = [], []
+    for tok in toks:
+        if tok == ",":
+            bot += ["neutral"] * 2; top += [top[-1] if top and top[-1] in ("raise", "frown") else "neutral"] * 2
+            continue
+        mood = "raise" if tok.startswith("*") else "frown" if tok.startswith("^") else "neutral"
+        w = tok.strip("*^").lower()
+        fr = [f for part in SPELL.get(w, w).split() for f in word_frames(part)]
+        bot += fr; top += [mood] * len(fr)
+    return bot, top
+
+
+def fit(seq, n):
+    """Resample a frame list to exactly n frames (n may be shorter or longer)."""
+    if n <= 0: return []
+    if not seq: return ["neutral"] * n
+    return [seq[min(len(seq) - 1, i * len(seq) // n)] for i in range(n)]
+
+
 def timeline_for(text):
-    bot = ["neutral"] * 10; top = ["neutral"] * 10; last_blink = -99
-    def blink():
-        nonlocal last_blink
-        if len(top) - last_blink > 24 and len(top) >= 3:
-            top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
-    for line in [l.strip() for l in text.splitlines() if l.strip()]:
-        for tok in re.findall(r"[\^*]?[\w'’]+[*]?|,", line.replace("’", "'")):
-            if tok == ",":
-                bot += ["neutral"] * 2; top += [top[-1] if top[-1] in ("raise", "frown") else "neutral"] * 2
-                continue
-            mood = "raise" if tok.startswith("*") else "frown" if tok.startswith("^") else "neutral"
-            w = tok.strip("*^").lower()
-            fr = [f for part in SPELL.get(w, w).split() for f in word_frames(part)]
-            bot += fr; top += [mood] * len(fr)
-        bot += ["neutral"] * 5; top += ["neutral"] * 5; blink()
+    """Without a 'bpm:' header, each word takes its natural length. With one, every line is one bar
+    (or 'beats: N' bars of N beats) and its words are stretched to fit; '|' inside a line marks beat
+    boundaries, so the words between two bars of '|' take exactly one beat. 'offset: S' adds S seconds
+    of rest at the start, to line the first downbeat up with a recording."""
+    opts, lines = {}, []
+    for l in text.splitlines():
+        m = re.match(r"\s*(bpm|beats|offset)\s*:\s*([\d.]+)\s*$", l, re.I)
+        if m: opts[m.group(1).lower()] = float(m.group(2))
+        elif l.strip(): lines.append(l.strip())
+    tok = lambda s: re.findall(r"[\^*]?[\w'’]+[*]?|,", s.replace("’", "'"))
+    bot, top = ["neutral"] * 10, ["neutral"] * 10
+    if "bpm" in opts:
+        fpb = C.FPS * 60 / opts["bpm"]; beats = int(opts.get("beats", 4))
+        t0 = len(bot) + opts.get("offset", 0) * C.FPS
+        bot += ["neutral"] * (round(t0) - len(bot)); top += ["neutral"] * (round(t0) - len(top))
+        beat = 0
+        for line in lines:
+            segs = [x for x in line.split("|")]
+            if len(segs) == 1:                     # no markers: words over the first beats-1/2, then close
+                segs, spans = [line, ""], [beats - 0.5, 0.5]
+            else:
+                segs = [x for x in segs] ; spans = [1] * len(segs)
+                if segs[0].strip() == "": segs, spans = segs[1:], spans[1:]
+                spans[-1] += max(0, beats - sum(spans))
+            for sg, sp in zip(segs, spans):
+                b_, t_ = tokens_frames(tok(sg))
+                end = round(t0 + (beat + sp) * fpb); n = end - len(bot)
+                bot += fit(b_, n) if b_ else ["neutral"] * n; top += fit(t_, n) if t_ else ["neutral"] * n
+                beat += sp
+            if len(top) >= 4 and top[-4] == "neutral": top[-4:-1] = ["half", "blink", "half"]
+    else:
+        last_blink = -99
+        for line in lines:
+            b_, t_ = tokens_frames(tok(line)); bot += b_ + ["neutral"] * 5; top += t_ + ["neutral"] * 5
+            if len(top) - last_blink > 24: top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
     bot += ["smile"] * 18 + ["neutral"] * 6; top += ["squint"] * 16 + ["neutral"] * 8
     top[-6:-3] = ["half", "blink", "half"]
     return top, bot
