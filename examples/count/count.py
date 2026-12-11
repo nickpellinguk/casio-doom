@@ -56,7 +56,7 @@ def timeline():
     put(starts[3] + 7, blink)
     put(starts[6] + 9, blink)
     put(starts[9] - 1, ["raise"] * 10)             # "ten!"
-    put(starts[9] + 12, ["squint"] * 16)           # pleased with himself, through the smile
+    put(starts[9] + 12, ["glad"] * 16)           # pleased with himself, through the smile
     put(len(top) - 5, blink)
     return top, bot
 

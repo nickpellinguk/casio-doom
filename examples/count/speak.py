@@ -201,7 +201,7 @@ def timeline_for(text):
             its = plan(tok(line)); b_, t_ = allocate(its, sum(1 + it[1] for it in its))
             bot += b_ + ["sil"] * 5; top += t_ + ["neutral"] * 5
             if len(top) - last_blink > 24: top[-3:] = ["half", "blink", "half"]; last_blink = len(top)
-    bot += ["smile"] * 18 + ["neutral"] * 6; top += ["squint"] * 16 + ["neutral"] * 8
+    bot += ["smile"] * 18 + ["neutral"] * 6; top += ["glad"] * 16 + ["neutral"] * 8
     top[-6:-3] = ["half", "blink", "half"]
     return top, animate(bot)
 

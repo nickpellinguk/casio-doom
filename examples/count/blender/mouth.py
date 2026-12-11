@@ -22,7 +22,7 @@ SHAPES = {
     "eh":      dict(w=20, h=5, curve=0, round=0.8, teeth=True, lip=1),
     "ah":      dict(w=18, h=8, curve=0, round=0.6, teeth=True, lip=1),
     "oo":      dict(w=8,  h=5, curve=0, round=0.5, teeth=False, lip=1),
-    "smile":   dict(w=26, h=2, curve=4, round=1.0, teeth=True, lip=1),
+    "smile":   dict(w=20, h=0, curve=1.5, round=1.0, teeth=False, lip=1),     # subtle: closed, corners up
     # Meta (Oculus Lipsync) viseme set: one sprite per published viseme
     "sil":     dict(w=18, h=0, curve=0, round=1.0, teeth=False, lip=1),     # silence
     "PP":      dict(w=16, h=0, curve=0, round=1.0, teeth=False, lip=2),     # p b m: lips pressed
