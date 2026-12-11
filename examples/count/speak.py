@@ -107,10 +107,12 @@ def allocate(items, n):
     order = [lambda it: it[0] == "neutral" and it[1] is None and it[2] == 1,
              lambda it: it[1] == 1, lambda it: it[1] is None and it[2] == 2,
              lambda it: it[1] == 2, lambda it: it[1] == 3]
+    # one vowel may shrink to a single frame (the one after a w, which carries on its rounding)
+    def need(its): return 2 * len(its) - (1 if any(it[1] is None and it[0] != "neutral" for it in its) else 0)
     for drop in order:
-        while 2 * len(items) > n and any(drop(it) for it in items):
+        while need(items) > n and any(drop(it) for it in items):
             items.pop(max(i for i, it in enumerate(items) if drop(it)))
-    while 2 * len(items) > n and len(items) > 1: items.pop()
+    while need(items) > n and len(items) > 1: items.pop()
     merged = []                                        # neighbours of the same shape are one shape
     for it in items:
         if merged and merged[-1][0] == it[0]:
@@ -119,6 +121,9 @@ def allocate(items, n):
     items = merged
     vs = [i for i, it in enumerate(items) if it[1] is None]
     lens = [2] * len(items); spare = n - 2 * len(items)
+    if spare < 0 and vs:
+        short = next((i for i in vs if i and items[i - 1][1] == 2), vs[0])
+        lens[short] = 1; spare += 1; vs = [i for i in vs if i != short]
     tw = sum(items[i][2] for i in vs) or 1; acc = 0.0; done = 0
     for i in vs:
         acc += spare * items[i][2] / tw; k = round(acc) - done; done += k; lens[i] += k
