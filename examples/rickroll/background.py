@@ -57,7 +57,8 @@ SHOTS = {
         cols=[(0, (-2, 30)), (1, (79, 111)), (2, (204, 236)), (3, (338,))],       # (window, x at the springing line)
         spring=92),
     2: dict(plate=dict(sig=12, off=3, stone="50%")),
-    5: dict(plate=dict(sig=20, off=8, stone="50%")),                                           # irregular tracery screen
+    5: dict(plate=dict(sig=20, off=8, stone="50%")),
+    6: dict(plate=dict(sig=20, off=8, stone="50%")),                                           # irregular tracery screen
 }
 
 
