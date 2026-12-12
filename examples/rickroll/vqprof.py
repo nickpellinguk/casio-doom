@@ -1,7 +1,7 @@
 """Cycle profile of vqplay.py's player by code label, over all frames (emulator PROF counts)."""
 import os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import vqplay as P
+import importlib; P = importlib.import_module(os.environ.get("PLAYER", "vqplay"))
 pkl = sys.argv[1]; n = int(sys.argv[2]) if len(sys.argv) > 2 else 116
 labels, dst, info, want, _ = P.build(pkl, stop_after=n)
 pf = os.path.join(P.ROOT, "out", "vq-prof.txt")
@@ -12,7 +12,7 @@ labs = sorted((v, re.sub(r"\d+$", "#", k)) for k, v in labels.items())
 tot = {}
 for l in open(pf):
     a, c = l.split(); a = int(a, 16)
-    if not (P.CODE <= a < 0x3900) or a < labs[0][0]: continue
+    if not (0x1800 <= a < 0x3900) or a < labs[0][0]: continue
     name = max((v, k) for v, k in labs if v <= a)[1]; tot[name] = tot.get(name, 0) + int(c)
 tot.pop("halt", None); T = sum(tot.values())
 print(f"{n + 1} frames: {T / (n + 1):.0f} cycles/frame")
