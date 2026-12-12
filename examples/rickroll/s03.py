@@ -15,7 +15,8 @@ from PIL import Image
 
 N, W, H, K = 3, 96, 64, 4
 ONE = np.ones((3, 3), np.uint8)
-S = dict(shoe_dark=0.42, shine=0.45, shine_frac=0.2, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
+CHECK = np.indices((H, W)).sum(0) % 2 == 0
+S = dict(shoe_dark=0.42, shadow_dark=0.55, warm=1, shine=0.45, shine_frac=0.2, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
 
 
 def grey(f): return cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
@@ -39,13 +40,19 @@ def pole_x(f):
 
 def frame(f, m, plate_shade=None):
     g = grey(f); fig_w = np.asarray(m, np.float32) > 0.5; fig = small(fig_w)
-    shoe_w = fig_w & (cv2.GaussianBlur(g, (0, 0), 2) < S["shoe_dark"])
+    gb = cv2.GaussianBlur(g, (0, 0), 2)
+    bstar = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 1.5), cv2.COLOR_RGB2LAB)[..., 2].astype(np.float32) - 128
+    shoe_w = fig_w & (gb < S["shoe_dark"]) & (bstar >= S["warm"])     # leather and sole are warm; shadow isn't
     shoe_w = cv2.morphologyEx(shoe_w.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     shoe_w = cv2.morphologyEx(shoe_w, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
     shoe_w = ndi.binary_fill_holes(shoe_w) & fig_w                  # includes the sole, keeps its arch
     shoe = small(shoe_w) & fig
+    top = np.where(shoe.any(0), shoe.argmax(0), H)                  # the shadow under the shoe: 50% checker
+    low = np.arange(H)[:, None] > top[None, :]
+    under_w = fig_w & ~shoe_w & (gb < S["shadow_dark"]) & (bstar < S["warm"])
+    under = small(under_w, 0.4) & fig & ~shoe & low
     shine = small(shoe_w & (g > S["shine"]), S["shine_frac"]) & shoe
-    cloth = fig & ~shoe
+    cloth = fig & ~shoe & ~under
     illum = area(cv2.GaussianBlur(g, (0, 0), 3))
     cloth_a = shade(illum, cloth, S["cloth_d"], S["cloth_ramp"])
     floor = ~cv2.dilate(fig.astype(np.uint8), ONE).astype(bool)   # floor: shadows from this frame (the legs')
@@ -53,10 +60,11 @@ def frame(f, m, plate_shade=None):
     px = int(round(pole_x(f) / K))                                 # the stand: 2 px black, white either side
     o[:, max(0, px - 1):px + 3] = False; o[:, px:px + 2] = True
     ring1 = cv2.dilate(cloth.astype(np.uint8), ONE).astype(bool) & ~fig   # outline the trousers only
-    ring2 = cv2.dilate((ring1 | shoe).astype(np.uint8), ONE).astype(bool) & ~fig & ~ring1
+    ring2 = cv2.dilate((ring1 | shoe | under).astype(np.uint8), ONE).astype(bool) & ~fig & ~ring1
     o[ring2] = False; o[ring1] = True
     o[cloth] = HT.knight(cloth_a)[cloth]
     o[shoe] = ~shine[shoe]
+    o[under] = (CHECK & under)[under]
     return o
 
 
