@@ -44,6 +44,7 @@ def hair4x(i, m2):
     dog = cv2.GaussianBlur(g, (0, 0), 24) - cv2.GaussianBlur(g, (0, 0), 6)   # darker than their surroundings at 4x
     inner = cv2.erode((cm[3].numpy_view() > 0.5).astype(np.uint8), np.ones((S5["crease_in"],) * 2, np.uint8)).astype(bool)  # away from the face's edge
     _SEG.append(cv2.resize(((dog > S5["crease"]) & inner).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.3)
+    _SEG.append((lo(2) | lo(3), lo(4)))                               # skin (face + body), clothes
     return lo(1), lo(3)                                               # hair, face skin
 
 
@@ -108,6 +109,11 @@ for j, i in enumerate(idx):
             brow = int(Ls[j][334, 1] / 4)
             if os.path.exists(f"out/src/hi4/{i}.png"):
                 (hair, face), ear = hair4x(i, M2[j]), np.zeros((H, W), bool)
+                sk, cl = _SEG[2]                                       # neck against collar: a black line on the
+                col = cl & cv2.dilate(sk.astype(np.uint8), ONE).astype(bool) & ~sk   # collar side where they meet
+                col[: chin - 1] = False; col[chin + int(fh * 0.8):] = False   # just under the chin, round the neck
+                col[:, : max(0, int(cx - fh * 0.7))] = False; col[:, int(cx + fh * 0.7) + 1:] = False
+                o[col & fig] = True
                 iou = (face & hull.astype(bool)).sum() / max(1, (face | hull.astype(bool)).sum())
                 if iou < S5["lm_iou"] or n in REDRAW:                  # landmarks lost the face, or the shot is
                     g4 = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY).astype(np.float32)   # drawn this way throughout:
