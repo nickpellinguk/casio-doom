@@ -93,7 +93,7 @@ def hair2x(f2, m2, L):
     ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, brow_frac=0.28, shade_d=0.12, crease=6, crease_in=49, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, brow_frac=0.28, hair_shade=0.80, shade_d=0.12, crease=6, crease_in=49, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
 STRIPE = {7: dict(side=0.2, amp=4, anti=-0.3), 6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -161,7 +161,10 @@ for j, i in enumerate(idx):
                 o[fh_ & ~hair] = False
     if n in CLOTHES_BLACK and os.path.exists(f"out/src/hi4/{i}.png"):   # clothes: plain black, no modelling
         hb, _ = hair4x(i, ms[i] > 0.5); o[_SEG[2][1] & fig] = True
-        dk = hb & fig & o; o[dk] = (np.indices((H, W)).sum(0) % 2 == 0)[dk]   # fair hair: its dark parts 50%, never solid
+        g4 = cv2.resize(cv2.cvtColor(cv2.imread(f"out/src/hi4/{i}.png"), cv2.COLOR_BGR2GRAY).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+        hf = hb & fig; ref = np.percentile(g4[hf], 85) if hf.any() else 0   # against the lit hair
+        dk = hf & (o | (g4 < ref * S5["hair_shade"]))              # fair hair: its darker parts 50%, never solid
+        o[dk] = (np.indices((H, W)).sum(0) % 2 == 0)[dk]
     if n in OUTLINE:                                               # whole figure: black outline, white gap beyond
         r1 = cv2.dilate(fig.astype(np.uint8), ONE).astype(bool) & ~fig
         r2 = cv2.dilate(r1.astype(np.uint8), ONE).astype(bool) & ~fig & ~r1
