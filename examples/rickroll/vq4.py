@@ -8,6 +8,7 @@ for n in range(1,12):
     fr=np.load(f"out/shots/s{n:02d}-comp.npy")[::STEP]; offs=E.pano_offsets(n,999)
     bg=np.load(f"out/shots/s{n:02d}-bg.npy").astype(bool) if __import__('os').path.exists(f"out/shots/s{n:02d}-bg.npy") else E.static_of(fr,None,96)
     o=None if offs is None else np.clip(offs[::STEP],0,bg.shape[1]-96)
+    if "--nopan" in sys.argv and o is not None: x0=int(o[0]); bg=bg[:,x0:x0+96]; o=None   # wide bg -> one fixed screen
     shots.append((n,fr,bg,o))
 TWO = "--two" in sys.argv
 K_=int(sys.argv[sys.argv.index("--k")+1]) if "--k" in sys.argv else 256; BITS=int(np.ceil(np.log2(K_)))
@@ -60,4 +61,4 @@ def lcd(x):
     a=np.repeat(np.repeat(x,K,0),K,1); img=np.where(a[...,None],on,off).astype(np.uint8)
     img[K-1::K]=(img[K-1::K]*0.9).astype(np.uint8); img[:,K-1::K]=(img[:,K-1::K]*0.9).astype(np.uint8); return img
 ims=[Image.fromarray(lcd(f.astype(bool))).quantize(8) for f in OUT]
-ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}{'-k'+str(K_) if K_!=256 else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)
+ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}{'-k'+str(K_) if K_!=256 else ''}{'-nopan' if '--nopan' in sys.argv else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)

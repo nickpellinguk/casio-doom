@@ -8,6 +8,7 @@ import layers as LY, face as FC, importance as IM, hatch as HT, background as BG
 from PIL import Image
 
 n = int(sys.argv[1]); W, H = 96, 64
+NOPAN = '--nopan' in sys.argv                                     # wide background held at the first frame's view
 P = dict(IM.PRESETS["flat8"], **HT.SHOT.get(n, {}))
 fr = LY.load("out/src/rick30.mp4", 12.5); ms = np.load("out/layers/mattes.npy"); shot = LY.cuts(fr)
 idx = np.flatnonzero(shot == n); LM = FC.shot_landmarks(fr[idx], ms[idx])
@@ -113,7 +114,7 @@ for j, i in enumerate(idx):
         f2 = cv2.resize(M2[j].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
         fig = f2                                                   # the 2x matte throughout: no seam at the chin
     halo = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    if n in PANO: x0 = int(round(PANO[n][1][j] / 8)); bg = PANO[n][0][:, x0:x0 + W]   # pan across one wide wall
+    if n in PANO: x0 = int(round(PANO[n][1][0 if NOPAN else j] / 8)); bg = PANO[n][0][:, x0:x0 + W]   # pan across one wide wall
     elif n == 9: bg = BG9                                          # one static arcade (built by plate9 below)
     elif n == 8: bg = BG8                                          # one static wall for the whole shot
     elif "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
@@ -181,7 +182,7 @@ for j, i in enumerate(idx):
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
-np.save(f"out/shots/s{n:02d}-bg.npy", cap50(PANO[n][0]) if n in PANO else BGS[0])   # the static background layer, for encode.py
+np.save(f"out/shots/s{n:02d}-bg.npy", cap50(PANO[n][0]) if n in PANO and not NOPAN else cap50(PANO[n][0][:, int(round(PANO[n][1][0]/8)):][:, :W]) if n in PANO else BGS[0])   # the static background layer, for encode.py
 K = 4; on, off = (30, 40, 35), (170, 185, 160)
 def lcd(x):
     a = np.repeat(np.repeat(x, K, 0), K, 1); img = np.where(a[..., None], on, off).astype(np.uint8)
