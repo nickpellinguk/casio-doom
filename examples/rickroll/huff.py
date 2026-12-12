@@ -5,7 +5,8 @@
 #   code lengths  K x 4 bits (0 = unused entry); codes are canonical, so the decoder rebuilds them
 #   per shot:     static index map  = block list against an all-zero map (96/4 x 16 blocks, row-major)
 #                 per frame: header byte (bit0: 0 = static base, 1 = previous frame), then a block list
-#   block list:   byte pairs [skip][count] ... [skip][0], then the count indices as Huffman bits, padded to a byte
+#                 skip and count code lengths, 256 x 4 bits each
+#   block list:   Huffman pairs [skip][count] ... [skip][0], then the count indices, as one bit run padded to a byte
 import sys, pickle, heapq, collections, numpy as np
 D = pickle.load(open(sys.argv[1], "rb")); CB = D["cb"]; K = len(CB); MAXL = 15
 
@@ -39,15 +40,22 @@ for r in D["rec"]:
     else: _, n, ci, x, fa, ch = r; lists.append((bytes([ci | (x << 1)]), fa, spans(ch)))
 freq = collections.Counter(int(idx[f + k]) for _, idx, sp in lists for _, f, c in sp for k in range(c))
 C = canon(lengths(freq))
+CS = canon(lengths(collections.Counter(s for _, _, sp in lists for s, f, c in sp)))   # skip lengths
+CC = canon(lengths(collections.Counter(c for _, _, sp in lists for s, f, c in sp)))   # literal counts (0 = end)
 
 out = bytearray(np.packbits(CB.astype(np.uint8), axis=1).tobytes())
 ln = [C[s][1] if s in C else 0 for s in range(K)]
 out += bytes((ln[i] << 4) | ln[i + 1] for i in range(0, K, 2))
-hdr = len(out); bits_total = 0
+for T in (CS, CC):
+    l2 = [T[v][1] if v in T else 0 for v in range(256)]; out += bytes((l2[i] << 4) | l2[i + 1] for i in range(0, 256, 2))
+hdr = len(out); bits_total = 0; run_bits = [0]
 for pre, idx, sp in lists:
     if pre: out += pre
-    for s, f, c in sp: out += bytes([s, c])
     acc = nb = 0
+    for s, f, c in sp:
+        for code, l in (CS[s], CC[c]):
+            acc = (acc << l) | code; nb += l; run_bits[0] += l
+            while nb >= 8: nb -= 8; out.append((acc >> nb) & 255)
     for s, f, c in sp:
         for k in range(c):
             code, l = C[int(idx[f + k])]; acc = (acc << l) | code; nb += l; bits_total += l
@@ -58,23 +66,25 @@ open(sys.argv[1].replace(".pkl", ".bin"), "wb").write(out)
 # ---- decoder, written the way the Casio would do it: canonical tables, one bit at a time ----
 def decode(buf):
     p = 0; cb = np.unpackbits(np.frombuffer(buf[:2 * K], np.uint8).reshape(K, 2), axis=1); p = 2 * K
-    L = []; [L.extend([b >> 4, b & 15]) for b in buf[p:p + K // 2]]; p += K // 2
-    count = [0] * (MAXL + 1); [count.__setitem__(l, count[l] + 1) for l in L if l]
-    syms = sorted((s for s in range(K) if L[s]), key=lambda s: (L[s], s))
+    def table(n):
+        nonlocal p; L = []; [L.extend([b >> 4, b & 15]) for b in buf[p:p + n // 2]]; p += n // 2
+        count = [0] * (MAXL + 1); [count.__setitem__(l, count[l] + 1) for l in L if l]
+        return count, sorted((s for s in range(n) if L[s]), key=lambda s: (L[s], s))
+    TI, TS, TC = table(K), table(256), table(256)
     def blocklist(base):
-        nonlocal p; idx = base.copy(); runs = []; i = 0
+        nonlocal p; idx = base.copy(); runs = []; i = 0; pos = p * 8; ops = 0
+        def get(T):
+            nonlocal pos, ops; count, syms = T; code = first = index = 0
+            for l in range(1, MAXL + 1):            # canonical decode: compare against the first code of each length
+                code |= (buf[pos >> 3] >> (7 - (pos & 7))) & 1; pos += 1; ops += 1
+                if code - first < count[l]: return syms[index + code - first]
+                index += count[l]; first = (first + count[l]) << 1; code <<= 1
         while True:
-            s, c = buf[p], buf[p + 1]; p += 2; i += s
+            s = get(TS); c = get(TC); i += s
             if c == 0: break
             runs.append((i, c)); i += c
-        pos = p * 8; ops = 0
         for f, c in runs:
-            for k in range(c):
-                code = first = index = 0
-                for l in range(1, MAXL + 1):        # canonical decode: compare against the first code of each length
-                    code |= (buf[pos >> 3] >> (7 - (pos & 7))) & 1; pos += 1; ops += 1
-                    if code - first < count[l]: idx[f + k] = syms[index + code - first]; break
-                    index += count[l]; first = (first + count[l]) << 1; code <<= 1
+            for k in range(c): idx[f + k] = get(TI)
         p = (pos + 7) >> 3; return idx, ops
     frames = []; ops = []; prev = None; ri = 0
     for r in D["rec"]:
@@ -89,5 +99,5 @@ def decode(buf):
     return frames, ops
 fr, ops = decode(bytes(out))
 ok = len(fr) == len(D["out"]) and all((a == b).all() for a, b in zip(fr, D["out"]))
-print(f"{len(fr)} frames, {len(out)} B ({hdr} B codebook+lengths), Huffman index bits {bits_total // 8} B; round trip {'OK' if ok else 'MISMATCH'}")
+print(f"{len(fr)} frames, {len(out)} B ({hdr} B codebook+lengths), Huffman index bits {bits_total // 8} B, skip/count bits {run_bits[0] // 8} B; round trip {'OK' if ok else 'MISMATCH'}")
 print(f"bits decoded per frame: avg {np.mean(ops):.0f}, max {max(ops)}; codes used {len(C)}, longest {max(c[1] for c in C.values())} bits")
