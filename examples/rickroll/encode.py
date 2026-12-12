@@ -70,7 +70,9 @@ def encode_static(st, n):
 
 def encode_shot(n):
     fr = np.load(f"out/shots/s{n:02d}-comp.npy")
-    offs = pano_offsets(n, len(fr)); width = W if offs is None else W + int(offs.max())
+    offs = pano_offsets(n, len(fr)); fr = fr[::STEP]
+    if offs is not None: offs = offs[::STEP]
+    offs = offs if offs is None else offs; width = W if offs is None else W + int(offs.max())
     bgp = f"out/shots/s{n:02d}-bg.npy"
     st = np.load(bgp).astype(bool) if os.path.exists(bgp) else static_of(fr, offs, width)   # the real background layer
     if offs is not None: offs = np.clip(offs, 0, st.shape[1] - W)
@@ -89,7 +91,10 @@ def encode_shot(n):
     return bytes(out), stats
 
 
+STEP = 1                                                                 # keep every STEP-th frame (2 = 6.25 fps)
+
 if __name__ == "__main__":
+    if "--step" in sys.argv: k = sys.argv.index("--step"); STEP = int(sys.argv[k + 1]); del sys.argv[k:k + 2]
     shots = [int(a) for a in sys.argv[1:]] or [n for n in range(1, 40) if os.path.exists(f"out/shots/s{n:02d}-comp.npy")]
     allb = bytearray(); tot_frames = 0
     print("shot frames  static(ref)  frames-total  avg/frame  prev-based")
@@ -98,5 +103,5 @@ if __name__ == "__main__":
         r = "" if s["ref"] == 255 else f"(={s['ref']})"
         print(f"{n:4d} {len(s['frames']):6d} {s['static']:6d}{r:6s} {sum(s['frames']):13d} {sum(s['frames']) / len(s['frames']):10.0f} "
               f"{sum(s['base']):5d}/{len(s['base'])}")
-    open("out/shots/rick.bin", "wb").write(allb)
+    open(f"out/shots/rick{'' if STEP == 1 else f'-step{STEP}'}.bin", "wb").write(allb)
     print(f"total {len(allb)} bytes for {tot_frames} frames ({len(allb) / tot_frames:.0f} B/frame); raw would be {tot_frames * 768}")
