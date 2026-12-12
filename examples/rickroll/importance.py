@@ -45,6 +45,48 @@ def feature_size(L, idxs):
     p = L[idxs]; return p.mean(0), max(np.ptp(p[:, 0]), np.ptp(p[:, 1]), 4.0)
 
 
+def ears(L):
+    """Ear ellipses guessed from the landmarks (MediaPipe has none): just outside the face's side edge
+    (234 / 454), between eye and nose-tip height. Returns [(centre, (ax, ay), angle, visibility)].
+    Visibility falls as the head turns that side away (nose tip near that edge)."""
+    fw = np.linalg.norm(L[454] - L[234]); fh = np.linalg.norm(L[152] - L[10])
+    up = (L[10] - L[152]) / max(fh, 1e-6)                     # face "up" direction
+    ang = np.degrees(np.arctan2(up[0], -up[1]))
+    out = []
+    for edge, other in ((234, 454), (454, 234)):
+        side = (L[edge] - L[other]) / max(fw, 1e-6)
+        eye_y = L[[33, 263]].mean(0); mid = L[edge] + (L[1] - L[edge]) * 0 + up * np.dot(((eye_y + L[1]) / 2 - L[edge]), up)
+        c = mid + side * 0.03 * fw
+        vis = np.clip((2 * np.dot(L[1] - L[edge], -side) / fw - 0.6) / 0.3, 0, 1)   # nose's distance across the face
+        out.append((c, (0.09 * fw, 0.16 * fh), ang, vis))
+    return out
+
+
+def ear_mask(L, shape, weighted=False, f=None, red=6):
+    """Ears. Without a frame: the landmark guess. With one: the guess (moved outward and enlarged) is only
+    the search area; the ear is the largest patch in it redder (YCrCb Cr) than the face by `red`."""
+    m = np.zeros(shape, np.float32)
+    if f is not None:
+        cr = cv2.cvtColor(f, cv2.COLOR_RGB2YCrCb)[..., 1].astype(np.float32)
+        ov = np.zeros(shape, np.uint8); cv2.fillPoly(ov, [np.round(FC.oval(L)).astype(np.int32)], 1)
+        ref = np.median(cr[ov > 0]); fw = np.linalg.norm(L[454] - L[234])
+    for k, (c, (ax, ay), ang, vis) in enumerate(ears(L)):
+        if vis <= 0.2: continue
+        if f is None:
+            cv2.ellipse(m, (int(c[0]), int(c[1])), (int(ax), int(ay)), ang, 0, 360, float(vis), -1); continue
+        side = (L[234] - L[454]) if k == 0 else (L[454] - L[234]); side = side / max(np.linalg.norm(side), 1e-6)
+        cs = c + side * 0.06 * fw
+        area = np.zeros(shape, np.uint8)
+        cv2.ellipse(area, (int(cs[0]), int(cs[1])), (int(ax * 1.8), int(ay * 1.4)), ang, 0, 360, 1, -1)
+        cand = ((cr > ref + red) & (area > 0) & (ov == 0)).astype(np.uint8)
+        cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(cand)
+        if n > 1:
+            b = 1 + np.argmax(st[1:, cv2.CC_STAT_AREA])
+            if st[b, cv2.CC_STAT_AREA] > 0.15 * np.pi * ax * ay: m[lab == b] = vis
+    return m if weighted else m > 0
+
+
 def importance(L, m, shape):
     h, w = shape; yy, xx = np.mgrid[0:h, 0:w]
     imp = np.where(m, 0.15, 0.0)
@@ -55,6 +97,10 @@ def importance(L, m, shape):
         c, s = feature_size(L, idxs)
         g = np.exp(-((xx - c[0]) ** 2 + (yy - c[1]) ** 2) / (2 * (0.6 * s) ** 2))
         imp = np.maximum(imp, wgt * g)
+    for c, (ax, ay), ang, vis in ears(L):                       # ears: lower weight, fade as they turn away
+        a = np.radians(ang); dx, dy = xx - c[0], yy - c[1]
+        u, v = dx * np.cos(a) + dy * np.sin(a), -dx * np.sin(a) + dy * np.cos(a)
+        imp = np.maximum(imp, 0.7 * vis * np.exp(-((u / ax) ** 2 + (v / ay) ** 2) / 2))
     return np.clip(imp, 0, 1)
 
 
@@ -128,7 +174,7 @@ def face_region(f, m, L, P={}):
         ov = np.zeros(r.shape, np.uint8); cv2.fillPoly(ov, [np.round(FC.oval(L)).astype(np.int32)], 1)
         if P.get("near") is not None:                              # only skin within a margin of the face oval
             k = int(P["near"] * (L[152, 1] - L[10, 1])) * 2 + 1
-            r &= cv2.dilate(ov, np.ones((k, k), np.uint8)) > 0
+            r &= (cv2.dilate(ov, np.ones((k, k), np.uint8)) > 0) | ear_mask(L, r.shape)
         r |= ov > 0
     return r
 
@@ -136,15 +182,22 @@ def face_region(f, m, L, P={}):
 def render(f, m, L, P, thresh=None):
     g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
     region = face_region(f, m, L, P) if P.get("flat") else None
+    earw = ear_mask(L, g.shape, True, f) if (L is not None and P.get("ear")) else None
+    if earw is not None: m = np.maximum(np.asarray(m, np.float32), (earw > 0).astype(np.float32))
     imp = importance(L, m, g.shape)
     g, (imp, mm) = magnify(g, L, P["mag"], (imp, m))
     if region is not None and region.sum() > 100:                  # take the lighting out of the skin only
         ov = region.astype(np.uint8)
         wf = cv2.GaussianBlur(ov.astype(np.float32), (0, 0), 6)
+        if L is not None:                                          # ears keep their own shading
+            if earw is not None: wf *= 1 - cv2.GaussianBlur((earw > 0).astype(np.float32), (0, 0), 3)
         illum = cv2.GaussianBlur(g, (0, 0), P["flat"])
         flat = np.clip(g / np.maximum(illum, 0.05) * np.median(g[ov > 0]), 0, 1)
         g = wf * flat + (1 - wf) * g
     g = abstract(g, imp, P["smooth"])
+    if earw is not None:                                           # ears: fold shadows need extra local contrast
+        ew = cv2.GaussianBlur(earw, (0, 0), 3)
+        g = np.clip(g + P["ear"] * ew * (g - cv2.GaussianBlur(g, (0, 0), 3)), 0, 1)
     g = np.clip(g + P["gain"] * imp * (g - cv2.GaussianBlur(g, (0, 0), 4)), 0, 1)
     v, ib = shrink(g, imp, P["extreme"])
     fig = cv2.resize(np.asarray(mm, np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
@@ -161,6 +214,9 @@ def render(f, m, L, P, thresh=None):
         if fo.sum() > 20:
             ts = np.median(v[fo]) - 0.07
             out[fo] = v[fo] < ts + P["bias"] * ib[fo]
+    if earw is not None:                                           # ears: their own threshold, folds go dark
+        el = cv2.resize((earw > 0).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
+        if el.sum() >= 4: out[el] = v[el] < np.median(v[el]) - P.get("ear_d", 0.04)
     return out, imp, t
 
 
