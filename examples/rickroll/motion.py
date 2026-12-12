@@ -14,7 +14,7 @@ SHOT = {1: dict(hmax=9, near=0.05)}                 # per-shot fixes, as we go
 out = []
 for s in np.unique(shot):
     P = dict(IM.PRESETS[name], **SHOT.get(s, {}))
-    idx = np.flatnonzero(shot == s); LM = FC.landmarks(fr[idx])
+    idx = np.flatnonzero(shot == s); LM = FC.shot_landmarks(fr[idx], ms[idx])
     Ls = [None if np.isnan(LM[j, 0, 0]) else LM[j] for j in range(len(idx))]
     j0 = len(idx) // 2; t = IM.render(fr[idx[j0]], ms[idx[j0]], Ls[j0], P)[2]
     for j, i in enumerate(idx):                    # flat8, then graded knight's-move shading on the dark side

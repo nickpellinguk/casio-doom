@@ -10,10 +10,10 @@ from PIL import Image
 n = int(sys.argv[1]); W, H = 96, 64
 P = dict(IM.PRESETS["flat8"], **HT.SHOT.get(n, {}))
 fr = LY.load("out/src/rick30.mp4", 12.5); ms = np.load("out/layers/mattes.npy"); shot = LY.cuts(fr)
-idx = np.flatnonzero(shot == n); LM = FC.landmarks(fr[idx])
+idx = np.flatnonzero(shot == n); LM = FC.shot_landmarks(fr[idx], ms[idx])
 Ls = [None if np.isnan(LM[j, 0, 0]) else LM[j] for j in range(len(idx))]
 j0 = len(idx) // 2; t = IM.render(fr[idx[j0]], ms[idx[j0]], Ls[j0], P)[2]
-bg, _ = BG.layer(n)
+bg = BG.layer(n)[0] if n in BG.SHOTS else np.zeros((H, W), bool)
 out = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]

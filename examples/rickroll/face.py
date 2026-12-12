@@ -28,7 +28,22 @@ OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379
         148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
 
 
-def landmarks(frames, pad=0.5, scale=2):
+def head_box(mattes, frac=0.35, grow=0.25):
+    """A fixed box around the head for a shot: the top `frac` of the union of the mattes' extent, grown."""
+    u = np.any(np.asarray(mattes) > 0.5, axis=0); ys, xs = np.nonzero(u)
+    y0 = ys.min(); h = (ys.max() - y0) * frac; top = u[y0:int(y0 + h) + 1]; xs = np.nonzero(top.any(0))[0]
+    x0, x1 = xs.min(), xs.max(); g = grow * max(x1 - x0, h)
+    H, W = u.shape
+    return int(max(0, x0 - g)), int(max(0, y0 - g)), int(min(W, x1 + g)), int(min(H, y0 + h + g))
+
+
+def landmarks(frames, pad=0.5, scale=2, box=None):
+    """Face landmarks per frame (working px). With `box` (x0, y0, x1, y1), detect in that crop, enlarged so
+    it is about 512 px across: small faces in wide shots need it."""
+    if box is not None:
+        x0, y0, x1, y1 = box; sc = max(2, int(round(512 / max(x1 - x0, y1 - y0))))
+        L = landmarks(np.ascontiguousarray(np.asarray(frames)[:, y0:y1, x0:x1]), pad, sc)
+        return L + np.array([x0, y0])
     import mediapipe as mp
     from mediapipe.tasks.python import vision, BaseOptions
     o = vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=MODEL), num_faces=1,
@@ -78,3 +93,12 @@ def eye_open(L, side="r"):
     up, lo = (FEATURES[f"eye_{side}_upper"], FEATURES[f"eye_{side}_lower"])
     gap = np.linalg.norm(L[up[4]] - L[lo[4]]); width = np.linalg.norm(L[up[0]] - L[up[-1]])
     return gap / max(width, 1e-6)
+
+
+def shot_landmarks(frames, mattes):
+    """Landmarks for a shot: whole frames first; where any frame is missed, retry in an enlarged head crop."""
+    L = landmarks(frames)
+    if np.isnan(L[:, 0, 0]).any():
+        L2 = landmarks(frames, box=head_box(mattes))
+        if np.isnan(L2[:, 0, 0]).sum() < np.isnan(L[:, 0, 0]).sum(): L = L2
+    return L

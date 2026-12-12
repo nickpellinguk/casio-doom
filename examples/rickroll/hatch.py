@@ -61,7 +61,7 @@ if __name__ == "__main__":
     n = int(sys.argv[1]); d = float(sys.argv[2]) if len(sys.argv) > 2 else 0.07
     P = dict(IM.PRESETS["flat8"], **SHOT.get(n, {}))
     fr = LY.load("out/src/rick30.mp4", 12.5); ms = np.load("out/layers/mattes.npy"); shot = LY.cuts(fr)
-    idx = np.flatnonzero(shot == n); LM = FC.landmarks(fr[idx])
+    idx = np.flatnonzero(shot == n); LM = FC.shot_landmarks(fr[idx], ms[idx])
     Ls = [None if np.isnan(LM[j, 0, 0]) else LM[j] for j in range(len(idx))]
     j0 = len(idx) // 2; t = IM.render(fr[idx[j0]], ms[idx[j0]], Ls[j0], P)[2]
     bw = [IM.render(fr[i], ms[i], Ls[j], P, t)[0] for j, i in enumerate(idx)]

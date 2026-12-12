@@ -55,11 +55,22 @@ SHOTS = {
         rows=range(32, 256, 32),                                                  # horizontal leading, every other bar
         cols=[(0, (-2, 30)), (1, (79, 111)), (2, (204, 236)), (3, (338,))],       # (window, x at the springing line)
         spring=92),
+    2: dict(plate=dict(sig=12, off=3)),                                           # irregular tracery screen
 }
+
+
+def from_plate(n, sig=12, off=3):
+    """Openings in irregular stone tracery, from the shot's clean plate: lighter than their surroundings
+    at scale `sig`. Stone becomes a 50% checker, openings white."""
+    p = np.load("out/layers/layers.npz")[f"plate{n}"]; g = cv2.cvtColor(p, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    loc = cv2.GaussianBlur(g - cv2.GaussianBlur(g, (0, 0), sig), (0, 0), 2)
+    op = cv2.resize((loc > off).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    return CHECK & ~op, op
 
 
 def layer(n):
     G = SHOTS[n]
+    if "plate" in G: return from_plate(n, **G["plate"])
     glass = np.zeros((H, W), np.uint8)
     for w in G["windows"]: cv2.fillPoly(glass, [np.round(w / K).astype(np.int32)], 1)
     for x, y, r in G["roses"]:                      # centred on a black checker square, so all read the same size
