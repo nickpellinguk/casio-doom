@@ -18,6 +18,7 @@ hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shir
 mics = MC.track([hi[i] for i in idx], n)
 ONE = np.ones((3, 3), np.uint8)
 FIX = {5}
+S5 = dict(hair_hi=0.80)
 out = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]
@@ -45,10 +46,9 @@ for j, i in enumerate(idx):
             cv2.fillConvexPoly(hull, cv2.convexHull((Ls[j][:, :2] / 4).astype(np.int32)), 1)   # isn't taken for skin
             brow = int(Ls[j][334, 1] / 4)
             hair = fig & ~hull.astype(bool); hair[brow + 1:] = False
-            ys = np.flatnonzero(hair.any(1))
-            if len(ys):                                                # keep the white highlight only along the top
-                band = ys[0] + 2
-                hair[:band] = False; hair[:, : int(cx)] = False; o[hair] = True
+            first = hair & (np.cumsum(hair, 0) == 1)                   # the top pixel of the hair in each column
+            gy = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY) / 255.0
+            o[hair & ~first & (gy < S5["hair_hi"])] = True            # black below it, unless really bright
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
