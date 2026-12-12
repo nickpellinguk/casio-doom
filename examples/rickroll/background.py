@@ -56,7 +56,7 @@ SHOTS = {
         rows=range(32, 256, 32),                                                  # horizontal leading, every other bar
         cols=[(0, (-2, 30)), (1, (79, 111)), (2, (204, 236)), (3, (338,))],       # (window, x at the springing line)
         spring=92),
-    2: dict(plate=dict(sig=12, off=3, stone="knight")),                                           # irregular tracery screen
+    2: dict(plate=dict(sig=12, off=3, stone="50%")),                                           # irregular tracery screen
 }
 
 
