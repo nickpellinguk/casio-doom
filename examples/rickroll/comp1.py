@@ -36,10 +36,11 @@ def hair2x(f2, m2, L):
     sref = np.median(sat[core])                                   # ginger hair: darker or clearly more saturated than the face
     k = m2 & ((g < ref * S5["hair_dark"]) | (sat > sref + S5["hair_sat"])) & ~h2.astype(bool); k[chin:] = False
     hb = h2.astype(bool); topr = np.where(hb.any(0), hb.argmax(0), -1)   # everything in the figure above the face's
-    k |= m2 & (np.arange(g.shape[0])[:, None] < topr[None, :] - 4)      # top edge is hair, however brightly lit
+    fh = L[152, 1] * 2 - L[10, 1] * 2                                    # face height; the hairline sits well above
+    k |= m2 & (np.arange(g.shape[0])[:, None] < topr[None, :] - S5["hairline"] * fh)   # the landmarks' top edge
     k = cv2.morphologyEx(k.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     return cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=45)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hairline=0.25)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -50,7 +51,7 @@ for j, i in enumerate(idx):
     if M2 is not None and Ls[j] is not None:
         c = int(np.ceil(Ls[j][152, 1] / 4)) + 1
         f2 = cv2.resize(M2[j].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
-        fig[:c] = f2[:c]
+        fig = f2                                                   # the 2x matte throughout: no seam at the chin
     halo = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     o = np.where(fig, b, bg & ~halo)
     if Ls[j] is not None:                                          # black outline round the head, white beyond
@@ -65,7 +66,8 @@ for j, i in enumerate(idx):
         skin = fig & (ycc[..., 1] > 140) & (ycc[..., 2] < 128) & (ycc[..., 0] > 70)
         if Ls[j] is not None:
             chin = int(np.ceil(Ls[j][152, 1] / 4)) + 1; top = int(Ls[j][10, 1] / 4); cx = Ls[j][1, 0] / 4
-            hands = skin.copy(); hands[:chin + 2] = False              # hands: skin below the chin
+            fh = (Ls[j][152, 1] - Ls[j][10, 1]) / 4
+            hands = skin.copy(); hands[:int(chin + 0.6 * fh)] = False   # hands: skin well below the chin (not the neck)              # hands: skin below the chin
             hands = cv2.morphologyEx(hands.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
             o[cv2.dilate(hands.astype(np.uint8), ONE).astype(bool) & ~hands] = True   # black outline round the hands
             hull = np.zeros((H, W), np.uint8)                          # the face: landmark hull, so ginger hair
