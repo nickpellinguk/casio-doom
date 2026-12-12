@@ -3,7 +3,7 @@
   floor     white; its shadow band (from the clean plate) as graded knight's pattern
   figure    black outline all round, white ring beyond (white trousers on a pale floor need it)
   trousers  white; folds and the shaded side as graded knight's pattern
-  shoe      black, its shine in white; the shadow under it 50% checker
+  shoe      black, the sole's front edge highlight in white; the shadow under it 50% checker
   pole      the mic stand, in front of everything: 2-px black line, white either side
     python3 examples/rickroll/s03.py  -> out/shots/s03-comp.npy, -comp.png, -comp-quarter.gif, -comp.gif"""
 import os, sys
@@ -16,7 +16,7 @@ from PIL import Image
 N, W, H, K = 3, 96, 64, 4
 ONE = np.ones((3, 3), np.uint8)
 CHECK = np.indices((H, W)).sum(0) % 2 == 0
-S = dict(shoe_dark=0.42, shadow_dark=0.55, warm=1, shine=0.45, shine_frac=0.2, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
+S = dict(shoe_dark=0.42, shoe_core=0.30, shadow_dark=0.55, warm=1, front=0.6, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
 
 
 def grey(f): return cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
@@ -42,7 +42,7 @@ def frame(f, m, plate_shade=None):
     g = grey(f); fig_w = np.asarray(m, np.float32) > 0.5; fig = small(fig_w)
     gb = cv2.GaussianBlur(g, (0, 0), 2)
     bstar = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 1.5), cv2.COLOR_RGB2LAB)[..., 2].astype(np.float32) - 128
-    shoe_w = fig_w & (gb < S["shoe_dark"]) & (bstar >= S["warm"])     # leather and sole are warm; shadow isn't
+    shoe_w = fig_w & (gb < S["shoe_dark"]) & ((bstar >= S["warm"]) | (gb < S["shoe_core"]))  # warm, or very dark
     shoe_w = cv2.morphologyEx(shoe_w.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     shoe_w = cv2.morphologyEx(shoe_w, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
     shoe_w = ndi.binary_fill_holes(shoe_w) & fig_w                  # includes the sole, keeps its arch
@@ -51,10 +51,11 @@ def frame(f, m, plate_shade=None):
     low = np.arange(H)[:, None] > bot[None, :] - 1                  # only from the shoe's bottom edge down
     under_w = fig_w & ~shoe_w & (gb < S["shadow_dark"]) & (bstar < S["warm"])
     under = small(under_w, 0.4) & fig & ~shoe & low
-    shine = small(shoe_w & (g > S["shine"]), S["shine_frac"]) & shoe
+
     cloth = fig & ~shoe & ~under
-    inside = shoe.any(0)[None, :] & (np.arange(H)[:, None] > np.where(shoe.any(0), shoe.argmax(0), H)[None, :])
-    shoe |= cloth & inside; cloth &= ~inside                         # gaps inside the shoe (bluish shine): shoe
+    has = shoe.any(0); top = np.where(has, shoe.argmax(0), H); bot = np.where(has, H - 1 - shoe[::-1].argmax(0), -1)
+    span = (np.arange(H)[:, None] >= top[None, :]) & (np.arange(H)[:, None] <= bot[None, :])
+    shoe |= span; fig |= span; cloth &= ~span; under &= ~span               # no highlights inside the shoe: all black
     illum = area(cv2.GaussianBlur(g, (0, 0), 3))
     cloth_a = shade(illum, cloth, S["cloth_d"], S["cloth_ramp"])
     floor = ~cv2.dilate(fig.astype(np.uint8), ONE).astype(bool)   # floor: shadows from this frame (the legs')
@@ -63,7 +64,14 @@ def frame(f, m, plate_shade=None):
     ring2 = cv2.dilate((ring1 | shoe | under).astype(np.uint8), ONE).astype(bool) & ~fig & ~ring1
     o[ring2] = False; o[ring1] = True
     o[cloth] = HT.knight(cloth_a)[cloth]
-    o[shoe] = ~shine[shoe]
+    o[shoe] = True
+    # the front edge highlight: a white line one row above the sole's bottom edge, along the front of the shoe
+    cols = np.nonzero(shoe.any(0))[0]
+    if len(cols):
+        bot = H - 1 - shoe[::-1].argmax(0)
+        x0, x1 = cols.min() + 1, int(cols.min() + S["front"] * (cols.max() - cols.min()))
+        for x in range(x0, x1 + 1):
+            if shoe[bot[x] - 1, x] and shoe[bot[x] - 2, x]: o[bot[x] - 1, x] = False
     o[under] = (CHECK & under)[under]
     px = int(round(pole_x(f) / K))                                 # the stand, in front: 2 px black, white either side
     o[:, max(0, px - 1):px + 3] = False; o[:, px:px + 2] = True
