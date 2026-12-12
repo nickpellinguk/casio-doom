@@ -24,7 +24,7 @@ def book(parts, name):
     return np.unpackbits(u[order[:K_]].astype('>u2').view(np.uint8).reshape(-1,2),axis=1)
 if TWO: CB_BG, CB_FG = book(bgt, "backgrounds"), book(fgt, "foregrounds")
 else: CB_BG = CB_FG = book(bgt + fgt, "all")
-NSMALL=[]; LIT=[]
+NSMALL=[]; LIT=[]; REC=[]
 def quant(V, cbits):
     d=(V[:,None,:]!=cbits[None]).sum(2); a=d.argmin(1); return a, d[np.arange(len(V)),a]
 tot=2*K_ * (2 if TWO else 1); err=0; npx=0; OUT=[]
@@ -33,6 +33,7 @@ for n,fr,bg,o in shots:
     a,d=quant(bb, CB_BG); err+=d.sum(); npx+=bb.size
     nz=np.count_nonzero(a); r=len(E.runs(np.frombuffer((a!=0).astype(np.uint8).tobytes(),np.uint8)))-nz
     tot+=r+int(np.ceil(nz*BITS/8))+2   # static: index map, run coded vs 0
+    REC.append(('S',n,w,a.copy()))
     qbg=CB_BG[a].reshape(16,w//4,4,4).transpose(0,2,1,3).reshape(64,w)
     prev=None
     for k,f in enumerate(fr):
@@ -64,6 +65,7 @@ for n,fr,bg,o in shots:
             j=i
             while j<N_ and j-i<255 and (ch[j] or (j+1<N_ and ch[j+1])): j+=1
             LIT.extend(fa[i:j].tolist()); i=j
+        REC.append(('F',n,ci,x,fa.copy(),cand[ci]!=0))
         NSMALL.append((n,k,small,int((hi>=256).sum()),len(hi)))
         if small and BITS>8: best=best*0+cost8(cand[ci])              # per-frame flag: 8-bit indices
         img=dec.reshape(16,24,4,4).transpose(0,2,1,3).reshape(64,96)
@@ -94,3 +96,5 @@ ent=-sum(v*np.log2(v/n) for v in c.values())
 tab=len(L)*4//8   # code lengths, 4 bits per entry
 print(f"stored frame indices: {n}, fixed {BITS}-bit = {n*BITS//8} B, Huffman = {bits//8} B (+{tab} B length table), entropy {ent/8:.0f} B, avg {bits/n:.2f} bits, max code {max(L.values())} bits")
 print(f"total with Huffman indices: ~{tot - n*BITS//8 + bits//8 + tab} B")
+
+import pickle; pickle.dump(dict(cb=CB_FG, rec=REC, out=[o.astype(bool) for o in OUT], step=STEP), open(f"out/shots/vq4-k{K_}-to{LAST}-step{STEP}.pkl","wb"))
