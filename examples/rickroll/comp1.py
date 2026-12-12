@@ -33,12 +33,17 @@ def hair4x(i, m2):
     thick styled hair and the short hair round the ears as one thing, which colour tests did not."""
     import mediapipe as mp
     from mediapipe.tasks.python import vision, BaseOptions
+    del _SEG[1:]
     if not _SEG:
         _SEG.append(vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
             base_options=BaseOptions(model_asset_path="out/models/selfie_multiclass.tflite"), output_confidence_masks=True)))
     f = np.ascontiguousarray(cv2.imread(f"out/src/hi4/{i}.png")[..., ::-1])
     cm = _SEG[0].segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=f)).confidence_masks
     lo = lambda c: cv2.resize(cm[c].numpy_view().astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32)      # creases (nose side, nostril, eyelids, mouth):
+    dog = cv2.GaussianBlur(g, (0, 0), 24) - cv2.GaussianBlur(g, (0, 0), 6)   # darker than their surroundings at 4x
+    inner = cv2.erode((cm[3].numpy_view() > 0.5).astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    _SEG.append(cv2.resize(((dog > S5["crease"]) & inner).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.3)
     return lo(1), lo(3)                                               # hair, face skin
 
 
@@ -68,7 +73,7 @@ def hair2x(f2, m2, L):
     ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, shade_d=0.12, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, shade_d=0.12, crease=6, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -111,7 +116,7 @@ for j, i in enumerate(idx):
                     d = (lit - cv2.GaussianBlur(g4, (0, 0), 1.0)) / lit           # shade by darkness against the
                     a = np.clip((d - S5["shade_d"]) / S5["shade_ramp"], 0, 1)     # lit skin -> graded knight
                     a[~cv2.erode(face.astype(np.uint8), ONE).astype(bool)] = 0   # (none along the outline)
-                    o[face] = ((g4 < ref * S5["feature"]) | HT.knight(a))[face]
+                    o[face] = ((g4 < ref * S5["feature"]) | HT.knight(a) | _SEG[1])[face]
                     print("face redrawn", j, round(float(iou), 2))
             else: hair, ear = hair2x(np.asarray(hi[i]), M2[j], LM2[j])
             hair &= fig; ear &= fig & ~hair
