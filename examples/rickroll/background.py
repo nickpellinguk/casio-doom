@@ -83,6 +83,25 @@ def from_tone(n, dark=0.30, light=0.55, frame=None):
     return np.where(g < dark, CHECK, np.where(g < light, STONE["knight"], False)), g >= light
 
 
+BAYER = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) + 0.5) / 16
+
+
+def from_bricks(f2, mortar=0.015, gamma=1.0):
+    """Shot 8's wall, from the 2x frame. Blue brick -> 50% checker with the mortar lines white (found at 2x as
+    thin lines lighter than the bricks); the warm lit arch and pillar -> static ordered dither by brightness."""
+    f2 = np.asarray(f2); g = cv2.cvtColor(f2, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    hsv = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 3), cv2.COLOR_RGB2HSV)
+    brick = (hsv[..., 0] > 90) & (hsv[..., 0] < 135) & (cv2.GaussianBlur(g, (0, 0), 3) < 0.36)                  # blue wall
+    brick = cv2.morphologyEx(brick.astype(np.uint8), cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
+    th = cv2.morphologyEx(cv2.GaussianBlur(g, (0, 0), 1), cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11)))
+    mo = cv2.morphologyEx((th > mortar).astype(np.uint8), cv2.MORPH_OPEN, np.ones((1, 9), np.uint8))   # courses run across
+    lines = cv2.resize((mo.astype(bool) & (brick > 0)).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.15
+    br = cv2.resize(brick.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    lum = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA) ** gamma
+    dith = lum < np.tile(BAYER, (H // 4, W // 4))                                  # True = black
+    return np.where(br, CHECK & ~lines, dith), ~br
+
+
 def layer(n):
     G = SHOTS[n]
     if "plate" in G: return from_plate(n, **G["plate"])

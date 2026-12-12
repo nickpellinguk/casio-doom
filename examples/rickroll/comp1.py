@@ -87,7 +87,8 @@ for j, i in enumerate(idx):
         f2 = cv2.resize(M2[j].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
         fig = f2                                                   # the 2x matte throughout: no seam at the chin
     halo = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    if "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
+    if n == 8: bg = BG.from_bricks(hi[i])[0]                     # the wall: bricks + dithered light, per frame
+    elif "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
     o = np.where(fig, b, bg & ~halo)
     if Ls[j] is not None:                                          # black outline round the head, white beyond
         chin = int(np.ceil(Ls[j][152, 1] / 4)) + 1
