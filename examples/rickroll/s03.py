@@ -8,13 +8,14 @@
     python3 examples/rickroll/s03.py  -> out/shots/s03-comp.npy, -comp.png, -comp-quarter.gif, -comp.gif"""
 import os, sys
 import numpy as np, cv2
+from scipy import ndimage as ndi
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import layers as LY, hatch as HT
 from PIL import Image
 
 N, W, H, K = 3, 96, 64, 4
 ONE = np.ones((3, 3), np.uint8)
-S = dict(shoe_dark=0.30, shine=0.36, shine_frac=0.2, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.06, floor_ramp=0.08)
+S = dict(shoe_dark=0.42, shine=0.45, shine_frac=0.2, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
 
 
 def grey(f): return cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
@@ -36,19 +37,21 @@ def pole_x(f):
     return int(np.argmin(hp))
 
 
-def frame(f, m, plate_shade):
+def frame(f, m, plate_shade=None):
     g = grey(f); fig_w = np.asarray(m, np.float32) > 0.5; fig = small(fig_w)
     shoe_w = fig_w & (cv2.GaussianBlur(g, (0, 0), 2) < S["shoe_dark"])
-    shoe_w = cv2.morphologyEx(shoe_w.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+    shoe_w = cv2.morphologyEx(shoe_w.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    shoe_w = cv2.morphologyEx(shoe_w, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    shoe_w = ndi.binary_fill_holes(shoe_w) & fig_w                  # includes the sole, keeps its arch
     shoe = small(shoe_w) & fig
     shine = small(shoe_w & (g > S["shine"]), S["shine_frac"]) & shoe
-    top = np.where(shoe.any(0), shoe.argmax(0), H)                  # below the shoe's top: not trouser
-    shoe |= fig & (np.arange(H)[:, None] > top[None, :])
     cloth = fig & ~shoe
     illum = area(cv2.GaussianBlur(g, (0, 0), 3))
     cloth_a = shade(illum, cloth, S["cloth_d"], S["cloth_ramp"])
-    o = HT.knight(plate_shade)                                     # floor
-    px = int(round(pole_x(f) / K)); o[:, max(0, px - 1):px + 2] = False; o[:, px] = True
+    floor = ~cv2.dilate(fig.astype(np.uint8), ONE).astype(bool)   # floor: shadows from this frame (the legs')
+    o = HT.knight(shade(illum, floor, S["floor_d"], S["floor_ramp"]))
+    px = int(round(pole_x(f) / K))                                 # the stand: 2 px black, white either side
+    o[:, max(0, px - 1):px + 3] = False; o[:, px:px + 2] = True
     ring1 = cv2.dilate(cloth.astype(np.uint8), ONE).astype(bool) & ~fig   # outline the trousers only
     ring2 = cv2.dilate((ring1 | shoe).astype(np.uint8), ONE).astype(bool) & ~fig & ~ring1
     o[ring2] = False; o[ring1] = True
