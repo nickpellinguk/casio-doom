@@ -35,7 +35,8 @@ if n == 8:                                                     # the wall from f
     BG8 = np.where(pillar, BG.STONE["knight"], BG8)
 FIX = {5, 6, 7, 8}
 SHADE = {6: 0.10}
-REDRAW = {6, 8}                                        # shot 6: every face from the segmenter                                   # shot 6: only the clearly shaded side
+REDRAW = {6, 8}
+CLEAN_BROW = {8}                                        # shot 6: every face from the segmenter                                   # shot 6: only the clearly shaded side
 
 
 _SEG = []
@@ -85,7 +86,7 @@ def hair2x(f2, m2, L):
     ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, shade_d=0.12, crease=6, crease_in=49, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, brow_frac=0.28, shade_d=0.12, crease=6, crease_in=49, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
 STRIPE = {7: dict(side=0.2, amp=4, anti=-0.3), 6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -144,6 +145,11 @@ for j, i in enumerate(idx):
             gy = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY) / 255.0
             lit = np.zeros((H, W), bool); lit[:, : int(cx)] = True     # light from the top left: highlight on the left half only
             o[hair & ~(first & lit) & ~(lit & (gy >= S5["hair_hi"]))] = True   # black elsewhere, unless really bright
+            if n in CLEAN_BROW and face.any():                         # forehead: no stray black blobs between the
+                ys = np.flatnonzero(face.any(1)); top = ys[0]          # hairline and the brows
+                brow = top + int(S5["brow_frac"] * (ys[-1] - top))
+                fh_ = face.copy(); fh_[brow:] = False
+                o[fh_ & ~hair] = False
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
