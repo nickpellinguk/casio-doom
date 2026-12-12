@@ -26,17 +26,18 @@ FIX = {5, 6}
 SHADE = {6: 0.10}                                   # shot 6: only the clearly shaded side
 
 
+_SEG = []
 def hair4x(i, m2):
-    """Hair from the 4x frame by colour alone: ginger is more orange (hue) and more saturated than skin.
-    No face landmarks involved, so a bad landmark fit on a turned head can't spoil it."""
-    f = cv2.imread(f"out/src/hi4/{i}.png")[..., ::-1]
-    hsv = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 2), cv2.COLOR_RGB2HSV_FULL).astype(np.float32)
-    m = cv2.resize(m2.astype(np.uint8), f.shape[1::-1]) > 0
-    hu, sa = hsv[..., 0], hsv[..., 1]                             # orange and strongly saturated, or very orange
-    k = m & (hu <= 50) & (((hu >= 10) & (sa >= 165)) | ((hu >= 20) & (sa >= 120)))
-    k = cv2.morphologyEx(k.astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
-    k = cv2.morphologyEx(k, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-    return cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
+    """Hair from the 4x frame by a learned segmenter (MediaPipe selfie multiclass, class 1 = hair): it treats the
+    thick styled hair and the short hair round the ears as one thing, which colour tests did not."""
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    if not _SEG:
+        _SEG.append(vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+            base_options=BaseOptions(model_asset_path="out/models/selfie_multiclass.tflite"), output_confidence_masks=True)))
+    f = np.ascontiguousarray(cv2.imread(f"out/src/hi4/{i}.png")[..., ::-1])
+    p = _SEG[0].segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=f)).confidence_masks[1].numpy_view()
+    return cv2.resize(p.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
 
 
 def hair2x(f2, m2, L):
