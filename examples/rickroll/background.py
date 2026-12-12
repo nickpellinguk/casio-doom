@@ -102,6 +102,34 @@ def from_bricks(f2, mortar=0.015, gamma=1.0):
     return np.where(br, CHECK & ~lines, dith), ~br
 
 
+def wall9(plate, hole, floor_y=392, mortar=0.05):
+    """Shot 9's arcade, one static image from the clean 2x plate: blue brick -> 50% checker with white mortar
+    courses; deep arch shadow -> black; warm lit doorways -> knight; pale jambs -> white; floor -> knight.
+    Where Rick never moves out of the way (hole) the brick carries on, with courses copied along each row."""
+    f = np.asarray(plate); g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    hsv = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 3), cv2.COLOR_RGB2HSV); h, sat = hsv[..., 0], hsv[..., 1]
+    gb = cv2.GaussianBlur(g, (0, 0), 3)
+    warm = (h < 30) & (sat > 80) & (gb > 0.25)
+    dark = gb < 0.12
+    pale = (gb > 0.36) & (sat < 125) & ~warm                       # jambs: light and greyer than the lit brick
+    brick = ~warm & ~dark & ~pale
+    yy2 = np.arange(f.shape[0])[:, None]; floor = (yy2 >= floor_y) & ~pale
+    th = cv2.morphologyEx(cv2.GaussianBlur(g, (0, 0), 1), cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11)))
+    mo = cv2.morphologyEx((th > mortar).astype(np.uint8), cv2.MORPH_OPEN, np.ones((1, 9), np.uint8)).astype(bool)
+    lo = lambda k, t=0.5: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > t
+    holeL = lo(hole, 0.2); floorL = lo(floor); brickL = lo(brick & ~floor) & ~floorL
+    lines = lo(mo & brick & ~floor & ~hole, 0.15)
+    rows = lines.sum(1) > 0.25 * np.maximum(1, (brickL & ~holeL).sum(1) / 2)
+    out = np.zeros((H, W), bool)
+    out[brickL] = (CHECK & ~lines)[brickL]
+    out[lo(dark & ~floor)] = True
+    out[lo(warm & ~floor)] = STONE["knight"][lo(warm & ~floor)]
+    out[floorL] = STONE["knight"][floorL]
+    hw = holeL & ~floorL; out[hw] = (CHECK & ~rows[:, None])[hw]
+    out[lo(pale)] = False
+    return out
+
+
 def layer(n):
     G = SHOTS[n]
     if "plate" in G: return from_plate(n, **G["plate"])

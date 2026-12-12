@@ -22,6 +22,8 @@ if M2 is not None:                                             # landmarks found
     sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
+if n == 9:                                                     # the arcade: a clean plate from all ten frames
+    BG9 = BG.wall9(np.load("out/layers/plate9_2x.npy"), np.load("out/layers/hole9_2x.npy"))
 if n == 8:                                                     # the wall from frame 5, where the bricks show best;
     k5 = idx[4]; BG8, light = BG.from_bricks(hi[k5])           # behind Rick the brick checker continues, with a
     occ = cv2.resize(ms[k5].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.3   # mortar course on every
@@ -99,7 +101,7 @@ for j, i in enumerate(idx):
         f2 = cv2.resize(M2[j].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
         fig = f2                                                   # the 2x matte throughout: no seam at the chin
     halo = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    if n == 9: bg = BG.from_bricks(hi[i])[0]                     # panning: the wall per frame
+    if n == 9: bg = BG9                                          # one static arcade (built by plate9 below)
     elif n == 8: bg = BG8                                          # one static wall for the whole shot
     elif "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
     o = np.where(fig, b, bg & ~halo)

@@ -28,14 +28,19 @@ def load(path, fps):
     return np.frombuffer(raw, np.uint8).reshape(-1, SH, SW, 3)
 
 
+SPLITS = [109]
+
+
 def cuts(fr, t=0.35):
     hs = []
     for f in fr:
         h = cv2.calcHist([cv2.cvtColor(f, cv2.COLOR_RGB2HSV)], [0, 1], None, [16, 8], [0, 180, 0, 256])
         hs.append(cv2.normalize(h, None).ravel())
     d = [0] + [cv2.compareHist(hs[i - 1], hs[i], cv2.HISTCMP_BHATTACHARYYA) for i in range(1, len(fr))]
-    shot = np.cumsum(np.array(d) > t)
-    return shot
+    cut = np.array(d) > t
+    for k in SPLITS:                                  # cuts the histogram test misses (same set, new framing)
+        if k < len(cut): cut[k] = True
+    return np.cumsum(cut)
 
 
 def mattes(fr):
