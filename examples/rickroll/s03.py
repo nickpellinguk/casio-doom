@@ -56,6 +56,12 @@ def frame(f, m, plate_shade=None):
     has = shoe.any(0); top = np.where(has, shoe.argmax(0), H); bot = np.where(has, H - 1 - shoe[::-1].argmax(0), -1)
     span = (np.arange(H)[:, None] >= top[None, :]) & (np.arange(H)[:, None] <= bot[None, :])
     shoe |= span; fig |= span; cloth &= ~span; under &= ~span               # no highlights inside the shoe: all black
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cloth.astype(np.uint8), connectivity=4)
+    if n > 1:                                                        # the trousers: the main leg only; slivers
+        keep = 1 + np.argmax(st[1:, cv2.CC_STAT_AREA])               # round the shoe go to the floor
+        fig &= ~(cloth & (lab != keep)); cloth = lab == keep
+    thick = under & (np.roll(under, 1, 0) | np.roll(under, -1, 0))  # the shadow strip: only where >= 2 px deep
+    fig &= ~(under & ~thick); under = thick
     illum = area(cv2.GaussianBlur(g, (0, 0), 3))
     cloth_a = shade(illum, cloth, S["cloth_d"], S["cloth_ramp"])
     floor = ~cv2.dilate(fig.astype(np.uint8), ONE).astype(bool)   # floor: shadows from this frame (the legs')
