@@ -95,7 +95,7 @@ def hair2x(f2, m2, L):
     return lo(hair), lo(ear)
 S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, brow_frac=0.28, hair_shade=0.80, shade_d=0.12, crease=6, crease_in=49, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
 STRIPE = {7: dict(side=0.2, amp=4, anti=-0.3), 6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
-out = []
+out = []; BGS = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]
     b |= HT.knight(HT.amount(fr[i], ms[i], Ls[j], P, b, SHADE.get(n, 0.07)))
@@ -110,6 +110,7 @@ for j, i in enumerate(idx):
     elif n == 9: bg = BG9                                          # one static arcade (built by plate9 below)
     elif n == 8: bg = BG8                                          # one static wall for the whole shot
     elif "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
+    BGS.append(bg)
     o = np.where(fig, b, bg & ~halo)
     if Ls[j] is not None:                                          # black outline round the head, white beyond
         chin = int(np.ceil(Ls[j][152, 1] / 4)) + 1
@@ -172,6 +173,7 @@ for j, i in enumerate(idx):
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
+np.save(f"out/shots/s{n:02d}-bg.npy", PANO[n][0] if n in PANO else BGS[0])   # the static background layer, for encode.py
 K = 4; on, off = (30, 40, 35), (170, 185, 160)
 def lcd(x):
     a = np.repeat(np.repeat(x, K, 0), K, 1); img = np.where(a[..., None], on, off).astype(np.uint8)

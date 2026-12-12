@@ -53,14 +53,30 @@ def pano_offsets(n, count):
     x = np.load(p)["x"]; return np.round(x / 8).astype(int)[:count]
 
 
+STATICS = []                                                             # (image, shot) already stored
+
+
+def encode_static(st, n):
+    """A static frame: identical to an earlier one -> a 2-byte reference; else the XOR against the best earlier
+    static of the same width (or a blank screen) as runs. Header: [ref shot or 255][width in bytes]."""
+    for im, m in STATICS:
+        if im.shape == st.shape and (im == st).all(): return bytes([m, 0]), m
+    cand = [(255, runs(pack(st).ravel()))]
+    for im, m in STATICS:
+        if im.shape == st.shape: cand.append((m, runs(np.bitwise_xor(pack(st), pack(im)).ravel())))
+    ref, blob = min(cand, key=lambda c: len(c[1])); STATICS.append((st, n))
+    return bytes([ref, (st.shape[1] + 7) // 8]) + blob, ref
+
+
 def encode_shot(n):
     fr = np.load(f"out/shots/s{n:02d}-comp.npy")
     offs = pano_offsets(n, len(fr)); width = W if offs is None else W + int(offs.max())
-    st = static_of(fr, offs, width)
-    sb = pack(st)                                                        # static frame, row-major over its width
-    blob = runs(np.frombuffer(sb.tobytes(), np.uint8))
-    out = bytearray([width // 8 if width % 8 == 0 else width // 8 + 1]) + blob
-    stats = dict(static=len(blob) + 1, frames=[], base=[])
+    bgp = f"out/shots/s{n:02d}-bg.npy"
+    st = np.load(bgp).astype(bool) if os.path.exists(bgp) else static_of(fr, offs, width)   # the real background layer
+    if offs is not None: offs = np.clip(offs, 0, st.shape[1] - W)
+    sblob, ref = encode_static(st, n)
+    out = bytearray(sblob)
+    stats = dict(static=len(sblob), ref=ref, frames=[], base=[])
     prev = None
     for k, f in enumerate(fr):
         x = 0 if offs is None else int(offs[k])
@@ -76,10 +92,11 @@ def encode_shot(n):
 if __name__ == "__main__":
     shots = [int(a) for a in sys.argv[1:]] or [n for n in range(1, 40) if os.path.exists(f"out/shots/s{n:02d}-comp.npy")]
     allb = bytearray(); tot_frames = 0
-    print("shot frames  static  frames-total  avg/frame  prev-based")
+    print("shot frames  static(ref)  frames-total  avg/frame  prev-based")
     for n in shots:
         b, s = encode_shot(n); allb += b; tot_frames += len(s["frames"])
-        print(f"{n:4d} {len(s['frames']):6d} {s['static']:7d} {sum(s['frames']):13d} {sum(s['frames']) / len(s['frames']):10.0f} "
+        r = "" if s["ref"] == 255 else f"(={s['ref']})"
+        print(f"{n:4d} {len(s['frames']):6d} {s['static']:6d}{r:6s} {sum(s['frames']):13d} {sum(s['frames']) / len(s['frames']):10.0f} "
               f"{sum(s['base']):5d}/{len(s['base'])}")
     open("out/shots/rick.bin", "wb").write(allb)
     print(f"total {len(allb)} bytes for {tot_frames} frames ({len(allb) / tot_frames:.0f} B/frame); raw would be {tot_frames * 768}")
