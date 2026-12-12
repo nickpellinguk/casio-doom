@@ -22,6 +22,7 @@ if M2 is not None:                                             # landmarks found
     sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
+OUTLINE = {9, 10}
 PANO = {}
 if n == 10:                                                    # one wide arcade the camera pans across
     z = np.load(f"out/layers/pano{n}_2x.npz"); PANO[n] = (BG.wall9(z["plate"], z["hole"], w=int(round(z["plate"].shape[1] / 8))), z["x"])
@@ -157,6 +158,10 @@ for j, i in enumerate(idx):
                 brow = top + int(S5["brow_frac"] * (ys[-1] - top))
                 fh_ = face.copy(); fh_[brow:] = False
                 o[fh_ & ~hair] = False
+    if n in OUTLINE:                                               # whole figure: black outline, white gap beyond
+        r1 = cv2.dilate(fig.astype(np.uint8), ONE).astype(bool) & ~fig
+        r2 = cv2.dilate(r1.astype(np.uint8), ONE).astype(bool) & ~fig & ~r1
+        o[r2] = False; o[r1] = True
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
