@@ -10,6 +10,7 @@ for n in range(1,12):
     o=None if offs is None else np.clip(offs[::STEP],0,bg.shape[1]-96)
     shots.append((n,fr,bg,o))
 TWO = "--two" in sys.argv
+K_=int(sys.argv[sys.argv.index("--k")+1]) if "--k" in sys.argv else 256; BITS=int(np.ceil(np.log2(K_)))
 bgt, fgt = [], []
 for n,fr,bg,o in shots:
     w=(bg.shape[1]+3)//4*4; bgt.append(blocks(np.pad(bg,((0,0),(0,w-bg.shape[1])))).reshape(-1,16))
@@ -17,17 +18,18 @@ for n,fr,bg,o in shots:
 def book(parts, name):
     T=np.concatenate(parts).astype(np.uint8); keys=np.packbits(T,axis=1).view('>u2').ravel()
     u,cnt=np.unique(keys,return_counts=True); order=np.argsort(-cnt)
-    print(f"{name}: blocks {len(T)} distinct {len(u)}, top 256 cover {100*cnt[order[:256]].sum()/cnt.sum():.1f}%")
-    return np.unpackbits(u[order[:256]].astype('>u2').view(np.uint8).reshape(-1,2),axis=1)
+    print(f"{name}: blocks {len(T)} distinct {len(u)}, top {K_} cover {100*cnt[order[:K_]].sum()/cnt.sum():.1f}%")
+    return np.unpackbits(u[order[:K_]].astype('>u2').view(np.uint8).reshape(-1,2),axis=1)
 if TWO: CB_BG, CB_FG = book(bgt, "backgrounds"), book(fgt, "foregrounds")
 else: CB_BG = CB_FG = book(bgt + fgt, "all")
 def quant(V, cbits):
     d=(V[:,None,:]!=cbits[None]).sum(2); a=d.argmin(1); return a, d[np.arange(len(V)),a]
-tot=512 * (2 if TWO else 1); err=0; npx=0; OUT=[]
+tot=2*K_ * (2 if TWO else 1); err=0; npx=0; OUT=[]
 for n,fr,bg,o in shots:
     w=(bg.shape[1]+3)//4*4; bb=blocks(np.pad(bg,((0,0),(0,w-bg.shape[1])))).reshape(-1,16)
     a,d=quant(bb, CB_BG); err+=d.sum(); npx+=bb.size
-    tot+=len(E.runs(np.frombuffer(a.astype(np.uint8).tobytes(),np.uint8)))+2   # static: index map, run coded vs 0
+    nz=np.count_nonzero(a); r=len(E.runs(np.frombuffer((a!=0).astype(np.uint8).tobytes(),np.uint8)))-nz
+    tot+=r+int(np.ceil(nz*BITS/8))+2   # static: index map, run coded vs 0
     qbg=CB_BG[a].reshape(16,w//4,4,4).transpose(0,2,1,3).reshape(64,w)
     prev=None
     for k,f in enumerate(fr):
@@ -46,10 +48,10 @@ for n,fr,bg,o in shots:
                 if i>=n: return b+2
                 j=i
                 while j<n and j-i<255 and (ch[j] or (j+1<n and ch[j+1])): j+=1
-                b+=2+(j-i); i=j
+                b+=2+(j-i)*BITS/8; i=j
         best=min(cost(c) for c in cand)
         img=dec.reshape(16,24,4,4).transpose(0,2,1,3).reshape(64,96)
-        tot+=best+1; prev=img; OUT.append(img)
+        tot+=int(np.ceil(best))+1; prev=img; OUT.append(img)
 print(f"{'two books' if TWO else 'one book'}, step {STEP}: total {tot} B, wrong pixels {100*err/npx:.2f}%")
 
 from PIL import Image
@@ -58,4 +60,4 @@ def lcd(x):
     a=np.repeat(np.repeat(x,K,0),K,1); img=np.where(a[...,None],on,off).astype(np.uint8)
     img[K-1::K]=(img[K-1::K]*0.9).astype(np.uint8); img[:,K-1::K]=(img[:,K-1::K]*0.9).astype(np.uint8); return img
 ims=[Image.fromarray(lcd(f.astype(bool))).quantize(8) for f in OUT]
-ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)
+ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}{'-k'+str(K_) if K_!=256 else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)
