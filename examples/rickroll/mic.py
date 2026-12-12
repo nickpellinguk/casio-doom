@@ -31,7 +31,8 @@ def detect(f2, L=None, chroma=14, min_area=150):
     return dict(box=(x / F, y / F, (x + w) / F, (y + h) / F), stand=(x + w / 2) / F)
 
 
-MICS = {2: dict(frame=0, box=(404, 196, 436, 258), stand=420)}      # per shot: 2x px in the shot's first frame
+MICS = {2: dict(frame=0, box=(404, 196, 436, 258), stand=420),
+        5: dict(frame=0, box=(364, 190, 398, 258), stand=381)}      # per shot: 2x px in the shot's first frame
 
 
 def track(frames2, shot, search=48):
