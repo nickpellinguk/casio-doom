@@ -11,6 +11,7 @@ import numpy as np, cv2
 W, H, K = 96, 64, 4
 yy, xx = np.indices((H, W))
 CHECK = (xx + yy) % 2 == 0
+STONE = {"50%": CHECK, "knight": (xx + 2 * yy) % 5 == 0}
 
 
 def lancet(x0, x1, spring, apex_y, slant=0.0, bottom=256, steps=12):
@@ -55,17 +56,17 @@ SHOTS = {
         rows=range(32, 256, 32),                                                  # horizontal leading, every other bar
         cols=[(0, (-2, 30)), (1, (79, 111)), (2, (204, 236)), (3, (338,))],       # (window, x at the springing line)
         spring=92),
-    2: dict(plate=dict(sig=12, off=3)),                                           # irregular tracery screen
+    2: dict(plate=dict(sig=12, off=3, stone="knight")),                                           # irregular tracery screen
 }
 
 
-def from_plate(n, sig=12, off=3):
+def from_plate(n, sig=12, off=3, stone="50%"):
     """Openings in irregular stone tracery, from the shot's clean plate: lighter than their surroundings
     at scale `sig`. Stone becomes a 50% checker, openings white."""
     p = np.load("out/layers/layers.npz")[f"plate{n}"]; g = cv2.cvtColor(p, cv2.COLOR_RGB2GRAY).astype(np.float32)
     loc = cv2.GaussianBlur(g - cv2.GaussianBlur(g, (0, 0), sig), (0, 0), 2)
     op = cv2.resize((loc > off).astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
-    return CHECK & ~op, op
+    return STONE[stone] & ~op, op
 
 
 def layer(n):
