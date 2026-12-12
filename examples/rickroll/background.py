@@ -51,7 +51,7 @@ SHOTS = {
         windows=[np.array([(0, 0), (46, 0), (46 + S * 256, 256), (0, 256)]),     # far left, cut by the frame
                  lancet(62, 128, 92, 40, S), lancet(187, 253, 92, 40, S),         # middle one: the pattern repeated
                  lancet(312, 364, 92, 46, S)],                                    # behind Rick at the same pitch
-        roses=[(80, 30, 8), (138, 36, 8), (263, 36, 8), (352, 40, 8)],            # (x, y, r) tracery openings
+        roses=[(80, 30, 8), (138, 36, 8), (263, 36, 8), (352, 30, 8)],            # (x, y, r) tracery openings
         rows=range(32, 256, 32),                                                  # horizontal leading, every other bar
         cols=[(0, (-2, 30)), (1, (79, 111)), (2, (204, 236)), (3, (338,))],       # (window, x at the springing line)
         spring=92),
@@ -62,7 +62,10 @@ def layer(n):
     G = SHOTS[n]
     glass = np.zeros((H, W), np.uint8)
     for w in G["windows"]: cv2.fillPoly(glass, [np.round(w / K).astype(np.int32)], 1)
-    for x, y, r in G["roses"]: cv2.circle(glass, (round(x / K), round(y / K)), max(1, round(r / K)), 1, -1)
+    for x, y, r in G["roses"]:                      # centred on a black checker square, so all read the same size
+        cx, cy = round(x / K), round(y / K)
+        if (cx + cy) % 2: cx += 1 if x / K > cx else -1
+        cv2.circle(glass, (cx, cy), max(1, round(r / K)), 1, -1)
     glass = glass > 0
     lead = np.zeros((H, W), bool)
     for w in G["windows"]:
