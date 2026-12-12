@@ -23,6 +23,7 @@ if M2 is not None:                                             # landmarks found
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
 FIX = {5, 6}
+SHADE = {6: 0.14}                                   # shot 6: only the clearly shaded side
 
 
 def hair2x(f2, m2, L):
@@ -39,7 +40,7 @@ STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.
 out = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]
-    b |= HT.knight(HT.amount(fr[i], ms[i], Ls[j], P, b, 0.07))
+    b |= HT.knight(HT.amount(fr[i], ms[i], Ls[j], P, b, SHADE.get(n, 0.07)))
     sh = ST.lowres(ST.mask(np.asarray(hi[i]), ms[i], **STRIPE.get(n, {}))); b = np.where(sh, LINES, b)
     fig = cv2.resize(np.asarray(ms[i], np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
     if M2 is not None and Ls[j] is not None:

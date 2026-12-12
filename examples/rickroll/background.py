@@ -61,6 +61,8 @@ SHOTS = {
     6: dict(plate=dict(sig=20, off=8, stone="50%")),                                           # irregular tracery screen
 }
 
+SHOTS[6] = SHOTS[1]                                 # the same window: reuse shot 1's traced background exactly
+
 
 def from_plate(n, sig=12, off=3, stone="50%"):
     """Openings in irregular stone tracery, from the shot's clean plate: lighter than their surroundings
