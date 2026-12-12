@@ -40,6 +40,13 @@ if n == 8:                                                     # the wall from f
     pillar = light & ~occ & (h5 > 90) & (h5 < 135)             # the pale blue wall at the right: knight's 20%
     pillar = cv2.morphologyEx(pillar.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
     BG8 = np.where(pillar, BG.STONE["knight"], BG8)
+def cap50(b):
+    """Anything denser than a 50% checker (judged per 2x2 cell) becomes the checker."""
+    d = cv2.blur(b.astype(np.float32), (2, 2), anchor=(0, 0), borderType=cv2.BORDER_REPLICATE)
+    chk = (np.indices(b.shape).sum(0) % 2 == 0)
+    return np.where(d > 0.5, chk, b)
+
+
 FIX = {5, 6, 7, 8, 9, 10}
 SHADE = {6: 0.10}
 REDRAW = {6, 8}
@@ -110,6 +117,7 @@ for j, i in enumerate(idx):
     elif n == 9: bg = BG9                                          # one static arcade (built by plate9 below)
     elif n == 8: bg = BG8                                          # one static wall for the whole shot
     elif "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
+    bg = cap50(bg)                                                 # backgrounds: never darker than 50%
     BGS.append(bg)
     o = np.where(fig, b, bg & ~halo)
     if Ls[j] is not None:                                          # black outline round the head, white beyond
@@ -173,7 +181,7 @@ for j, i in enumerate(idx):
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
-np.save(f"out/shots/s{n:02d}-bg.npy", PANO[n][0] if n in PANO else BGS[0])   # the static background layer, for encode.py
+np.save(f"out/shots/s{n:02d}-bg.npy", cap50(PANO[n][0]) if n in PANO else BGS[0])   # the static background layer, for encode.py
 K = 4; on, off = (30, 40, 35), (170, 185, 160)
 def lcd(x):
     a = np.repeat(np.repeat(x, K, 0), K, 1); img = np.where(a[..., None], on, off).astype(np.uint8)

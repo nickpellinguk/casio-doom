@@ -19,9 +19,18 @@ import numpy as np
 W, H, RB = 96, 64, 12
 
 
+PLANES = False
+
+
 def pack(b):
-    """bool (64, w) -> bytes, MSB first."""
-    return np.packbits(b.astype(np.uint8), axis=1)
+    """bool (64, w) -> bytes, MSB first. With PLANES: each 16-pixel pair of bytes is rewritten as the byte of its
+    even pixels then the byte of its odd pixels, so a 50% checker becomes runs of 0xFF / 0x00."""
+    b = b.astype(np.uint8)
+    if PLANES:
+        w = (b.shape[1] + 15) // 16 * 16; b = np.pad(b, ((0, 0), (0, w - b.shape[1])))
+        g = b.reshape(b.shape[0], -1, 8, 2)                                 # (row, pair, 8, even/odd)
+        return np.packbits(g.transpose(0, 1, 3, 2).reshape(b.shape[0], -1), axis=1)
+    return np.packbits(b, axis=1)
 
 
 def runs(diff):
@@ -61,7 +70,8 @@ def encode_static(st, n):
     static of the same width (or a blank screen) as runs. Header: [ref shot or 255][width in bytes]."""
     for im, m in STATICS:
         if im.shape == st.shape and (im == st).all(): return bytes([m, 0]), m
-    cand = [(255, runs(pack(st).ravel()))]
+    chk = np.indices(st.shape).sum(0) % 2 == 0
+    cand = [(255, runs(pack(st).ravel())), (254, runs(np.bitwise_xor(pack(st), pack(chk)).ravel()))]   # 254: vs a 50% checker
     for im, m in STATICS:
         if im.shape == st.shape: cand.append((m, runs(np.bitwise_xor(pack(st), pack(im)).ravel())))
     ref, blob = min(cand, key=lambda c: len(c[1])); STATICS.append((st, n))
@@ -94,13 +104,14 @@ def encode_shot(n):
 STEP = 1                                                                 # keep every STEP-th frame (2 = 6.25 fps)
 
 if __name__ == "__main__":
+    if "--planes" in sys.argv: PLANES = True; sys.argv.remove("--planes")
     if "--step" in sys.argv: k = sys.argv.index("--step"); STEP = int(sys.argv[k + 1]); del sys.argv[k:k + 2]
     shots = [int(a) for a in sys.argv[1:]] or [n for n in range(1, 40) if os.path.exists(f"out/shots/s{n:02d}-comp.npy")]
     allb = bytearray(); tot_frames = 0
     print("shot frames  static(ref)  frames-total  avg/frame  prev-based")
     for n in shots:
         b, s = encode_shot(n); allb += b; tot_frames += len(s["frames"])
-        r = "" if s["ref"] == 255 else f"(={s['ref']})"
+        r = "" if s["ref"] == 255 else "(chk)" if s["ref"] == 254 else f"(={s['ref']})"
         print(f"{n:4d} {len(s['frames']):6d} {s['static']:6d}{r:6s} {sum(s['frames']):13d} {sum(s['frames']) / len(s['frames']):10.0f} "
               f"{sum(s['base']):5d}/{len(s['base'])}")
     open(f"out/shots/rick{'' if STEP == 1 else f'-step{STEP}'}.bin", "wb").write(allb)
