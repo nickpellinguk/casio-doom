@@ -19,6 +19,21 @@ hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shir
 mics = MC.track([hi[i] for i in idx], n)
 import measure as ME
 M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5, 6, 7, 8, 9, 10) else None   # head shape from the 2x matte
+def fix_heads(M):
+    """A matte whose area jumps past both neighbours' (the background taken in as head) gets its head
+    and neck from the neighbours' mattes, aligned on the body."""
+    M = M.copy(); a = M.reshape(len(M), -1).sum(1)
+    for j in range(1, len(M) - 1):
+        if a[j] < 1.12 * max(a[j - 1], a[j + 1]): continue
+        h = M.shape[1]; ys = np.flatnonzero(M[j].any(1)); mid = slice(ys[0] + (ys[-1] - ys[0]) // 3, ys[-1])
+        cx = lambda m: np.flatnonzero(m[mid].any(0)).mean()
+        nb = np.ones_like(M[j])
+        for k in (j - 1, j + 1): nb &= np.roll(M[k], int(round(cx(M[j]) - cx(M[k]))), 1)
+        w = nb.sum(1); sh = int(np.flatnonzero(w > 0.5 * w.max())[0])             # the shoulders
+        M[j][:sh] = nb[:sh]
+        print(f"matte {j}: head replaced above row {sh} ({a[j]} -> {M[j].sum()} px)")
+    return M
+if M2 is not None: M2 = fix_heads(M2)
 if M2 is not None:                                             # landmarks found on the 2x frames themselves: the two
     sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
