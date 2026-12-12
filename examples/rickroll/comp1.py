@@ -48,7 +48,8 @@ for j, i in enumerate(idx):
             hair = fig & ~hull.astype(bool); hair[brow + 1:] = False
             first = hair & (np.cumsum(hair, 0) == 1)                   # the top pixel of the hair in each column
             gy = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY) / 255.0
-            o[hair & ~first & (gy < S5["hair_hi"])] = True            # black below it, unless really bright
+            lit = np.zeros((H, W), bool); lit[:, : int(cx)] = True     # light from the top left: highlight on the left half only
+            o[hair & ~(first & lit) & ~(lit & (gy >= S5["hair_hi"]))] = True   # black elsewhere, unless really bright
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
