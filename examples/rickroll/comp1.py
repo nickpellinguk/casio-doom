@@ -16,15 +16,22 @@ j0 = len(idx) // 2; t = IM.render(fr[idx[j0]], ms[idx[j0]], Ls[j0], P)[2]
 bg = BG.layer(n)[0] if n in BG.SHOTS else np.zeros((H, W), bool)
 hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shirt: alternate rows
 mics = MC.track([hi[i] for i in idx], n)
+import measure as ME
+M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5,) else None   # head shape from the 2x matte
 ONE = np.ones((3, 3), np.uint8)
 FIX = {5}
 S5 = dict(hair_hi=0.80)
+STRIPE = {5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]
     b |= HT.knight(HT.amount(fr[i], ms[i], Ls[j], P, b, 0.07))
-    sh = ST.lowres(ST.mask(np.asarray(hi[i]), ms[i])); b = np.where(sh, LINES, b)
+    sh = ST.lowres(ST.mask(np.asarray(hi[i]), ms[i], **STRIPE.get(n, {}))); b = np.where(sh, LINES, b)
     fig = cv2.resize(np.asarray(ms[i], np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    if M2 is not None and Ls[j] is not None:
+        c = int(np.ceil(Ls[j][152, 1] / 4)) + 1
+        f2 = cv2.resize(M2[j].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+        fig[:c] = f2[:c]
     halo = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     o = np.where(fig, b, bg & ~halo)
     if Ls[j] is not None:                                          # black outline round the head, white beyond
