@@ -18,9 +18,23 @@ hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shir
 mics = MC.track([hi[i] for i in idx], n)
 import measure as ME
 M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5,) else None   # head shape from the 2x matte
+if M2 is not None:                                             # landmarks found on the 2x frames themselves: the two
+    sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
+    LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
 FIX = {5}
-S5 = dict(hair_hi=0.80)
+
+
+def hair2x(f2, m2, L):
+    """Hair at 2x: inside the figure above the chin, darker than the face's skin, outside the face itself."""
+    g = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 1.5), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    h2 = np.zeros(g.shape, np.uint8); cv2.fillConvexPoly(h2, cv2.convexHull((L[:, :2] * 2).astype(np.int32)), 1)
+    core = cv2.erode(h2, np.ones((15, 15), np.uint8)).astype(bool)
+    ref = np.median(g[core]); chin = int(L[152, 1] * 2)
+    k = m2 & (g < ref * S5["hair_dark"]) & ~h2.astype(bool); k[chin:] = False
+    k = cv2.morphologyEx(k.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    return cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
+S5 = dict(hair_hi=0.80, hair_dark=0.80)
 STRIPE = {5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -52,7 +66,7 @@ for j, i in enumerate(idx):
             hull = np.zeros((H, W), np.uint8)                          # the face: landmark hull, so ginger hair
             cv2.fillConvexPoly(hull, cv2.convexHull((Ls[j][:, :2] / 4).astype(np.int32)), 1)   # isn't taken for skin
             brow = int(Ls[j][334, 1] / 4)
-            hair = fig & ~hull.astype(bool); hair[brow + 1:] = False
+            hair = hair2x(np.asarray(hi[i]), M2[j], LM2[j]) & fig       # hair found in the 2x image
             first = hair & (np.cumsum(hair, 0) == 1)                   # the top pixel of the hair in each column
             gy = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY) / 255.0
             lit = np.zeros((H, W), bool); lit[:, : int(cx)] = True     # light from the top left: highlight on the left half only
