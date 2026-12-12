@@ -17,12 +17,12 @@ bg = BG.layer(n)[0] if n in BG.SHOTS else np.zeros((H, W), bool)
 hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shirt: alternate rows
 mics = MC.track([hi[i] for i in idx], n)
 import measure as ME
-M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5, 6) else None   # head shape from the 2x matte
+M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5, 6, 7) else None   # head shape from the 2x matte
 if M2 is not None:                                             # landmarks found on the 2x frames themselves: the two
     sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
-FIX = {5, 6}
+FIX = {5, 6, 7}
 SHADE = {6: 0.10}
 REDRAW = {6}                                        # shot 6: every face from the segmenter                                   # shot 6: only the clearly shaded side
 
@@ -74,7 +74,7 @@ def hair2x(f2, m2, L):
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
 S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, shade_d=0.12, crease=6, crease_in=49, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
-STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
+STRIPE = {7: dict(side=0.2, amp=4, anti=-0.3), 6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]

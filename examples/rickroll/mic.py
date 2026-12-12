@@ -33,6 +33,7 @@ def detect(f2, L=None, chroma=14, min_area=150):
 
 MICS = {2: dict(frame=0, box=(404, 196, 436, 258), stand=420),
         6: dict(frame=0, box=(345, 452, 388, 511), stand=366),
+        7: dict(frame=0, box=(355, 192, 376, 240), stand=365),
         5: dict(frame=0, box=(364, 190, 398, 258), stand=381)}      # per shot: 2x px in the shot's first frame
 
 

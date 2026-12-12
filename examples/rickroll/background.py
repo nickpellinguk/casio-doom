@@ -58,6 +58,7 @@ SHOTS = {
         spring=92),
     2: dict(plate=dict(sig=12, off=3, stone="50%")),
     5: dict(plate=dict(sig=20, off=8, stone="50%")),
+    7: dict(plate=dict(sig=20, off=8, stone="50%")),
     6: dict(plate=dict(sig=20, off=8, stone="50%")),                                           # irregular tracery screen
 }
 
