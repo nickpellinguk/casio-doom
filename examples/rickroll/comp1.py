@@ -26,6 +26,19 @@ FIX = {5, 6}
 SHADE = {6: 0.10}                                   # shot 6: only the clearly shaded side
 
 
+def hair4x(i, m2):
+    """Hair from the 4x frame by colour alone: ginger is more orange (hue) and more saturated than skin.
+    No face landmarks involved, so a bad landmark fit on a turned head can't spoil it."""
+    f = cv2.imread(f"out/src/hi4/{i}.png")[..., ::-1]
+    hsv = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 2), cv2.COLOR_RGB2HSV_FULL).astype(np.float32)
+    m = cv2.resize(m2.astype(np.uint8), f.shape[1::-1]) > 0
+    hu, sa = hsv[..., 0], hsv[..., 1]                             # orange and strongly saturated, or very orange
+    k = m & (hu <= 50) & (((hu >= 10) & (sa >= 165)) | ((hu >= 20) & (sa >= 120)))
+    k = cv2.morphologyEx(k.astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    k = cv2.morphologyEx(k, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    return cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
+
+
 def hair2x(f2, m2, L):
     """Hair and ears at 2x, by example. Skin is sampled from the middle of the face, hair from the figure well above
     the face; every other pixel of the head (outside the face landmarks, above the chin) goes to the nearer of the
@@ -52,7 +65,7 @@ def hair2x(f2, m2, L):
     ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, hairline=0.25)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, h4_sat=175, hairline=0.25)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -85,7 +98,9 @@ for j, i in enumerate(idx):
             hull = np.zeros((H, W), np.uint8)                          # the face: landmark hull, so ginger hair
             cv2.fillConvexPoly(hull, cv2.convexHull((Ls[j][:, :2] / 4).astype(np.int32)), 1)   # isn't taken for skin
             brow = int(Ls[j][334, 1] / 4)
-            hair, ear = hair2x(np.asarray(hi[i]), M2[j], LM2[j]); hair &= fig; ear &= fig & ~hair
+            if os.path.exists(f"out/src/hi4/{i}.png"): hair, ear = hair4x(i, M2[j]), np.zeros((H, W), bool)
+            else: hair, ear = hair2x(np.asarray(hi[i]), M2[j], LM2[j])
+            hair &= fig; ear &= fig & ~hair
             o[ear] = False                                             # ears: plain white, no shade       # hair found in the 2x image
             first = hair & (np.cumsum(hair, 0) == 1)                   # the top pixel of the hair in each column
             gy = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY) / 255.0
