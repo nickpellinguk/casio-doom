@@ -4,7 +4,8 @@ STEP=int(sys.argv[1]) if len(sys.argv)>1 and sys.argv[1].isdigit() else 2
 def blocks(b):  # (64,w) -> (16, w/4, 16) tile vectors
     h,w=b.shape; return b.reshape(16,4,w//4,4).transpose(0,2,1,3).reshape(16,w//4,16)
 shots=[]
-for n in range(1,12):
+LAST=int(sys.argv[sys.argv.index("--last")+1]) if "--last" in sys.argv else 11
+for n in range(1,LAST+1):
     fr=np.load(f"out/shots/s{n:02d}-comp.npy")[::STEP]; offs=E.pano_offsets(n,999)
     bg=np.load(f"out/shots/s{n:02d}-bg.npy").astype(bool) if __import__('os').path.exists(f"out/shots/s{n:02d}-bg.npy") else E.static_of(fr,None,96)
     o=None if offs is None else np.clip(offs[::STEP],0,bg.shape[1]-96)
@@ -61,4 +62,4 @@ def lcd(x):
     a=np.repeat(np.repeat(x,K,0),K,1); img=np.where(a[...,None],on,off).astype(np.uint8)
     img[K-1::K]=(img[K-1::K]*0.9).astype(np.uint8); img[:,K-1::K]=(img[:,K-1::K]*0.9).astype(np.uint8); return img
 ims=[Image.fromarray(lcd(f.astype(bool))).quantize(8) for f in OUT]
-ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}{'-k'+str(K_) if K_!=256 else ''}{'-nopan' if '--nopan' in sys.argv else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)
+ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}{'-k'+str(K_) if K_!=256 else ''}{'-nopan' if '--nopan' in sys.argv else ''}{'-to'+str(LAST) if LAST!=11 else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)
