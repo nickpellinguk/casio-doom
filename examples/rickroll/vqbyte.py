@@ -267,9 +267,13 @@ if __name__ == "__main__":
     seen = sorted({h for h in hit if h is not None})
     print(f"recording: {len(seen)}/{n} model frames seen on the LCD")
     from PIL import Image
-    first = next(i for i, h in enumerate(hit) if h == 0); ms = 1000 / o.fps
-    ims = [Image.fromarray(np.where(fr[min(first + int(round(j * ms / 20)), len(fr) - 1)], 40, 200).astype(np.uint8)).resize((384, 256), Image.NEAREST)
-           for j in range(int(cum[-1]))]
+    # the LCD's own frames, in play order, each held for its slots (one loop, back to frame 0)
+    shown = {}
+    for f, h in zip(fr, hit):
+        if h is not None and h not in shown: shown[h] = f
+    slots = Dk.get("slots") or [1] * n; ms = 1000 / o.fps
+    ims = [Image.fromarray(np.where(shown[k], 40, 200).astype(np.uint8)).resize((384, 256), Image.NEAREST) for k in range(n)]
+    dur = [int(round(ms * sl)) for sl in slots]
     gif = os.path.join(ROOT, "out", f"rick-vqbyte-casio-{n}.gif")
-    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=int(ms), loop=0); print("wrote", gif)
+    ims[0].save(gif, save_all=True, append_images=ims[1:], duration=dur, loop=0, disposal=1, optimize=False); print("wrote", gif)
     print("all checks pass" if ok else "MISMATCH")
