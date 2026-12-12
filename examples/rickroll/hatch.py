@@ -17,10 +17,33 @@ import layers as LY, face as FC, importance as IM
 W, H = 96, 64
 yy, xx = np.indices((H, W))
 PATTERNS = {"50%": (xx + yy) % 2 == 0, "knight": (xx + 2 * yy) % 5 == 0, "25%": (xx % 2 == 0) & (yy % 2 == 0)}
+# knight lattice coordinates: x = 2u + v, y = -u + 2v; rank each point by a 2x2 Bayer order on (u, v),
+# so the pattern thins out evenly (20% -> 15% -> 10% -> 5%) as the shade amount falls
+_u, _v = (2 * xx - yy) // 5, (xx + 2 * yy) // 5
+KRANK = np.where(PATTERNS["knight"], np.array([[0, 2], [3, 1]])[_u % 2, _v % 2], 99)
 SHOT = {1: dict(hmax=9, near=0.05)}                 # the same per-shot fixes as motion.py
 
 
 REF = 80                                            # lit level: this percentile of the face's lighting
+
+
+def amount(f, m, L, P, black, d, ref=None, ramp=0.10, edge=2.5):
+    """Shade amount 0..1: ramps from d - ramp/2 to d + ramp/2 below the lit level, faded at the region edge."""
+    if L is None: return np.zeros((H, W), np.float32)
+    g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
+    region = IM.face_region(f, m, L, P)
+    illum = cv2.resize(cv2.GaussianBlur(g, (0, 0), 8), (W, H), interpolation=cv2.INTER_AREA)
+    fo = cv2.resize(region.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+    if not (fo > 0.5).any(): return np.zeros((H, W), np.float32)
+    lit = np.percentile(illum[fo > 0.5], REF if ref is None else ref)
+    a = np.clip((lit - illum - (d - ramp / 2)) / ramp, 0, 1)
+    soft = cv2.GaussianBlur((fo > 0.5).astype(np.float32), (0, 0), edge) * (fo > 0.5)
+    return a * np.clip(2 * soft, 0, 1) * ~black
+
+
+def knight(a):
+    """Graded knight's pattern for shade amount a."""
+    return (KRANK < 99) & (a > (KRANK + 0.5) / 4)
 
 
 def shaded(f, m, L, P, black, d, ref=None):
@@ -43,19 +66,21 @@ if __name__ == "__main__":
     j0 = len(idx) // 2; t = IM.render(fr[idx[j0]], ms[idx[j0]], Ls[j0], P)[2]
     bw = [IM.render(fr[i], ms[i], Ls[j], P, t)[0] for j, i in enumerate(idx)]
     sh = [shaded(fr[i], ms[i], Ls[j], P, bw[j], d) for j, i in enumerate(idx)]
-    res = {k: [b | (s & pat) for b, s in zip(bw, sh)] for k, pat in PATTERNS.items()}
+    am = [amount(fr[i], ms[i], Ls[j], P, bw[j], d) for j, i in enumerate(idx)]
+    res = {"knight": [b | (s & PATTERNS["knight"]) for b, s in zip(bw, sh)],
+           "graded": [b | knight(a) for b, a in zip(bw, am)]}
     from PIL import Image, ImageDraw
     S = 3; tw, th = W * S, H * S
     pick = np.linspace(0, len(idx) - 1, min(4, len(idx))).round().astype(int)
     one = lambda x: Image.fromarray(np.where(x, 0, 255).astype(np.uint8)).resize((tw, th), Image.NEAREST)
-    sheet = Image.new("RGB", (len(pick) * (tw + 6) + 60, (len(PATTERNS) + 2) * (th + 6)), (70, 70, 70)); dr = ImageDraw.Draw(sheet)
+    sheet = Image.new("RGB", (len(pick) * (tw + 6) + 60, (len(res) + 2) * (th + 6)), (70, 70, 70)); dr = ImageDraw.Draw(sheet)
     rows = [("source", None), ("shade", None)] + list(res.items())
     for r, (name, fs) in enumerate(rows):
         dr.text((4, r * (th + 6) + th // 2), name, fill=(255, 255, 0))
         for c, j in enumerate(pick):
             if name == "source": im = Image.fromarray(fr[idx[j]]).resize((tw, th))
             elif name == "shade":
-                a = np.where(bw[j], 0, np.where(sh[j], 128, 255)).astype(np.uint8); im = Image.fromarray(a).resize((tw, th), Image.NEAREST)
+                a = np.where(bw[j], 0, 255 - 160 * am[j]).astype(np.uint8); im = Image.fromarray(a).resize((tw, th), Image.NEAREST)
             else: im = one(fs[j])
             sheet.paste(im, (60 + c * (tw + 6), r * (th + 6)))
     sheet.save(f"out/shots/s{n:02d}-hatch.png")
