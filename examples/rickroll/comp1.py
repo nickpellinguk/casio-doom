@@ -23,7 +23,8 @@ if M2 is not None:                                             # landmarks found
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
 FIX = {5, 6}
-SHADE = {6: 0.10}                                   # shot 6: only the clearly shaded side
+SHADE = {6: 0.10}
+REDRAW = {6}                                        # shot 6: every face from the segmenter                                   # shot 6: only the clearly shaded side
 
 
 _SEG = []
@@ -67,7 +68,7 @@ def hair2x(f2, m2, L):
     ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, feature=0.72, h4_sat=175, hairline=0.25)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, shade_d=0.12, shade_ramp=0.15, feature=0.72, h4_sat=175, hairline=0.25)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -103,10 +104,14 @@ for j, i in enumerate(idx):
             if os.path.exists(f"out/src/hi4/{i}.png"):
                 (hair, face), ear = hair4x(i, M2[j]), np.zeros((H, W), bool)
                 iou = (face & hull.astype(bool)).sum() / max(1, (face | hull.astype(bool)).sum())
-                if iou < S5["lm_iou"]:                                 # the landmarks have lost the face (head tipped
-                    g4 = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY).astype(np.float32)   # down): redraw it from the
-                    ref = np.median(g4[face]) if face.any() else 128             # segmenter's face skin: white,
-                    o[face] = (g4 < ref * S5["feature"])[face]                   # only clearly dark features black
+                if iou < S5["lm_iou"] or n in REDRAW:                  # landmarks lost the face, or the shot is
+                    g4 = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY).astype(np.float32)   # drawn this way throughout:
+                    ref = np.median(g4[face]) if face.any() else 128             # face skin from the segmenter,
+                    lit = np.percentile(g4[face], 80) if face.any() else 128      # features clearly dark -> black,
+                    d = (lit - cv2.GaussianBlur(g4, (0, 0), 1.0)) / lit           # shade by darkness against the
+                    a = np.clip((d - S5["shade_d"]) / S5["shade_ramp"], 0, 1)     # lit skin -> graded knight
+                    a[~cv2.erode(face.astype(np.uint8), ONE).astype(bool)] = 0   # (none along the outline)
+                    o[face] = ((g4 < ref * S5["feature"]) | HT.knight(a))[face]
                     print("face redrawn", j, round(float(iou), 2))
             else: hair, ear = hair2x(np.asarray(hi[i]), M2[j], LM2[j])
             hair &= fig; ear &= fig & ~hair
