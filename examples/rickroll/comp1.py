@@ -32,10 +32,14 @@ def hair2x(f2, m2, L):
     h2 = np.zeros(g.shape, np.uint8); cv2.fillConvexPoly(h2, cv2.convexHull((L[:, :2] * 2).astype(np.int32)), 1)
     core = cv2.erode(h2, np.ones((15, 15), np.uint8)).astype(bool)
     ref = np.median(g[core]); chin = int(L[152, 1] * 2)
-    k = m2 & (g < ref * S5["hair_dark"]) & ~h2.astype(bool); k[chin:] = False
+    sat = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 1.5), cv2.COLOR_RGB2HSV)[..., 1].astype(np.float32)
+    sref = np.median(sat[core])                                   # ginger hair: darker or clearly more saturated than the face
+    k = m2 & ((g < ref * S5["hair_dark"]) | (sat > sref + S5["hair_sat"])) & ~h2.astype(bool); k[chin:] = False
+    hb = h2.astype(bool); topr = np.where(hb.any(0), hb.argmax(0), -1)   # everything in the figure above the face's
+    k |= m2 & (np.arange(g.shape[0])[:, None] < topr[None, :] - 4)      # top edge is hair, however brightly lit
     k = cv2.morphologyEx(k.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     return cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
-S5 = dict(hair_hi=0.80, hair_dark=0.80)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=45)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
