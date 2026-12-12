@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Pack the rendered shots for the fx-7000G and report the size.
+
+Frame model: every frame is drawn on top of a BASE, which is either
+  * the shot's static frame (stored once per shot; for a panning shot it is wider than the screen and the
+    frame carries a pixel offset into it), or
+  * the previous frame (not for a shot's first frame), whichever encodes smaller.
+The frame is stored as the byte-wise XOR against the base (96x64 = 64 rows x 12 bytes = 768 bytes, row-major,
+MSB = leftmost pixel), as runs: [skip][count][count literal bytes] ... where skip is a run of unchanged bytes
+(0-255) and count (1-255) the changed bytes that follow; a frame ends with [skip][0]. Static frames are stored
+the same way against a blank screen.
+
+Per frame header: 1 byte = base (0 static, 1 previous) | (pan offset << 1) for panning shots: offset in pixels.
+
+python3 examples/rickroll/encode.py [N ...] -> out/shots/rick.bin, prints a size table"""
+import os, sys
+import numpy as np
+
+W, H, RB = 96, 64, 12
+
+
+def pack(b):
+    """bool (64, w) -> bytes, MSB first."""
+    return np.packbits(b.astype(np.uint8), axis=1)
+
+
+def runs(diff):
+    """XOR byte stream -> skip/count/literal tokens (bytes)."""
+    out = bytearray(); i = 0; n = len(diff)
+    while True:
+        s = 0
+        while i < n and diff[i] == 0 and s < 255: i += 1; s += 1
+        if i >= n: out += bytes([s, 0]); return bytes(out)
+        j = i
+        while j < n and j - i < 255:
+            if diff[j] == 0 and (j + 1 >= n or diff[j + 1] == 0) and (j + 2 >= n or diff[j + 2] == 0): break   # 3 zeros: cheaper to skip
+            j += 1
+        out += bytes([s, j - i]) + bytes(diff[i:j]); i = j
+
+
+def static_of(frames, offs=None, width=W):
+    """The shot's static frame: each pixel's most common value over the shot (placed at the pan offsets)."""
+    acc = np.zeros((H, width)); cnt = np.zeros((H, width))
+    for k, f in enumerate(frames):
+        x = 0 if offs is None else offs[k]
+        acc[:, x:x + W] += f; cnt[:, x:x + W] += 1
+    return acc / np.maximum(cnt, 1) > 0.5
+
+
+def pano_offsets(n, count):
+    p = f"out/layers/pano{n}_2x.npz"
+    if not os.path.exists(p): return None
+    x = np.load(p)["x"]; return np.round(x / 8).astype(int)[:count]
+
+
+def encode_shot(n):
+    fr = np.load(f"out/shots/s{n:02d}-comp.npy")
+    offs = pano_offsets(n, len(fr)); width = W if offs is None else W + int(offs.max())
+    st = static_of(fr, offs, width)
+    sb = pack(st)                                                        # static frame, row-major over its width
+    blob = runs(np.frombuffer(sb.tobytes(), np.uint8))
+    out = bytearray([width // 8 if width % 8 == 0 else width // 8 + 1]) + blob
+    stats = dict(static=len(blob) + 1, frames=[], base=[])
+    prev = None
+    for k, f in enumerate(fr):
+        x = 0 if offs is None else int(offs[k])
+        base_s = st[:, x:x + W]
+        cand = [(0, runs(np.bitwise_xor(pack(f), pack(base_s)).ravel()))]
+        if prev is not None: cand.append((1, runs(np.bitwise_xor(pack(f), pack(prev)).ravel())))
+        b, blob = min(cand, key=lambda c: len(c[1]))
+        out += bytes([b | (x << 1)]) + blob
+        stats["frames"].append(len(blob) + 1); stats["base"].append(b); prev = f
+    return bytes(out), stats
+
+
+if __name__ == "__main__":
+    shots = [int(a) for a in sys.argv[1:]] or [n for n in range(1, 40) if os.path.exists(f"out/shots/s{n:02d}-comp.npy")]
+    allb = bytearray(); tot_frames = 0
+    print("shot frames  static  frames-total  avg/frame  prev-based")
+    for n in shots:
+        b, s = encode_shot(n); allb += b; tot_frames += len(s["frames"])
+        print(f"{n:4d} {len(s['frames']):6d} {s['static']:7d} {sum(s['frames']):13d} {sum(s['frames']) / len(s['frames']):10.0f} "
+              f"{sum(s['base']):5d}/{len(s['base'])}")
+    open("out/shots/rick.bin", "wb").write(allb)
+    print(f"total {len(allb)} bytes for {tot_frames} frames ({len(allb) / tot_frames:.0f} B/frame); raw would be {tot_frames * 768}")
