@@ -20,18 +20,22 @@ PATTERNS = {"50%": (xx + yy) % 2 == 0, "knight": (xx + 2 * yy) % 5 == 0, "25%": 
 SHOT = {1: dict(hmax=9, near=0.05)}                 # the same per-shot fixes as motion.py
 
 
-def shaded(f, m, L, P, black, d):
+REF = 80                                            # lit level: this percentile of the face's lighting
+
+
+def shaded(f, m, L, P, black, d, ref=None):
     if L is None: return np.zeros((H, W), bool)
     g = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
     region = IM.face_region(f, m, L, P)
     illum = cv2.resize(cv2.GaussianBlur(g, (0, 0), 8), (W, H), interpolation=cv2.INTER_AREA)
     fo = cv2.resize(region.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
     if not fo.any(): return fo
-    return fo & (illum < np.median(illum[fo]) - d) & ~black
+    lit = np.percentile(illum[fo], REF if ref is None else ref)
+    return fo & (illum < lit - d) & ~black
 
 
 if __name__ == "__main__":
-    n = int(sys.argv[1]); d = float(sys.argv[2]) if len(sys.argv) > 2 else 0.04
+    n = int(sys.argv[1]); d = float(sys.argv[2]) if len(sys.argv) > 2 else 0.07
     P = dict(IM.PRESETS["flat8"], **SHOT.get(n, {}))
     fr = LY.load("out/src/rick30.mp4", 12.5); ms = np.load("out/layers/mattes.npy"); shot = LY.cuts(fr)
     idx = np.flatnonzero(shot == n); LM = FC.landmarks(fr[idx])
