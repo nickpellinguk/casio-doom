@@ -59,6 +59,7 @@ SHOTS = {
     2: dict(plate=dict(sig=12, off=3, stone="50%")),
     5: dict(plate=dict(sig=20, off=8, stone="50%")),
     7: dict(plate=dict(sig=20, off=8, stone="50%")),
+    8: dict(tone=dict(dark=0.30, light=0.55)),                                                # brick wall, lit arch
     6: dict(plate=dict(sig=20, off=8, stone="50%")),                                           # irregular tracery screen
 }
 
@@ -74,9 +75,18 @@ def from_plate(n, sig=12, off=3, stone="50%"):
     return STONE[stone] & ~op, op
 
 
+def from_tone(n, dark=0.30, light=0.55, frame=None):
+    """Plain walls by tone (from the frame, else the clean plate): dark -> 50% checker, middle -> knight, light -> white."""
+    p = frame if frame is not None else np.load("out/layers/layers.npz")[f"plate{n}"]
+    g = cv2.resize(cv2.cvtColor(p, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255, (W, H), interpolation=cv2.INTER_AREA)
+    g = cv2.GaussianBlur(g, (0, 0), 1)
+    return np.where(g < dark, CHECK, np.where(g < light, STONE["knight"], False)), g >= light
+
+
 def layer(n):
     G = SHOTS[n]
     if "plate" in G: return from_plate(n, **G["plate"])
+    if "tone" in G: return from_tone(n, **G["tone"])
     glass = np.zeros((H, W), np.uint8)
     for w in G["windows"]: cv2.fillPoly(glass, [np.round(w / K).astype(np.int32)], 1)
     for x, y, r in G["roses"]:                      # centred on a black checker square, so all read the same size
