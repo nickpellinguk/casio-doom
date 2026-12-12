@@ -3,7 +3,7 @@
   floor     white; its shadow band (from the clean plate) as graded knight's pattern
   figure    black outline all round, white ring beyond (white trousers on a pale floor need it)
   trousers  white; folds and the shaded side as graded knight's pattern
-  shoe      black, the sole's front edge highlight in white; the shadow under it 50% checker
+  shoe      black, the highlight along its front upper edge in white; the shadow under it 50% checker
   pole      the mic stand, in front of everything: 2-px black line, white either side
     python3 examples/rickroll/s03.py  -> out/shots/s03-comp.npy, -comp.png, -comp-quarter.gif, -comp.gif"""
 import os, sys
@@ -65,13 +65,18 @@ def frame(f, m, plate_shade=None):
     o[ring2] = False; o[ring1] = True
     o[cloth] = HT.knight(cloth_a)[cloth]
     o[shoe] = True
-    # the front edge highlight: a white line one row above the sole's bottom edge, along the front of the shoe
+    # the highlight on the front upper edge: a white line one row inside the shoe's top edge, over the toe
     cols = np.nonzero(shoe.any(0))[0]
     if len(cols):
-        bot = H - 1 - shoe[::-1].argmax(0)
         x0, x1 = cols.min() + 1, int(cols.min() + S["front"] * (cols.max() - cols.min()))
-        for x in range(x0, x1 + 1):
-            if shoe[bot[x] - 1, x] and shoe[bot[x] - 2, x]: o[bot[x] - 1, x] = False
+        pad = np.pad(shoe, 1)
+        above = ~pad[:-2, 1:-1] | ~pad[:-2, :-2] | ~pad[:-2, 2:]          # open to the top (8-neighbours)
+        edge = shoe & above                                                # the upper edge, kept black
+        inner = shoe & ~edge & np.roll(edge, 1, 0)                         # the row just inside it
+        inner |= shoe & ~edge & ~inner & (np.roll(edge, 1, 1) | np.roll(edge, -1, 1)) & np.roll(np.roll(edge, 1, 0), 1, 1)
+        band = np.zeros_like(shoe); band[:, x0:x1 + 1] = True
+        ok = inner & band & np.roll(shoe & ~edge, -1, 0)                   # with black still below it
+        o[ok] = False
     o[under] = (CHECK & under)[under]
     px = int(round(pole_x(f) / K))                                 # the stand, in front: 2 px black, white either side
     o[:, max(0, px - 1):px + 3] = False; o[:, px:px + 2] = True
