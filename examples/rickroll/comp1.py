@@ -160,7 +160,8 @@ for j, i in enumerate(idx):
                 fh_ = face.copy(); fh_[brow:] = False
                 o[fh_ & ~hair] = False
     if n in CLOTHES_BLACK and os.path.exists(f"out/src/hi4/{i}.png"):   # clothes: plain black, no modelling
-        hair4x(i, ms[i] > 0.5); o[_SEG[2][1] & fig] = True
+        hb, _ = hair4x(i, ms[i] > 0.5); o[_SEG[2][1] & fig] = True
+        dk = hb & fig & o; o[dk] = (np.indices((H, W)).sum(0) % 2 == 0)[dk]   # fair hair: its dark parts 50%, never solid
     if n in OUTLINE:                                               # whole figure: black outline, white gap beyond
         r1 = cv2.dilate(fig.astype(np.uint8), ONE).astype(bool) & ~fig
         r2 = cv2.dilate(r1.astype(np.uint8), ONE).astype(bool) & ~fig & ~r1
