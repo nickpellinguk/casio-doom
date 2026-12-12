@@ -49,10 +49,11 @@ S = -0.1                                            # pier lean (dx per dy) in s
 SHOTS = {
     1: dict(
         windows=[np.array([(0, 0), (46, 0), (46 + S * 256, 256), (0, 256)]),     # far left, cut by the frame
-                 lancet(62, 128, 92, 40, S), lancet(312, 364, 92, 46, S)],
-        roses=[(80, 30, 8), (138, 36, 8), (352, 40, 8)],                          # (x, y, r) tracery openings
-        rows=range(96, 256, 16),                                                  # horizontal leading
-        cols=[(0, (14, 30)), (1, (78, 94, 110)), (2, (328, 344))],                # (window, x at its springing line)
+                 lancet(62, 128, 92, 40, S), lancet(187, 253, 92, 40, S),         # middle one: the pattern repeated
+                 lancet(312, 364, 92, 46, S)],                                    # behind Rick at the same pitch
+        roses=[(80, 30, 8), (138, 36, 8), (263, 36, 8), (352, 40, 8)],            # (x, y, r) tracery openings
+        rows=range(32, 256, 32),                                                  # horizontal leading, every other bar
+        cols=[(0, (-2, 30)), (1, (79, 111)), (2, (204, 236)), (3, (338,))],       # (window, x at the springing line)
         spring=92),
 }
 
@@ -68,11 +69,14 @@ def layer(n):
         for y in G["rows"]:
             s = side_at(w, y)
             if s: dotted(lead, (int(np.ceil(s[0] / K)) + 1, round(y / K)), (int(s[1] // K) - 1, round(y / K)))
-    for wi, xs in G["cols"]:
-        w = G["windows"][wi]; top = w[:, 1].min() if wi == 0 else G["spring"]
+    for wi, xs in G["cols"]:                        # verticals run from the arch down; clipped to the glass below
+        w = G["windows"][wi].astype(np.float32)
         for x in xs:
-            dotted(lead, (round((x + S * (top - G["spring"])) / K), round(top / K) + 1),
-                   (round((x + S * (256 - G["spring"])) / K), H - 1))
+            at = lambda y: (x + S * (y - G["spring"]), y)
+            inside = [y for y in range(0, 257, 2) if cv2.pointPolygonTest(w, at(y), True) >= K]
+            if not inside: continue
+            y0 = min(inside)
+            dotted(lead, (round(at(y0)[0] / K), round(y0 / K)), (round(at(256)[0] / K), H - 1))
     return (CHECK & ~glass) | (lead & glass), glass
 
 
