@@ -24,7 +24,7 @@ def book(parts, name):
     return np.unpackbits(u[order[:K_]].astype('>u2').view(np.uint8).reshape(-1,2),axis=1)
 if TWO: CB_BG, CB_FG = book(bgt, "backgrounds"), book(fgt, "foregrounds")
 else: CB_BG = CB_FG = book(bgt + fgt, "all")
-NSMALL=[]
+NSMALL=[]; LIT=[]
 def quant(V, cbits):
     d=(V[:,None,:]!=cbits[None]).sum(2); a=d.argmin(1); return a, d[np.arange(len(V)),a]
 tot=2*K_ * (2 if TWO else 1); err=0; npx=0; OUT=[]
@@ -56,6 +56,14 @@ for n,fr,bg,o in shots:
                 b+=2+(j-i)*BITS/8; i=j
         costs=[cost(c) for c in cand]; ci=int(np.argmin(costs)); best=costs[ci]
         hi=fa[cand[ci]!=0]; small=len(hi)==0 or hi.max()<256          # every stored index fits in 8 bits
+        ch=cand[ci]!=0; i=0; N_=len(ch)
+        while i<N_:                                                   # literal spans actually stored, as cost() forms them
+            s_=0
+            while i<N_ and not ch[i] and s_<255: i+=1; s_+=1
+            if i>=N_: break
+            j=i
+            while j<N_ and j-i<255 and (ch[j] or (j+1<N_ and ch[j+1])): j+=1
+            LIT.extend(fa[i:j].tolist()); i=j
         NSMALL.append((n,k,small,int((hi>=256).sum()),len(hi)))
         if small and BITS>8: best=best*0+cost8(cand[ci])              # per-frame flag: 8-bit indices
         img=dec.reshape(16,24,4,4).transpose(0,2,1,3).reshape(64,96)
@@ -73,3 +81,16 @@ def lcd(x):
     img[K-1::K]=(img[K-1::K]*0.9).astype(np.uint8); img[:,K-1::K]=(img[:,K-1::K]*0.9).astype(np.uint8); return img
 ims=[Image.fromarray(lcd(f.astype(bool))).quantize(8) for f in OUT]
 ims[0].save(f"out/shots/rick-10s-step{STEP}-vq4{'-two' if TWO else ''}{'-k'+str(K_) if K_!=256 else ''}{'-nopan' if '--nopan' in sys.argv else ''}{'-to'+str(LAST) if LAST!=11 else ''}.gif",save_all=True,append_images=ims[1:],duration=160,loop=0)
+
+import heapq, collections
+def huff(sym):
+    c=collections.Counter(sym); h=[(v,i,{k:0}) for i,(k,v) in enumerate(c.items())]; heapq.heapify(h); t=len(h)
+    while len(h)>1:
+        a=heapq.heappop(h); b=heapq.heappop(h); t+=1
+        heapq.heappush(h,(a[0]+b[0],t,{k:d+1 for k,d in {**a[2],**b[2]}.items()}))
+    L=h[0][2]; return sum(c[k]*L[k] for k in c), L, c
+bits,L,c=huff(LIT); n=len(LIT)
+ent=-sum(v*np.log2(v/n) for v in c.values())
+tab=len(L)*4//8   # code lengths, 4 bits per entry
+print(f"stored frame indices: {n}, fixed {BITS}-bit = {n*BITS//8} B, Huffman = {bits//8} B (+{tab} B length table), entropy {ent/8:.0f} B, avg {bits/n:.2f} bits, max code {max(L.values())} bits")
+print(f"total with Huffman indices: ~{tot - n*BITS//8 + bits//8 + tab} B")
