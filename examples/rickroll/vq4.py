@@ -4,9 +4,16 @@ STEP=int(sys.argv[1]) if len(sys.argv)>1 and sys.argv[1].isdigit() else 2
 def blocks(b):  # (64,w) -> (16, w/4, 16) tile vectors
     h,w=b.shape; return b.reshape(16,4,w//4,4).transpose(0,2,1,3).reshape(16,w//4,16)
 shots=[]
+DROP={int(a):[int(x) for x in b.split(",")] for a,b in (q.split(":") for q in sys.argv[sys.argv.index("--drop")+1].split(";"))} if "--drop" in sys.argv else {}
+SLOTS=[]
 LAST=int(sys.argv[sys.argv.index("--last")+1]) if "--last" in sys.argv else 11
 for n in range(1,LAST+1):
     fr=np.load(f"out/shots/s{n:02d}-comp.npy")[::STEP]; offs=E.pano_offsets(n,999)
+    sl=[1]*len(fr)
+    for d in sorted(DROP.get(n,()),reverse=True):                 # drop frame d: the one before it is held a slot longer
+        sl[d-1]+=sl[d]; del sl[d]; fr=np.delete(fr,d,0)
+        if offs is not None: offs=np.delete(offs,d)
+    SLOTS.extend(sl)
     bg=np.load(f"out/shots/s{n:02d}-bg.npy").astype(bool) if __import__('os').path.exists(f"out/shots/s{n:02d}-bg.npy") else E.static_of(fr,None,96)
     o=None if offs is None else np.clip(offs[::STEP],0,bg.shape[1]-96)
     if "--nopan" in sys.argv and o is not None: x0=int(o[0]); bg=bg[:,x0:x0+96]; o=None   # wide bg -> one fixed screen
@@ -97,4 +104,4 @@ tab=len(L)*4//8   # code lengths, 4 bits per entry
 print(f"stored frame indices: {n}, fixed {BITS}-bit = {n*BITS//8} B, Huffman = {bits//8} B (+{tab} B length table), entropy {ent/8:.0f} B, avg {bits/n:.2f} bits, max code {max(L.values())} bits")
 print(f"total with Huffman indices: ~{tot - n*BITS//8 + bits//8 + tab} B")
 
-import pickle; pickle.dump(dict(cb=CB_FG, rec=REC, out=[o.astype(bool) for o in OUT], step=STEP), open(f"out/shots/vq4-k{K_}-to{LAST}-step{STEP}.pkl","wb"))
+import pickle; pickle.dump(dict(cb=CB_FG, rec=REC, out=[o.astype(bool) for o in OUT], step=STEP, slots=SLOTS), open(f"out/shots/vq4-k{K_}-to{LAST}-step{STEP}{'-drop' if DROP else ''}.pkl","wb"))

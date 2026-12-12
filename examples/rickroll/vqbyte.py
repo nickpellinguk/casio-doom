@@ -21,9 +21,9 @@ from vqplay import Asm, CMD, DAT, D, XR, ROOT, HOOK, CODE, FB, ST, PERM, spans, 
 from vqplay import BIT, V, T, PL, PH, NF, SHL, SHH, CNT, STOPL, STOPH, B0, V0, K2, S2
 
 PA, PB = 0x0000, 0x0400                       # codebook planes: ranks 0-255, 256-511
-SYMS, SYMC, NEXTPG, SHOTS, DTAB = 0x0800, 0x0900, 0x0A00, 0x0B00, 0x0B10
+TABS = 0x0800                                 # skip symbols, count symbols, shot lengths, frame delays, packed
 DLO, DHI, D1, D2 = 0x68, 0x69, 0x6A, 0x6B
-STREAM0 = 0x0C00
+
 R = 0x01                                      # bank 0: the index byte (plane offset)
 
 
@@ -61,7 +61,8 @@ def build_stream(Dk):
     return shots, order, CS, CC, bytes(out), dict(indices=nidx, bitbytes=(nbit[0] + 7) // 8)
 
 
-def emit(CS, CC, stop_after=None, delay=None):
+def emit(CS, CC, lay, stop_after=None, delay=None):
+    SYMS, SYMC, SHOTS, DTAB, STREAM0, JUMPS = lay
     a = Asm(CODE)
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -174,15 +175,17 @@ def emit(CS, CC, stop_after=None, delay=None):
     a.ldm(BIT, BIT, ireg=1, bank1=True)
     a.movrr(T, 0x39); a.an(T, 0xFF); calz(a, "hop")
     a.stc(T); a.rou(BIT); a.rtn()
-    a.label("hop")                                                   # IY ran onto a new page: the stream's next page
-    a.movrr(0x5A, 0x38)                                              # keep I0's low byte (a fetched index)
-    a.ldw(0, NEXTPG); a.movrr0(B0, 0x79); a.ld_ro(0x59, B0, ireg=0)
-    a.movrr0(B0, 0x59); a.movrr(0x79, B0); a.movrr0(0x38, 0x5A); a.rtn()
+    a.label("hop")                                                   # IY ran onto a page past a stretch of stream: jump on
+    a.movrr0(B0, 0x79)
+    for q, tgt in JUMPS:
+        a.movrr(0x59, B0); a.sb(0x59, q); a.jmp(f"hp{q}", cc="NZ"); a.ld(0x79, tgt); a.rtn()
+        a.label(f"hp{q}")
+    a.rtn()
     return a
 
 
-def pages_free(code_end):
-    pg = list(range(STREAM0 >> 8, 0x18)) + list(range((code_end + 255) >> 8, 0x39))
+def pages_free(stream0, code_end):
+    pg = list(range(stream0 >> 8, 0x18)) + list(range((code_end + 255) >> 8, 0x39))
     for s, e in XR.high_free(): pg += list(range((s + 255) >> 8, e >> 8))
     return pg
 
@@ -196,17 +199,21 @@ def build(pkl, stop_after=None, delay=None):
     for r, s in enumerate(order):
         a_ = adr(r) if r < 254 else 1024 + adr(r - 254) if r < 510 else adr(r - 510 + 0xFE)
         cbt[a_:a_ + 4] = bytes(lcd_nibbles(Dk["cb"][s]))
-    syms = bytes(CS.order) + bytes(256 - len(CS.order)); symc = bytes(CC.order) + bytes(256 - len(CC.order))
+    syms, symc = bytes(CS.order), bytes(CC.order)
     shotab = bytes(len(fr) for _, _, fr in shots) + b"\0"
-    dtab = bytes(v for d in delay for v in d) if delay else b""
-    assert DTAB + len(dtab) <= STREAM0
-    a = emit(CS, CC, stop_after, delay); code = a.assemble()
-    pg = pages_free(CODE + len(code))
+    dtab = bytes(v for d in delay for v in d) if delay else bytes(2 * sum(len(fr) for _, _, fr in shots))
+    SYMS = TABS; SYMC = SYMS + len(syms); SHOTS = SYMC + len(symc); DTAB = SHOTS + len(shotab)
+    STREAM0 = (DTAB + len(dtab) + 255) & ~255
+    code_len = 0
+    while True:
+        pg = pages_free(STREAM0, CODE + code_len)
+        jumps = [((p + 1) & 255, q) for p, q in zip(pg, pg[1:]) if q != p + 1]
+        a = emit(CS, CC, (SYMS, SYMC, SHOTS, DTAB, STREAM0, jumps), stop_after, delay); code = a.assemble()
+        if len(code) == code_len: break
+        code_len = len(code)
     need = (len(stream) + 255) // 256
     assert need <= len(pg), f"stream {len(stream)} B needs {need} pages, {len(pg)} free"
-    nxt = bytearray(256)
-    for p, q in zip(pg, pg[1:]): nxt[(p + 1) & 255] = q
-    blobs = [(PA, bytes(cbt)), (SYMS, syms), (SYMC, symc), (NEXTPG, bytes(nxt)), (SHOTS, shotab), (CODE, code)] + ([(DTAB, dtab)] if dtab else [])
+    blobs = [(PA, bytes(cbt)), (TABS, syms + symc + shotab + dtab), (CODE, code)]
     for k in range(need): blobs.append((pg[k] << 8, stream[256 * k:256 * k + 256]))
     dst = os.path.join(ROOT, "out", "rom-vqbyte"); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
@@ -215,13 +222,13 @@ def build(pkl, stop_after=None, delay=None):
     XR.wipe(rom1); XR.place(rom1, blobs)
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    info = dict(code=len(code), stream=len(stream), free=(len(pg) - need) * 256, **st)
+    info = dict(code=len(code), stream=len(stream), free=(len(pg) - need) * 256 + 256 * need - len(stream), **st)
     return a.labels, dst, info, model(shots, Dk["cb"]), Dk
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("pkl"); ap.add_argument("--fps", type=float, default=12.5)
-    ap.add_argument("--check", default="0,1,2,10,40,80,116")
+    ap.add_argument("--check", default="0,1,2,10,40,80,116,120,126")
     o = ap.parse_args()
     labels, dst, info, want, Dk = build(o.pkl)
     assert all((w == r).all() for w, r in zip(want, Dk["out"]))
@@ -239,21 +246,22 @@ if __name__ == "__main__":
         err = P.fxbench(f"wait 2500\npress AC\nwait {len(want) * 200 + 1000}\n", labels, dst, "A", "B", marks=True)
         return np.array([int(l.split()[1]) for l in err.splitlines() if l.startswith("MARK ")])
     n = len(want); period = 910000 / o.fps
+    cum = np.cumsum(Dk.get("slots") or [1] * n)                     # slot ends: held frames take two
     m0 = marks([(0, 0)] * n); dur = np.diff(m0)[:n]
     delays, t, lag = [], 0.0, []
     for k, d in enumerate(dur):                                      # pad each frame to its slot on an absolute clock
-        pad = max(0, int(round(((k + 1) * period - (t + d)) / 20)))
+        pad = max(0, int(round((cum[k] * period - (t + d)) / 20)))
         hi, lo = divmod(min(pad, 255 * 257), 257); lo = min(lo, 255)
-        delays.append((hi, lo)); t += d + 20 * (257 * hi + lo); lag.append(t - (k + 1) * period)
+        delays.append((hi, lo)); t += d + 20 * (257 * hi + lo); lag.append(t - cum[k] * period)
     m = marks(delays); real = np.diff(m)[:n]
     end = m[n] - m[0]
     print(f"unpaced frames: mean {dur.mean():.0f}, median {np.median(dur):.0f}, max {dur.max()} cycles; budget {period:.0f} at {o.fps:g} fps")
-    print(f"paced: {n} frames in {end / 910000:.2f} s (target {n / o.fps:.2f} s); worst lag {max(lag) / period:.2f} frames; "
+    print(f"paced: {n} frames in {end / 910000:.2f} s (target {cum[-1] / o.fps:.2f} s); worst lag {max(lag) / period:.2f} frames; "
           f"frames shown late: {sum(l > 1000 for l in lag)}")
     labels, dst, *_ = build(o.pkl, delay=delays)
     rec = os.path.join(ROOT, "out", "vq-rec"); os.makedirs(rec, exist_ok=True)
     for f in os.listdir(rec): os.remove(os.path.join(rec, f))
-    P.fxbench(f"wait 2500\npress AC\nscale 1\nrecord {rec} 20\nwait {int(n / o.fps * 1000) + 2500}\nrecord off\n", labels, dst)
+    P.fxbench(f"wait 2500\npress AC\nscale 1\nrecord {rec} 20\nwait {int(cum[-1] / o.fps * 1000) + 2500}\nrecord off\n", labels, dst)
     fr = [np.array(D.read_pgm(os.path.join(rec, f)), bool) for f in sorted(os.listdir(rec))]
     hit = [next((i for i, w in enumerate(want) if (w == f).all()), None) for f in fr]
     seen = sorted({h for h in hit if h is not None})
@@ -261,7 +269,7 @@ if __name__ == "__main__":
     from PIL import Image
     first = next(i for i, h in enumerate(hit) if h == 0); ms = 1000 / o.fps
     ims = [Image.fromarray(np.where(fr[min(first + int(round(j * ms / 20)), len(fr) - 1)], 40, 200).astype(np.uint8)).resize((384, 256), Image.NEAREST)
-           for j in range(n)]
-    gif = os.path.join(ROOT, "out", "rick-vqbyte-casio.gif")
+           for j in range(int(cum[-1]))]
+    gif = os.path.join(ROOT, "out", f"rick-vqbyte-casio-{n}.gif")
     ims[0].save(gif, save_all=True, append_images=ims[1:], duration=int(ms), loop=0); print("wrote", gif)
     print("all checks pass" if ok else "MISMATCH")
