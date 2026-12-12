@@ -29,6 +29,10 @@ if n == 8:                                                     # the wall from f
     rows = lines.sum(1) > 0.25 * np.maximum(1, vis.sum(1) / 2)
     fill = occ & ~light
     BG8 = np.where(fill, BG.CHECK & ~rows[:, None], BG8)
+    h5 = cv2.resize(cv2.cvtColor(np.asarray(hi[k5]), cv2.COLOR_RGB2HSV)[..., 0].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
+    pillar = light & ~occ & (h5 > 90) & (h5 < 135)             # the pale blue wall at the right: knight's 20%
+    pillar = cv2.morphologyEx(pillar.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+    BG8 = np.where(pillar, BG.STONE["knight"], BG8)
 FIX = {5, 6, 7, 8}
 SHADE = {6: 0.10}
 REDRAW = {6, 8}                                        # shot 6: every face from the segmenter                                   # shot 6: only the clearly shaded side
