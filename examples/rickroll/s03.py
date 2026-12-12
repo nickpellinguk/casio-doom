@@ -3,7 +3,7 @@
   floor     white; its shadow band (from the clean plate) as graded knight's pattern
   figure    black outline all round, white ring beyond (white trousers on a pale floor need it)
   trousers  white; folds and the shaded side as graded knight's pattern
-  shoe      black, the highlight along its front upper edge in white; the shadow under it 50% checker
+  shoe      black, the shine across the toe as a white line; the shadow under it 50% checker
   pole      the mic stand, in front of everything: 2-px black line, white either side
     python3 examples/rickroll/s03.py  -> out/shots/s03-comp.npy, -comp.png, -comp-quarter.gif, -comp.gif"""
 import os, sys
@@ -16,7 +16,7 @@ from PIL import Image
 N, W, H, K = 3, 96, 64, 4
 ONE = np.ones((3, 3), np.uint8)
 CHECK = np.indices((H, W)).sum(0) % 2 == 0
-S = dict(shoe_dark=0.42, shoe_core=0.30, shadow_dark=0.55, warm=1, front=0.6, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
+S = dict(shoe_dark=0.42, shoe_core=0.30, shadow_dark=0.55, warm=1, toe=0.45, shine_at=0.62, cloth_d=0.04, cloth_ramp=0.10, floor_d=0.045, floor_ramp=0.025)
 
 
 def grey(f): return cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
@@ -65,18 +65,14 @@ def frame(f, m, plate_shade=None):
     o[ring2] = False; o[ring1] = True
     o[cloth] = HT.knight(cloth_a)[cloth]
     o[shoe] = True
-    # the highlight on the front upper edge: a white line one row inside the shoe's top edge, over the toe
+    # the shine across the toe: a white line about two-thirds of the way down the shoe, over the front part
     cols = np.nonzero(shoe.any(0))[0]
     if len(cols):
-        x0, x1 = cols.min() + 1, int(cols.min() + S["front"] * (cols.max() - cols.min()))
-        pad = np.pad(shoe, 1)
-        above = ~pad[:-2, 1:-1] | ~pad[:-2, :-2] | ~pad[:-2, 2:]          # open to the top (8-neighbours)
-        edge = shoe & above                                                # the upper edge, kept black
-        inner = shoe & ~edge & np.roll(edge, 1, 0)                         # the row just inside it
-        inner |= shoe & ~edge & ~inner & (np.roll(edge, 1, 1) | np.roll(edge, -1, 1)) & np.roll(np.roll(edge, 1, 0), 1, 1)
-        band = np.zeros_like(shoe); band[:, x0:x1 + 1] = True
-        ok = inner & band & np.roll(shoe & ~edge, -1, 0)                   # with black still below it
-        o[ok] = False
+        top, bot = shoe.argmax(0), H - 1 - shoe[::-1].argmax(0)
+        x0, x1 = cols.min() + 2, int(cols.min() + S["toe"] * (cols.max() - cols.min()))
+        for x in range(x0, x1 + 1):
+            y = int(round(top[x] + S["shine_at"] * (bot[x] - top[x])))
+            if top[x] < y < bot[x]: o[y, x] = False
     o[under] = (CHECK & under)[under]
     px = int(round(pole_x(f) / K))                                 # the stand, in front: 2 px black, white either side
     o[:, max(0, px - 1):px + 3] = False; o[:, px:px + 2] = True
