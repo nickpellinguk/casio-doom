@@ -17,6 +17,7 @@ bg = BG.layer(n)[0] if n in BG.SHOTS else np.zeros((H, W), bool)
 hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shirt: alternate rows
 mics = MC.track([hi[i] for i in idx], n)
 ONE = np.ones((3, 3), np.uint8)
+FIX = {5}
 out = []
 for j, i in enumerate(idx):
     b = IM.render(fr[i], ms[i], Ls[j], P, t)[0]
@@ -31,6 +32,23 @@ for j, i in enumerate(idx):
         ring1 = cv2.dilate(head.astype(np.uint8), ONE).astype(bool) & ~fig
         ring2 = cv2.dilate(ring1.astype(np.uint8), ONE).astype(bool) & ~fig & ~ring1
         o[ring2] = False; o[ring1] = True
+    if n in FIX:                                                   # per-shot drawing fixes
+        sm = cv2.resize(fr[i], (W, H), interpolation=cv2.INTER_AREA)
+        ycc = cv2.cvtColor(cv2.GaussianBlur(sm, (3, 3), 0), cv2.COLOR_RGB2YCrCb).astype(np.int32)
+        skin = fig & (ycc[..., 1] > 140) & (ycc[..., 2] < 128) & (ycc[..., 0] > 70)
+        if Ls[j] is not None:
+            chin = int(np.ceil(Ls[j][152, 1] / 4)) + 1; top = int(Ls[j][10, 1] / 4); cx = Ls[j][1, 0] / 4
+            hands = skin.copy(); hands[:chin + 2] = False              # hands: skin below the chin
+            hands = cv2.morphologyEx(hands.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
+            o[cv2.dilate(hands.astype(np.uint8), ONE).astype(bool) & ~hands] = True   # black outline round the hands
+            hull = np.zeros((H, W), np.uint8)                          # the face: landmark hull, so ginger hair
+            cv2.fillConvexPoly(hull, cv2.convexHull((Ls[j][:, :2] / 4).astype(np.int32)), 1)   # isn't taken for skin
+            brow = int(Ls[j][334, 1] / 4)
+            hair = fig & ~hull.astype(bool); hair[brow + 1:] = False
+            ys = np.flatnonzero(hair.any(1))
+            if len(ys):                                                # keep the white highlight only along the top
+                band = ys[0] + 2
+                hair[:band] = False; hair[:, : int(cx)] = False; o[hair] = True
     o = MC.draw(o, mics[j])                                        # the mic: front vector layer
     out.append(o)
 np.save(f"out/shots/s{n:02d}-comp.npy", np.array(out))
