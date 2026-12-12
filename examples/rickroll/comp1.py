@@ -27,20 +27,31 @@ SHADE = {6: 0.10}                                   # shot 6: only the clearly s
 
 
 def hair2x(f2, m2, L):
-    """Hair at 2x: inside the figure above the chin, darker than the face's skin, outside the face itself."""
-    g = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 1.5), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
-    h2 = np.zeros(g.shape, np.uint8); cv2.fillConvexPoly(h2, cv2.convexHull((L[:, :2] * 2).astype(np.int32)), 1)
-    core = cv2.erode(h2, np.ones((15, 15), np.uint8)).astype(bool)
-    ref = np.median(g[core]); chin = int(L[152, 1] * 2)
-    hsv = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 1.5), cv2.COLOR_RGB2HSV).astype(np.float32)
-    sat, hue = hsv[..., 1], hsv[..., 0]
-    sref, href = np.median(sat[core]), np.median(hue[core])           # hair is more orange than skin: a hue step                                   # ginger hair: darker or clearly more saturated than the face
-    k = m2 & ((g < ref * S5["hair_dark"]) | ((sat > sref + S5["hair_sat"]) & (hue > href + S5["hair_hue"]))) & ~h2.astype(bool); k[chin:] = False
-    hb = h2.astype(bool); topr = np.where(hb.any(0), hb.argmax(0), -1)   # everything in the figure above the face's
-    fh = L[152, 1] * 2 - L[10, 1] * 2                                    # face height; the hairline sits well above
-    k |= m2 & (np.arange(g.shape[0])[:, None] < topr[None, :] - S5["hairline"] * fh)   # the landmarks' top edge
-    k = cv2.morphologyEx(k.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    return cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
+    """Hair and ears at 2x, by example. Skin is sampled from the middle of the face, hair from the figure well above
+    the face; every other pixel of the head (outside the face landmarks, above the chin) goes to the nearer of the
+    two colour models. Returns (hair, ears) at screen res."""
+    lab = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 1.5), cv2.COLOR_RGB2LAB).astype(np.float32)
+    h2 = np.zeros(m2.shape, np.uint8); cv2.fillConvexPoly(h2, cv2.convexHull((L[:, :2] * 2).astype(np.int32)), 1)
+    hb = h2.astype(bool); core = cv2.erode(h2, np.ones((15, 15), np.uint8)).astype(bool)
+    chin = int(L[152, 1] * 2); fh = (L[152, 1] - L[10, 1]) * 2
+    topr = np.where(hb.any(0), hb.argmax(0), 10 ** 6)
+    above = m2 & (np.arange(m2.shape[0])[:, None] < topr[None, :] - S5["hairline"] * fh)
+    g = lab[..., 0]; dark = m2 & ~hb & (g < np.median(g[core]) * 0.6); dark[chin:] = False
+    hs = above | dark                                                 # hair examples: above the face, or clearly dark
+    def model(x):
+        x = x.reshape(-1, 3); mu = x.mean(0); C = np.cov(x.T) + np.eye(3) * 4; return mu, np.linalg.inv(C)
+    def dist(mu, Ci):
+        d = lab - mu; return np.einsum("...i,ij,...j->...", d, Ci, d)
+    head = m2 & ~hb; head[int(L[1, 1] * 2 + 0.15 * fh):] = False   # down to the ear lobes, not the neck
+    if hs.sum() < 50 or core.sum() < 50:
+        hair, ear = hs, np.zeros_like(hs)
+    else:
+        dh, ds = dist(*model(lab[hs])), dist(*model(lab[core]))
+        hair = head & (dh < ds) | above; ear = head & ~hair
+    hair = cv2.morphologyEx(hair.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
+    return lo(hair), lo(ear)
 S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, hairline=0.25)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
@@ -74,7 +85,8 @@ for j, i in enumerate(idx):
             hull = np.zeros((H, W), np.uint8)                          # the face: landmark hull, so ginger hair
             cv2.fillConvexPoly(hull, cv2.convexHull((Ls[j][:, :2] / 4).astype(np.int32)), 1)   # isn't taken for skin
             brow = int(Ls[j][334, 1] / 4)
-            hair = hair2x(np.asarray(hi[i]), M2[j], LM2[j]) & fig       # hair found in the 2x image
+            hair, ear = hair2x(np.asarray(hi[i]), M2[j], LM2[j]); hair &= fig; ear &= fig & ~hair
+            o[ear] = False                                             # ears: plain white, no shade       # hair found in the 2x image
             first = hair & (np.cumsum(hair, 0) == 1)                   # the top pixel of the hair in each column
             gy = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY) / 255.0
             lit = np.zeros((H, W), bool); lit[:, : int(cx)] = True     # light from the top left: highlight on the left half only
