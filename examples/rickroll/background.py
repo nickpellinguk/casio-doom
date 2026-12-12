@@ -63,6 +63,7 @@ SHOTS = {
     6: dict(plate=dict(sig=20, off=8, stone="50%")),                                           # irregular tracery screen
 }
 
+SHOTS[11] = SHOTS[1]
 SHOTS[6] = SHOTS[1]                                 # the same window: reuse shot 1's traced background exactly
 
 

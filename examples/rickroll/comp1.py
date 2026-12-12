@@ -22,7 +22,7 @@ if M2 is not None:                                             # landmarks found
     sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
-OUTLINE = {9, 10}
+OUTLINE = {9, 10, 11}
 PANO = {}
 if n == 10:                                                    # one wide arcade the camera pans across
     z = np.load(f"out/layers/pano{n}_2x.npz"); PANO[n] = (BG.wall9(z["plate"], z["hole"], w=int(round(z["plate"].shape[1] / 8))), z["x"])
