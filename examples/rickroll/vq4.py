@@ -24,6 +24,7 @@ def book(parts, name):
     return np.unpackbits(u[order[:K_]].astype('>u2').view(np.uint8).reshape(-1,2),axis=1)
 if TWO: CB_BG, CB_FG = book(bgt, "backgrounds"), book(fgt, "foregrounds")
 else: CB_BG = CB_FG = book(bgt + fgt, "all")
+NSMALL=[]
 def quant(V, cbits):
     d=(V[:,None,:]!=cbits[None]).sum(2); a=d.argmin(1); return a, d[np.arange(len(V)),a]
 tot=2*K_ * (2 if TWO else 1); err=0; npx=0; OUT=[]
@@ -42,6 +43,8 @@ for n,fr,bg,o in shots:
         cand=[np.where(same(base),0,1)]
         if prev is not None: cand.append(np.where(same(prev),0,1))
         # changed blocks: skip/literal runs over the 384 block indices (0 = same as base); index+1 needs 257 values -> use 2 streams: mask runs + indices
+        def cost8(c):
+            global BITS; b_=BITS; BITS=8; r=cost(c); BITS=b_; return r
         def cost(c):
             ch=c!=0; i=0; n=len(ch); b=0
             while True:
@@ -51,9 +54,16 @@ for n,fr,bg,o in shots:
                 j=i
                 while j<n and j-i<255 and (ch[j] or (j+1<n and ch[j+1])): j+=1
                 b+=2+(j-i)*BITS/8; i=j
-        best=min(cost(c) for c in cand)
+        costs=[cost(c) for c in cand]; ci=int(np.argmin(costs)); best=costs[ci]
+        hi=fa[cand[ci]!=0]; small=len(hi)==0 or hi.max()<256          # every stored index fits in 8 bits
+        NSMALL.append((n,k,small,int((hi>=256).sum()),len(hi)))
+        if small and BITS>8: best=best*0+cost8(cand[ci])              # per-frame flag: 8-bit indices
         img=dec.reshape(16,24,4,4).transpose(0,2,1,3).reshape(64,96)
         tot+=int(np.ceil(best))+1; prev=img; OUT.append(img)
+sm=[x[2] for x in NSMALL]; print(f"frames using only the first 256 entries: {sum(sm)}/{len(sm)}")
+hs=np.array([x[3] for x in NSMALL]); ls=np.array([x[4] for x in NSMALL]); print(f"high (>=256) indices per frame: median {np.median(hs):.0f}, min {hs.min()}, max {hs.max()}; {100*hs.sum()/ls.sum():.1f}% of all stored indices")
+for m in sorted({x[0] for x in NSMALL}):
+    r=[x for x in NSMALL if x[0]==m]; print(f"  shot {m}: high/stored per frame " + " ".join(f"{x[3]}/{x[4]}" for x in r))
 print(f"{'two books' if TWO else 'one book'}, step {STEP}: total {tot} B, wrong pixels {100*err/npx:.2f}%")
 
 from PIL import Image
