@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Background layer for a static shot, traced by hand from its frames (working pixels, 384 x 256):
+  stone    50% checker (everything that isn't glass)
+  glass    white: lancet windows and the round tracery openings above them
+  leading  dotted lines in the glass: Bresenham, setting every other pixel
+    python3 examples/rickroll/background.py SHOT  -> out/shots/sNN-bg.png, sNN-bg.npy (bool, True = black)
+"""
+import os, sys
+import numpy as np, cv2
+
+W, H, K = 96, 64, 4
+yy, xx = np.indices((H, W))
+CHECK = (xx + yy) % 2 == 0
+
+
+def lancet(x0, x1, spring, apex_y, slant=0.0, bottom=256, steps=12):
+    """Pointed arch: sides x0..x1 from the bottom up to `spring`, two arcs meeting at (centre, apex_y).
+    `slant` shears the whole window (x += slant * (y - spring)), for the leaning piers."""
+    cx, hw, h = (x0 + x1) / 2, (x1 - x0) / 2, spring - apex_y
+    r = (hw * hw + h * h) / (2 * hw)                   # each arc's centre is on the springing line
+    left = [(x0 + r - r * np.cos(a), spring - r * np.sin(a)) for a in np.linspace(0, np.arcsin(h / r), steps)]
+    right = [(2 * cx - x, y) for x, y in reversed(left)]
+    pts = [(x0, bottom)] + left + right[1:] + [(x1, bottom)]
+    return np.array([(x + slant * (y - spring), y) for x, y in pts])
+
+
+def side_at(poly, y):
+    """Left and right x of a window polygon at height y (for clipping the leading)."""
+    xs = []
+    for (xa, ya), (xb, yb) in zip(poly, np.roll(poly, -1, 0)):
+        if (ya - y) * (yb - y) <= 0 and ya != yb: xs.append(xa + (y - ya) * (xb - xa) / (yb - ya))
+    return (min(xs), max(xs)) if len(xs) >= 2 else None
+
+
+def dotted(img, p0, p1, phase=0):
+    """Bresenham from p0 to p1, setting every other pixel."""
+    x0, y0 = p0; x1, y1 = p1; dx, dy = abs(x1 - x0), -abs(y1 - y0)
+    sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1); err = dx + dy; k = phase
+    while True:
+        if k % 2 == 0 and 0 <= x0 < W and 0 <= y0 < H: img[y0, x0] = True
+        if x0 == x1 and y0 == y1: break
+        e2 = 2 * err
+        if e2 >= dy: err += dy; x0 += sx
+        if e2 <= dx: err += dx; y0 += sy
+        k += 1
+
+
+S = -0.1                                            # pier lean (dx per dy) in shot 1
+SHOTS = {
+    1: dict(
+        windows=[np.array([(0, 0), (46, 0), (46 + S * 256, 256), (0, 256)]),     # far left, cut by the frame
+                 lancet(62, 128, 92, 40, S), lancet(312, 364, 92, 46, S)],
+        roses=[(80, 30, 8), (138, 36, 8), (352, 40, 8)],                          # (x, y, r) tracery openings
+        rows=range(96, 256, 16),                                                  # horizontal leading
+        cols=[(0, (14, 30)), (1, (78, 94, 110)), (2, (328, 344))],                # (window, x at its springing line)
+        spring=92),
+}
+
+
+def layer(n):
+    G = SHOTS[n]
+    glass = np.zeros((H, W), np.uint8)
+    for w in G["windows"]: cv2.fillPoly(glass, [np.round(w / K).astype(np.int32)], 1)
+    for x, y, r in G["roses"]: cv2.circle(glass, (round(x / K), round(y / K)), max(1, round(r / K)), 1, -1)
+    glass = glass > 0
+    lead = np.zeros((H, W), bool)
+    for w in G["windows"]:
+        for y in G["rows"]:
+            s = side_at(w, y)
+            if s: dotted(lead, (int(np.ceil(s[0] / K)) + 1, round(y / K)), (int(s[1] // K) - 1, round(y / K)))
+    for wi, xs in G["cols"]:
+        w = G["windows"][wi]; top = w[:, 1].min() if wi == 0 else G["spring"]
+        for x in xs:
+            dotted(lead, (round((x + S * (top - G["spring"])) / K), round(top / K) + 1),
+                   (round((x + S * (256 - G["spring"])) / K), H - 1))
+    return (CHECK & ~glass) | (lead & glass), glass
+
+
+if __name__ == "__main__":
+    n = int(sys.argv[1])
+    bg, glass = layer(n)
+    np.save(f"out/shots/s{n:02d}-bg.npy", bg)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import layers as LY
+    from PIL import Image
+    fr = LY.load("out/src/rick30.mp4", 12.5); shot = LY.cuts(fr); f0 = fr[np.flatnonzero(shot == n)[0]].copy()
+    big = cv2.resize(glass.astype(np.uint8), (384, 256), interpolation=cv2.INTER_NEAREST) > 0
+    edge = big ^ cv2.erode(big.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool); f0[edge] = (255, 0, 0)
+    row = [Image.fromarray(f0).resize((288, 192)), Image.fromarray(np.where(bg, 0, 255).astype(np.uint8)).resize((288, 192), Image.NEAREST)]
+    T = Image.new("RGB", (2 * 294, 192), (70, 70, 70)); [T.paste(r, (k * 294, 0)) for k, r in enumerate(row)]
+    T.save(f"out/shots/s{n:02d}-bg.png"); print("wrote", f"out/shots/s{n:02d}-bg.png")
