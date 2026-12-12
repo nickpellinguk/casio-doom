@@ -21,7 +21,7 @@ PATTERNS = {"50%": (xx + yy) % 2 == 0, "knight": (xx + 2 * yy) % 5 == 0, "25%": 
 # so the pattern thins out evenly (20% -> 15% -> 10% -> 5%) as the shade amount falls
 _u, _v = (2 * xx - yy) // 5, (xx + 2 * yy) // 5
 KRANK = np.where(PATTERNS["knight"], np.array([[0, 2], [3, 1]])[_u % 2, _v % 2], 99)
-SHOT = {1: dict(hmax=9, near=0.05)}                 # the same per-shot fixes as motion.py
+SHOT = {1: dict(hmax=9, near=0.05), 5: dict(hmax=9, near=0.05)}                 # the same per-shot fixes as motion.py
 
 
 REF = 80                                            # lit level: this percentile of the face's lighting
