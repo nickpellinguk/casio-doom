@@ -23,6 +23,7 @@ if M2 is not None:                                             # landmarks found
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
 OUTLINE = {9, 10, 11}
+CLOTHES_BLACK = {11}
 PANO = {}
 if n == 10:                                                    # one wide arcade the camera pans across
     z = np.load(f"out/layers/pano{n}_2x.npz"); PANO[n] = (BG.wall9(z["plate"], z["hole"], w=int(round(z["plate"].shape[1] / 8))), z["x"])
@@ -158,6 +159,8 @@ for j, i in enumerate(idx):
                 brow = top + int(S5["brow_frac"] * (ys[-1] - top))
                 fh_ = face.copy(); fh_[brow:] = False
                 o[fh_ & ~hair] = False
+    if n in CLOTHES_BLACK and os.path.exists(f"out/src/hi4/{i}.png"):   # clothes: plain black, no modelling
+        hair4x(i, ms[i] > 0.5); o[_SEG[2][1] & fig] = True
     if n in OUTLINE:                                               # whole figure: black outline, white gap beyond
         r1 = cv2.dilate(fig.astype(np.uint8), ONE).astype(bool) & ~fig
         r2 = cv2.dilate(r1.astype(np.uint8), ONE).astype(bool) & ~fig & ~r1
