@@ -36,8 +36,9 @@ def hair4x(i, m2):
         _SEG.append(vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
             base_options=BaseOptions(model_asset_path="out/models/selfie_multiclass.tflite"), output_confidence_masks=True)))
     f = np.ascontiguousarray(cv2.imread(f"out/src/hi4/{i}.png")[..., ::-1])
-    p = _SEG[0].segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=f)).confidence_masks[1].numpy_view()
-    return cv2.resize(p.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    cm = _SEG[0].segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=f)).confidence_masks
+    lo = lambda c: cv2.resize(cm[c].numpy_view().astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    return lo(1), lo(3)                                               # hair, face skin
 
 
 def hair2x(f2, m2, L):
@@ -66,7 +67,7 @@ def hair2x(f2, m2, L):
     ear = cv2.morphologyEx(ear.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
     lo = lambda k: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.4
     return lo(hair), lo(ear)
-S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, h4_sat=175, hairline=0.25)
+S5 = dict(hair_hi=0.80, hair_dark=0.80, hair_sat=25, hair_hue=3, h4_hue=15, lm_iou=0.6, feature=0.72, h4_sat=175, hairline=0.25)
 STRIPE = {6: dict(side=0.2, amp=4, anti=-0.3), 5: dict(side=0.2, amp=4, anti=-0.3)}       # shot 5: the mic stand crosses the shirt at the collar
 out = []
 for j, i in enumerate(idx):
@@ -99,7 +100,14 @@ for j, i in enumerate(idx):
             hull = np.zeros((H, W), np.uint8)                          # the face: landmark hull, so ginger hair
             cv2.fillConvexPoly(hull, cv2.convexHull((Ls[j][:, :2] / 4).astype(np.int32)), 1)   # isn't taken for skin
             brow = int(Ls[j][334, 1] / 4)
-            if os.path.exists(f"out/src/hi4/{i}.png"): hair, ear = hair4x(i, M2[j]), np.zeros((H, W), bool)
+            if os.path.exists(f"out/src/hi4/{i}.png"):
+                (hair, face), ear = hair4x(i, M2[j]), np.zeros((H, W), bool)
+                iou = (face & hull.astype(bool)).sum() / max(1, (face | hull.astype(bool)).sum())
+                if iou < S5["lm_iou"]:                                 # the landmarks have lost the face (head tipped
+                    g4 = cv2.cvtColor(sm, cv2.COLOR_RGB2GRAY).astype(np.float32)   # down): redraw it from the
+                    ref = np.median(g4[face]) if face.any() else 128             # segmenter's face skin: white,
+                    o[face] = (g4 < ref * S5["feature"])[face]                   # only clearly dark features black
+                    print("face redrawn", j, round(float(iou), 2))
             else: hair, ear = hair2x(np.asarray(hi[i]), M2[j], LM2[j])
             hair &= fig; ear &= fig & ~hair
             o[ear] = False                                             # ears: plain white, no shade       # hair found in the 2x image
