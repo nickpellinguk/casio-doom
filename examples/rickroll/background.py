@@ -102,7 +102,7 @@ def from_bricks(f2, mortar=0.015, gamma=1.0):
     return np.where(br, CHECK & ~lines, dith), ~br
 
 
-def wall9(plate, hole, floor_y=392, mortar=0.05):
+def wall9(plate, hole, floor_y=392, mortar=0.05, w=None):
     """Shot 9's arcade, one static image from the clean 2x plate: blue brick -> 50% checker with white mortar
     courses; deep arch shadow -> black; warm lit doorways -> knight; pale jambs -> white; floor -> knight.
     Where Rick never moves out of the way (hole) the brick carries on, with courses copied along each row."""
@@ -116,15 +116,16 @@ def wall9(plate, hole, floor_y=392, mortar=0.05):
     yy2 = np.arange(f.shape[0])[:, None]; floor = (yy2 >= floor_y) & ~pale
     th = cv2.morphologyEx(cv2.GaussianBlur(g, (0, 0), 1), cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11)))
     mo = cv2.morphologyEx((th > mortar).astype(np.uint8), cv2.MORPH_OPEN, np.ones((1, 9), np.uint8)).astype(bool)
-    lo = lambda k, t=0.5: cv2.resize(k.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > t
+    w = w or W; yy_, xx_ = np.indices((H, w)); CHECK = (xx_ + yy_) % 2 == 0; KN = (xx_ + 2 * yy_) % 5 == 0
+    lo = lambda k, t=0.5: cv2.resize(k.astype(np.float32), (w, H), interpolation=cv2.INTER_AREA) > t
     holeL = lo(hole, 0.2); floorL = lo(floor); brickL = lo(brick & ~floor) & ~floorL
     lines = lo(mo & brick & ~floor & ~hole, 0.15)
     rows = lines.sum(1) > 0.25 * np.maximum(1, (brickL & ~holeL).sum(1) / 2)
-    out = np.zeros((H, W), bool)
+    out = np.zeros((H, w), bool)
     out[brickL] = (CHECK & ~lines)[brickL]
     out[lo(dark & ~floor)] = True
-    out[lo(warm & ~floor)] = STONE["knight"][lo(warm & ~floor)]
-    out[floorL] = STONE["knight"][floorL]
+    out[lo(warm & ~floor)] = KN[lo(warm & ~floor)]
+    out[floorL] = KN[floorL]
     hw = holeL & ~floorL; out[hw] = (CHECK & ~rows[:, None])[hw]
     out[lo(pale)] = False
     return out

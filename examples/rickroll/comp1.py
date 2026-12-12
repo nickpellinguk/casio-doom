@@ -17,11 +17,14 @@ bg = BG.layer(n)[0] if n in BG.SHOTS else np.zeros((H, W), bool)
 hi = HI.load(); LINES = (np.indices((H, W))[0] % 2 == 0)      # the striped shirt: alternate rows
 mics = MC.track([hi[i] for i in idx], n)
 import measure as ME
-M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5, 6, 7, 8, 9) else None   # head shape from the 2x matte
+M2 = ME.mattes2x(np.array([hi[i] for i in idx]), f"s{n:02d}") if n in (5, 6, 7, 8, 9, 10) else None   # head shape from the 2x matte
 if M2 is not None:                                             # landmarks found on the 2x frames themselves: the two
     sm2 = np.array([cv2.resize(np.asarray(hi[i]), (384, 256), interpolation=cv2.INTER_AREA) for i in idx])   # sources
     LM2 = FC.shot_landmarks(sm2, M2.astype(np.float32)[:, ::2, ::2])                                     # don't quite line up
 ONE = np.ones((3, 3), np.uint8)
+PANO = {}
+if n == 10:                                                    # one wide arcade the camera pans across
+    z = np.load(f"out/layers/pano{n}_2x.npz"); PANO[n] = (BG.wall9(z["plate"], z["hole"], w=int(round(z["plate"].shape[1] / 8))), z["x"])
 if n == 9:                                                     # the arcade: a clean plate from all ten frames
     BG9 = BG.wall9(np.load("out/layers/plate9_2x.npy"), np.load("out/layers/hole9_2x.npy"))
 if n == 8:                                                     # the wall from frame 5, where the bricks show best;
@@ -35,7 +38,7 @@ if n == 8:                                                     # the wall from f
     pillar = light & ~occ & (h5 > 90) & (h5 < 135)             # the pale blue wall at the right: knight's 20%
     pillar = cv2.morphologyEx(pillar.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
     BG8 = np.where(pillar, BG.STONE["knight"], BG8)
-FIX = {5, 6, 7, 8, 9}
+FIX = {5, 6, 7, 8, 9, 10}
 SHADE = {6: 0.10}
 REDRAW = {6, 8}
 CLEAN_BROW = {8}                                        # shot 6: every face from the segmenter                                   # shot 6: only the clearly shaded side
@@ -101,7 +104,8 @@ for j, i in enumerate(idx):
         f2 = cv2.resize(M2[j].astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
         fig = f2                                                   # the 2x matte throughout: no seam at the chin
     halo = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    if n == 9: bg = BG9                                          # one static arcade (built by plate9 below)
+    if n in PANO: x0 = int(round(PANO[n][1][j] / 8)); bg = PANO[n][0][:, x0:x0 + W]   # pan across one wide wall
+    elif n == 9: bg = BG9                                          # one static arcade (built by plate9 below)
     elif n == 8: bg = BG8                                          # one static wall for the whole shot
     elif "tone" in BG.SHOTS.get(n, {}): bg = BG.from_tone(n, **BG.SHOTS[n]["tone"], frame=fr[i])[0]   # per frame: the camera moves
     o = np.where(fig, b, bg & ~halo)
