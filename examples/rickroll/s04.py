@@ -17,7 +17,7 @@ import layers as LY, hires as HI, measure as ME, raster as R, stripes as ST
 from PIL import Image
 
 N, W, H, F = 4, 96, 64, 8
-S = dict(part_min=3, hand_d=0.10, hand_ramp=0.10, button_t=0.18, button_max=400)
+S = dict(part_min=3, hand_d=0.10, hand_d_later=0.05, hand_ramp=0.10, button_t=0.18, button_max=400)
 LINES = np.indices((H, W))[0] % 2 == 0
 
 
@@ -42,7 +42,7 @@ def pole(g, left=0.45, near=None, tol=24):
     return a, b, width
 
 
-def measure(f2, m2, near=None, width=None, lit=None):
+def measure(f2, m2, near=None, width=None, lit=None, hand_d=None):
     f2 = np.asarray(f2); g = grey(f2)
     ycc = cv2.cvtColor(cv2.GaussianBlur(f2, (0, 0), 2), cv2.COLOR_RGB2YCrCb).astype(np.int32)
     skin = (ycc[..., 1] > 138) & (ycc[..., 1] < 175) & (ycc[..., 2] > 85) & (ycc[..., 2] < 130) & (ycc[..., 0] > 60)
@@ -56,7 +56,7 @@ def measure(f2, m2, near=None, width=None, lit=None):
     sk = skin.astype(np.float32)                                    # blur within the skin only, so the dark
     illum = cv2.GaussianBlur(g * sk, (0, 0), 6) / np.maximum(cv2.GaussianBlur(sk, (0, 0), 6), 1e-3)  # jacket doesn't shade its edge
     if lit is None: lit = np.percentile(illum[skin], 80) if skin.any() else 1   # frame 1's hand is the white reference
-    shade = np.clip((lit - illum - (S["hand_d"] - S["hand_ramp"] / 2)) / S["hand_ramp"], 0, 1) * skin
+    shade = np.clip((lit - illum - ((hand_d or S["hand_d"]) - S["hand_ramp"] / 2)) / S["hand_ramp"], 0, 1) * skin
     inner = cv2.distanceTransform(skin.astype(np.uint8), cv2.DIST_L2, 5)  # no shading along the outline:
     shade *= np.clip((inner - 2 * F) / F, 0, 1)                      # it only marks motion blur there
     pw = pole(g, near=near)
@@ -91,7 +91,7 @@ if __name__ == "__main__":
     hi = HI.load(); f2 = np.array([hi[i] for i in idx]); m2 = ME.mattes2x(f2, f"s{N:02d}")
     Ms = [measure(f2[0], m2[0])]; Ms[0]["lit"] = max(Ms[0]["lit"], 0) ; wd = Ms[0]["pole"][2]               # found cleanly in frame 1, then tracked
     for f, m in zip(f2[1:], m2[1:]):
-        p = Ms[-1]["pole"]; Ms.append(measure(f, m, near=p[0] + p[1] * f.shape[0] / 2, width=wd, lit=Ms[0]["lit"]))
+        p = Ms[-1]["pole"]; Ms.append(measure(f, m, near=p[0] + p[1] * f.shape[0] / 2, width=wd, lit=Ms[0]["lit"], hand_d=S["hand_d_later"]))
     print("pole x(2x):", [round(M["pole"][0]) for M in Ms], "buttons:", [len(M["buttons"]) for M in Ms])
     out = [draw(M) for M in Ms]
     np.save(f"out/shots/s{N:02d}-comp.npy", np.array(out))
