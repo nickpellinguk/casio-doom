@@ -63,10 +63,16 @@ def backdrop(frames, cls, thr=2.5):
     for i, c in zip(frames, cls):
         F.append(cv2.cvtColor(cv2.imread(os.path.join(HI, f"{i}.png")), cv2.COLOR_BGR2GRAY).astype(np.float32))
         m = cv2.resize((c != 0).astype(np.uint8), (2560, 1600), interpolation=cv2.INTER_NEAREST)
-        M.append(cv2.dilate(m, np.ones((81, 81), np.uint8)) > 0)
+        M.append(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (161, 161))) > 0)   # wide: no ghost edges
     with np.errstate(all="ignore"):
         pl = np.nanmedian(np.where(np.array(M), np.nan, np.array(F)), 0)
-    hole = np.isnan(pl); pl = np.nan_to_num(pl, nan=200.0)
+    hole = np.isnan(pl)
+    if hole.any():                                                # never seen: inpainted from the wall around it
+        sm = cv2.resize(np.nan_to_num(pl, nan=0).astype(np.uint8), (640, 400), interpolation=cv2.INTER_AREA)
+        hm = cv2.dilate(cv2.resize(hole.astype(np.uint8), (640, 400), interpolation=cv2.INTER_NEAREST), np.ones((5, 5), np.uint8))
+        fill = cv2.resize(cv2.inpaint(sm, hm, 9, cv2.INPAINT_TELEA), (2560, 1600), interpolation=cv2.INTER_CUBIC)
+        pl = np.where(hole, fill.astype(np.float32), pl)
+    hole = np.zeros_like(hole)                                    # no blank paper left (it showed as a white halo)
     L = (cv2.GaussianBlur(pl, (0, 0), 10) - pl > thr) & ~hole
     L = remove_small_objects(skeletonize(L), max_size=60, connectivity=2)
     fine = remove_small_objects(skeletonize(L.reshape(200, 8, 320, 8).any((1, 3))), max_size=4, connectivity=2)
