@@ -144,7 +144,7 @@ def tint_bg(plate, hole):
     return (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0)
 
 
-BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg}
+BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
