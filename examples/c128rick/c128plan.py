@@ -165,7 +165,13 @@ def compose(bg, want, picks):
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     frames = list(M.SHOTS[n]); M.extract(frames)
-    cls = M.classes(frames); bg, hole = M.backdrop(frames, cls)
+    cls = M.classes(frames)
+    mt = np.load(os.path.join(M.ROOT, "out", "zx", "mattes.npy"))     # the Spectrum version's corrected mattes (4:3)
+    for j, i in enumerate(frames):                                      # cropped as the 4K frames were, then merged:
+        m = mt[i][int(384 / 9 * 0.3):int(384 / 9 * 0.3) + 341]          # what they add (a lone trouser leg) is clothes
+        m = cv2.resize(m.astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA) > 0
+        cls[j][m & (cls[j] == 0)] = 4
+    bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
         want = target(i, c)
