@@ -16,7 +16,7 @@ import c128mock as M
 
 PAL = M.PAL.astype(int)
 SHARED = (M.BLACK, M.LRED)
-CHOICE = [0, 1, 2, 8, 9, 10, 11, 12, 15, 6, 14]          # colours Rick's pixels may map to
+CHOICE = [0, 1, 2, 7, 8, 9, 10, 11, 12, 15, 6, 14]          # colours Rick's pixels may map to
 SIZES = [(24, 21, 2, 1), (48, 21, 4, 1), (24, 42, 2, 2), (48, 42, 4, 2)]   # w, h, fat px w, h
 WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites lose detail: prefer plain ones
 SLACK = 2
@@ -33,10 +33,20 @@ def target(i, c):
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
+    blond = (c == 1) & fig & (px[..., 0] > 120)               # bright hair: warm it (yellow, orange) over the greys
+    for k, f in ((7, 0.45), (8, 0.7), (11, 1.6), (12, 1.6), (15, 1.6)): d[blond, CHOICE.index(k)] *= f
+    d[~blond, CHOICE.index(7)] = 1e9                          # yellow only for blonde hair
     d[~skin, CHOICE.index(M.LRED)] = 1e9                       # ...which nothing else may use (shoes read as skin)
     want = np.where(fig, np.array(CHOICE)[d.argmin(-1)], -1)
     gb = cv2.GaussianBlur(g4, (0, 0), 2)
     lines = ((cv2.GaussianBlur(gb, (0, 0), 16) - gb) > 7).reshape(200, 8, 320, 8).mean((1, 3)) >= 0.3
+    hair = (c == 1) & fig
+    if hair.sum() > 500 and np.median(px[..., 0][hair]) > 135:        # blonde: a yellow ramp, checkered on fat pixels
+        Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))
+        yy, xx = np.indices(want.shape); chk = ((xx // 2) + yy) % 2 == 0
+        want[hair] = M.YELLOW                                          # highlights: yellow
+        want[hair & (Lh < t2) & chk] = M.LRED                        # most: yellow / light red, a warm blonde
+        want[hair & (Lh < t1)] = np.where(chk, M.BLACK, M.LRED)[hair & (Lh < t1)]   # shadow: light red / black
     want[fig & lines] = M.BLACK
     out = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     want[out & ~fig] = M.BLACK                                # 1-px outline outside the figure
