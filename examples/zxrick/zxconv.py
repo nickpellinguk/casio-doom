@@ -70,16 +70,29 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
 
 MONO = "--mono" in sys.argv
 
-HAIR = 2   # hair ink colour (2 red, 6 yellow, 0 off)
+SHADE_CELLS = False   # shadow as plain-white (non-BRIGHT) cells instead
+DET = 10   # how far below its surroundings a skin pixel must be to draw as a line
 
 
-def mono(frame, fig, figcell, ink, best, static, hair=None):
+def mono(frame, fig, figcell, ink, best, static, cls=None):
     """The figure as pure 1-bit (no shading): local contrast raised, black below the figure's Otsu threshold,
     a black outline along its edge and a 1-pixel white gap outside it. Its cells become black (or a forced background pair's ink) on white (BRIGHT as the shot's background mostly is); their background pixels keep the
     static screen's pattern, its darker colour as black."""
     L = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
     thr, _ = cv2.threshold(L[fig].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if fig.any() else (128, None)
     black = (L < thr) & fig
+    if cls is not None:                                                # skin: detail lines only, shading as dim white cells
+        skin = np.isin(cls, (2, 3)) & fig
+        G = L.astype(float)
+        det = (G < cv2.GaussianBlur(G, (0, 0), 2.0) - DET) & skin
+        n_, lab, stt, _ = cv2.connectedComponentsWithStats(det.astype(np.uint8), connectivity=8)
+        det &= stt[lab, cv2.CC_STAT_AREA] >= 4                         # no specks
+        black = np.where(skin, det, black)
+        S = cv2.GaussianBlur(G, (0, 0), 4.0)
+        st_, _ = cv2.threshold(S[skin].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if skin.sum() > 64 else (0, None)
+        shade = skin & (S < st_)
+        yy, xx = np.indices(L.shape)
+        black |= shade & ~det & (yy % 2 == 0) & ((xx + yy // 2) % 2 == 0)   # shadow as a light grey dot screen
     edge = fig & ~(cv2.erode(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
     st_ink, st_best = static
     a = np.array([[CANDS[st_best[y, x]] for x in range(32)] for y in range(24)])           # 24 x 32 x (b, i, p)
@@ -97,10 +110,12 @@ def mono(frame, fig, figcell, ink, best, static, hair=None):
     whiten = np.repeat(np.repeat(figcell & coloured & ~keep, 8, 0), 8, 1)   # black/white cells: background goes white
     ink = np.where(fc, np.where(fig | gap, fg, np.where(whiten, False, bg_black)), ink)
     br = int(np.bincount(a[..., 0].ravel(), minlength=2).argmax())    # the background's BRIGHT: whites match
-    col = np.zeros((24, 32), int)
-    if hair is not None:                                               # ginger: red ink where hair makes the black
-        col[(blk(fg & hair).sum(-1) * 2 >= nfg) & (nfg > 0)] = HAIR
-    att = np.vectorize(lambda c: CANDS.index((br, int(c), 7)))(col)
+    bri = np.full((24, 32), br)
+    if cls is not None:                                                # skin cells: lit bright white, shadow plain white
+        cs = lambda m: m.reshape(24, 8, 32, 8).transpose(0, 2, 1, 3).reshape(24, 32, 64).sum(-1)
+        ns = cs(skin); face = ns >= 16
+        if SHADE_CELLS: bri[face] = np.where(cs(shade)[face] * 2 >= ns[face], 0, 1)
+    att = np.vectorize(lambda b: CANDS.index((int(b), 0, 7)))(bri)
     return ink, np.where(keep, st_best, np.where(figcell, att, best))
 
 
@@ -175,7 +190,7 @@ def main():
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
             f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
         ink, best = convert(f, prev, cut[k], st, fc)
-        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, CLS[k] == 1 if HAIR else None)
+        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, CLS[k])
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr); out += scr
         if prev is not None: changes.append((best != prev).sum())
