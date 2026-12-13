@@ -110,7 +110,20 @@ def lattice_bg(plate, hole, every=2, split=150):
     return ink
 
 
-BESPOKE = {1: lattice_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
+def line_bg(plate, hole, gap=3):
+    """Art-directed backdrop from the plate itself, one colour: large dark areas solid, fine dark detail (leading,
+    edges) thinned to single-pixel lines; nothing inside the hole behind the figure (nor a few pixels round it)."""
+    from skimage.morphology import skeletonize, remove_small_objects
+    g = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(cv2.cvtColor(plate, cv2.COLOR_RGB2GRAY)).astype(float)
+    S = cv2.GaussianBlur(g, (0, 0), 4)
+    t, _ = cv2.threshold(S[~hole].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    solid = cv2.morphologyEx((S < t - 8).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+    fine = remove_small_objects(skeletonize(cv2.GaussianBlur(g, (0, 0), 2) - g > 3), max_size=6, connectivity=2)
+    near = cv2.dilate(hole.astype(np.uint8), np.ones((2 * gap + 1,) * 2, np.uint8)) > 0
+    return (solid | fine) & ~near
+
+
+BESPOKE = {1: line_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
 
 FLAT = True   # static backgrounds as flat two-tone shapes rather than dithered
 MONO = "--mono" in sys.argv
