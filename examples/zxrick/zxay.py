@@ -55,7 +55,7 @@ def song():
     """-> (ticks per 16th x256, start delay in ticks, rows x 4 bytes: violin, bass, brass, drum).
     violin/brass: 0 = carry on, 1 = stop, else MIDI note (brass: top note, the chord a fourth/octave below);
     bass: 0 or a MIDI note (plucked); drum: 0, 1-3 = tom high/mid/low, 4 = side stick, 5 kick, 6 snare,
-    7 closed hat, 8 open hat."""
+    7 closed hat, 8 open hat, 9 kick and snare."""
     import pretty_midi
     per, t0, _ = analyse()
     m = pretty_midi.PrettyMIDI(MIDI); B = m.get_tempo_changes()[1][0] / 60
@@ -80,8 +80,9 @@ def song():
         if not 0 <= r < ROWS: continue
         if r < 12: rows[r, 3] = TOMS.get(nm, 4 if nm == "C#2" else 0)
         else:
-            k = KIT.get(nm, 0)
-            if k and (not rows[r, 3] or k < rows[r, 3]): rows[r, 3] = k     # kick over snare over hats
+            k = KIT.get(nm, 0); o = rows[r, 3]
+            if {k, o} == {5, 6} or (k in (5, 6) and o == 9): rows[r, 3] = 9  # kick and snare together
+            elif k and (not o or k < o): rows[r, 3] = k                 # else kick over snare over hats
     return int(round(per / 4 * 50 * 256)), int(round(t0 * 50)), rows
 
 
@@ -128,7 +129,7 @@ def ticks(step256, delay, rows, n):
                         br = x; bk2 = 0; vn = 0
                         later = [q for q in range(row + 1, ROWS) if rows[q, 2]]
                         last = not later; blen = 16 if last else min(later[0] - row, 2) * 6 // 2 + 3
-                    if dr: dt = dr; dk = (6, 6, 6, 2, 3, 3, 1, 2)[dr - 1]
+                    if dr: dt = dr; dk = (6, 6, 6, 2, 3, 3, 1, 2, 4)[dr - 1]
         r = np.zeros(15, int); mix = 0b111111
         if br and bk2 < blen:                                        # brass stab
             k = bk2
@@ -174,6 +175,9 @@ def ticks(step256, delay, rows, n):
                 mix &= ~0b000100; mix |= 0b100000
                 if dk == 3: mix &= ~0b100000; r[6] = 20
                 r[10] = (15, 13, 10)[3 - dk]
+            elif dt == 9:                                            # kick then snare: a thump into the noise
+                if dk == 4: p = 400; r[4], r[5] = p & 255, p >> 8; mix &= ~0b100100; r[6] = 20; r[10] = 15
+                else: mix &= ~0b100000; mix |= 0b000100; r[6] = 6; r[10] = (14, 11, 8)[3 - dk]
             elif dt == 6:                                            # snare: noise with a tone crack
                 mix &= ~0b100000
                 if dk == 3: p = 220; r[4], r[5] = p, 0; mix &= ~0b000100
