@@ -94,13 +94,13 @@ def figure(i, c):
         t, _ = cv2.threshold(L[cloth].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         black |= cloth & (L < t)
     if hair.any():                                                     # hair: the deepest shadows and strands
-        black |= hair & ((L < np.percentile(L[hair], 20)) | lines)
+        black |= hair & ((L < np.percentile(L[hair], 8)) | (lines & (L < np.percentile(L[hair], 40))))
     if skin.any():                                                     # skin: features as lines, shadow as dots
-        black |= skin & lines
+        black |= skin & lines & (L < np.percentile(L[skin], 35))
         S = cv2.GaussianBlur(L.astype(np.float32), (0, 0), 3)
         st, _ = cv2.threshold(S[skin].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         yy, xx = np.indices(L.shape)
-        black |= skin & (S < st) & ~lines & (yy % 2 == 0) & ((xx + yy // 2) % 2 == 0)
+        black |= skin & (S < st - 12) & ~lines & (yy % 4 == 0) & ((xx + yy // 2) % 4 == 0)   # 1 in 16, deep shadow only
     edge = fig & ~(cv2.erode(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
     return fig, black | edge, (skin, hair, cloth, L)
 
@@ -110,7 +110,9 @@ def sprites(fig, parts):
     rows, expand), per-pixel 2-bit codes at sprite resolution)."""
     skin, hair, cloth, L = parts
     want = np.full((200, 320), 0, np.uint8)                            # 2-bit codes at hires resolution
-    want[skin] = 1; want[cloth & (L >= 60)] = 3; want[hair] = 2         # dark clothes stay black in the bitmap anyway
+    want[skin] = 1; want[cloth & (L >= 60)] = 3; want[hair] = 2
+    if skin.any(): want[skin & (L >= np.percentile(L[skin], 40))] = 4      # lit skin: light red / white checker
+    if hair.any(): want[hair & (L >= np.percentile(L[hair], 45))] = 5      # lit hair: orange / light red checker         # dark clothes stay black in the bitmap anyway
     ys, xs = np.nonzero(want)
     if not len(xs): return np.full((200, 320), -1), None
     x0, x1, y0, y1 = xs.min() & ~1, xs.max() + 1, ys.min(), ys.max() + 1
@@ -125,8 +127,9 @@ def sprites(fig, parts):
                 for k in range(12):                                    # each fat pixel: the commonest wanted code
                     a, b = sx + k * px, min(sx + (k + 1) * px, 320)
                     if a >= 320: break
-                    v = np.bincount(want[yy, a:b], minlength=4); v[0] = v[0] if v[1:].sum() < px / 2 else 0
+                    v = np.bincount(want[yy, a:b], minlength=6); v[0] = v[0] if v[1:].sum() < px / 2 else 0
                     code = int(v.argmax())
+                    if code >= 4: code = ((1, 0), (2, 1))[code - 4][(yy + k) % 2]
                     if code: col[yy, a:b] = {1: MC1, 2: OWN, 3: MC2}[code]
     return col, (x0, y0, cols, rows, expand)
 
