@@ -214,3 +214,21 @@ def edge_figure_hi(n, frames, dark=70):
         S.append(st)
     np.savez(os.path.join(ROOT, "out", "zx", f"edge{n}.npz"), mattes=np.array(M), stands=np.array(S), frames=np.array(list(frames)))
     return np.array(M), np.array(S)
+
+
+def mic_track_hi(n, frames, ref, box):
+    """A moving microphone traced on the 4K original: its head (box x0, y0, x1, y1 in 2048x1536 frame `ref`) found
+    in each frame by template match (search near the last place), the stand straight down from it to the bottom.
+    Saved as out/zx/mic{n}.npz: per frame the head box and stand x at 256x192."""
+    x0, y0, x1, y1 = box
+    G = lambda i: cv2.GaussianBlur(cv2.cvtColor(cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png")), cv2.COLOR_BGR2GRAY), (0, 0), 2)
+    T = G(ref)[y0:y1, x0:x1]; w, h = x1 - x0, y1 - y0
+    res = {}
+    for i in frames:
+        r = cv2.matchTemplate(G(i), T, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(r)
+        res[i] = (x, y, score)
+    heads = np.array([[res[i][0] / 8, res[i][1] / 8, (res[i][0] + w) / 8, (res[i][1] + h) / 8] for i in frames])
+    np.savez(os.path.join(ROOT, "out", "zx", f"mic{n}.npz"), frames=np.array(list(frames)), heads=heads,
+             scores=np.array([res[i][2] for i in frames]))
+    return heads, [res[i][2] for i in frames]

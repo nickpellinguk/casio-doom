@@ -155,11 +155,16 @@ NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser crease
 MIC = {2: ((135, 76, 146, 97), (139, 140))}
 
 
-def mic_layer(n):
-    """(shape, black) masks of shot n's microphone: a rounded head, outlined, its grille a centre line and dots,
-    on a stand; or None."""
-    if n not in MIC: return None
-    (x0, y0, x1, y1), (s0, s1) = MIC[n]
+MICS = {}   # per-frame mic heads traced on 4K (zxbg.mic_track_hi): frame -> (x0, y0, x1, y1)
+
+
+def mic_layer(n, k=None):
+    """(shape, black) masks of shot n's microphone (frame k's, if tracked): a rounded head, outlined, its grille a
+    centre line and dots, on a stand; or None."""
+    if k in MICS:
+        x0, y0, x1, y1 = (int(round(v)) for v in MICS[k]); c = (x0 + x1) // 2; s0, s1 = c - 1, c
+    elif n in MIC: (x0, y0, x1, y1), (s0, s1) = MIC[n]
+    else: return None
     yy, xx = np.indices((192, 256))
     head = (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
     head &= ~(((xx == x0) | (xx == x1)) & ((yy == y0) | (yy == y1)))           # round the corners
@@ -276,6 +281,8 @@ def main():
     z = np.load(os.path.join(ROOT, "out", "zx", "plates.npz")) if STATIC else None
     ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))[:N] if STATIC else None
     CLS = np.load(os.path.join(ROOT, "out", "zx", "classes.npy"))[:N] if STATIC else None
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "mic*.npz")):
+        h = np.load(p); MICS.update(zip(h["frames"].tolist(), h["heads"]))
     SHADOWS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "shadows*.npz")):
         h = np.load(p); SHADOWS.update(zip(h["frames"].tolist(), h["shadows"]))
@@ -319,10 +326,10 @@ def main():
             m0 = m; m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
             f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
-        mic = mic_layer(shot[k]) if STATIC else None
+        mic = mic_layer(shot[k], k) if STATIC else None
         if mic is not None: fc = fc | (cv2.dilate(mic[0].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0).reshape(24, 8, 32, 8).any((1, 3))
         ink, best = convert(f, prev, cut[k], st, fc)
-        mic = mic_layer(n) if STATIC else None
+        mic = mic_layer(n, k) if STATIC else None
         if mic is not None:                                              # the mic's cells (and its white rim) join the figure's
             halo = cv2.dilate(mic[0].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             fc = fc | halo.reshape(24, 8, 32, 8).any((1, 3))
@@ -331,7 +338,7 @@ def main():
             from skimage.morphology import remove_small_objects
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
         mono.tint = STATIC and n in TINT                                 # its dots carry on, black, in the figure's cells
-        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, cls)
+        if MONO and STATIC and n: ink, best = mono(f0, m0 | (mic[0] if mic is not None else False), fc, ink, best, st, cls)   # the mic counts as figure: its cells go black on white
         if STATIC and MONO and SHADOWS.get(k) is not None:              # shadows as their own layer: a 50% checker that
             sh = SHADOWS[k] & ~m0                                        # joins the shoe (no white gap between)
             yy, xx = np.indices(sh.shape)
@@ -339,8 +346,11 @@ def main():
         if STATIC and k in STANDS:                                      # the stand: per frame, blue on the backdrop
             ink = np.where(STANDS[k] & ~np.repeat(np.repeat(fc, 8, 0), 8, 1), True, ink)
         if mic is not None and MONO:
-            hand = cv2.dilate(((cls == 2) & (np.indices(cls.shape)[0] > MIC[n][0][3])).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            hand = cv2.dilate(((cls == 2) & (np.indices(cls.shape)[0] > (MICS[k][3] if k in MICS else MIC[n][0][3]))).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             ink = np.where(halo & ~hand, mic[1], ink)                    # mic on top, one white pixel all round; the hand over the stand
+            mc = (mic[0] & ~hand).reshape(24, 8, 32, 8).any((1, 3))     # its cells take the figure's black-on-white
+            fa = best[fc & (np.array(CANDS)[best][..., 1] == 0)]
+            if mc.any() and fa.size: best = np.where(mc, np.bincount(fa).argmax(), best)
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr)
         if shot[k] == 0: prev = best; continue                          # the blank fade-in frame is dropped
