@@ -299,7 +299,8 @@ def main():
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
         if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, cls)
         if mic is not None and MONO:
-            ink = np.where(halo, mic[1], ink)                            # mic on top, one white pixel all round
+            hand = cv2.dilate(((cls == 2) & (np.indices(cls.shape)[0] > MIC[n][0][3])).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            ink = np.where(halo & ~hand, mic[1], ink)                    # mic on top, one white pixel all round; the hand over the stand
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr)
         if shot[k] == 0: prev = best; continue                          # the blank fade-in frame is dropped
