@@ -102,7 +102,7 @@ def ticks(step256, delay, rows, n):
     B buzz bass: the hardware envelope as a repeating sawtooth at the note's pitch, a tick of noise to pluck it.
     Drums: the tom fill, then the MIDI's kit, each hit borrowing C
     (the violin's double) for 1-3 ticks. Brass stabs: the chord's top two notes held on A and C, no
-    arpeggio; a one-tick blat and breath, punchy volume, a fall on the last stab."""
+    arpeggio, no pitch bends (synth brass); a breath of noise, punchy volume, the last stab fading out."""
     R = np.zeros((n, 15), int)
     acc = 0; row = -1; d = delay
     vn = 0; vt = 0; va = 0; rel = 0; pv = 0; gl = 0; gfrom = 0     # violin: note, ticks, volume, release, period, glide
@@ -133,11 +133,8 @@ def ticks(step256, delay, rows, n):
         r = np.zeros(15, int); mix = 0b111111
         if br and bk2 < blen:                                        # brass stab
             k = bk2
-            scoop = 5 if k == 0 else 0                               # a hint of blat: one tick a third of a semitone flat
-            fall = (k - 6) * 3 if last and k >= 6 else 0              # a fall-off on the last stab
             pa = period(br + BRASS_ARP[1] if len(BRASS_ARP) > 1 else br)   # A: the chord's second note, held
-            pa += pa * (scoop + fall) // 256
-            pc = period(br); pc += pc * (scoop + fall) // 256         # C: the top note
+            pc = period(br)                                           # C: the top note; synth brass, steady pitch
             r[0], r[1] = pa & 255, pa >> 8; r[4], r[5] = pc & 255, pc >> 8
             mix &= ~0b000101
             if k == 0: mix &= ~0b100000; r[6] = 1                     # a short bright breath on the attack
