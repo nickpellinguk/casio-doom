@@ -21,6 +21,7 @@ SIZES = [(24, 21, 2, 1), (48, 21, 4, 1), (24, 42, 2, 2), (48, 42, 4, 2)]   # w, 
 WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites lose detail: prefer plain ones
 SLACK = 2
 MATTE_SHOTS = {3, 9}
+DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
 
@@ -231,6 +232,15 @@ def main():
         near = cv2.dilate((cls[j] != 0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         for k in range(1, nl):
             if (near & (lb == k)).any(): cls[j][lb == k] = 4
+    for j, i in enumerate(frames if n in DARK_SHOTS else []):          # dark clothes the segmenter misses, against
+        g = cv2.cvtColor(cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA),
+                         cv2.COLOR_BGR2GRAY)                            # a light backdrop: dark areas joined to him
+        t, _ = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        dk = cv2.morphologyEx((g < t).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        nl, lb = cv2.connectedComponents(dk)
+        near = cv2.dilate((cls[j] != 0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        for k in range(1, nl):
+            if (near & (lb == k)).any(): cls[j][(lb == k) & (cls[j] == 0)] = 4
     bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
