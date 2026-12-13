@@ -44,7 +44,10 @@ CANDS = [(b, i, p) for b in (0, 1) for i in range(8) for p in range(i, 8)]
 CL = lin(Z.PALETTE.astype(float))                  # 16 x 3, index bright * 8 + colour
 
 
-def bg_convert(plate, K=3, clip=3.0, noise=0.15):
+PAIRS = {9: [(0, 1, 7)], 10: [(0, 1, 7)]}            # art direction: the arcade shots as blue ink on white paper
+
+
+def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
     """A shot's static background: local contrast raised (CLAHE on L), then at most K attribute pairs for the
     whole plate (greedy, by total cell error), each cell taking the best of them."""
     lab = cv2.cvtColor(plate, cv2.COLOR_RGB2LAB)
@@ -53,8 +56,8 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15):
     global NOISE
     keep, NOISE = NOISE, noise
     err, T = cell_errors(img); NOISE = keep
-    chosen = []
-    for _ in range(K):
+    chosen = [CANDS.index(p) for p in pairs] if pairs else []
+    for _ in range(0 if pairs else K):
         rest = [k for k in range(len(CANDS)) if k not in chosen]
         cur = err[chosen].min(0) if chosen else np.full(err.shape[1:], np.inf)
         k = min(rest, key=lambda k: np.minimum(cur, err[k]).sum()); chosen.append(k)
@@ -68,9 +71,9 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15):
 MONO = "--mono" in sys.argv
 
 
-def mono(frame, fig, figcell, ink, best, static):
+def mono(frame, fig, figcell, ink, best, static, inkc=0):
     """The figure as pure 1-bit (no shading): local contrast raised, black below the figure's Otsu threshold,
-    a black outline along its edge and a 1-pixel white gap outside it. Its cells become black on white (BRIGHT as the shot's background mostly is); their background pixels keep the
+    a black outline along its edge and a 1-pixel white gap outside it. Its cells become black (or a forced background pair's ink) on white (BRIGHT as the shot's background mostly is); their background pixels keep the
     static screen's pattern, its darker colour as black."""
     L = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
     thr, _ = cv2.threshold(L[fig].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if fig.any() else (128, None)
@@ -86,7 +89,7 @@ def mono(frame, fig, figcell, ink, best, static):
     gap = (cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & ~fig       # white gap outside the outline
     ink = np.where(fc, np.where(fig, black | edge, bg_black & ~gap), ink)
     br = np.bincount(a[..., 0].ravel(), minlength=2).argmax()          # the background's BRIGHT: whites match
-    return ink, np.where(figcell, CANDS.index((int(br), 0, 7)), best)
+    return ink, np.where(figcell, CANDS.index((int(br), inkc, 7)), best)
 
 
 def cell_errors(frame):
@@ -138,6 +141,11 @@ def main():
     print(f"{N} frames, {shot[-1] + 1} shots, cuts at {list(np.flatnonzero(cut))}")
     z = np.load(os.path.join(ROOT, "out", "zx", "plates.npz")) if STATIC else None
     ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))[:N] if STATIC else None
+    if STATIC:
+        import zxbg
+        for n in range(shot[-1] + 1):
+            idx = np.flatnonzero(shot == n)
+            if n and len(idx) > 2: ms[idx] = zxbg.fix_heads(ms[idx])
     statics = {}
     out, prev, imgs, changes = bytearray(), None, [], []
     for k, f in enumerate(fr):
@@ -147,14 +155,14 @@ def main():
             if n not in statics:
                 pl = cv2.resize(z["plates"][n], (256, 192), interpolation=cv2.INTER_AREA)
                 if n == 0: pl[:] = 0                                     # the fade-in: black
-                statics[n] = (bg_convert(pl), pl)
+                statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
             m0 = m; m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
             f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
         ink, best = convert(f, prev, cut[k], st, fc)
-        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st)
+        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, PAIRS[n][0][1] if n in PAIRS else 0)
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr); out += scr
         if prev is not None: changes.append((best != prev).sum())

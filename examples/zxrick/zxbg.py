@@ -28,6 +28,25 @@ def mattes(src):
     out = np.array(out); np.save(path, out); return out
 
 
+def fix_heads(M):
+    """As the Casio's comp1.fix_heads, but against the shot's median: a matte whose area is over 1.12 x the
+    median (background taken in as head) gets its head and neck from the nearest good mattes either side,
+    aligned on the body. Only in shots where the other mattes stay within 12% of the median."""
+    M = M.copy(); a = M.reshape(len(M), -1).sum(1); med = np.median(a); good = a <= 1.12 * med
+    if (~good).sum() > len(M) / 3 or (np.abs(a[good] / med - 1) > 0.12).any(): return M    # the figure really changes size
+    for j in np.flatnonzero(~good):
+        nbs = [k for k in (max([k for k in range(j) if good[k]], default=None),
+                           min([k for k in range(j + 1, len(M)) if good[k]], default=None)) if k is not None]
+        if not nbs: continue
+        ys = np.flatnonzero(M[j].any(1)); mid = slice(ys[0] + (ys[-1] - ys[0]) // 3, ys[-1])
+        cx = lambda m: np.flatnonzero(m[mid].any(0)).mean()
+        nb = np.ones_like(M[j])
+        for k in nbs: nb &= np.roll(M[k], int(round(cx(M[j]) - cx(M[k]))), 1)
+        w = nb.sum(1); sh = int(np.flatnonzero(w > 0.5 * w.max())[0])
+        M[j][:sh] = nb[:sh]; print(f"  matte {j}: head replaced above row {sh} from {nbs}")
+    return M
+
+
 def plate(fr, ms):
     g = lambda x: cv2.cvtColor(x.astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
     base = fr[len(fr) // 2].astype(np.float32); S, Mk = [], []
