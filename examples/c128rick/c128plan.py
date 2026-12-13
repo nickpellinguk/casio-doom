@@ -214,8 +214,10 @@ def main():
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
         want = target(i, c)
-        blk = (want == M.BLACK).reshape(25, 8, 40, 8).all((1, 3))         # wholly black cells: colour RAM only
-        bk = np.repeat(np.repeat(blk, 8, 0), 8, 1); want = np.where(bk, -1, want)
+        cw = want.reshape(25, 8, 40, 8).transpose(0, 2, 1, 3).reshape(25, 40, 64)
+        blk = (cw[..., :1] == cw).all(-1) & (cw[..., 0] >= 0)          # single-colour cells: ink = paper = that colour,
+        solid = np.repeat(np.repeat(np.where(blk, cw[..., 0], -1), 8, 0), 8, 1)   # set in screen RAM, no sprite
+        bk = solid >= 0; want = np.where(bk, -1, want)
         best = None
         for dx in range(0, 24, 2):                                      # the grid offset with fewest overflow cells
             for dy in range(0, 21, 3):
@@ -225,9 +227,9 @@ def main():
                 if best is None or key < best[0]: best = (key, pk, ct)
         _, picks, count = best
         img, cells = compose(bg, want, picks)
-        img[bk] = M.BLACK
+        img[bk] = solid[bk]
         rgb = M.PAL[img]; pics.append(rgb)
-        tg.append(M.PAL[np.where(want >= 0, want, np.where(bg, M.BG_INK, M.BG_PAPER))])
+        tg.append(M.PAL[np.where(want >= 0, want, np.where(bk, solid, np.where(bg, M.BG_INK, M.BG_PAPER)))])
         o = (rgb * 0.6).astype(np.uint8)
         hues = [(255, 0, 255), (0, 255, 255), (255, 255, 0), (0, 255, 0)]
         for (x, y, k, *_) in picks:
@@ -236,7 +238,7 @@ def main():
         over.append(o)
         ks = np.bincount([p[2] for p in picks], minlength=4); nch = sum(p[3] for p in picks); ntr = sum(p[4] for p in picks)
         print(f"frame {i}: {len(picks)} sprites (plain {ks[0]}, X {ks[1]}, Y {ks[2]}, XY {ks[3]}), "
-              f"{nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} black colour-only cells, "
+              f"{nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} solid colour-only cells, "
               f"{(want >= 0).sum()} figure px")
     a, b = 1, min(3, len(frames) - 1)
     up = lambda im: cv2.resize(im, (960, 600), interpolation=cv2.INTER_NEAREST)
