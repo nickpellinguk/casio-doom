@@ -28,6 +28,24 @@ def mattes(src):
     out = np.array(out); np.save(path, out); return out
 
 
+def classes(src):
+    """MediaPipe selfie multiclass per frame (0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 other),
+    as a class map at 256 x 192; cached in out/zx/classes.npy."""
+    path = os.path.join(ROOT, "out", "zx", "classes.npy")
+    if os.path.exists(path): return np.load(path)
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    seg = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+        base_options=BaseOptions(model_asset_path=os.path.join(ROOT, "out", "models", "selfie_multiclass.tflite")),
+        output_confidence_masks=True))
+    out = []
+    for f in src:
+        cm = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(f))).confidence_masks
+        c = np.stack([cv2.resize(m.numpy_view().astype(np.float32).squeeze(), (256, 192), interpolation=cv2.INTER_AREA) for m in cm])
+        out.append(c.argmax(0).astype(np.uint8))
+    out = np.array(out); np.save(path, out); return out
+
+
 def fix_heads(M):
     """As the Casio's comp1.fix_heads, but against the shot's median: a matte whose area is over 1.12 x the
     median (background taken in as head) gets its head and neck from the nearest good mattes either side,

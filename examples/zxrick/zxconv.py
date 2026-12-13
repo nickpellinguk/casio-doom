@@ -70,8 +70,10 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
 
 MONO = "--mono" in sys.argv
 
+HAIR = 2   # hair ink colour (2 red, 6 yellow, 0 off)
 
-def mono(frame, fig, figcell, ink, best, static, inkc=0):
+
+def mono(frame, fig, figcell, ink, best, static, hair=None):
     """The figure as pure 1-bit (no shading): local contrast raised, black below the figure's Otsu threshold,
     a black outline along its edge and a 1-pixel white gap outside it. Its cells become black (or a forced background pair's ink) on white (BRIGHT as the shot's background mostly is); their background pixels keep the
     static screen's pattern, its darker colour as black."""
@@ -87,9 +89,19 @@ def mono(frame, fig, figcell, ink, best, static, inkc=0):
     bg_black = np.where(dark, st_ink, ~st_ink)
     fc = np.repeat(np.repeat(figcell, 8, 0), 8, 1)
     gap = (cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & ~fig       # white gap outside the outline
-    ink = np.where(fc, np.where(fig, black | edge, bg_black & ~gap), ink)
-    br = np.bincount(a[..., 0].ravel(), minlength=2).argmax()          # the background's BRIGHT: whites match
-    return ink, np.where(figcell, CANDS.index((int(br), inkc, 7)), best)
+    fg = black | edge
+    blk = lambda m: m.reshape(24, 8, 32, 8).transpose(0, 2, 1, 3).reshape(24, 32, 64)
+    nfg = blk(fg).sum(-1)
+    coloured = a[..., 1] != 0                                          # static pair whose ink isn't black (e.g. blue)
+    keep = figcell & coloured & (nfg == 0)                             # nothing black to draw: keep the static colours
+    whiten = np.repeat(np.repeat(figcell & coloured & ~keep, 8, 0), 8, 1)   # black/white cells: background goes white
+    ink = np.where(fc, np.where(fig | gap, fg, np.where(whiten, False, bg_black)), ink)
+    br = int(np.bincount(a[..., 0].ravel(), minlength=2).argmax())    # the background's BRIGHT: whites match
+    col = np.zeros((24, 32), int)
+    if hair is not None:                                               # ginger: red ink where hair makes the black
+        col[(blk(fg & hair).sum(-1) * 2 >= nfg) & (nfg > 0)] = HAIR
+    att = np.vectorize(lambda c: CANDS.index((br, int(c), 7)))(col)
+    return ink, np.where(keep, st_best, np.where(figcell, att, best))
 
 
 def cell_errors(frame):
@@ -141,6 +153,7 @@ def main():
     print(f"{N} frames, {shot[-1] + 1} shots, cuts at {list(np.flatnonzero(cut))}")
     z = np.load(os.path.join(ROOT, "out", "zx", "plates.npz")) if STATIC else None
     ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))[:N] if STATIC else None
+    CLS = np.load(os.path.join(ROOT, "out", "zx", "classes.npy"))[:N] if STATIC else None
     if STATIC:
         import zxbg
         for n in range(shot[-1] + 1):
@@ -162,7 +175,7 @@ def main():
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
             f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
         ink, best = convert(f, prev, cut[k], st, fc)
-        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, PAIRS[n][0][1] if n in PAIRS else 0)
+        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, CLS[k] == 1 if HAIR else None)
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr); out += scr
         if prev is not None: changes.append((best != prev).sum())
