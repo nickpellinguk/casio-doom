@@ -86,8 +86,8 @@ VIB = [0, 1, 2, 2, 1, 0, -1, -2, -2, -1]                            # vibrato sh
 def ticks(step256, delay, rows, n):
     """The engine, tick by tick, exactly as the Z80 runs it -> n x 15: the 14 AY registers, and 1 where register 13
     (envelope shape) is written that tick, which restarts the envelope.
-    A+C violin, an octave below the MIDI: C doubles A two period units flat (a chorus), A alone gets a vibrato that
-    fades in; notes swell in slowly and glide into each other over 3 ticks; released at their note-off.
+    A+C violin, an octave below the MIDI: C doubles A two period units flat (a chorus), A alone gets a light vibrato
+    that fades in; notes swell in slowly, change pitch cleanly; released at their note-off.
     B buzz bass: the hardware envelope as a repeating sawtooth at the note's pitch, a tick of noise to pluck it.
     The tom fill uses C before the strings; the brass stabs take A and C."""
     R = np.zeros((n, 15), int)
@@ -108,7 +108,7 @@ def ticks(step256, delay, rows, n):
                     if v == 1: rel = 1
                     elif v:
                         gfrom = pv if vn and not rel else 0          # legato: glide from the sounding note
-                        vn = v - 12; vt = 0; gl = 3 if gfrom else 0
+                        vn = v - 12; vt = 0; gl = 0                    # no glide: it sounded like a theremin
                         if not gfrom: va = 4
                         rel = 0
                     if b: bn = b; bt = 5; bk = 0
@@ -124,7 +124,7 @@ def ticks(step256, delay, rows, n):
             p = period(vn)
             if gl: p = gfrom + (p - gfrom) * (4 - gl) // 4; gl -= 1    # portamento
             pv = p
-            depth = min(max(vt - 6, 0) // 4, 4)                       # vibrato fades in
+            depth = min(max(vt - 10, 0) // 6, 2)                      # a light vibrato, fading in late
             pa = p + (p * VIB[vt % 10] * depth) // 512
             r[0], r[1] = pa & 255, pa >> 8
             r[4], r[5] = (p + 2) & 255, (p + 2) >> 8                  # the double, a touch flat
