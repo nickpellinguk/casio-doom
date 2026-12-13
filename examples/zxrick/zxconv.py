@@ -126,12 +126,18 @@ def line_bg(plate, hole, gap=3):
     far = cv2.dilate(hole.astype(np.uint8), np.ones((13, 13), np.uint8)) > 0   # no frame slivers against the figure
     solid = cv2.morphologyEx((solid & ~far).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
     solid = remove_small_objects(solid, max_size=80, connectivity=1)              # nor patchy bits where the light is dim
+    if line_bg.shot in EDGE_SOLIDS:                                # only solids reaching the screen edge (props, not ghosts)
+        n_, lab = cv2.connectedComponents(solid.astype(np.uint8))
+        edge = set(np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])) - {0}
+        solid = np.isin(lab, list(edge))
     yy, xx = np.indices(solid.shape)
     solid &= (xx + yy) % 2 == 0                                   # the window frames as a fixed 50% checker
     return (solid | fine) & ~near
 
 
-BESPOKE = {1: line_bg, 2: line_bg}
+BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg}
+EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
+NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
 
 # Props drawn as their own layer over the figure, per shot: a microphone (head box x0, y0, x1, y1 and stand x0, x1
 # down from the head), in 256x192 screen pixels, fixed for the shot.
@@ -293,7 +299,7 @@ def main():
         if mic is not None:                                              # the mic's cells (and its white rim) join the figure's
             halo = cv2.dilate(mic[0].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             fc = fc | halo.reshape(24, 8, 32, 8).any((1, 3))
-        cls = CLS[k] if STATIC else None
+        cls = CLS[k] if STATIC and shot[k] not in NO_SKIN else None
         if STATIC and k in HANDS:                                        # hands traced on the 4K original (zxbg.hands_hi)
             from skimage.morphology import remove_small_objects
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
