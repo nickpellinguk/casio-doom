@@ -147,28 +147,35 @@ def tint_bg(plate, hole):
 BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
-FREE = {8: 1}       # shot: BRIGHT for the full-colour backdrop in the cells the figure never reaches
+FREE = {8: (0, 1, 2, 6)}   # shot: the colours allowed in the full-colour backdrop in the cells the figure never reaches
 
 
-def colour_bg(plate, bright=1):
-    """Flat colour regions for cells free of the figure: each pixel labelled by hue (black shadow, blue wall,
-    yellow lamplight, white stone), smoothed; each 8x8 cell takes its two commonest labels as paper and ink."""
-    hsv = cv2.cvtColor(cv2.GaussianBlur(plate, (0, 0), 1.5), cv2.COLOR_RGB2HSV).astype(int)
-    h, sat, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    lab = np.full(h.shape, 1)                                        # 1 blue
-    lab[(h >= 8) & (h <= 35) & (sat > 70) & (v > 70)] = 6            # 6 yellow
-    lab[(sat < 60) & (v > 150)] = 7                                  # 7 white
-    lab[v < 45] = 0                                                  # 0 black
-    lab = cv2.medianBlur(lab.astype(np.uint8), 5).astype(int)
-    ink = np.zeros(h.shape, bool); best = np.zeros((24, 32), int)
+def colour_bg(plate, cols=(0, 1, 2, 6)):
+    """Spectrum-style colour for cells free of the figure, without error diffusion: the plate is flattened
+    into smooth tone regions, then each 8x8 cell picks the ink/paper pair whose fixed mixes (solid paper,
+    25% dots, 50% checker, 75% dots, solid ink) best match it. Each pixel takes the nearest mix and the
+    mix map is median-cleaned, so areas come out as flat colours and even ordered patterns."""
+    f = cv2.medianBlur(cv2.bilateralFilter(prep(plate), 9, 40, 9), 7)
+    X = lin(f.astype(float))                                           # 192 x 256 x 3
+    yy, xx = np.mgrid[:192, :256]
+    pats = [np.zeros((192, 256), bool), (yy % 2 == 0) & (xx % 2 == 0), (xx + yy) % 2 == 0,
+            ~((yy % 2 == 1) & (xx % 2 == 1)), np.ones((192, 256), bool)]
+    T = np.array([0, .25, .5, .75, 1])
+    ink = np.zeros((192, 256), bool); best = np.zeros((24, 32), int); lev = np.zeros((192, 256), np.uint8)
     for cy in range(24):
         for cx in range(32):
-            c = lab[cy * 8:cy * 8 + 8, cx * 8:cx * 8 + 8]
-            cnt = np.bincount(c.ravel(), minlength=8); top = list(np.argsort(-cnt)[:2])
-            if cnt[top[1]] == 0: top[1] = top[0]
-            p, i = max(top), min(top)
-            best[cy, cx] = CANDS.index((bright if max(p, i) else 0, i, p))
-            ink[cy * 8:cy * 8 + 8, cx * 8:cx * 8 + 8] = c == i if i != p else False
+            c = X[cy*8:cy*8+8, cx*8:cx*8+8].reshape(-1, 3)
+            bestE = None
+            for j, (br, i, pp) in enumerate(CANDS):
+                if i not in cols or pp not in cols or {i, pp} in ({1, 6}, {1, 2}): continue   # blue+yellow mixes to grey, blue+red to purple
+                ci, cp = CL[br*8+i], CL[br*8+pp]
+                mix = cp[None] + T[:, None] * (ci - cp)[None]              # 5 x 3
+                d = ((c[:, None] - mix[None]) ** 2).sum(-1)                # 64 x 5
+                e = d.min(1).sum()
+                if bestE is None or e < bestE: bestE, bj, bl = e, j, d.argmin(1)
+            best[cy, cx] = bj; lev[cy*8:cy*8+8, cx*8:cx*8+8] = bl.reshape(8, 8)
+    lev = cv2.medianBlur(lev, 5)
+    for k in range(5): ink |= (lev == k) & pats[k]
     return ink, best
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
 NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
