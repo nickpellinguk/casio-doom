@@ -119,6 +119,8 @@ def line_bg(plate, hole, gap=3):
     t, _ = cv2.threshold(S[~hole].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     solid = cv2.morphologyEx((S < t - 8).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
     fine = remove_small_objects(skeletonize(cv2.GaussianBlur(g, (0, 0), 2) - g > 3), max_size=6, connectivity=2)
+    hi = os.path.join(ROOT, "out", "zx", f"fine{line_bg.shot}.npy")
+    if os.path.exists(hi): fine = np.load(hi)                     # traced on the 4K original (zxbg.fine_lines)
     near = cv2.dilate(hole.astype(np.uint8), np.ones((2 * gap + 1,) * 2, np.uint8)) > 0
     return (solid | fine) & ~near
 
@@ -242,6 +244,7 @@ def main():
                 pl = cv2.resize(z["plates"][n], (256, 192), interpolation=cv2.INTER_AREA)
                 if n in BESPOKE:
                     hole = cv2.resize(z["holes"][n].astype(np.uint8), (256, 192)) > 0
+                    line_bg.shot = n
                     statics[n] = ((BESPOKE[n](pl, hole), np.full((24, 32), CANDS.index((0, 1, 7)))), pl)
                 else:
                     if n == 0: pl[:] = 0                                 # the fade-in: black

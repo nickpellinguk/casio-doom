@@ -91,3 +91,31 @@ if __name__ == "__main__":
         p, h = plate(np.asarray(src[idx]), ms[idx]); P.append(p); Hs.append(h)
         print(f"shot {n}: frames {idx[0]}-{idx[-1]}, hole {100 * h.mean():.1f}%")
     np.savez(os.path.join(ROOT, "out", "zx", "plates.npz"), plates=np.array(P), holes=np.array(Hs), shot=shot)
+
+
+def fine_lines(n, frames, thr=2.5):
+    """A shot's fine background detail (e.g. projected leading) traced on the 4K original: 4:3 frames at 2048x1536,
+    median of the pixels the figure never covers, dark-line high-pass, thinned, then brought to 256x192 (any line
+    pixel in a block) and thinned again to single-pixel lines. Saved as out/zx/fine{n}.npy for zxconv."""
+    import subprocess, glob
+    from skimage.morphology import skeletonize, remove_small_objects
+    V = glob.glob("/mnt/user-data/uploads/*/*4K Remaster*.webm")[0]
+    ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))
+    d = os.path.join(ROOT, "out", "zx", "hi"); os.makedirs(d, exist_ok=True)
+    fr, mk = [], []
+    for i in frames:                                              # src512 frame i is at i * 0.08 + 0.005 s
+        p = os.path.join(d, f"{i}.png")
+        if not os.path.exists(p):
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{i * 0.08 + 0.005}", "-i", V, "-frames:v", "1",
+                            "-vf", "crop=ih*4/3:ih:(iw-ih*4/3)/2:0,scale=2048:1536:flags=area", p], check=True)
+        fr.append(cv2.cvtColor(cv2.imread(p), cv2.COLOR_BGR2GRAY).astype(float))
+        m = cv2.resize(ms[i].astype(np.uint8), (2048, 1536), interpolation=cv2.INTER_NEAREST)
+        mk.append(cv2.dilate(m, np.ones((41, 41), np.uint8)) > 0)
+    with np.errstate(all="ignore"):
+        pl = np.nanmedian(np.where(np.array(mk), np.nan, np.array(fr)), 0)
+    hole = np.isnan(pl); pl = np.nan_to_num(pl, nan=128.0)
+    L = (cv2.GaussianBlur(pl, (0, 0), 10) - pl > thr) & ~hole
+    L = remove_small_objects(skeletonize(L), max_size=60, connectivity=2)
+    lo = remove_small_objects(skeletonize(L.reshape(192, 8, 256, 8).any((1, 3))), max_size=4, connectivity=2)
+    np.save(os.path.join(ROOT, "out", "zx", f"fine{n}.npy"), lo)
+    return lo
