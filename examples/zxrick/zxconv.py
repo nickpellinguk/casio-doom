@@ -147,6 +147,29 @@ def tint_bg(plate, hole):
 BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
+FREE = {8: 1}       # shot: BRIGHT for the full-colour backdrop in the cells the figure never reaches
+
+
+def colour_bg(plate, bright=1):
+    """Flat colour regions for cells free of the figure: each pixel labelled by hue (black shadow, blue wall,
+    yellow lamplight, white stone), smoothed; each 8x8 cell takes its two commonest labels as paper and ink."""
+    hsv = cv2.cvtColor(cv2.GaussianBlur(plate, (0, 0), 1.5), cv2.COLOR_RGB2HSV).astype(int)
+    h, sat, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    lab = np.full(h.shape, 1)                                        # 1 blue
+    lab[(h >= 8) & (h <= 35) & (sat > 70) & (v > 70)] = 6            # 6 yellow
+    lab[(sat < 60) & (v > 150)] = 7                                  # 7 white
+    lab[v < 45] = 0                                                  # 0 black
+    lab = cv2.medianBlur(lab.astype(np.uint8), 5).astype(int)
+    ink = np.zeros(h.shape, bool); best = np.zeros((24, 32), int)
+    for cy in range(24):
+        for cx in range(32):
+            c = lab[cy * 8:cy * 8 + 8, cx * 8:cx * 8 + 8]
+            cnt = np.bincount(c.ravel(), minlength=8); top = list(np.argsort(-cnt)[:2])
+            if cnt[top[1]] == 0: top[1] = top[0]
+            p, i = max(top), min(top)
+            best[cy, cx] = CANDS.index((bright if max(p, i) else 0, i, p))
+            ink[cy * 8:cy * 8 + 8, cx * 8:cx * 8 + 8] = c == i if i != p else False
+    return ink, best
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
 NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
 
@@ -332,6 +355,18 @@ def main():
                                                        for j in fr_n] + [SHADOWS[j] for j in fr_n if j in SHADOWS], 0).astype(np.uint8),
                                                np.ones((9, 9), np.uint8)) > 0
                     statics[n] = ((BESPOKE[n](pl, hole), np.full((24, 32), CANDS.index((0, 1, PAPER.get(n, 7))))), pl)
+                    if n in FREE:                                        # cells the figure never reaches: full colour, any attributes
+                        fr_n = np.flatnonzero(shot == n)
+                        U = np.any([(PERSONS[j] if j in PERSONS else cv2.resize(ms[j].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0)
+                                    for j in fr_n], 0)
+                        Uc = cv2.dilate(U.reshape(24, 8, 32, 8).any((1, 3)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                        global SWITCH
+                        sw, SWITCH = SWITCH, 1.0
+                        fi, fb = colour_bg(pl, FREE[n])
+                        SWITCH = sw
+                        (bi, bb), _ = statics[n]
+                        free = np.repeat(np.repeat(~Uc, 8, 0), 8, 1)
+                        statics[n] = ((np.where(free, fi, bi), np.where(~Uc, fb, bb)), pl)
                 else:
                     if n == 0: pl[:] = 0                                 # the fade-in: black
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
