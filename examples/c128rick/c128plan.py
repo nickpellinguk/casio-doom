@@ -20,7 +20,8 @@ CHOICE = [0, 1, 2, 7, 8, 9, 10, 11, 12, 15, 6, 14]          # colours Rick's pix
 SIZES = [(24, 21, 2, 1), (48, 21, 4, 1), (24, 42, 2, 2), (48, 42, 4, 2)]   # w, h, fat px w, h
 WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites lose detail: prefer plain ones
 SLACK = 2
-MATTE_SHOTS = {3}                                          # shots whose figure needs the Spectrum mattes
+MATTE_SHOTS = {3, 9}
+MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
 
 def target(i, c):
@@ -29,14 +30,6 @@ def target(i, c):
     g4 = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32)
     rgb = cv2.resize(f, (320, 200), interpolation=cv2.INTER_AREA)[..., ::-1].astype(int)
     fig = cv2.morphologyEx((c != 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-    core = cv2.morphologyEx(fig.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-    nl, lab_, st, _ = cv2.connectedComponentsWithStats(core)           # blobs hung on by a thin neck (a reflection on
-    keep = np.isin(lab_, [k for k in range(1, nl) if st[k, 4] >= 0.1 * st[1:, 4].max()]) if nl > 1 else core > 0
-    big = cv2.dilate(keep.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
-    small = fig & ~big                                                # the floor): dropped unless near the main body
-    nl2, lab2 = cv2.connectedComponents(small.astype(np.uint8))
-    for k in range(1, nl2):
-        if (lab2 == k).sum() > 25: fig &= lab2 != k
     c = np.where(fig, c, 0)
     lab = lambda a: cv2.cvtColor(np.uint8(a).reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(int)
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
@@ -221,10 +214,23 @@ def main():
     for j, i in enumerate(frames if n in MATTE_SHOTS else []):         # cropped as the 4K frames were, then merged:
         m = mt[i][int(384 / 9 * 0.3):int(384 / 9 * 0.3) + 341]          # what they add (a lone trouser leg) is clothes,
         m = cv2.resize(m.astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA) > 0   # less small blobs
-        add = cv2.morphologyEx((m & (cls[j] == 0)).astype(np.uint8), cv2.MORPH_OPEN,
-                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))) > 0
-        cls[j][add] = 4
-        cls[j][~(cv2.dilate(m.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0)] = 0   # and nothing far outside them
+        if n in MATTE_ONLY:                                             # the matte is the figure: what the segmenter
+            cls[j] = np.where(m, np.where(np.isin(cls[j], (2, 3)), cls[j], 4), 0)   # calls hair there is clothes too
+            continue
+        f0 = cls[j] != 0                                                # the segmenter's figure, less far-off bits (a lamp)
+        nl, lb, st, _ = cv2.connectedComponentsWithStats(f0.astype(np.uint8))
+        if nl > 1:
+            main = lb == 1 + st[1:, 4].argmax()
+            near = cv2.dilate(main.astype(np.uint8), np.ones((31, 31), np.uint8)) > 0
+            for k in range(1, nl):
+                if not (near & (lb == k)).any(): cls[j][lb == k] = 0
+        top = np.nonzero((cls[j] != 0).any(1))[0].min() if (cls[j] != 0).any() else 0
+        add = m & (cls[j] == 0)                                         # else what it adds that touches the figure,
+        add[:top] = False                                               # never above its head (an arch's shadow)
+        nl, lb = cv2.connectedComponents(add.astype(np.uint8))
+        near = cv2.dilate((cls[j] != 0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        for k in range(1, nl):
+            if (near & (lb == k)).any(): cls[j][lb == k] = 4
     bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
