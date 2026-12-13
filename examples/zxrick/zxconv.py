@@ -131,7 +131,7 @@ def line_bg(plate, hole, gap=3):
     return (solid | fine) & ~near
 
 
-BESPOKE = {1: line_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
+BESPOKE = {1: line_bg, 2: line_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
 
 FLAT = True   # static backgrounds as flat two-tone shapes rather than dithered
 MONO = "--mono" in sys.argv
