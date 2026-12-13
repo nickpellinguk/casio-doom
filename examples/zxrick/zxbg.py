@@ -142,7 +142,7 @@ def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0), cls=2, name="hands"):
         H, W = f.shape[:2]; x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(box[2] * W), int(box[3] * H)
         cm = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(f[y0:y1, x0:x1]))).confidence_masks
         c = np.stack([cv2.resize(m.numpy_view().astype(np.float32).squeeze(), (x1 - x0, y1 - y0)) for m in cm])
-        full = np.zeros((H, W), bool); full[y0:y1, x0:x1] = c.argmax(0) == cls
+        full = np.zeros((H, W), bool); full[y0:y1, x0:x1] = (c.argmax(0) != 0) if cls < 0 else (c.argmax(0) == cls)   # cls -1: the whole person
         out.append(full.reshape(192, H // 192, 256, W // 256).mean((1, 3)) > 0.4)
     np.savez(os.path.join(ROOT, "out", "zx", f"{name}{n}.npz"), hands=np.array(out), frames=np.array(list(frames)))
     return np.array(out)

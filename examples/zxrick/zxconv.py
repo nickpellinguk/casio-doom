@@ -180,6 +180,7 @@ FLAT = True   # static backgrounds as flat two-tone shapes rather than dithered
 MONO = "--mono" in sys.argv
 
 SHADE_CELLS = False   # shadow as plain-white (non-BRIGHT) cells instead
+HAIR_LIGHT = 88   # hair: only pixels brighter than this percentile (and inside it) are highlights
 DET = 8   # how far below its surroundings a skin pixel must be to draw as a line
 
 
@@ -201,7 +202,8 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         hair = (cls == 1) & fig                                        # hair on its own threshold: dark with highlights,
         if hair.sum() > 30:                                            # whatever the jacket does to the figure's
             th, _ = cv2.threshold(L[hair].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            black = np.where(hair, L <= max(th, np.percentile(L[hair], 75)), black)   # at least 3/4 dark
+            hi = (L > np.percentile(L[hair], HAIR_LIGHT)) & (cv2.erode(hair.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+            black = np.where(hair, ~hi, black)                        # dark, a few highlights well inside (never at its edge)
         hand = (cls == 2) & fig                                        # hands over clothes: outlined in black
         k3 = np.ones((3, 3), np.uint8)
         black |= hand & ~(cv2.erode(hand.astype(np.uint8), k3) > 0) & (cv2.dilate((cls == 4).astype(np.uint8), k3) > 0)
@@ -295,6 +297,9 @@ def main():
     SHADOWS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "shadows*.npz")):
         h = np.load(p); SHADOWS.update(zip(h["frames"].tolist(), h["shadows"]))
+    PERSONS = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "person*.npz")):
+        h = np.load(p); PERSONS.update(zip(h["frames"].tolist(), h["hands"]))
     HAIRS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "hair*.npz")):
         h = np.load(p); HAIRS.update(zip(h["frames"].tolist(), h["hands"]))
@@ -332,6 +337,7 @@ def main():
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
+            if k in PERSONS: m = m & (cv2.dilate(PERSONS[k].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)   # 4K person trims the matte
             if k in HAIRS: m = m | HAIRS[k]                              # the matte can miss lit hair: the 4K hair is figure
             sh = SHADOWS.get(k)
             if sh is not None:                                           # cast shadows are not the figure (zxbg.shadows_hi)
