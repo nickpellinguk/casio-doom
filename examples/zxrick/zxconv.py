@@ -337,7 +337,7 @@ def main():
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
-            if k in PERSONS: m = m & (cv2.dilate(PERSONS[k].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)   # 4K person trims the matte
+            if k in PERSONS: m = PERSONS[k].copy()                        # the 4K person outline replaces the (head-fixed) matte
             if k in HAIRS: m = m | HAIRS[k]                              # the matte can miss lit hair: the 4K hair is figure
             sh = SHADOWS.get(k)
             if sh is not None:                                           # cast shadows are not the figure (zxbg.shadows_hi)
