@@ -70,7 +70,7 @@ MONO = "--mono" in sys.argv
 
 def mono(frame, fig, figcell, ink, best, static):
     """The figure as pure 1-bit (no shading): local contrast raised, black below the figure's Otsu threshold,
-    a black outline along its edge. Its cells become black on white (BRIGHT as the shot's background mostly is); their background pixels keep the
+    a black outline along its edge and a 1-pixel white gap outside it. Its cells become black on white (BRIGHT as the shot's background mostly is); their background pixels keep the
     static screen's pattern, its darker colour as black."""
     L = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
     thr, _ = cv2.threshold(L[fig].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if fig.any() else (128, None)
@@ -83,7 +83,8 @@ def mono(frame, fig, figcell, ink, best, static):
     dark = np.repeat(np.repeat(ink_dark, 8, 0), 8, 1)
     bg_black = np.where(dark, st_ink, ~st_ink)
     fc = np.repeat(np.repeat(figcell, 8, 0), 8, 1)
-    ink = np.where(fc, np.where(fig, black | edge, bg_black), ink)
+    gap = (cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & ~fig       # white gap outside the outline
+    ink = np.where(fc, np.where(fig, black | edge, bg_black & ~gap), ink)
     br = np.bincount(a[..., 0].ravel(), minlength=2).argmax()          # the background's BRIGHT: whites match
     return ink, np.where(figcell, CANDS.index((int(br), 0, 7)), best)
 
