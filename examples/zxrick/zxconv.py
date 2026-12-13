@@ -171,7 +171,8 @@ def mic_layer(n, k=None):
     stand = (xx >= s0) & (xx <= s1) & (yy > y1)
     shape = head | stand
     rim = head & ~(cv2.erode(head.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
-    grille = head & (xx == (x0 + x1) // 2) | head & (yy % 3 == 0) & (xx % 3 == 1)
+    q = 6 if x1 - x0 > 20 else 4                                     # diamond mesh, coarser on a big head
+    grille = head & ((((xx - x0) + (yy - y0)) % q == 0) | (((xx - x0) - (yy - y0)) % q == 0))
     return shape, rim | grille | stand
    # shots whose background is drawn by hand-tuned rules, as blue ink on white
 
