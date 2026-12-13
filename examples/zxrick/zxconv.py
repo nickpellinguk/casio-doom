@@ -123,6 +123,9 @@ def line_bg(plate, hole, gap=3):
     if os.path.exists(hi):                                       # traced on the 4K original (zxbg.fine_lines)
         fine = np.load(hi); solid = np.load(hi.replace("fine", "solid"))
     near = cv2.dilate(hole.astype(np.uint8), np.ones((2 * gap + 1,) * 2, np.uint8)) > 0
+    far = cv2.dilate(hole.astype(np.uint8), np.ones((13, 13), np.uint8)) > 0   # no frame slivers against the figure
+    solid = cv2.morphologyEx((solid & ~far).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    solid = remove_small_objects(solid, max_size=80, connectivity=1)              # nor patchy bits where the light is dim
     yy, xx = np.indices(solid.shape)
     solid &= (xx + yy) % 2 == 0                                   # the window frames as a fixed 50% checker
     return (solid | fine) & ~near
