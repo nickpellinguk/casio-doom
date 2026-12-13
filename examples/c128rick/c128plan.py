@@ -20,6 +20,7 @@ CHOICE = [0, 1, 2, 7, 8, 9, 10, 11, 12, 15, 6, 14]          # colours Rick's pix
 SIZES = [(24, 21, 2, 1), (48, 21, 4, 1), (24, 42, 2, 2), (48, 42, 4, 2)]   # w, h, fat px w, h
 WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites lose detail: prefer plain ones
 SLACK = 2
+MATTE_SHOTS = {3}                                          # shots whose figure needs the Spectrum mattes
 
 
 def target(i, c):
@@ -28,12 +29,23 @@ def target(i, c):
     g4 = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32)
     rgb = cv2.resize(f, (320, 200), interpolation=cv2.INTER_AREA)[..., ::-1].astype(int)
     fig = cv2.morphologyEx((c != 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    core = cv2.morphologyEx(fig.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    nl, lab_, st, _ = cv2.connectedComponentsWithStats(core)           # blobs hung on by a thin neck (a reflection on
+    keep = np.isin(lab_, [k for k in range(1, nl) if st[k, 4] >= 0.1 * st[1:, 4].max()]) if nl > 1 else core > 0
+    big = cv2.dilate(keep.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
+    small = fig & ~big                                                # the floor): dropped unless near the main body
+    nl2, lab2 = cv2.connectedComponents(small.astype(np.uint8))
+    for k in range(1, nl2):
+        if (lab2 == k).sum() > 25: fig &= lab2 != k
+    c = np.where(fig, c, 0)
     lab = lambda a: cv2.cvtColor(np.uint8(a).reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(int)
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
     d[:, :, CHOICE.index(7)] = 1e9                              # yellow: only the blonde ramp
+    cloth = np.isin(c, (4, 5)) & fig                           # clothes: greys only (no olive, orange, red or white,
+    for k in (1, 2, 8, 9): d[cloth, CHOICE.index(k)] = 1e9     # which flickered against light grey on the coat)
     d[~skin, CHOICE.index(M.LRED)] = 1e9                       # ...which nothing else may use (shoes read as skin)
     want = np.where(fig, np.array(CHOICE)[d.argmin(-1)], -1)
     gb = cv2.GaussianBlur(g4, (0, 0), 2)
@@ -206,10 +218,13 @@ def main():
     frames = list(M.SHOTS[n]); M.extract(frames)
     cls = M.classes(frames)
     mt = np.load(os.path.join(M.ROOT, "out", "zx", "mattes.npy"))     # the Spectrum version's corrected mattes (4:3)
-    for j, i in enumerate(frames):                                      # cropped as the 4K frames were, then merged:
-        m = mt[i][int(384 / 9 * 0.3):int(384 / 9 * 0.3) + 341]          # what they add (a lone trouser leg) is clothes
-        m = cv2.resize(m.astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA) > 0
-        cls[j][m & (cls[j] == 0)] = 4
+    for j, i in enumerate(frames if n in MATTE_SHOTS else []):         # cropped as the 4K frames were, then merged:
+        m = mt[i][int(384 / 9 * 0.3):int(384 / 9 * 0.3) + 341]          # what they add (a lone trouser leg) is clothes,
+        m = cv2.resize(m.astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA) > 0   # less small blobs
+        add = cv2.morphologyEx((m & (cls[j] == 0)).astype(np.uint8), cv2.MORPH_OPEN,
+                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))) > 0
+        cls[j][add] = 4
+        cls[j][~(cv2.dilate(m.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0)] = 0   # and nothing far outside them
     bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
