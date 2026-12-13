@@ -131,11 +131,14 @@ def line_bg(plate, hole, gap=3):
         edge = set(np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])) - {0}
         solid = np.isin(lab, list(edge))
     yy, xx = np.indices(solid.shape)
+    tint = (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0) if line_bg.shot in TINT else False   # 1 in 8
     solid &= (xx + yy) % 2 == 0                                   # the window frames as a fixed 50% checker
-    return (solid | fine) & ~near
+    return (solid | fine | tint) & ~near
 
 
 BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg}
+PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
+TINT = {3}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
 NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
 
@@ -202,7 +205,7 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
     nfg = blk(fg).sum(-1)
     coloured = a[..., 1] != 0                                          # static pair whose ink isn't black (e.g. blue)
     keep = figcell & coloured & (nfg == 0)                             # nothing black to draw: keep the static colours
-    whiten = np.repeat(np.repeat(figcell & coloured & ~keep, 8, 0), 8, 1)   # black/white cells: background goes white
+    whiten = np.repeat(np.repeat(figcell & coloured & ~keep & ~mono.tint, 8, 0), 8, 1)   # black/white cells: background goes white
     ink = np.where(fc, np.where(fig | gap, fg, np.where(whiten, False, bg_black)), ink)
     br = int(np.bincount(a[..., 0].ravel(), minlength=2).argmax())    # the background's BRIGHT: whites match
     bri = np.full((24, 32), br)
@@ -210,7 +213,8 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         cs = lambda m: m.reshape(24, 8, 32, 8).transpose(0, 2, 1, 3).reshape(24, 32, 64).sum(-1)
         ns = cs(skin); face = ns >= 16
         if SHADE_CELLS: bri[face] = np.where(cs(shade)[face] * 2 >= ns[face], 0, 1)
-    att = np.vectorize(lambda b: CANDS.index((int(b), 0, 7)))(bri)
+    pap = int(np.bincount(a[..., 2].ravel(), minlength=8).argmax())   # the background's paper: figure cells share it
+    att = np.vectorize(lambda b: CANDS.index((int(b), 0, pap)))(bri)
     return ink, np.where(keep, st_best, np.where(figcell, att, best))
 
 
@@ -283,7 +287,7 @@ def main():
                 if n in BESPOKE:
                     hole = cv2.resize(z["holes"][n].astype(np.uint8), (256, 192)) > 0
                     line_bg.shot = n
-                    statics[n] = ((BESPOKE[n](pl, hole), np.full((24, 32), CANDS.index((0, 1, 7)))), pl)
+                    statics[n] = ((BESPOKE[n](pl, hole), np.full((24, 32), CANDS.index((0, 1, PAPER.get(n, 7))))), pl)
                 else:
                     if n == 0: pl[:] = 0                                 # the fade-in: black
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
@@ -303,6 +307,7 @@ def main():
         if STATIC and k in HANDS:                                        # hands traced on the 4K original (zxbg.hands_hi)
             from skimage.morphology import remove_small_objects
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
+        mono.tint = STATIC and n in TINT                                 # its dots carry on, black, in the figure's cells
         if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, cls)
         if mic is not None and MONO:
             hand = cv2.dilate(((cls == 2) & (np.indices(cls.shape)[0] > MIC[n][0][3])).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
