@@ -232,6 +232,8 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         det &= stt[lab, cv2.CC_STAT_AREA] >= 4                         # no specks
         if getattr(mono, "face", None) is not None: det = mono.face & skin   # traced on 4K (zxbg.face_lines_hi)
         black = np.where(skin, det, black)
+        if getattr(mono, "fig", None) is not None:                     # light (blonde) hair: its 4K strands only, no fill
+            black = np.where((cls == 1) & fig, mono.fig[1], black)
         hair = (cls == 1) & fig                                        # hair on its own threshold: dark with highlights,
         if hair.sum() > 30 and getattr(mono, 'fig', None) is None:                                            # whatever the jacket does to the figure's
             th, _ = cv2.threshold(L[hair].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)

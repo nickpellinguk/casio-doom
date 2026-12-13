@@ -271,3 +271,21 @@ def figure_hi(n, frames, thr=6.0, sigma=8, frac=0.25):
         lines.append(L.reshape(192, 8, 256, 8).mean((1, 3)) >= frac)
     np.savez(os.path.join(ROOT, "out", "zx", f"figure{n}.npz"), dark=np.array(dark), lines=np.array(lines),
              frames=np.array(list(frames)))
+
+
+def hair_warm_hi(n, frames, thr=None):
+    """Blonde hair traced on the 4K original by colour: warmer (LAB b) than the cool backdrop, the threshold halfway
+    between the backdrop's and the hair's, kept only where it touches the 4K person mask. Saved as out/zx/hair{n}.npz."""
+    P = np.load(os.path.join(ROOT, "out", "zx", f"person{n}.npz")); pm = dict(zip(P["frames"].tolist(), P["hands"]))
+    out = []
+    for i in frames:
+        a = cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png"))
+        b = cv2.cvtColor(cv2.GaussianBlur(a, (0, 0), 3), cv2.COLOR_BGR2LAB)[..., 2]
+        p = cv2.resize(pm[i].astype(np.uint8), (2048, 1536), interpolation=cv2.INTER_NEAREST) > 0
+        t = thr or (np.median(b[~cv2.dilate(p.astype(np.uint8), np.ones((61, 61), np.uint8)).astype(bool)]) + 143) / 2
+        w = cv2.morphologyEx((b > t).astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+        w[int(1536 * 0.7):] = 0                                    # hair is in the top of the frame
+        k, lab = cv2.connectedComponents(w)
+        keep = np.setdiff1d(np.unique(lab[(lab > 0) & p]), [0])
+        out.append(cv2.resize(np.isin(lab, keep).astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0)
+    np.savez(os.path.join(ROOT, "out", "zx", f"hair{n}.npz"), hands=np.array(out), frames=np.array(list(frames)))
