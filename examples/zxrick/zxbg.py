@@ -127,7 +127,7 @@ def fine_lines(n, frames, thr=2.5):
     return lo
 
 
-def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0)):
+def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0), cls=2, name="hands"):
     """Hands traced on the 4K original (out/zx/hi frames from fine_lines): MediaPipe on a crop around the body
     (box as fractions x0, y0, x1, y1), so the hands get far more of its input; body-skin class kept, at 256x192.
     Saved as out/zx/hands{n}.npy (frames x 192 x 256) with the frame numbers; zxconv uses it in place of class 2."""
@@ -142,9 +142,9 @@ def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0)):
         H, W = f.shape[:2]; x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(box[2] * W), int(box[3] * H)
         cm = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(f[y0:y1, x0:x1]))).confidence_masks
         c = np.stack([cv2.resize(m.numpy_view().astype(np.float32).squeeze(), (x1 - x0, y1 - y0)) for m in cm])
-        full = np.zeros((H, W), bool); full[y0:y1, x0:x1] = c.argmax(0) == 2
+        full = np.zeros((H, W), bool); full[y0:y1, x0:x1] = c.argmax(0) == cls
         out.append(full.reshape(192, H // 192, 256, W // 256).mean((1, 3)) > 0.4)
-    np.savez(os.path.join(ROOT, "out", "zx", f"hands{n}.npz"), hands=np.array(out), frames=np.array(list(frames)))
+    np.savez(os.path.join(ROOT, "out", "zx", f"{name}{n}.npz"), hands=np.array(out), frames=np.array(list(frames)))
     return np.array(out)
 
 
@@ -232,3 +232,17 @@ def mic_track_hi(n, frames, ref, box):
     np.savez(os.path.join(ROOT, "out", "zx", f"mic{n}.npz"), frames=np.array(list(frames)), heads=heads,
              scores=np.array([res[i][2] for i in frames]))
     return heads, [res[i][2] for i in frames]
+
+
+def face_lines_hi(n, frames, thr=6.0, sigma=16, frac=0.3):
+    """Face detail traced on the 4K original: pixels darker than their surroundings (Gaussian, `sigma` px at 2048
+    wide) by `thr`, brought to 256x192 where at least `frac` of a block is line. Saved as out/zx/face{n}.npz;
+    zxconv's mono uses it for the skin's detail lines in place of the 256x192 estimate."""
+    out = []
+    for i in frames:
+        g = cv2.cvtColor(cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png")), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        g = cv2.GaussianBlur(g, (0, 0), 2)
+        L = (cv2.GaussianBlur(g, (0, 0), sigma) - g) > thr
+        out.append(L.reshape(192, 8, 256, 8).mean((1, 3)) >= frac)
+    np.savez(os.path.join(ROOT, "out", "zx", f"face{n}.npz"), lines=np.array(out), frames=np.array(list(frames)))
+    return np.array(out)

@@ -196,7 +196,12 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         det = (G < cv2.GaussianBlur(G, (0, 0), 2.5) - DET) & skin
         n_, lab, stt, _ = cv2.connectedComponentsWithStats(det.astype(np.uint8), connectivity=8)
         det &= stt[lab, cv2.CC_STAT_AREA] >= 4                         # no specks
+        if getattr(mono, "face", None) is not None: det = mono.face & skin   # traced on 4K (zxbg.face_lines_hi)
         black = np.where(skin, det, black)
+        hair = (cls == 1) & fig                                        # hair on its own threshold: dark with highlights,
+        if hair.sum() > 30:                                            # whatever the jacket does to the figure's
+            th, _ = cv2.threshold(L[hair].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            black = np.where(hair, L <= max(th, np.percentile(L[hair], 75)), black)   # at least 3/4 dark
         hand = (cls == 2) & fig                                        # hands over clothes: outlined in black
         k3 = np.ones((3, 3), np.uint8)
         black |= hand & ~(cv2.erode(hand.astype(np.uint8), k3) > 0) & (cv2.dilate((cls == 4).astype(np.uint8), k3) > 0)
@@ -284,9 +289,15 @@ def main():
     CLS = np.load(os.path.join(ROOT, "out", "zx", "classes.npy"))[:N] if STATIC else None
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "mic*.npz")):
         h = np.load(p); MICS.update(zip(h["frames"].tolist(), h["heads"]))
+    FACES = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "face*.npz")):
+        h = np.load(p); FACES.update(zip(h["frames"].tolist(), h["lines"]))
     SHADOWS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "shadows*.npz")):
         h = np.load(p); SHADOWS.update(zip(h["frames"].tolist(), h["shadows"]))
+    HAIRS = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "hair*.npz")):
+        h = np.load(p); HAIRS.update(zip(h["frames"].tolist(), h["hands"]))
     HANDS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "hands*.npz")):
         h = np.load(p); HANDS.update(zip(h["frames"].tolist(), h["hands"]))
@@ -321,6 +332,7 @@ def main():
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
+            if k in HAIRS: m = m | HAIRS[k]                              # the matte can miss lit hair: the 4K hair is figure
             sh = SHADOWS.get(k)
             if sh is not None:                                           # cast shadows are not the figure (zxbg.shadows_hi)
                 m = m & ~sh
@@ -338,7 +350,10 @@ def main():
         if STATIC and k in HANDS:                                        # hands traced on the 4K original (zxbg.hands_hi)
             from skimage.morphology import remove_small_objects
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
+        mono.face = FACES.get(k) if STATIC else None
         mono.tint = STATIC and n in TINT                                 # its dots carry on, black, in the figure's cells
+        if STATIC and k in HAIRS and cls is not None:                    # hair traced on 4K (zxbg.hands_hi, cls=1)
+            cls = cls.copy(); cls[HAIRS[k] & (cls != 3)] = 1
         if MONO and STATIC and n: ink, best = mono(f0, m0 | (mic[0] if mic is not None else False), fc, ink, best, st, cls)   # the mic counts as figure: its cells go black on white
         if STATIC and MONO and SHADOWS.get(k) is not None:              # shadows as their own layer: a 50% checker that
             sh = SHADOWS[k] & ~m0                                        # joins the shoe (no white gap between)
