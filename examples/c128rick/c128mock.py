@@ -145,6 +145,39 @@ def render(bg, hole, fig, black, col):
     return out, figcell
 
 
+def sprite_only(fig, parts, bg):
+    """Rick wholly in multicolour sprites in front of an untouched backdrop: shared 01 black, 11 light red (skin);
+    10 the sprite's own colour, chosen per sprite from what its pixels want (hair orange, shirt light grey...).
+    -> 200x320 palette indices, grid."""
+    skin, hair, cloth, L = parts
+    want = np.full((200, 320), -1)                                     # wanted palette colour per hires pixel
+    want[cloth] = LGREY; want[hair] = ORANGE; want[skin] = LRED
+    dark = fig & (L < np.where(skin, 55, np.where(hair, 45, 90)))
+    want[dark] = BLACK
+    ys, xs = np.nonzero(want >= 0)
+    x0, x1, y0, y1 = xs.min() & ~1, xs.max() + 1, ys.min(), ys.max() + 1
+    expand = (x1 - x0) > 192; sw = 48 if expand else 24; px = sw // 12
+    cols = min(8, -(-(x1 - x0) // sw)); rows = -(-(y1 - y0) // 21)
+    out = np.where(bg, BG_INK, BG_PAPER)
+    for r in range(rows):
+        for q in range(cols):
+            sx, sy = x0 + q * sw, y0 + r * 21
+            blk = want[sy:sy + 21, sx:sx + sw]
+            own = [c for c in blk.ravel() if c >= 0 and c not in (BLACK, LRED)]
+            own = max(set(own), key=own.count) if own else ORANGE
+            for yy in range(sy, min(sy + 21, 200)):
+                for k in range(12):
+                    a, b = sx + k * px, min(sx + (k + 1) * px, 320)
+                    if a >= 320: break
+                    w = want[yy, a:b]; w = w[w >= 0]
+                    if len(w) * 2 < (b - a): continue                  # mostly outside Rick: transparent
+                    c = int(np.bincount(w).argmax())
+                    if c not in (BLACK, LRED, own):                    # nearest of what this sprite has
+                        c = min((BLACK, LRED, own), key=lambda z: np.abs(PAL[z].astype(int) - PAL[c]).sum())
+                    out[yy, a:b] = c
+    return out, (x0, y0, cols, rows, expand)
+
+
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     frames = list(SHOTS[n]); extract(frames)
@@ -153,8 +186,7 @@ def main():
     pics, over = [], []
     for i, c in zip(frames, cls):
         fig, black, parts = figure(i, c)
-        col, grid = sprites(fig, parts)
-        img, figcell = render(bg, hole, fig, black, col)
+        img, grid = sprite_only(fig, parts, bg); figcell = np.zeros(1)
         rgb = PAL[img]
         pics.append(rgb)
         o = rgb.copy()
