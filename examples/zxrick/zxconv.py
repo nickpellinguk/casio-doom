@@ -131,7 +131,27 @@ def line_bg(plate, hole, gap=3):
     return (solid | fine) & ~near
 
 
-BESPOKE = {1: line_bg, 2: line_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
+BESPOKE = {1: line_bg, 2: line_bg}
+
+# Props drawn as their own layer over the figure, per shot: a microphone (head box x0, y0, x1, y1 and stand x0, x1
+# down from the head), in 256x192 screen pixels, fixed for the shot.
+MIC = {2: ((135, 76, 146, 97), (139, 140))}
+
+
+def mic_layer(n):
+    """(shape, black) masks of shot n's microphone: a rounded head, outlined, its grille a centre line and dots,
+    on a stand; or None."""
+    if n not in MIC: return None
+    (x0, y0, x1, y1), (s0, s1) = MIC[n]
+    yy, xx = np.indices((192, 256))
+    head = (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
+    head &= ~(((xx == x0) | (xx == x1)) & ((yy == y0) | (yy == y1)))           # round the corners
+    stand = (xx >= s0) & (xx <= s1) & (yy > y1)
+    shape = head | stand
+    rim = head & ~(cv2.erode(head.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    grille = head & (xx == (x0 + x1) // 2) | head & (yy % 3 == 0) & (xx % 3 == 1)
+    return shape, rim | grille | stand
+   # shots whose background is drawn by hand-tuned rules, as blue ink on white
 
 FLAT = True   # static backgrounds as flat two-tone shapes rather than dithered
 MONO = "--mono" in sys.argv
@@ -260,8 +280,16 @@ def main():
             m0 = m; m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
             f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
+        mic = mic_layer(shot[k]) if STATIC else None
+        if mic is not None: fc = fc | (cv2.dilate(mic[0].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0).reshape(24, 8, 32, 8).any((1, 3))
         ink, best = convert(f, prev, cut[k], st, fc)
+        mic = mic_layer(n) if STATIC else None
+        if mic is not None:                                              # the mic's cells (and its white rim) join the figure's
+            halo = cv2.dilate(mic[0].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            fc = fc | halo.reshape(24, 8, 32, 8).any((1, 3))
         if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, CLS[k])
+        if mic is not None and MONO:
+            ink = np.where(halo, mic[1], ink)                            # mic on top, one white pixel all round
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr)
         if shot[k] == 0: prev = best; continue                          # the blank fade-in frame is dropped
