@@ -120,7 +120,8 @@ def line_bg(plate, hole, gap=3):
     solid = cv2.morphologyEx((S < t - 8).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
     fine = remove_small_objects(skeletonize(cv2.GaussianBlur(g, (0, 0), 2) - g > 3), max_size=6, connectivity=2)
     hi = os.path.join(ROOT, "out", "zx", f"fine{line_bg.shot}.npy")
-    if os.path.exists(hi): fine = np.load(hi)                     # traced on the 4K original (zxbg.fine_lines)
+    if os.path.exists(hi):                                       # traced on the 4K original (zxbg.fine_lines)
+        fine = np.load(hi); solid = np.load(hi.replace("fine", "solid"))
     near = cv2.dilate(hole.astype(np.uint8), np.ones((2 * gap + 1,) * 2, np.uint8)) > 0
     yy, xx = np.indices(solid.shape)
     solid &= (xx + yy) % 2 == 0                                   # the window frames as a fixed 50% checker

@@ -118,4 +118,10 @@ def fine_lines(n, frames, thr=2.5):
     L = remove_small_objects(skeletonize(L), max_size=60, connectivity=2)
     lo = remove_small_objects(skeletonize(L.reshape(192, 8, 256, 8).any((1, 3))), max_size=4, connectivity=2)
     np.save(os.path.join(ROOT, "out", "zx", f"fine{n}.npy"), lo)
+    S = cv2.GaussianBlur(pl, (0, 0), 3)                           # solid parts: dark areas at full detail, holes kept
+    k = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(np.clip(S, 0, 255).astype(np.uint8))
+    t, _ = cv2.threshold(k[~hole].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    sd = ((k < t - 8) & ~hole).astype(np.uint8)
+    sd = cv2.morphologyEx(sd, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    np.save(os.path.join(ROOT, "out", "zx", f"solid{n}.npy"), sd.reshape(192, 8, 256, 8).mean((1, 3)) > 0.5)
     return lo
