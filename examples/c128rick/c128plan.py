@@ -26,7 +26,7 @@ LIGHT_CLOTHES = {3, 9, 10}                                 # shots whose clothes
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
 
-def target(i, c):
+def target(i, c, hairbase=None):
     """Rick at 320x200 as palette indices (-1 outside): colours, outline, detail lines."""
     f = cv2.imread(os.path.join(M.HI, f"{i}.png"))
     g4 = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -50,7 +50,8 @@ def target(i, c):
         Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))     # light red and black (no hue patchwork)
         blonde = np.median(Lh[hair]) > 135
         hs = want[hair]; hs = hs[~np.isin(hs, SHARED)]
-        base = M.YELLOW if blonde else (int(np.bincount(hs).argmax()) if len(hs) else M.BROWN)
+        base = M.YELLOW if blonde else (hairbase if hairbase is not None else (int(np.bincount(hs).argmax()) if len(hs) else M.BROWN))
+        target.base = base
         yy, xx = np.indices(want.shape); chk = ((xx // 2) + yy) % 2 == 0
         want[hair] = base
         if blonde:
@@ -253,8 +254,13 @@ def main():
             if st[k, 4] > 150 and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
     bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
+    bases = []                                                          # one hair hue for the whole shot (it flickered)
     for i, c in zip(frames, cls):
-        want = target(i, c)
+        target.base = None; target(i, c)
+        if target.base is not None: bases.append(target.base)
+    hb = max(set(bases), key=bases.count) if bases else None
+    for i, c in zip(frames, cls):
+        want = target(i, c, hb)
         cw = want.reshape(25, 8, 40, 8).transpose(0, 2, 1, 3).reshape(25, 40, 64)
         blk = (cw[..., :1] == cw).all(-1) & (cw[..., 0] >= 0)          # single-colour cells: ink = paper = that colour,
         solid = np.repeat(np.repeat(np.where(blk, cw[..., 0], -1), 8, 0), 8, 1)   # set in screen RAM, no sprite
