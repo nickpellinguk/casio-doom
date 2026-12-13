@@ -125,3 +125,24 @@ def fine_lines(n, frames, thr=2.5):
     sd = cv2.morphologyEx(sd, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
     np.save(os.path.join(ROOT, "out", "zx", f"solid{n}.npy"), sd.reshape(192, 8, 256, 8).mean((1, 3)) > 0.5)
     return lo
+
+
+def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0)):
+    """Hands traced on the 4K original (out/zx/hi frames from fine_lines): MediaPipe on a crop around the body
+    (box as fractions x0, y0, x1, y1), so the hands get far more of its input; body-skin class kept, at 256x192.
+    Saved as out/zx/hands{n}.npy (frames x 192 x 256) with the frame numbers; zxconv uses it in place of class 2."""
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    seg = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+        base_options=BaseOptions(model_asset_path=os.path.join(ROOT, "out", "models", "selfie_multiclass.tflite")),
+        output_confidence_masks=True))
+    out = []
+    for i in frames:
+        f = cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png"))[..., ::-1]
+        H, W = f.shape[:2]; x0, y0, x1, y1 = int(box[0] * W), int(box[1] * H), int(box[2] * W), int(box[3] * H)
+        cm = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(f[y0:y1, x0:x1]))).confidence_masks
+        c = np.stack([cv2.resize(m.numpy_view().astype(np.float32).squeeze(), (x1 - x0, y1 - y0)) for m in cm])
+        full = np.zeros((H, W), bool); full[y0:y1, x0:x1] = c.argmax(0) == 2
+        out.append(full.reshape(192, H // 192, 256, W // 256).mean((1, 3)) > 0.4)
+    np.savez(os.path.join(ROOT, "out", "zx", f"hands{n}.npz"), hands=np.array(out), frames=np.array(list(frames)))
+    return np.array(out)

@@ -258,6 +258,9 @@ def main():
     z = np.load(os.path.join(ROOT, "out", "zx", "plates.npz")) if STATIC else None
     ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))[:N] if STATIC else None
     CLS = np.load(os.path.join(ROOT, "out", "zx", "classes.npy"))[:N] if STATIC else None
+    HANDS = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "hands*.npz")):
+        h = np.load(p); HANDS.update(zip(h["frames"].tolist(), h["hands"]))
     if STATIC:
         import zxbg
         for n in range(shot[-1] + 1):
@@ -290,7 +293,11 @@ def main():
         if mic is not None:                                              # the mic's cells (and its white rim) join the figure's
             halo = cv2.dilate(mic[0].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             fc = fc | halo.reshape(24, 8, 32, 8).any((1, 3))
-        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, CLS[k])
+        cls = CLS[k] if STATIC else None
+        if STATIC and k in HANDS:                                        # hands traced on the 4K original (zxbg.hands_hi)
+            from skimage.morphology import remove_small_objects
+            cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
+        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, cls)
         if mic is not None and MONO:
             ink = np.where(halo, mic[1], ink)                            # mic on top, one white pixel all round
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
