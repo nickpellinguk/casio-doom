@@ -3,9 +3,9 @@
 ; Memory while playing:
 ;   $4000-$5AFF  screen (bank 5)
 ;   $5B00-$75FF  BASE: the shot's base screen, cell order (768 cells x 8 bytes), then 768 attributes
-;   $7D00-$7D70  the stack; $7D7D the interrupt handler; $7E00-$7F00 its IM 2 vector table
+;   $7600-$7CFF  packed data;  $7D00-$7D70 the stack; $7D7D jp irq; $7E00-$7F00 the IM 2 vector table
 ;   $8000-$83FF  this code and the script (bank 2: uncontended, so it runs at full speed)
-;   $8400-...    BUF: the current chunk of frame stream, unpacked; packed data above it
+;   $8400-...    BUF: the current chunk of frame stream, unpacked; then the music, then packed data
 ;   $C000-$FFFF  bank 0: the codebook (2048 blocks x 8 bytes) - other banks hold packed data, paged in to unpack
 ;
 ; Frame stream, 16-bit little-endian words, a cell counter running 0..767:
@@ -22,6 +22,7 @@ BATTR   equ BASE + 6144
 BUF     equ $8400
 BOOK    equ $C000
 TICKS   equ 4                   ; 50 Hz / 4 = 12.5 fps
+        include "zxplayer_music.inc"   ; MUSIC: the AY register stream, MTICKS interrupts long
 
         org $8000
 
@@ -245,8 +246,53 @@ attrv:  defb 0
 
 script:
         include "zxplayer_script.inc"
+
+
+; --- the interrupt (IM 2 jumps here from $7D7D): the frame tick, then one step of the music:
+; a 14-bit mask of the AY registers that change, then their values; it loops after MTICKS steps
+irq:    push af
+        push bc
+        push de
+        push hl
+        ld hl, tick
+        inc (hl)
+        ld hl, (mptr)
+        ld e, (hl)
+        inc hl
+        ld d, (hl)
+        inc hl
+        xor a                   ; register 0..13
+mloop:  srl d
+        rr e
+        jr nc, mskip
+        ld bc, $FFFD
+        out (c), a              ; select
+        ld b, $BF
+        push af
+        ld a, (hl)
+        out (c), a              ; write
+        pop af
+        inc hl
+mskip:  inc a
+        cp 14
+        jr nz, mloop
+        ld (mptr), hl
+        ld hl, (mcount)
+        dec hl
+        ld a, h
+        or l
+        jr nz, mok
+        ld hl, MUSIC
+        ld (mptr), hl
+        ld hl, MTICKS
+mok:    ld (mcount), hl
+        pop hl
+        pop de
+        pop bc
+        pop af
+        ei
+        reti
+
+mptr:   defw MUSIC
+mcount: defw MTICKS
 code_end:
-
-
-; the interrupt handler, placed at $7D7D by zxz80.py (pasmo --bin can't jump backwards):
-;   push af / ld a,(tick) / inc a / ld (tick),a / pop af / ei / reti

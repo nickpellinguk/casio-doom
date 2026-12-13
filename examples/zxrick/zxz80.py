@@ -7,7 +7,7 @@ module, with 128K paging) and check every frame it draws against the encoder's o
 import os, sys, subprocess, struct
 import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
-import zxvq, lzpack
+import zxvq, lzpack, zxay
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -35,6 +35,21 @@ def words(st):
     return bytes(o)
 
 
+def music():
+    """zxay's arrangement as the interrupt plays it: per interrupt a 14-bit mask (2 bytes) of the AY registers that
+    change, then their values. Register 13 (envelope shape) only when the envelope restarts. 512 interrupts =
+    128 frames, so it loops with the video."""
+    st, d, rows = zxay.song(); R = zxay.ticks(st, d, rows, 512)
+    prev = [-1] * 14; out = bytearray()
+    for r in R:
+        mask = 0; vals = []
+        for i in range(14):
+            if (i == 13 and r[14]) or (i != 13 and r[i] != prev[i]): mask |= 1 << i; vals.append(int(r[i]) & 255)
+            if i != 13: prev[i] = r[i]
+        out += bytes([mask & 255, mask >> 8]) + bytes(vals)
+    return bytes(out), len(R)
+
+
 def build():
     r = zxvq.encode(K)
     book, base, shot, frames = r["book"], r["base"], r["shot"], r["frames"]
@@ -48,9 +63,13 @@ def build():
             if k is None or sum(map(len, (W[j] for j in cur))) + len(W[k]) > BUFLEN:
                 blocks.append((2, lzpack.pack(b"".join(W[j] for j in cur)), len(cur))); cur = []
             if k is not None: cur.append(k)
-    # first fit, in order, into bank 2's spare top and the data banks
-    regions = [[0, 0x8400 + BUFLEN, 0xC000]] + [[b, 0xC000, 0x10000] for b in DATA_BANKS]
+    # the music: AY register changes per interrupt, raw, at a fixed address in bank 2 (always visible)
+    mus, nt = music()
+    MUS = 0x8400 + BUFLEN
+    # best fit into bank 2's spare top, the free stretch of bank 5 below the stack, and the data banks
+    regions = [[0, MUS + len(mus), 0xC000], [0, 0x7600, 0x7D00]] + [[b, 0xC000, 0x10000] for b in DATA_BANKS]
     mem = {b: bytearray(16384) for b in range(8)}
+    mem[2][MUS - 0x8000:MUS - 0x8000 + len(mus)] = mus
     place = {}
     for j in sorted(range(len(blocks)), key=lambda j: -len(blocks[j][1])):   # best fit, largest first
         data = blocks[j][1]
@@ -59,7 +78,7 @@ def build():
             raise SystemExit(f"out of memory: {sum(len(d) for _, d, _ in blocks)} B of packed data, a {len(data)} B block left over")
         reg = min(fit, key=lambda r_: r_[2] - r_[1])
         bank, addr = reg[0], reg[1]
-        tgt = 2 if bank == 0 else bank; off = addr - (0x8000 if bank == 0 else 0xC000)
+        tgt = bank if addr >= 0xC000 else (2 if addr >= 0x8000 else 5); off = addr & 0x3FFF
         mem[tgt][off:off + len(data)] = data; reg[1] += len(data); place[j] = (bank, addr)
     script = [(kind, *place[j], nf) for j, (kind, _, nf) in enumerate(blocks)]
     mem[0][:K * 8] = book.tobytes()
@@ -73,6 +92,7 @@ def build():
         inc.append(f"        defb {kind}, {bank}\n        defw ${addr:04X}" + (f"\n        defb {nf}" if kind == 2 else ""))
     inc.append("        defb 0")
     open(os.path.join(HERE, "zxplayer_script.inc"), "w").write("\n".join(inc) + "\n")
+    open(os.path.join(HERE, "zxplayer_music.inc"), "w").write(f"MUSIC   equ ${MUS:04X}\nMTICKS  equ {nt}\n")
     binp = os.path.join(OUT, "zxplayer.bin"); sym = os.path.join(OUT, "zxplayer.sym")
     subprocess.run(["pasmo", "--bin", "--alocal", os.path.join(HERE, "zxplayer.asm"), binp, sym], check=True, cwd=HERE)
     code = open(binp, "rb").read()                                   # $8000 .. code_end, then the irq at $7D7D
@@ -82,7 +102,7 @@ def build():
         if len(p) >= 3 and p[1] == "EQU": S[p[0]] = int(p[2].rstrip("H"), 16)
     assert S["code_end"] <= 0x8400, hex(S["code_end"])
     mem[2][:S["code_end"] - 0x8000] = code[:S["code_end"] - 0x8000]
-    mem[5][0x7D7D - 0x4000:0x7D7D - 0x4000 + 12] = bytes.fromhex("F53A" + f"{S['tick'] & 255:02X}{S['tick'] >> 8:02X}" + "3C32" + f"{S['tick'] & 255:02X}{S['tick'] >> 8:02X}" + "F1FBED4D")
+    mem[5][0x7D7D - 0x4000:0x7D7D - 0x4000 + 3] = bytes([0xC3, S["irq"] & 255, S["irq"] >> 8])   # jp irq
     assert all(len(b) == 16384 for b in mem.values())
     return mem, S, r["out"]
 
@@ -139,7 +159,41 @@ def emulate(mem, S, want):
     return bad
 
 
+def check_music(mem, S, loops=2):
+    """Call the interrupt handler 512 x `loops` times in the emulator; the AY registers after each call must equal
+    zxay's model (register 13 written exactly when the envelope restarts). Also reports its worst-case T-states."""
+    import z80
+    st, d, rows = zxay.song(); R = zxay.ticks(st, d, rows, 512)
+    m = z80.Z80Machine()
+    m.set_memory_block(0x4000, bytes(mem[5])); m.set_memory_block(0x8000, bytes(mem[2])); m.set_memory_block(0xC000, bytes(mem[0]))
+    ay = [0] * 14; sel = [0]; w13 = [0]
+
+    def out(port, value):
+        if port & 0xC002 == 0xC000: sel[0] = value & 15
+        elif port & 0xC002 == 0x8000:
+            if sel[0] < 14: ay[sel[0]] = value
+            if sel[0] == 13: w13[0] += 1
+    m.set_output_callback(out)
+    RET = 0x7CF0; m.set_breakpoint(RET); bad = 0; worst = 0
+    for k in range(512 * loops):
+        m.sp = 0x7D60; m.memory[0x7D60] = RET & 255; m.memory[0x7D61] = RET >> 8
+        m.pc = S["irq"]; w13[0] = 0; m.ticks_to_stop = 100000
+        for _ in range(1000):
+            m.run()
+            if m.pc == RET: break
+        worst = max(worst, 100000 - m.ticks_to_stop)
+        assert m.pc == RET, hex(m.pc)
+        r = R[k % 512]
+        ok = all(ay[i] == (int(r[i]) & 255) for i in range(13)) and w13[0] == int(r[14]) and (not r[14] or ay[13] == r[13])
+        if not ok:
+            bad += 1
+            if bad < 4: print("tick", k, "AY", ay, "want", [int(x) for x in r])
+    print(f"music: {512 * loops} interrupts, {bad} differ from the model; worst {worst} T-states")
+    return bad
+
+
 if __name__ == "__main__":
     mem, S, want = build()
     path = os.path.join(OUT, "rick128.z80"); z80snap(mem, S, path); print("->", path)
     emulate(mem, S, want)
+    check_music(mem, S)
