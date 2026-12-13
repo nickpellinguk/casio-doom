@@ -71,7 +71,7 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
 MONO = "--mono" in sys.argv
 
 SHADE_CELLS = False   # shadow as plain-white (non-BRIGHT) cells instead
-DET = 10   # how far below its surroundings a skin pixel must be to draw as a line
+DET = 6   # how far below its surroundings a skin pixel must be to draw as a line
 
 
 def mono(frame, fig, figcell, ink, best, static, cls=None):
@@ -84,7 +84,7 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
     if cls is not None:                                                # skin: detail lines only, shading as dim white cells
         skin = np.isin(cls, (2, 3)) & fig
         G = L.astype(float)
-        det = (G < cv2.GaussianBlur(G, (0, 0), 2.0) - DET) & skin
+        det = (G < cv2.GaussianBlur(G, (0, 0), 2.5) - DET) & skin
         n_, lab, stt, _ = cv2.connectedComponentsWithStats(det.astype(np.uint8), connectivity=8)
         det &= stt[lab, cv2.CC_STAT_AREA] >= 4                         # no specks
         black = np.where(skin, det, black)
