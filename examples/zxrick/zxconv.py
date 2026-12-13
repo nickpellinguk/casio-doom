@@ -64,10 +64,16 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
     best = np.full(err.shape[1:], chosen[0])                     # the shot's main pair, others only where much better
     for k in chosen[1:]: best = np.where(err[k] < SWITCH * err[best, *np.indices(best.shape)], k, best)
     t = np.take_along_axis(T, best[None, ..., None], 0)[0]
-    ink = (t > np.tile(BAYER, (2, 2)).reshape(64)).reshape(24, 32, 8, 8).transpose(0, 2, 1, 3).reshape(192, 256)
+    if FLAT:                                                     # no dither: a flat two-tone cut, specks smoothed away
+        th, _ = cv2.threshold((t * 255).astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        ink = (t * 255 > th).reshape(24, 32, 8, 8).transpose(0, 2, 1, 3).reshape(192, 256)
+        ink = cv2.medianBlur(ink.astype(np.uint8) * 255, 5) > 127
+    else:
+        ink = (t > np.tile(BAYER, (2, 2)).reshape(64)).reshape(24, 32, 8, 8).transpose(0, 2, 1, 3).reshape(192, 256)
     return ink, best
 
 
+FLAT = True   # static backgrounds as flat two-tone shapes rather than dithered
 MONO = "--mono" in sys.argv
 
 SHADE_CELLS = False   # shadow as plain-white (non-BRIGHT) cells instead
