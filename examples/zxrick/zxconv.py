@@ -7,7 +7,10 @@ its pixels to that segment plus NOISE x the dither's variance (pale pairs far ap
 is within HYST of the best (fewer attribute changes, less flicker; reset at shot cuts). Pixels are then
 ordered-dithered (Bayer 4x4) between the two colours: no error diffusion.
 
-    python3 examples/zxrick/zxconv.py            -> out/zx/rick.scrs (6912-byte SCR frames), out/zx/preview.gif
+    python3 examples/zxrick/zxconv.py [--static]   -> out/zx/rick.scrs (6912-byte SCR frames), out/zx/preview.gif
+
+--static: each shot's background is zxbg.py's plate converted once; a frame's cells clear of the (dilated)
+figure matte copy it exactly, the rest are converted from the frame with the figure over the plate.
 """
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,11 +20,13 @@ import numpy as np, cv2
 import zxscreen as Z
 
 N = 129                       # 10.3 s at 12.5 fps
+STATIC = "--static" in sys.argv     # one static background per shot (zxbg.py plates), figure cells over it
 HYST = 1.15
 W8 = np.array([0.299, 0.587, 0.114]) * 3          # luma-weighted RGB distance
 BAYER = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) + 0.5) / 16
 
 
+SWITCH = float(os.environ.get("SWITCH", 0.7))
 SAT, NOISE = float(os.environ.get("SAT", 1.2)), float(os.environ.get("NOISE", 0.35))
 
 
@@ -38,7 +43,40 @@ CANDS = [(b, i, p) for b in (0, 1) for i in range(8) for p in range(i, 8)]
 CL = lin(Z.PALETTE.astype(float))                  # 16 x 3, index bright * 8 + colour
 
 
-def convert(frame, prev_attr, cut):
+def bg_convert(plate, K=3, clip=3.0, noise=0.15):
+    """A shot's static background: local contrast raised (CLAHE on L), then at most K attribute pairs for the
+    whole plate (greedy, by total cell error), each cell taking the best of them."""
+    lab = cv2.cvtColor(plate, cv2.COLOR_RGB2LAB)
+    lab[..., 0] = cv2.createCLAHE(clipLimit=clip, tileGridSize=(4, 4)).apply(lab[..., 0])
+    img = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+    global NOISE
+    keep, NOISE = NOISE, noise
+    err, T = cell_errors(img); NOISE = keep
+    chosen = []
+    for _ in range(K):
+        rest = [k for k in range(len(CANDS)) if k not in chosen]
+        cur = err[chosen].min(0) if chosen else np.full(err.shape[1:], np.inf)
+        k = min(rest, key=lambda k: np.minimum(cur, err[k]).sum()); chosen.append(k)
+    best = np.full(err.shape[1:], chosen[0])                     # the shot's main pair, others only where much better
+    for k in chosen[1:]: best = np.where(err[k] < SWITCH * err[best, *np.indices(best.shape)], k, best)
+    t = np.take_along_axis(T, best[None, ..., None], 0)[0]
+    ink = (t > np.tile(BAYER, (2, 2)).reshape(64)).reshape(24, 32, 8, 8).transpose(0, 2, 1, 3).reshape(192, 256)
+    return ink, best
+
+
+def cell_errors(frame):
+    c = lin(prep(frame).astype(float)).reshape(24, 8, 32, 8, 3).transpose(0, 2, 1, 3, 4).reshape(24, 32, 64, 3)
+    err = np.empty((len(CANDS), 24, 32)); T = []
+    for k, (b, i, p) in enumerate(CANDS):
+        P, I = CL[8 * b + p], CL[8 * b + i]; d = I - P; dd = (d * d * W8).sum()
+        t = np.clip((((c - P) * d * W8).sum(-1) / dd), 0, 1) if dd > 0 else np.zeros(c.shape[:3])
+        r = c - (P + t[..., None] * d)
+        err[k] = (r * r * W8).sum((-1, -2)) + NOISE * dd * (t * (1 - t)).sum(-1)
+        T.append(t)
+    return err, np.array(T)
+
+
+def convert(frame, prev_attr, cut, static=None, figcell=None):
     """frame: 192 x 256 x 3 sRGB -> (bitmap bool 192 x 256, attr 24 x 32 as (bright, ink, paper))."""
     c = lin(prep(frame).astype(float)).reshape(24, 8, 32, 8, 3).transpose(0, 2, 1, 3, 4).reshape(24, 32, 64, 3)
     err = np.empty((len(CANDS), 24, 32)); T = []
@@ -58,9 +96,12 @@ def convert(frame, prev_attr, cut):
     if prev_attr is not None and not cut:
         keep = err[prev_attr, np.arange(24)[:, None], np.arange(32)] <= HYST * err.min(0)
         best = np.where(keep, prev_attr, best)
+    if static is not None: best = np.where(figcell, best, static[1])
     t = np.take_along_axis(np.array(T), best[None, ..., None], 0)[0]           # 24 x 32 x 64
     th = np.tile(BAYER, (2, 2)).reshape(64)
     ink = (t > th).reshape(24, 32, 8, 8).transpose(0, 2, 1, 3).reshape(192, 256)
+    if static is not None:                                           # background cells: the static screen exactly
+        fc = np.repeat(np.repeat(figcell, 8, 0), 8, 1); ink = np.where(fc, ink, static[0])
     return ink, best
 
 
@@ -70,12 +111,28 @@ def main():
     import layers as LY
     shot = LY.cuts(fr); cut = np.r_[True, np.diff(shot) > 0]
     print(f"{N} frames, {shot[-1] + 1} shots, cuts at {list(np.flatnonzero(cut))}")
+    z = np.load(os.path.join(ROOT, "out", "zx", "plates.npz")) if STATIC else None
+    ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))[:N] if STATIC else None
+    statics = {}
     out, prev, imgs, changes = bytearray(), None, [], []
     for k, f in enumerate(fr):
-        ink, best = convert(f, prev, cut[k])
+        st = fc = None
+        if STATIC:
+            n = shot[k]
+            if n not in statics:
+                pl = cv2.resize(z["plates"][n], (256, 192), interpolation=cv2.INTER_AREA)
+                if n == 0: pl[:] = 0                                     # the fade-in: black
+                statics[n] = (bg_convert(pl), pl)
+            (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
+            m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
+            m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+            fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
+            f = np.where(m[..., None], f, pl)                            # figure over the plate
+        ink, best = convert(f, prev, cut[k], st, fc)
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr); out += scr
         if prev is not None: changes.append((best != prev).sum())
+        if STATIC and k and cut[k]: changes.pop()
         prev = best; imgs.append(Z.render(scr))
     os.makedirs(os.path.join(ROOT, "out", "zx"), exist_ok=True)
     open(os.path.join(ROOT, "out", "zx", "rick.scrs"), "wb").write(out)
