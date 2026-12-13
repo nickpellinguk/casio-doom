@@ -2,8 +2,8 @@
 
 Each shot starts from a base screen: per cell, the block (and attribute) the shot shows most often, so the static
 backdrop is stored once. Each frame is then a list of changed cells, each either "restore the base cell" or an
-index into one shared codebook of 8x8 figure blocks (black ink on white). The codebook is built by binary
-k-means (Hamming distance, majority vote) over every figure block, weighted by how often it occurs.
+index into one shared codebook of 8x8 blocks, with a flag bit for the cell's ink (black or blue on white). The codebook is built by binary
+k-means (Hamming distance, majority vote) over every block that differs from its base cell, weighted by how often it occurs.
 
     python3 examples/zxrick/zxvq.py [K]          -> out/zx/rick-vq.gif, out/zx/rick-vq.scrs, sizes printed
 """
@@ -76,8 +76,8 @@ def main():
     keys = {}
     for k in range(N):
         bb, ba = base[shot[k]]
-        for c in np.flatnonzero(A[k] == FIG_ATTR):
-            if not (B[k, c] == bb[c]).all(): keys[B[k, c].tobytes()] = keys.get(B[k, c].tobytes(), 0) + 1
+        for c in range(768):
+            if not ((B[k, c] == bb[c]).all() and A[k, c] == ba[c]): keys[B[k, c].tobytes()] = keys.get(B[k, c].tobytes(), 0) + 1
     U = list(keys); W = np.array([keys[u] for u in U], np.float32)
     X = np.unpackbits(np.frombuffer(b"".join(U), np.uint8).reshape(-1, 8), axis=1).astype(bool)
     print(f"{len(U)} distinct figure blocks -> codebook of {K}")
@@ -93,12 +93,14 @@ def main():
         if k == 0 or shot[k] != shot[k - 1]: cur_b, cur_a = bb.copy(), ba.copy()
         want = []
         for c in range(768):
-            if A[k, c] == FIG_ATTR and not (B[k, c] == bb[c]).all():
-                i = code[B[k, c].tobytes()]; nb, na = book[i], FIG_ATTR
+            if not ((B[k, c] == bb[c]).all() and A[k, c] == ba[c]):   # anything but the base cell: codebook block,
+                i = code[B[k, c].tobytes()]; nb, na = book[i], A[k, c]     # its attribute (black or blue ink) as a flag bit
+                if A[k, c] != FIG_ATTR: i |= 0x8000
                 err += int(np.unpackbits(nb ^ B[k, c]).sum()); nfig += 1
             else:
                 i = K; nb, na = bb[c], ba[c]
             if not ((cur_b[c] == nb).all() and cur_a[c] == na):
+                assert na in (56, 57) or i == K, na
                 want.append((c, i)); cur_b[c] = nb; cur_a[c] = na
         last = -1
         for c, i in want:                                                # skip byte (255 = skip 255, no cell), 2-byte code
