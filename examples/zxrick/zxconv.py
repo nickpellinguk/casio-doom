@@ -71,7 +71,7 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
 MONO = "--mono" in sys.argv
 
 SHADE_CELLS = False   # shadow as plain-white (non-BRIGHT) cells instead
-DET = 6   # how far below its surroundings a skin pixel must be to draw as a line
+DET = 8   # how far below its surroundings a skin pixel must be to draw as a line
 
 
 def mono(frame, fig, figcell, ink, best, static, cls=None):
@@ -92,7 +92,7 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         st_, _ = cv2.threshold(S[skin].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if skin.sum() > 64 else (0, None)
         shade = skin & (S < st_)
         yy, xx = np.indices(L.shape)
-        black |= shade & ~det & ((xx + 2 * yy) % 5 == 0)                    # shadow: knight's-move dots, 1 in 5
+        black |= shade & ~det & (yy % 2 == 0) & ((xx + yy // 2) % 2 == 0)   # shadow: 1-in-8 dot screen
     edge = fig & ~(cv2.erode(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
     st_ink, st_best = static
     a = np.array([[CANDS[st_best[y, x]] for x in range(32)] for y in range(24)])           # 24 x 32 x (b, i, p)
