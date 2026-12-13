@@ -93,7 +93,7 @@ if __name__ == "__main__":
     np.savez(os.path.join(ROOT, "out", "zx", "plates.npz"), plates=np.array(P), holes=np.array(Hs), shot=shot)
 
 
-def fine_lines(n, frames, thr=2.5):
+def fine_lines(n, frames, thr=2.5, strips=()):
     """A shot's fine background detail (e.g. projected leading) traced on the 4K original: 4:3 frames at 2048x1536,
     median of the pixels the figure never covers, dark-line high-pass, thinned, then brought to 256x192 (any line
     pixel in a block) and thinned again to single-pixel lines. Saved as out/zx/fine{n}.npy for zxconv."""
@@ -122,6 +122,10 @@ def fine_lines(n, frames, thr=2.5):
     k = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(np.clip(S, 0, 255).astype(np.uint8))
     t, _ = cv2.threshold(k[~hole].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     sd = ((k < t - 8) & ~hole).astype(np.uint8)
+    for x0, x1 in strips:                                         # screen-x bands lit differently: their own threshold
+        b = k[:, x0 * 8:x1 * 8]; hb = hole[:, x0 * 8:x1 * 8]
+        tb = np.percentile(b[~hb], 40)                            # as much brick as the wall left of the arch
+        sd[:, x0 * 8:x1 * 8] = (b < tb) & ~hb
     sd = cv2.morphologyEx(sd, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
     np.save(os.path.join(ROOT, "out", "zx", f"solid{n}.npy"), sd.reshape(192, 8, 256, 8).mean((1, 3)) > 0.5)
     return lo
