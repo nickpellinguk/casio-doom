@@ -73,21 +73,41 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
     return ink, best
 
 
-def lattice_bg(plate, hole, every=2, pillars=False):
-    """Art-directed backdrop for a window lattice: the bars found in the visible parts of the plate (best-fitting
-    sloped horizontal period, vertical period) redrawn as clean 1-pixel lines over the whole lattice area, the hole
-    behind the figure included; vertical bars thinned to every `every`th one; dark pillars solid."""
+def lattice_bg(plate, hole, every=2, split=150):
+    """Art-directed backdrop for the projected stained-glass lattice: per window (left/right of `split`), the slope of
+    its leading across and along is fitted on the visible plate, its lines found as peaks of the dark-line profile
+    along those directions, the spacing continued past the ends (into the hole behind the figure), and redrawn as
+    clean 1-pixel lines inside the lattice area; vertical leading thinned to every `every`th line."""
     g = cv2.cvtColor(plate, cv2.COLOR_RGB2GRAY).astype(float)
-    D = cv2.GaussianBlur(g, (0, 0), 2) - g
+    D = cv2.GaussianBlur(g, (0, 0), 1.5) - g
     yy, xx = np.indices(g.shape).astype(float)
-    _, sl, per, ph = max((D[((yy - sl * xx - ph) % per < 1) & ~hole].mean(), sl, per, ph)
-                         for sl in np.linspace(0, 0.06, 13) for per in np.linspace(11.5, 13.5, 9) for ph in np.arange(0, per, 0.5))
-    _, pv, phv = max((D[((xx - phv) % pv < 1) & ~hole].mean(), pv, phv) for pv in (5, 6, 7) for phv in range(pv))
-    grid = ((yy - sl * xx - ph) % per < 1) | ((xx - phv) % (pv * every) < 1)
-    S = cv2.GaussianBlur(g, (0, 0), 4)
-    t, _ = cv2.threshold(S[~hole].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    pillar = cv2.morphologyEx(((S < t) & ~hole).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
-    return grid | (pillar & pillars)
+    E = cv2.GaussianBlur(np.maximum(D, 0), (0, 0), 6); E = E / E.max() * 255
+    te, _ = cv2.threshold(E[~hole].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    win = cv2.morphologyEx(((E > te * 0.8) & ~hole).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
+    area = cv2.morphologyEx((win | hole).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8)) > 0
+
+    def prof(u, sel):
+        b = np.round(u[sel]).astype(int); lo = b.min(); n = np.bincount(b - lo)
+        p = np.bincount(b - lo, weights=D[sel]) / np.maximum(n, 1); p[n < 20] = 0
+        return lo, p
+
+    def lines(u, sel, step):
+        lo, p = prof(u, sel)
+        c = [lo + i for i in range(1, len(p) - 1) if p[i] > p[i - 1] and p[i] >= p[i + 1] and p[i] > 0.6]
+        if len(c) > 2:
+            d = np.median(np.diff(c))
+            c = [c[0] - d * k for k in range(30, 0, -1)] + c + [c[-1] + d * k for k in range(1, 30)]
+        return c[::step]
+
+    ink = np.zeros(g.shape, bool)
+    for side in (xx < split, xx >= split):
+        sel = win & side
+        sh = max(np.linspace(-0.1, 0.1, 41), key=lambda s: prof(yy - s * xx, sel)[1].std())
+        sv = max(np.linspace(-0.3, 0.3, 61), key=lambda s: prof(xx - s * yy, sel)[1].std())
+        U, V = yy - sh * xx, xx - sv * yy
+        for c in lines(U, sel, 1): ink |= (np.abs(U - c) < 0.5) & area & side
+        for c in lines(V, sel, every): ink |= (np.abs(V - c) < 0.5) & area & side
+    return ink
 
 
 BESPOKE = {1: lattice_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
