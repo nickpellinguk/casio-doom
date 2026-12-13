@@ -9,6 +9,7 @@ ordered-dithered (Bayer 4x4) between the two colours: no error diffusion.
 
     python3 examples/zxrick/zxconv.py [--static]   -> out/zx/rick.scrs (6912-byte SCR frames), out/zx/preview.gif
 
+--mono (with --static): the figure in pure black and white, no shading, outlined.
 --static: each shot's background is zxbg.py's plate converted once; a frame's cells clear of the (dilated)
 figure matte copy it exactly, the rest are converted from the frame with the figure over the plate.
 """
@@ -62,6 +63,29 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15):
     t = np.take_along_axis(T, best[None, ..., None], 0)[0]
     ink = (t > np.tile(BAYER, (2, 2)).reshape(64)).reshape(24, 32, 8, 8).transpose(0, 2, 1, 3).reshape(192, 256)
     return ink, best
+
+
+MONO = "--mono" in sys.argv
+
+
+def mono(frame, fig, figcell, ink, best, static):
+    """The figure as pure 1-bit (no shading): local contrast raised, black below the figure's Otsu threshold,
+    a black outline along its edge. Its cells become black on white (BRIGHT as the shot's background mostly is); their background pixels keep the
+    static screen's pattern, its darker colour as black."""
+    L = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
+    thr, _ = cv2.threshold(L[fig].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if fig.any() else (128, None)
+    black = (L < thr) & fig
+    edge = fig & ~(cv2.erode(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    st_ink, st_best = static
+    a = np.array([[CANDS[st_best[y, x]] for x in range(32)] for y in range(24)])           # 24 x 32 x (b, i, p)
+    lum = lambda idx: (Z.PALETTE[idx].astype(float) @ [0.299, 0.587, 0.114])
+    ink_dark = lum(a[..., 0] * 8 + a[..., 1]) < lum(a[..., 0] * 8 + a[..., 2])
+    dark = np.repeat(np.repeat(ink_dark, 8, 0), 8, 1)
+    bg_black = np.where(dark, st_ink, ~st_ink)
+    fc = np.repeat(np.repeat(figcell, 8, 0), 8, 1)
+    ink = np.where(fc, np.where(fig, black | edge, bg_black), ink)
+    br = np.bincount(a[..., 0].ravel(), minlength=2).argmax()          # the background's BRIGHT: whites match
+    return ink, np.where(figcell, CANDS.index((int(br), 0, 7)), best)
 
 
 def cell_errors(frame):
@@ -125,10 +149,11 @@ def main():
                 statics[n] = (bg_convert(pl), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
-            m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+            m0 = m; m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
-            f = np.where(m[..., None], f, pl)                            # figure over the plate
+            f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
         ink, best = convert(f, prev, cut[k], st, fc)
+        if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st)
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
         scr = Z.pack(ink, attr); out += scr
         if prev is not None: changes.append((best != prev).sum())
