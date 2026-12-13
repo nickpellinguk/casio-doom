@@ -147,7 +147,8 @@ def tint_bg(plate, hole):
 BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
-FREE = {8: (0, 1, 2, 6)}   # shot: the colours allowed in the full-colour backdrop in the cells the figure never reaches
+FREE = {8: ((0, 1, 2, 6), 23)}   # shot: (colours allowed, first cell column) of the full-colour backdrop right of the
+# brickwork, down to the cell row where the figure first reaches that column
 
 
 def colour_bg(plate, cols=(0, 1, 2, 6)):
@@ -366,10 +367,13 @@ def main():
                         fr_n = np.flatnonzero(shot == n)
                         U = np.any([(PERSONS[j] if j in PERSONS else cv2.resize(ms[j].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0)
                                     for j in fr_n], 0)
-                        Uc = cv2.dilate(U.reshape(24, 8, 32, 8).any((1, 3)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                        cols, X = FREE[n]
+                        Ur = U.reshape(24, 8, 32, 8).any((1, 3))
+                        hit = np.flatnonzero(Ur[:, X:].any(1)); Y = hit[0] if len(hit) else 24
+                        Uc = np.ones((24, 32), bool); Uc[:Y, X:] = False   # sharp edge on cell boundaries
                         global SWITCH
                         sw, SWITCH = SWITCH, 1.0
-                        fi, fb = colour_bg(pl, FREE[n])
+                        fi, fb = colour_bg(pl, cols)
                         SWITCH = sw
                         (bi, bb), _ = statics[n]
                         free = np.repeat(np.repeat(~Uc, 8, 0), 8, 1)
