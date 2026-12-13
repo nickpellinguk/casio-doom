@@ -46,6 +46,7 @@ def analyse(path=os.path.join(OUT, "rick-audio.wav")):
 # the song: row = 4 x MIDI beat - 36 lines its tom fill, bass entry, strings and brass stabs up with the clip.
 MIDI = os.path.join(OUT, "rick.mid")
 ROWS = 75
+BRASS_ARP = [0, -5, -17]                                         # set from the MIDI by song()
 TOMS = {"C3": 1, "A2": 2, "F2": 3}                                  # tom pitches in the fill (high, mid, low)
 
 
@@ -66,9 +67,12 @@ def song():
     for n in part["Electric Bass (finger)"].notes:
         r = row(n.start)
         if 0 <= r < ROWS: rows[r, 1] = n.pitch
+    chord = {}
     for n in part["Brass Section"].notes:
         r = row(n.start)
-        if 0 <= r < ROWS: rows[r, 2] = max(rows[r, 2], n.pitch)
+        if 0 <= r < ROWS: rows[r, 2] = max(rows[r, 2], n.pitch); chord.setdefault(r, set()).add(n.pitch)
+    if chord:                                                        # the stab's chord, as offsets from its top note
+        c = sorted(chord[min(chord)], reverse=True); BRASS_ARP[:] = [p - c[0] for p in c]
     for n in m.instruments[0].notes:                                 # drums: the fill before the beat comes in
         r = row(n.start); nm = pretty_midi.note_number_to_name(n.pitch)
         if 0 <= r < 12: rows[r, 3] = TOMS.get(nm, 4 if nm == "C#2" else 0)
@@ -89,13 +93,14 @@ def ticks(step256, delay, rows, n):
     A+C violin, an octave below the MIDI: C doubles A two period units flat (a chorus), A alone gets a light vibrato
     that fades in; notes swell in slowly, change pitch cleanly; released at their note-off.
     B buzz bass: the hardware envelope as a repeating sawtooth at the note's pitch, a tick of noise to pluck it.
-    The tom fill uses C before the strings; the brass stabs take A and C."""
+    The tom fill uses C before the strings. Brass stabs: A arpeggiates the MIDI chord, C holds the top note
+    detuned; a scoop up from a semitone flat, a breath of noise, punch-dip-hold volume, a fall on the last stab."""
     R = np.zeros((n, 15), int)
     acc = 0; row = -1; d = delay
     vn = 0; vt = 0; va = 0; rel = 0; pv = 0; gl = 0; gfrom = 0     # violin: note, ticks, volume, release, period, glide
     bn = 0; bt = 0; bk = 0                                           # bass: note, gate ticks left, ticks since pluck
     dk = 0; dt = 0
-    br = 0; bk2 = 0
+    br = 0; bk2 = 0; blen = 0; last = False
     for t in range(n):
         if d > 0: d -= 1
         else:
@@ -112,14 +117,24 @@ def ticks(step256, delay, rows, n):
                         if not gfrom: va = 4
                         rel = 0
                     if b: bn = b; bt = 5; bk = 0
-                    if x: br = x; bk2 = 0; vn = 0
+                    if x:
+                        br = x; bk2 = 0; vn = 0
+                        later = [q for q in range(row + 1, ROWS) if rows[q, 2]]
+                        last = not later; blen = 16 if last else min(later[0] - row, 2) * 6 // 2 + 3
                     if dr: dt = dr; dk = 6 if dr < 4 else 2
         r = np.zeros(15, int); mix = 0b111111
-        if br and bk2 < 6:                                           # brass stab: bright, a little scoop up
-            for c, m in ((0, br), (2, br - 12)):
-                p = period(m) + (4 - 2 * bk2 if bk2 < 2 else 0)
-                r[2 * c], r[2 * c + 1] = p & 255, p >> 8
-            mix &= ~0b000101; r[8] = r[10] = (15, 14, 13, 12, 10, 8)[bk2]; bk2 += 1
+        if br and bk2 < blen:                                        # brass stab
+            k = bk2
+            scoop = (16, 8, 3)[k] if k < 3 else 0                     # blat: from about a semitone flat, snapping up
+            fall = (k - 6) * 3 if last and k >= 6 else 0              # a fall-off on the last stab
+            pa = period(br + BRASS_ARP[k % len(BRASS_ARP)])           # A: the chord as a 50 Hz arpeggio
+            pa += pa * (scoop + fall) // 256
+            pc = period(br); pc += pc * (scoop + fall) // 256 + 2     # C: the top note, detuned a touch
+            r[0], r[1] = pa & 255, pa >> 8; r[4], r[5] = pc & 255, pc >> 8
+            mix &= ~0b000101
+            if k == 0: mix &= ~0b100000; r[6] = 4                     # a breath of noise on the attack
+            vol = (15, 12, 13, 13, 12, 11)[k] if k < 6 else max(11 - (k - 6), 0)
+            r[8] = r[10] = vol; bk2 += 1
         elif vn:
             p = period(vn)
             if gl: p = gfrom + (p - gfrom) * (4 - gl) // 4; gl -= 1    # portamento
@@ -141,7 +156,7 @@ def ticks(step256, delay, rows, n):
             if bk == 0: r[13] = 8; r[14] = 1; mix &= ~0b010000; r[6] = 3   # restart the saw; a tick of noise
             else: r[13] = 8
             r[9] = 16; bt -= 1; bk += 1
-        if dk and not (br and bk2 < 6) and not vn:
+        if dk and not (br and bk2 < blen) and not vn:
             if dt < 4:
                 p = (180, 260, 360)[dt - 1] + (6 - dk) * 40; r[4], r[5] = p & 255, p >> 8
                 mix &= ~0b000100
