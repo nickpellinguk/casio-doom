@@ -33,6 +33,7 @@ def target(i, c):
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
+    d[~skin, CHOICE.index(M.LRED)] = 1e9                       # ...which nothing else may use (shoes read as skin)
     want = np.where(fig, np.array(CHOICE)[d.argmin(-1)], -1)
     gb = cv2.GaussianBlur(g4, (0, 0), 2)
     lines = ((cv2.GaussianBlur(gb, (0, 0), 16) - gb) > 7).reshape(200, 8, 320, 8).mean((1, 3)) >= 0.3
@@ -146,7 +147,7 @@ def compose(bg, want, picks):
                 m = mine[yy:yy + ph, xx:xx + pw]
                 if m.sum() * 2 < m.size: continue
                 v = int(np.bincount(want[yy:yy + ph, xx:xx + pw][m]).argmax())
-                if v not in have: v = min(have, key=lambda z: np.abs(PAL[z] - PAL[v]).sum())
+                if v not in have: v = min([z for z in have if z != M.LRED], key=lambda z: np.abs(PAL[z] - PAL[v]).sum())   # skin only for skin
                 blk = spr[yy:yy + ph, xx:xx + pw]; blk[mine[yy:yy + ph, xx:xx + pw] | (blk < 0)] = v
     img = np.where(bg, M.BG_INK, M.BG_PAPER)
     left = fg & (spr < 0)                                      # Rick's pixels no sprite drew
