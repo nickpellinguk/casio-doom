@@ -22,6 +22,7 @@ WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites los
 SLACK = 2
 MATTE_SHOTS = {3, 9}
 DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
+LIGHT_CLOTHES = {3, 9, 10}                                 # shots whose clothes are genuinely light
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
 
@@ -241,6 +242,15 @@ def main():
         near = cv2.dilate((cls[j] != 0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         for k in range(1, nl):
             if (near & (lb == k)).any(): cls[j][(lb == k) & (cls[j] == 0)] = 4
+    for j, i in enumerate(frames if n not in LIGHT_CLOTHES else []):  # bright haze the segmenter calls clothes: large
+        g = cv2.cvtColor(cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA),
+                         cv2.COLOR_BGR2GRAY)                            # bright patches on the figure's outer edge
+        f0 = cls[j] != 0
+        edge = f0 & ~(cv2.erode(f0.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+        br = np.isin(cls[j], (4, 5)) & (g > 120)
+        nl, lb, st, _ = cv2.connectedComponentsWithStats(br.astype(np.uint8))
+        for k in range(1, nl):
+            if st[k, 4] > 150 and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
     bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
