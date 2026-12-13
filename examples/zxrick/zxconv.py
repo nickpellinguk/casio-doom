@@ -192,13 +192,15 @@ def main():
         ink, best = convert(f, prev, cut[k], st, fc)
         if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, CLS[k])
         attr = np.array([[Z.attr_byte(*CANDS[best[y, x]]) for x in range(32)] for y in range(24)], np.uint8)
-        scr = Z.pack(ink, attr); out += scr
+        scr = Z.pack(ink, attr)
+        if shot[k] == 0: prev = best; continue                          # the blank fade-in frame is dropped
+        out += scr
         if prev is not None: changes.append((best != prev).sum())
-        if STATIC and k and cut[k]: changes.pop()
+        if k and cut[k] and changes: changes.pop()
         prev = best; imgs.append(Z.render(scr))
     os.makedirs(os.path.join(ROOT, "out", "zx"), exist_ok=True)
     open(os.path.join(ROOT, "out", "zx", "rick.scrs"), "wb").write(out)
-    np.save(os.path.join(ROOT, "out", "zx", "shots.npy"), shot)
+    np.save(os.path.join(ROOT, "out", "zx", "shots.npy"), shot[shot > 0])
     print(f"wrote {len(out) // 6912} screens; attribute cells changed per frame: mean {np.mean(changes):.0f} of 768")
     from PIL import Image
     ims = [Image.fromarray(i).resize((512, 384), Image.NEAREST) for i in imgs]
