@@ -19,7 +19,7 @@ import numpy as np, cv2
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "out", "c128")
 HI = os.path.join(OUT, "hi")
-SHOTS = {1: range(1, 8), 2: range(8, 12), 3: range(12, 25)}
+SHOTS = {1: range(1, 8), 2: range(8, 12), 3: range(12, 25), 4: range(25, 30)}
 # Pepto's PAL VIC-II palette
 PAL = np.array([[0, 0, 0], [255, 255, 255], [104, 55, 43], [112, 164, 178], [111, 61, 134], [88, 141, 67],
                 [53, 40, 121], [184, 199, 111], [111, 79, 37], [67, 57, 0], [154, 103, 89], [68, 68, 68],
