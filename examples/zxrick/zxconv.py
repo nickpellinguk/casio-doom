@@ -73,6 +73,25 @@ def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
     return ink, best
 
 
+def lattice_bg(plate, hole, every=2, pillars=False):
+    """Art-directed backdrop for a window lattice: the bars found in the visible parts of the plate (best-fitting
+    sloped horizontal period, vertical period) redrawn as clean 1-pixel lines over the whole lattice area, the hole
+    behind the figure included; vertical bars thinned to every `every`th one; dark pillars solid."""
+    g = cv2.cvtColor(plate, cv2.COLOR_RGB2GRAY).astype(float)
+    D = cv2.GaussianBlur(g, (0, 0), 2) - g
+    yy, xx = np.indices(g.shape).astype(float)
+    _, sl, per, ph = max((D[((yy - sl * xx - ph) % per < 1) & ~hole].mean(), sl, per, ph)
+                         for sl in np.linspace(0, 0.06, 13) for per in np.linspace(11.5, 13.5, 9) for ph in np.arange(0, per, 0.5))
+    _, pv, phv = max((D[((xx - phv) % pv < 1) & ~hole].mean(), pv, phv) for pv in (5, 6, 7) for phv in range(pv))
+    grid = ((yy - sl * xx - ph) % per < 1) | ((xx - phv) % (pv * every) < 1)
+    S = cv2.GaussianBlur(g, (0, 0), 4)
+    t, _ = cv2.threshold(S[~hole].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    pillar = cv2.morphologyEx(((S < t) & ~hole).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+    return grid | (pillar & pillars)
+
+
+BESPOKE = {1: lattice_bg}   # shots whose background is drawn by hand-tuned rules, as blue ink on white
+
 FLAT = True   # static backgrounds as flat two-tone shapes rather than dithered
 MONO = "--mono" in sys.argv
 
@@ -188,8 +207,12 @@ def main():
             n = shot[k]
             if n not in statics:
                 pl = cv2.resize(z["plates"][n], (256, 192), interpolation=cv2.INTER_AREA)
-                if n == 0: pl[:] = 0                                     # the fade-in: black
-                statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
+                if n in BESPOKE:
+                    hole = cv2.resize(z["holes"][n].astype(np.uint8), (256, 192)) > 0
+                    statics[n] = ((BESPOKE[n](pl, hole), np.full((24, 32), CANDS.index((0, 1, 7)))), pl)
+                else:
+                    if n == 0: pl[:] = 0                                 # the fade-in: black
+                    statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
             m0 = m; m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
