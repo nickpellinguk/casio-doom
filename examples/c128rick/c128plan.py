@@ -244,6 +244,7 @@ def main():
     up = lambda im: cv2.resize(im, (960, 600), interpolation=cv2.INTER_NEAREST)
     grid = np.vstack([np.hstack([up(tg[a]), up(pics[a]), up(over[a])]), np.hstack([up(tg[b]), up(pics[b]), up(over[b])])])
     cv2.imwrite(os.path.join(M.OUT, f"plan{n}.png"), grid[..., ::-1])
+    np.save(os.path.join(M.OUT, f"frames{n}.npy"), np.array(pics))
     print("->", os.path.join(M.OUT, f"plan{n}.png"))
 
 
