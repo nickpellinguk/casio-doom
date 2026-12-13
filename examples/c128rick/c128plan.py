@@ -42,41 +42,104 @@ def target(i, c):
     return want
 
 
+def value_maps(want):
+    """Per pixel and sprite size: how much of the pixel's detail survives that size's fat pixels (1 = all)."""
+    w = np.where(want >= 0, want, 99)
+    eh = np.zeros(w.shape, bool); eh[:, 1:] = w[:, 1:] != w[:, :-1]
+    ev = np.zeros(w.shape, bool); ev[1:] = w[1:] != w[:-1]
+    vs = []
+    for (_, _, pw, ph) in SIZES:
+        lh = cv2.boxFilter(eh.astype(np.float32), -1, (pw, 1), normalize=False) > 0
+        lv = cv2.boxFilter(ev.astype(np.float32), -1, (1, ph), normalize=False) > 0 if ph > 1 else np.zeros_like(lh)
+        vs.append(1.0 - 0.55 * lh - 0.55 * lv)
+    return [0.6 + 0.4 * np.clip(v, 0, 1) for v in vs]
+
+
 def plan(want):
-    """Greedy cover of Rick's pixels by sprites under the 8-per-line rule -> list of (x, y, size)."""
-    fg = want >= 0; U = fg.copy(); count = np.zeros(200 + 48, int); picks = []
-    while len(picks) < 160:
-        S = np.pad(U.astype(np.int32), ((0, 48), (0, 48))).cumsum(0).cumsum(1)
-        S = np.pad(S, ((1, 0), (1, 0)))
+    """Greedy cover of Rick's pixels by sprites under the 8-per-line rule -> list of (x, y, size, chained).
+    A sprite directly below another of the same x and size is that hardware sprite plexed with itself: it needs no
+    raster-line slack (only a new y and pointer), so it is cheaper and is preferred a little."""
+    fg = want >= 0; U = fg.copy(); count = np.zeros(200 + 64, int); picks = []
+    V = value_maps(want)
+    while len(picks) < 200:
         best = None
+        full = (count >= 8).astype(int); c = np.r_[0, np.cumsum(full)]
         for k, (w, h, _, _) in enumerate(SIZES):
+            S = np.pad(np.pad((U * V[k]).astype(np.float32), ((0, 64), (0, 64))).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
             g = S[h:h + 200, w:w + 320] - S[:200, w:w + 320] - S[h:h + 200, :320] + S[:200, :320]
-            full = np.r_[(count >= 8).astype(int)]
-            c = np.r_[0, np.cumsum(full)]
-            ok = (c[np.arange(200) + min(h + SLACK, 248 - 200 + h)] - c[np.arange(200)]) == 0   # rows y..y+h+slack free
-            sc = np.where(ok[:, None], g * WEIGHT[k], -1)
+            ok = (c[np.arange(200) + h + SLACK] - c[np.arange(200)]) == 0
+            sc = np.where(ok[:, None], g, -1)
             y, x = np.unravel_index(sc.argmax(), sc.shape)
-            if best is None or sc[y, x] > best[0]: best = (sc[y, x], x, y, k)
-        s, x, y, k = best
-        if s < 24: break
+            if best is None or sc[y, x] > best[0]: best = (sc[y, x], x, y, k, False)
+            for (px, py, pk, _) in picks:                               # continuations: no slack needed
+                if pk != k: continue
+                ny = py + h
+                if ny >= 200 or any(q[0] == px and q[1] == ny and q[2] == k for q in picks): continue
+                if (c[min(ny + h, 263)] - c[ny]) != 0: continue
+                v = g[ny, px] * 1.15
+                if v > best[0]: best = (v, px, ny, k, True)
+        s, x, y, k, ch = best
+        if s < 12: break
         w, h = SIZES[k][:2]
-        picks.append((x, y, k)); U[y:y + h, x:x + w] = False; count[y:y + h + SLACK] += 1
+        picks.append((int(x), int(y), k, ch)); U[y:y + h, x:x + w] = False
+        count[y:y + h + (0 if ch else SLACK)] += 1
     return picks, U, count
+
+
+def plan_bands(want, dx=0, dy=0):
+    """Band tiler: 21-line bands from Rick's top, each tiled on one 24-px column grid fixed for the frame; while a
+    band needs more than 8 columns, the adjacent pair losing least detail becomes one X-expanded sprite. A sprite
+    below one of the same x and size is the same hardware sprite plexed with itself (only y and pointer change)."""
+    fg = want >= 0; V = value_maps(want)
+    ys, xs = np.nonzero(fg); x0 = max(0, (xs.min() - dx) & ~1); y0 = max(0, ys.min() - dy)
+    picks, count = [], np.zeros(264, int); prev = set(); prevj = []; trim = set()
+    for by in range(y0, 200, 21):
+        band = fg[by:by + 21]
+        cols = [q for q in range(-(-(320 - x0) // 24)) if band[:, x0 + q * 24:x0 + q * 24 + 24].any()]
+        if not cols: prev = set(); continue
+        runs = [[q] for q in cols]                                       # groups: 1 column plain, 2 X-expanded
+        while len(runs) > 8:
+            best = None
+            for j in range(len(runs) - 1):
+                a, b = runs[j], runs[j + 1]
+                if len(a) + len(b) != 2 or b[0] != a[-1] + 1: continue
+                xa = x0 + a[0] * 24
+                loss = (band[:, xa:xa + 48] * (V[0][by:by + 21, xa:xa + 48] - V[1][by:by + 21, xa:xa + 48])).sum()
+                if best is None or loss < best[0]: best = (loss, j)
+            if best is None: break
+            j = best[1]; runs[j:j + 2] = [runs[j] + runs[j + 1]]
+        new = [(x0 + r[0] * 24, 1 if len(r) == 2 else 0) for r in runs[:8]]
+        cont = [q for q in new if q in prev]
+        need = len(new) - len(cont) - (8 - len(prev))                     # re-used slots must end SLACK rows early
+        ending = [j for j in prevj if (picks[j][0], picks[j][2]) not in cont]
+        ending.sort(key=lambda j: fg[by - SLACK:by, picks[j][0]:picks[j][0] + SIZES[picks[j][2]][0]].sum())
+        for j in ending[:max(0, need)]: trim.add(j)
+        prevj = []
+        for (x, k) in new:
+            prevj.append(len(picks)); picks.append((int(x), int(by), k, (x, k) in prev))
+            count[by:by + 21] += 1
+        prev = set(new)
+    picks = [p + (j in trim,) for j, p in enumerate(picks)]
+    return picks, None, count
 
 
 def compose(bg, want, picks):
     """Backdrop, overflow cells, then the sprites (first picked in front) -> palette image, overflow cell count."""
     fg = want >= 0
     claim = np.full((200, 320), -1)
-    for n, (x, y, k) in enumerate(picks):
+    for n, (x, y, k, *_) in enumerate(picks):
         w, h = SIZES[k][:2]
+        if len(picks[n]) > 4 and picks[n][4]: h -= SLACK              # its slot is re-used: last rows blank
         r = claim[y:y + h, x:x + w]; r[(r < 0) & fg[y:y + h, x:x + w]] = n
-    spr = np.full((200, 320), -1)
-    for n, (x, y, k) in enumerate(picks):
+    spr = np.full((200, 320), -1); owns = {}
+    for n, (x, y, k, *_) in enumerate(picks):
         w, h, pw, ph = SIZES[k]
         mine = (claim == n)
         ws = want[mine]; ws = ws[~np.isin(ws, SHARED)]
         own = int(np.bincount(ws).argmax()) if len(ws) else M.ORANGE
+        par = owns.get((x, y - h, k))                              # self-plexed: keep the colour above if it fits
+        if par is not None and (not len(ws) or (ws == par).mean() >= 0.6 * (ws == own).mean()): own = par
+        owns[(x, y, k)] = own
         have = SHARED + (own,)
         for yy in range(y, min(y + h, 200), ph):
             for xx in range(x, min(x + w, 320), pw):
@@ -91,7 +154,8 @@ def compose(bg, want, picks):
     for cy, cx in zip(*np.nonzero(cells)):                     # overflow: hires cell, black + its commonest colour
         sl = np.s_[cy * 8:cy * 8 + 8, cx * 8:cx * 8 + 8]
         t = np.where(left[sl], want[sl], img[sl])
-        p = np.bincount(t[t != M.BLACK].ravel(), minlength=16).argmax() if (t != M.BLACK).any() else M.WHITE
+        lw = want[sl][left[sl] & (want[sl] != M.BLACK)]                 # paper: the commonest colour Rick needs there
+        p = np.bincount(lw, minlength=16).argmax() if len(lw) else M.WHITE
         img[sl] = np.where(t == M.BLACK, M.BLACK, p)
     img = np.where(spr >= 0, spr, img)
     return img, cells
@@ -104,19 +168,25 @@ def main():
     pics, over, tg = [], [], []
     for i, c in zip(frames, cls):
         want = target(i, c)
-        picks, U, count = plan(want)
-        img, cells = compose(bg, want, picks)
+        best = None
+        for dx in range(0, 24, 2):                                      # the grid offset with fewest overflow cells
+            for dy in range(0, 21, 3):
+                pk, U, ct = plan_bands(want, dx, dy)
+                im, ce = compose(bg, want, pk)
+                key = (ce.sum(), len(pk))
+                if best is None or key < best[0]: best = (key, pk, ct, im, ce)
+        _, picks, count, img, cells = best
         rgb = M.PAL[img]; pics.append(rgb)
         tg.append(M.PAL[np.where(want >= 0, want, np.where(bg, M.BG_INK, M.BG_PAPER))])
         o = (rgb * 0.6).astype(np.uint8)
         hues = [(255, 0, 255), (0, 255, 255), (255, 255, 0), (0, 255, 0)]
-        for (x, y, k) in picks:
+        for (x, y, k, *_) in picks:
             w, h = SIZES[k][:2]; cv2.rectangle(o, (int(x), int(y)), (int(x) + w - 1, int(y) + h - 1), hues[k], 1)
         for cy, cx in zip(*np.nonzero(cells)): cv2.rectangle(o, (cx * 8, cy * 8), (cx * 8 + 7, cy * 8 + 7), (255, 0, 0), -1)
         over.append(o)
-        ks = np.bincount([k for *_, k in picks], minlength=4)
+        ks = np.bincount([p[2] for p in picks], minlength=4); nch = sum(p[3] for p in picks); ntr = sum(p[4] for p in picks)
         print(f"frame {i}: {len(picks)} sprites (plain {ks[0]}, X {ks[1]}, Y {ks[2]}, XY {ks[3]}), "
-              f"max {count[:200].max() - 0} per line incl. slack, {cells.sum()} overflow cells, "
+              f"{nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, "
               f"{(want >= 0).sum()} figure px")
     a, b = 1, min(3, len(frames) - 1)
     up = lambda im: cv2.resize(im, (960, 600), interpolation=cv2.INTER_NEAREST)
