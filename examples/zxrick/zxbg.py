@@ -146,3 +146,31 @@ def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0)):
         out.append(full.reshape(192, H // 192, 256, W // 256).mean((1, 3)) > 0.4)
     np.savez(os.path.join(ROOT, "out", "zx", f"hands{n}.npz"), hands=np.array(out), frames=np.array(list(frames)))
     return np.array(out)
+
+
+def shadows_hi(n, frames, near=120, ratio=0.92):
+    """Cast shadows under a dark prop (the shoe) traced on the 4K original: the frame over the shot's clean plate,
+    darker than `ratio` (smoothed), not the near-black shoe itself, within `near` px of the shoe and below its
+    middle. Saved at 256x192 (frames x 192 x 256) as out/zx/shadows{n}.npz; zxconv draws them as their own layer
+    and takes them out of the figure's matte."""
+    ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))
+    F = [cv2.cvtColor(cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png")), cv2.COLOR_BGR2GRAY).astype(np.float32) for i in frames]
+    M = [cv2.dilate(cv2.resize(ms[i].astype(np.uint8), (2048, 1536), interpolation=cv2.INTER_NEAREST), np.ones((61, 61), np.uint8)) > 0 for i in frames]
+    with np.errstate(all="ignore"):
+        P = np.nanmedian(np.where(np.array(M), np.nan, np.array(F)), 0)
+    P = np.where(np.isnan(P), np.nanmedian(P), P); Ps = cv2.GaussianBlur(P, (0, 0), 4)
+    out = []
+    for f in F:
+        R = cv2.GaussianBlur(f, (0, 0), 4) / np.maximum(Ps, 1)
+        shoe = cv2.morphologyEx((cv2.GaussianBlur(f, (0, 0), 2) < 70).astype(np.uint8), cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
+        n_, lab, st, _ = cv2.connectedComponentsWithStats(shoe)
+        shoe = lab == (1 + st[1:, cv2.CC_STAT_AREA].argmax()) if n_ > 1 else shoe > 0      # the biggest dark blob
+        ys = np.flatnonzero(shoe.any(1)); mid = (ys[0] + ys[-1]) // 2 if len(ys) else 0
+        zone = cv2.dilate(shoe.astype(np.uint8), np.ones((2 * near + 1,) * 2, np.uint8)) > 0
+        zone[:mid] = False
+        sh = ((R < ratio) & ~shoe & zone).astype(np.uint8)
+        n_, lab, st, _ = cv2.connectedComponentsWithStats(sh)            # upright blobs are the stand's pole, not shadow
+        sh = np.isin(lab, [i for i in range(1, n_) if st[i, cv2.CC_STAT_HEIGHT] < 1.2 * st[i, cv2.CC_STAT_WIDTH]])
+        out.append(sh.reshape(192, 8, 256, 8).mean((1, 3)) > 0.5)
+    np.savez(os.path.join(ROOT, "out", "zx", f"shadows{n}.npz"), shadows=np.array(out), frames=np.array(list(frames)))
+    return np.array(out)

@@ -268,6 +268,9 @@ def main():
     z = np.load(os.path.join(ROOT, "out", "zx", "plates.npz")) if STATIC else None
     ms = np.load(os.path.join(ROOT, "out", "zx", "mattes.npy"))[:N] if STATIC else None
     CLS = np.load(os.path.join(ROOT, "out", "zx", "classes.npy"))[:N] if STATIC else None
+    SHADOWS = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "shadows*.npz")):
+        h = np.load(p); SHADOWS.update(zip(h["frames"].tolist(), h["shadows"]))
     HANDS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "hands*.npz")):
         h = np.load(p); HANDS.update(zip(h["frames"].tolist(), h["hands"]))
@@ -293,6 +296,9 @@ def main():
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
+            sh = SHADOWS.get(k)
+            if sh is not None:                                           # cast shadows are not the figure (zxbg.shadows_hi)
+                m = m & ~sh
             m0 = m; m = cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
             fc = m.reshape(24, 8, 32, 8).any((1, 3)) if n else np.zeros((24, 32), bool)
             f0 = f; f = np.where(m[..., None], f, pl)                    # figure over the plate
@@ -309,6 +315,10 @@ def main():
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
         mono.tint = STATIC and n in TINT                                 # its dots carry on, black, in the figure's cells
         if MONO and STATIC and n: ink, best = mono(f0, m0, fc, ink, best, st, cls)
+        if STATIC and MONO and SHADOWS.get(k) is not None:              # shadows as their own layer: a 50% checker that
+            sh = SHADOWS[k] & ~m0                                        # joins the shoe (no white gap between)
+            yy, xx = np.indices(sh.shape)
+            ink = np.where(sh, (xx + yy) % 2 == 0, ink)
         if mic is not None and MONO:
             hand = cv2.dilate(((cls == 2) & (np.indices(cls.shape)[0] > MIC[n][0][3])).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             ink = np.where(halo & ~hand, mic[1], ink)                    # mic on top, one white pixel all round; the hand over the stand
