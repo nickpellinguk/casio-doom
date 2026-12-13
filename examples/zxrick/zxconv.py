@@ -144,7 +144,7 @@ def tint_bg(plate, hole):
     return (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0)
 
 
-BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg, 9: line_bg, 10: line_bg}
+BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg, 9: line_bg, 10: line_bg, 11: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
 FREE = {8: ((0, 1, 2, 6), 23, 29), 9: ((0, 1, 2, 6), None, None)}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
@@ -179,7 +179,9 @@ def colour_bg(plate, cols=(0, 1, 2, 6)):
     for k in range(5): ink |= (lev == k) & pats[k]
     return ink, best
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
-NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
+NO_SKIN = {3}
+       # no skin on screen: class maps only mislead (trouser creases taken for a face)
+FIG_SKIN = {11}     # 4K-drawn figures whose skin still gets detail lines and the shadow dot screen (large faces)
 
 # Props drawn as their own layer over the figure, per shot: a microphone (head box x0, y0, x1, y1 and stand x0, x1
 # down from the head), in 256x192 screen pixels, fixed for the shot.
@@ -232,7 +234,7 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         if getattr(mono, "face", None) is not None: det = mono.face & skin   # traced on 4K (zxbg.face_lines_hi)
         black = np.where(skin, det, black)
         hair = (cls == 1) & fig                                        # hair on its own threshold: dark with highlights,
-        if hair.sum() > 30:                                            # whatever the jacket does to the figure's
+        if hair.sum() > 30 and getattr(mono, 'fig', None) is None:                                            # whatever the jacket does to the figure's
             th, _ = cv2.threshold(L[hair].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
             hi = (L > np.percentile(L[hair], HAIR_LIGHT)) & (cv2.erode(hair.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
             black = np.where(hair, ~hi, black)                        # dark, a few highlights well inside (never at its edge)
@@ -416,7 +418,7 @@ def main():
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
         mono.face = FACES.get(k) if STATIC else None
         mono.fig = FIGS.get(k) if STATIC else None                       # the whole figure drawn from 4K (zxbg.figure_hi)
-        if mono.fig is not None: cls = None
+        if mono.fig is not None and n not in FIG_SKIN: cls = None
         mono.tint = STATIC and n in TINT                                 # its dots carry on, black, in the figure's cells
         if STATIC and k in HAIRS and cls is not None:                    # hair traced on 4K (zxbg.hands_hi, cls=1)
             cls = cls.copy(); cls[HAIRS[k] & (cls != 3)] = 1
