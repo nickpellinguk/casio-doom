@@ -2,7 +2,8 @@
 
 Analysis (librosa on out/zx/rick-audio.wav, the 10.24 s cut matching frames 1-128): the beat grid, then a chord
 per beat by chroma template matching (major/minor triads), the bass root from a low-band CQT. The arrangement:
-    an electro drum intro, then A the violin melody, B the bass pulsing in 8ths, and a synth-brass chord to cap it
+    the tom fill, then A the strings' melody over B the bass, capped by brass stabs; notes and rhythm from a MIDI
+    file of the song (out/zx/rick.mid), the tempo grid from the audio
 The engine is tick-based (50 Hz, one call per interrupt) and is modelled here exactly as zxplayer.asm runs it:
 `ticks()` gives the 14 AY registers after every interrupt; `render()` turns them into a WAV preview.
 
@@ -41,27 +42,36 @@ def analyse(path=os.path.join(OUT, "rick-audio.wav")):
     return per, t0, out
 
 
-# The arrangement, 16th-note rows from the clip's first beat (row 0 at `delay` ticks), transcribed from the audio
-# (zxay analysis: CQT salience per 16th, chord bed removed, Viterbi-smoothed; octave slips corrected by hand):
-INTRO = {1: "K", 2: "K", 3: "S", 5: "T", 6: "T", 7: "S"}          # electro kit: kick, snare, falling tom
-# violin notes as given by ear (Ab Bb Eb, Bb C', Eb' Db' C', Ab Bb Eb, Eb), C4..B4 unprimed; placed on the
-# melody onsets found in the audio
-VIOLIN = [(9, 68), (14, 70), (17, 63), (25, 70), (28, 72), (31, 75), (33, 73), (37, 72), (40, 68), (46, 70),
-          (51, 63), (56, 63), (68, 0)]                             # (row, MIDI note; 0 = stop)
-BASS = [(9, 34), (16, 32), (21, 27), (24, 29), (29, 24), (39, 34), (49, 32), (56, 29), (61, 22), (70, 25)]
-BRASS = (68, (65, 68, 73))                                         # D-flat major cap: F4 A-flat4 D-flat5
+# The arrangement, 16th-note rows from the clip's first beat (row 0 at `delay` ticks), taken from a MIDI file of
+# the song: row = 4 x MIDI beat - 36 lines its tom fill, bass entry, strings and brass stabs up with the clip.
+MIDI = os.path.join(OUT, "rick.mid")
 ROWS = 75
+TOMS = {"C3": 1, "A2": 2, "F2": 3}                                  # tom pitches in the fill (high, mid, low)
 
 
 def song():
-    """The song as the player stores it: one 3-byte row per 16th: violin, bass (0 = carry on, else MIDI note;
-    violin 1 = stop), drum/brass byte (0, 'K', 'S', 'T', 'B' = brass on)."""
+    """-> (ticks per 16th x256, start delay in ticks, rows x 4 bytes: violin, bass, brass, drum).
+    violin/brass: 0 = carry on, 1 = stop, else MIDI note (brass: top note, the chord a fourth/octave below);
+    bass: 0 or a MIDI note (plucked); drum: 0, 1-3 = tom high/mid/low, 4 = side stick."""
+    import pretty_midi
     per, t0, _ = analyse()
-    rows = np.zeros((ROWS, 3), np.uint8)
-    for r, n in VIOLIN: rows[r, 0] = n if n else 1
-    for r, n in BASS: rows[r, 1] = n
-    for r, d in INTRO.items(): rows[r, 2] = ord(d)
-    rows[BRASS[0], 2] = ord("B")
+    m = pretty_midi.PrettyMIDI(MIDI); B = m.get_tempo_changes()[1][0] / 60
+    row = lambda t: int(round(4 * t * B - 36))
+    rows = np.zeros((ROWS, 4), np.uint8)
+    part = {ins.name.strip(): ins for ins in m.instruments if ins.name.strip()}
+    for n in part["String Ensemble 1"].notes:
+        r, e = row(n.start), row(n.end)
+        if 0 <= r < ROWS: rows[r, 0] = n.pitch
+        if 0 <= e < ROWS and rows[e, 0] == 0: rows[e, 0] = 1
+    for n in part["Electric Bass (finger)"].notes:
+        r = row(n.start)
+        if 0 <= r < ROWS: rows[r, 1] = n.pitch
+    for n in part["Brass Section"].notes:
+        r = row(n.start)
+        if 0 <= r < ROWS: rows[r, 2] = max(rows[r, 2], n.pitch)
+    for n in m.instruments[0].notes:                                 # drums: the fill before the beat comes in
+        r = row(n.start); nm = pretty_midi.note_number_to_name(n.pitch)
+        if 0 <= r < 12: rows[r, 3] = TOMS.get(nm, 4 if nm == "C#2" else 0)
     return int(round(per / 4 * 50 * 256)), int(round(t0 * 50)), rows
 
 
@@ -75,14 +85,14 @@ VIB = [0, 1, 2, 2, 1, 0, -1, -2, -2, -1]                            # vibrato, i
 
 def ticks(step256, delay, rows, n):
     """The engine, tick by tick, exactly as the Z80 runs it -> n x 14 register values.
-    A violin: soft attack swelling to 13, delayed vibrato.  B bass: 8th-note pulse on the held note, octave up on
-    the off-8ths.  C drums in the intro; at the brass cap A and C play the chord's upper notes, B its root."""
+    A violin: soft attack swelling to 13, delayed vibrato, released at its note-off.  B bass: plucked, 5 ticks.
+    C the tom fill; then at the brass stabs A and C play the top note and the octave below, bright and short."""
     R = np.zeros((n, 14), int)
     acc = 0; row = -1; d = delay
-    vn = 0; vt = 0; va = 0                                           # violin note, ticks since its start, volume
-    bn = 0; vb = 0                                                   # bass note, volume
-    dk = 0; dt = ""; vc = 0                                          # drum: ticks left, type, volume
-    brass = -1
+    vn = 0; vt = 0; va = 0; rel = 0                                  # violin
+    bn = 0; bt = 0                                                   # bass note, ticks left
+    dk = 0; dt = 0                                                   # drum ticks left, type
+    br = 0; bk = 0                                                   # brass note, ticks since the stab
     for t in range(n):
         if d > 0: d -= 1
         else:
@@ -91,36 +101,38 @@ def ticks(step256, delay, rows, n):
                 if row >= 0: acc -= step256
                 row += 1
                 if row < ROWS:
-                    v, b, x = (int(q) for q in rows[row])
-                    if v == 1: vn = 0
-                    elif v: vn = v; vt = 0; va = 8
-                    if b: bn = b
-                    if bn and row % 2 == 0: vb = 14                   # pulse on the 8ths
-                    if x == ord("B"): brass = 0; vn = 0
-                    elif x: dt = chr(x); dk = {"K": 5, "S": 4, "T": 6}[dt]; vc = 15 if dt != "S" else 13
+                    v, b, x, dr = (int(q) for q in rows[row])
+                    if v == 1: rel = 1
+                    elif v: vn = v; vt = 0; va = 7; rel = 0
+                    if b: bn = b; bt = 5
+                    if x: br = x; bk = 0; vn = 0
+                    if dr: dt = dr; dk = 6 if dr < 4 else 2
         r = np.zeros(14, int); mix = 0b111111
-        if brass >= 0:                                               # brass: bright attack, slight scoop up
-            lo, mid, hi = BRASS[1]
-            for c, m in ((0, hi), (2, mid)):
-                p = period(m) + (6 - 2 * brass if brass < 3 else 0)
+        if br and bk < 6:                                            # brass stab: bright, a little scoop up
+            for c, m in ((0, br), (2, br - 12)):
+                p = period(m) + (4 - 2 * bk if bk < 2 else 0)
                 r[2 * c], r[2 * c + 1] = p & 255, p >> 8
-            mix &= ~0b000101
-            vbr = 15 if brass < 2 else max(15 - (brass - 2) // 3, 11)
-            r[8] = r[10] = vbr; brass += 1
+            mix &= ~0b000101; r[8] = r[10] = (15, 14, 13, 12, 10, 8)[bk]; bk += 1
         elif vn:
             p = period(vn)
             if vt >= 8: p += (p * VIB[(vt - 8) % 10]) // 128
             r[0], r[1] = p & 255, p >> 8; mix &= ~0b000001
-            r[8] = va; va = min(va + 1, 13); vt += 1
-        if bn:
-            p = period(bn + (12 if row % 2 else 0)); r[2], r[3] = p & 255, p >> 8; mix &= ~0b000010
-            r[9] = vb; vb = max(vb - 1, 9)
-        if dk and brass < 0:
-            if dt == "K": p = 400 + (5 - dk) * 300; r[4], r[5] = p & 255, p >> 8; mix &= ~0b000100; r[6] = 20
-            elif dt == "T": p = 250 + (6 - dk) * 60; r[4], r[5] = p & 255, p >> 8; mix &= ~0b100100; r[6] = 8
-            else: mix &= ~0b100000; r[6] = 5
-            if dt == "K" and dk >= 4: mix &= ~0b100000
-            r[10] = vc; vc = max(vc - 2, 0); dk -= 1
+            r[8] = va
+            if rel: va = max(va - 2, 0); vn = vn if va else 0
+            else: va = min(va + 1, 12)
+            vt += 1
+        if bt:
+            p = period(bn); r[2], r[3] = p & 255, p >> 8; mix &= ~0b000010
+            r[9] = (14, 13, 12, 11, 9)[5 - bt]; bt -= 1
+        if dk and not (br and bk < 6):
+            if dt < 4:                                               # tom: falling tone with a breath of noise
+                p = (180, 260, 360)[dt - 1] + (6 - dk) * 40; r[4], r[5] = p & 255, p >> 8
+                mix &= ~0b000100
+                if dk >= 5: mix &= ~0b100000; r[6] = 12
+                r[10] = (15, 14, 12, 10, 8, 6)[6 - dk]
+            else:                                                    # side stick: a click of noise
+                mix &= ~0b100000; r[6] = 2; r[10] = 12
+            dk -= 1
         r[7] = mix; R[t] = r
     return R
 
@@ -160,6 +172,6 @@ def wav(x, path, sr=44100):
 
 if __name__ == "__main__":
     step256, delay, rows = song()
-    print(f"16th = {step256 / 256:.3f} ticks, start after {delay} ticks, {len(rows)} rows")
+    print(f"16th = {step256 / 256:.3f} ticks, start after {delay} ticks, {len(rows)} rows x 4 bytes")
     regs = ticks(step256, delay, rows, 512)                      # 128 frames x 4 ticks
     p = os.path.join(OUT, "rick-ay.wav"); wav(render(regs), p); print("->", p)
