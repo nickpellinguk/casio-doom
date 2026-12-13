@@ -179,8 +179,7 @@ def colour_bg(plate, cols=(0, 1, 2, 6)):
     for k in range(5): ink |= (lev == k) & pats[k]
     return ink, best
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
-NO_SKIN = {3}
-       # no skin on screen: class maps only mislead (trouser creases taken for a face)
+NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
 FIG_SKIN = {11}     # 4K-drawn figures whose skin still gets detail lines and the shadow dot screen (large faces)
 
 # Props drawn as their own layer over the figure, per shot: a microphone (head box x0, y0, x1, y1 and stand x0, x1
