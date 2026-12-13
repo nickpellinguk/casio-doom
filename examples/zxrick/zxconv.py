@@ -47,7 +47,7 @@ CL = lin(Z.PALETTE.astype(float))                  # 16 x 3, index bright * 8 + 
 PAIRS = {9: [(0, 1, 7)], 10: [(0, 1, 7)]}            # art direction: the arcade shots as blue ink on white paper
 
 
-def bg_convert(plate, K=3, clip=3.0, noise=0.15, pairs=None):
+def bg_convert(plate, K=1, clip=3.0, noise=0.15, pairs=None):
     """A shot's static background: local contrast raised (CLAHE on L), then at most K attribute pairs for the
     whole plate (greedy, by total cell error), each cell taking the best of them."""
     lab = cv2.cvtColor(plate, cv2.COLOR_RGB2LAB)
