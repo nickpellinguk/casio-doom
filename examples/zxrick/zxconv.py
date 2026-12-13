@@ -44,7 +44,7 @@ CANDS = [(b, i, p) for b in (0, 1) for i in range(8) for p in range(i, 8)]
 CL = lin(Z.PALETTE.astype(float))                  # 16 x 3, index bright * 8 + colour
 
 
-PAIRS = {9: [(0, 1, 7)], 10: [(0, 1, 7)]}            # art direction: the arcade shots as blue ink on white paper
+PAIRS = {10: [(0, 1, 7)]}            # art direction: the arcade shots as blue ink on white paper
 
 
 def bg_convert(plate, K=1, clip=3.0, noise=0.15, pairs=None):
@@ -144,10 +144,10 @@ def tint_bg(plate, hole):
     return (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0)
 
 
-BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg}
+BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg, 9: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
-FREE = {8: ((0, 1, 2, 6), 23, 29)}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
+FREE = {8: ((0, 1, 2, 6), 23, 29), 9: ((0, 1, 2, 6), None, None)}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
 # brickwork (which resumes right of the end column), down to the cell row where the figure first reaches that column
 
 
@@ -369,8 +369,13 @@ def main():
                                     for j in fr_n], 0)
                         cols, X, X2 = FREE[n]
                         Ur = U.reshape(24, 8, 32, 8).any((1, 3))
-                        hit = np.flatnonzero(Ur[:, X:X2].any(1)); Y = hit[0] if len(hit) else 24
+                        hit = np.flatnonzero(Ur[:, X:X2].any(1)) if X is not None else []; Y = hit[0] if len(hit) else 24
                         Uc = np.ones((24, 32), bool); Uc[:Y, X:X2] = False   # sharp edge on cell boundaries
+                        if X is None:                                    # the lit arch openings: warm cells clear of the figure
+                            hv = cv2.cvtColor(pl, cv2.COLOR_RGB2HSV).astype(int)   # orange lamplight, above the wet floor
+                            warm = ((hv[..., 0] >= 5) & (hv[..., 0] <= 30) & (hv[..., 1] > 80) & (hv[..., 2] > 60)).reshape(24, 8, 32, 8).mean((1, 3)) > 0.4
+                            warm[20:] = False
+                            Uc = ~(warm & ~(cv2.dilate(Ur.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0))
                         global SWITCH
                         sw, SWITCH = SWITCH, 1.0
                         fi, fb = colour_bg(pl, cols)
