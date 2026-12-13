@@ -93,8 +93,8 @@ def ticks(step256, delay, rows, n):
     A+C violin, an octave below the MIDI: C doubles A two period units flat (a chorus), A alone gets a light vibrato
     that fades in; notes swell in slowly, change pitch cleanly; released at their note-off.
     B buzz bass: the hardware envelope as a repeating sawtooth at the note's pitch, a tick of noise to pluck it.
-    The tom fill uses C before the strings. Brass stabs: A arpeggiates the MIDI chord, C holds the top note
-    detuned; a scoop up from a semitone flat, a breath of noise, punch-dip-hold volume, a fall on the last stab."""
+    The tom fill uses C before the strings. Brass stabs: both on the top note for the attack, then A
+    arpeggiates the chord's upper notes while C holds the top; a one-tick blat and breath, a fall on the last stab."""
     R = np.zeros((n, 15), int)
     acc = 0; row = -1; d = delay
     vn = 0; vt = 0; va = 0; rel = 0; pv = 0; gl = 0; gfrom = 0     # violin: note, ticks, volume, release, period, glide
@@ -125,15 +125,16 @@ def ticks(step256, delay, rows, n):
         r = np.zeros(15, int); mix = 0b111111
         if br and bk2 < blen:                                        # brass stab
             k = bk2
-            scoop = (16, 8, 3)[k] if k < 3 else 0                     # blat: from about a semitone flat, snapping up
+            scoop = 5 if k == 0 else 0                               # a hint of blat: one tick a third of a semitone flat
             fall = (k - 6) * 3 if last and k >= 6 else 0              # a fall-off on the last stab
-            pa = period(br + BRASS_ARP[k % len(BRASS_ARP)])           # A: the chord as a 50 Hz arpeggio
+            arp = [o for o in BRASS_ARP if o > -12] or [0]            # the chord's upper notes (no low mush)
+            pa = period(br + (0 if k < 2 else arp[k % len(arp)]))     # A: solid on the attack, then the chord
             pa += pa * (scoop + fall) // 256
-            pc = period(br); pc += pc * (scoop + fall) // 256 + 2     # C: the top note, detuned a touch
+            pc = period(br); pc += pc * (scoop + fall) // 256         # C: the top note, in tune
             r[0], r[1] = pa & 255, pa >> 8; r[4], r[5] = pc & 255, pc >> 8
             mix &= ~0b000101
-            if k == 0: mix &= ~0b100000; r[6] = 4                     # a breath of noise on the attack
-            vol = (15, 12, 13, 13, 12, 11)[k] if k < 6 else max(11 - (k - 6), 0)
+            if k == 0: mix &= ~0b100000; r[6] = 1                     # a short bright breath on the attack
+            vol = (15, 15, 14, 13, 13, 12)[k] if k < 6 else max(12 - (k - 6), 0)
             r[8] = r[10] = vol; bk2 += 1
         elif vn:
             p = period(vn)
