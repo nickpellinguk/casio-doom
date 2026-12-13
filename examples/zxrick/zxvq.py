@@ -54,8 +54,7 @@ def kmeans(X, W, K, iters=int(os.environ.get("VQIT", 12))):
     return Cb, a
 
 
-def main():
-    K = int(sys.argv[1]) if len(sys.argv) > 1 else 2048
+def encode(K=2048):
     d = open(os.path.join(ROOT, "out", "zx", "rick.scrs"), "rb").read()
     shot = np.load(os.path.join(ROOT, "out", "zx", "shots.npy"))
     N = len(d) // 6912
@@ -85,8 +84,8 @@ def main():
     code = {u: i for u, i in zip(U, a)}
     book = np.packbits(Cb, axis=1)                                       # K x 8 bytes
 
-    # encode: per frame, changed cells as (skip, code); code K = restore base cell
-    out, stream, err, nfig = [], bytearray(), 0, 0
+    # encode: per frame, changed cells as (skip, code); code = index | 0x8000 for blue ink, 0x4000 = restore base cell
+    out, frames, err, nfig = [], [], 0, 0
     cur_b = cur_a = None
     for k in range(N):
         bb, ba = base[shot[k]]
@@ -94,25 +93,30 @@ def main():
         want = []
         for c in range(768):
             if not ((B[k, c] == bb[c]).all() and A[k, c] == ba[c]):   # anything but the base cell: codebook block,
-                i = code[B[k, c].tobytes()]; nb, na = book[i], A[k, c]     # its attribute (black or blue ink) as a flag bit
-                if A[k, c] != FIG_ATTR: i |= 0x8000
+                i = int(code[B[k, c].tobytes()]); nb, na = book[i], A[k, c]   # its ink (black or blue) as a flag bit
+                assert na in (56, 57), na
+                if na != FIG_ATTR: i |= 0x8000
                 err += int(np.unpackbits(nb ^ B[k, c]).sum()); nfig += 1
             else:
-                i = K; nb, na = bb[c], ba[c]
+                i = 0x4000; nb, na = bb[c], ba[c]
             if not ((cur_b[c] == nb).all() and cur_a[c] == na):
-                assert na in (56, 57) or i == K, na
                 want.append((c, i)); cur_b[c] = nb; cur_a[c] = na
-        last = -1
+        st = bytearray(); last = -1
         for c, i in want:                                                # skip byte (255 = skip 255, no cell), 2-byte code
-            s = c - last - 1
-            while s >= 255: stream += b"\xff"; s -= 255
-            stream += bytes([s, i & 255, i >> 8]); last = c
-        stream += bytes([254, 255, 255])                                 # end of frame
-        out.append(screen(cur_b, cur_a))
+            s_ = c - last - 1
+            while s_ >= 255: st += b"\xff"; s_ -= 255
+            st += bytes([s_, i & 255, i >> 8]); last = c
+        st.append(254)                                                   # end of frame
+        frames.append(bytes(st)); out.append(screen(cur_b, cur_a))
+    print(f"mean wrong pixels per changed cell {err / max(nfig, 1):.2f}")
+    return dict(book=book, base=base, shot=shot, frames=frames, out=out)
 
+
+def main():
+    K = int(sys.argv[1]) if len(sys.argv) > 1 else 2048
+    r = encode(K); book, base, frames, out = r["book"], r["base"], r["frames"], r["out"]
     bases = sum(len(zlib.compress(screen(*base[n]), 9)) for n in base)
-    zs = len(zlib.compress(bytes(stream), 9))
-    print(f"mean wrong pixels per figure cell {err / max(nfig, 1):.2f}")
+    stream = b"".join(frames); zs = len(zlib.compress(stream, 9))
     print(f"codebook {book.nbytes} B, base screens {bases} B (deflated), stream {len(stream)} B raw / {zs} B deflated")
     print(f"total {book.nbytes + bases + zs} B")
     open(os.path.join(ROOT, "out", "zx", "rick-vq.scrs"), "wb").write(b"".join(out))
