@@ -174,6 +174,9 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
         n_, lab, stt, _ = cv2.connectedComponentsWithStats(det.astype(np.uint8), connectivity=8)
         det &= stt[lab, cv2.CC_STAT_AREA] >= 4                         # no specks
         black = np.where(skin, det, black)
+        hand = (cls == 2) & fig                                        # hands over clothes: outlined in black
+        k3 = np.ones((3, 3), np.uint8)
+        black |= hand & ~(cv2.erode(hand.astype(np.uint8), k3) > 0) & (cv2.dilate((cls == 4).astype(np.uint8), k3) > 0)
         S = cv2.GaussianBlur(G, (0, 0), 4.0)
         st_, _ = cv2.threshold(S[skin].astype(np.uint8).reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if skin.sum() > 64 else (0, None)
         shade = skin & (S < st_)
