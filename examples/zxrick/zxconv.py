@@ -147,7 +147,7 @@ def tint_bg(plate, hole):
 BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg, 9: line_bg, 10: line_bg, 11: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
-FREE = {8: ((0, 1, 2, 6), 23, 29), 9: ((0, 1, 2, 6), None, None)}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
+FREE = {}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
 # brickwork (which resumes right of the end column), down to the cell row where the figure first reaches that column
 
 
