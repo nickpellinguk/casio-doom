@@ -148,7 +148,7 @@ def hands_hi(n, frames, box=(0.25, 0.3, 0.85, 1.0)):
     return np.array(out)
 
 
-def shadows_hi(n, frames, near=120, ratio=0.92):
+def shadows_hi(n, frames, near=60, ratio=0.92):
     """Cast shadows under a dark prop (the shoe) traced on the 4K original: the frame over the shot's clean plate,
     darker than `ratio` (smoothed), not the near-black shoe itself, within `near` px of the shoe and below its
     middle. Saved at 256x192 (frames x 192 x 256) as out/zx/shadows{n}.npz; zxconv draws them as their own layer

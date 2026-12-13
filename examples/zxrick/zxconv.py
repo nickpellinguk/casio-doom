@@ -133,6 +133,8 @@ def line_bg(plate, hole, gap=3):
     yy, xx = np.indices(solid.shape)
     tint = (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0) if line_bg.shot in TINT else False   # 1 in 8
     solid &= (xx + yy) % 2 == 0                                   # the window frames as a fixed 50% checker
+    sw = getattr(line_bg, "swept", None)
+    if line_bg.shot in EDGE_SOLIDS and sw is not None: fine = fine & ~sw   # no ghosts of the moving foot or its shadow
     return (solid | fine | tint) & ~near
 
 
@@ -290,6 +292,10 @@ def main():
                 if n in BESPOKE:
                     hole = cv2.resize(z["holes"][n].astype(np.uint8), (256, 192)) > 0
                     line_bg.shot = n
+                    fr_n = np.flatnonzero(shot == n)
+                    line_bg.swept = cv2.dilate(np.any([cv2.resize(ms[j].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
+                                                       for j in fr_n] + [SHADOWS[j] for j in fr_n if j in SHADOWS], 0).astype(np.uint8),
+                                               np.ones((9, 9), np.uint8)) > 0
                     statics[n] = ((BESPOKE[n](pl, hole), np.full((24, 32), CANDS.index((0, 1, PAPER.get(n, 7))))), pl)
                 else:
                     if n == 0: pl[:] = 0                                 # the fade-in: black
