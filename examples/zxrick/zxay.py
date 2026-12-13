@@ -80,19 +80,22 @@ def period(midi):
     return min(int(round(AY_CLOCK / (16 * f))), 4095)
 
 
-VIB = [0, 1, 2, 2, 1, 0, -1, -2, -2, -1]                            # vibrato, in 1/128ths of the period
+VIB = [0, 1, 2, 2, 1, 0, -1, -2, -2, -1]                            # vibrato shape, scaled by its depth (0-4)/4/128
 
 
 def ticks(step256, delay, rows, n):
-    """The engine, tick by tick, exactly as the Z80 runs it -> n x 14 register values.
-    A violin: soft attack swelling to 13, delayed vibrato, released at its note-off.  B bass: plucked, 5 ticks.
-    C the tom fill; then at the brass stabs A and C play the top note and the octave below, bright and short."""
-    R = np.zeros((n, 14), int)
+    """The engine, tick by tick, exactly as the Z80 runs it -> n x 15: the 14 AY registers, and 1 where register 13
+    (envelope shape) is written that tick, which restarts the envelope.
+    A+C violin, an octave below the MIDI: C doubles A two period units flat (a chorus), A alone gets a vibrato that
+    fades in; notes swell in slowly and glide into each other over 3 ticks; released at their note-off.
+    B buzz bass: the hardware envelope as a repeating sawtooth at the note's pitch, a tick of noise to pluck it.
+    The tom fill uses C before the strings; the brass stabs take A and C."""
+    R = np.zeros((n, 15), int)
     acc = 0; row = -1; d = delay
-    vn = 0; vt = 0; va = 0; rel = 0                                  # violin
-    bn = 0; bt = 0                                                   # bass note, ticks left
-    dk = 0; dt = 0                                                   # drum ticks left, type
-    br = 0; bk = 0                                                   # brass note, ticks since the stab
+    vn = 0; vt = 0; va = 0; rel = 0; pv = 0; gl = 0; gfrom = 0     # violin: note, ticks, volume, release, period, glide
+    bn = 0; bt = 0; bk = 0                                           # bass: note, gate ticks left, ticks since pluck
+    dk = 0; dt = 0
+    br = 0; bk2 = 0
     for t in range(n):
         if d > 0: d -= 1
         else:
@@ -103,34 +106,48 @@ def ticks(step256, delay, rows, n):
                 if row < ROWS:
                     v, b, x, dr = (int(q) for q in rows[row])
                     if v == 1: rel = 1
-                    elif v: vn = v; vt = 0; va = 7; rel = 0
-                    if b: bn = b; bt = 5
-                    if x: br = x; bk = 0; vn = 0
+                    elif v:
+                        gfrom = pv if vn and not rel else 0          # legato: glide from the sounding note
+                        vn = v - 12; vt = 0; gl = 3 if gfrom else 0
+                        if not gfrom: va = 4
+                        rel = 0
+                    if b: bn = b; bt = 5; bk = 0
+                    if x: br = x; bk2 = 0; vn = 0
                     if dr: dt = dr; dk = 6 if dr < 4 else 2
-        r = np.zeros(14, int); mix = 0b111111
-        if br and bk < 6:                                            # brass stab: bright, a little scoop up
+        r = np.zeros(15, int); mix = 0b111111
+        if br and bk2 < 6:                                           # brass stab: bright, a little scoop up
             for c, m in ((0, br), (2, br - 12)):
-                p = period(m) + (4 - 2 * bk if bk < 2 else 0)
+                p = period(m) + (4 - 2 * bk2 if bk2 < 2 else 0)
                 r[2 * c], r[2 * c + 1] = p & 255, p >> 8
-            mix &= ~0b000101; r[8] = r[10] = (15, 14, 13, 12, 10, 8)[bk]; bk += 1
+            mix &= ~0b000101; r[8] = r[10] = (15, 14, 13, 12, 10, 8)[bk2]; bk2 += 1
         elif vn:
             p = period(vn)
-            if vt >= 8: p += (p * VIB[(vt - 8) % 10]) // 128
-            r[0], r[1] = p & 255, p >> 8; mix &= ~0b000001
-            r[8] = va
-            if rel: va = max(va - 2, 0); vn = vn if va else 0
-            else: va = min(va + 1, 12)
+            if gl: p = gfrom + (p - gfrom) * (4 - gl) // 4; gl -= 1    # portamento
+            pv = p
+            depth = min(max(vt - 6, 0) // 4, 4)                       # vibrato fades in
+            pa = p + (p * VIB[vt % 10] * depth) // 512
+            r[0], r[1] = pa & 255, pa >> 8
+            r[4], r[5] = (p + 2) & 255, (p + 2) >> 8                  # the double, a touch flat
+            mix &= ~0b000101
+            r[8] = va; r[10] = max(va - 1, 0)
+            if rel:
+                va = max(va - 2, 0)
+                if not va: vn = 0
+            elif vt % 2: va = min(va + 1, 12)                         # a slow bow
             vt += 1
-        if bt:
-            p = period(bn); r[2], r[3] = p & 255, p >> 8; mix &= ~0b000010
-            r[9] = (14, 13, 12, 11, 9)[5 - bt]; bt -= 1
-        if dk and not (br and bk < 6):
-            if dt < 4:                                               # tom: falling tone with a breath of noise
+        if bt:                                                       # buzz bass
+            ep = min(int(round(AY_CLOCK / (256 * 440.0 * 2 ** ((bn - 69) / 12)))), 65535)
+            r[11], r[12] = ep & 255, ep >> 8
+            if bk == 0: r[13] = 8; r[14] = 1; mix &= ~0b010000; r[6] = 3   # restart the saw; a tick of noise
+            else: r[13] = 8
+            r[9] = 16; bt -= 1; bk += 1
+        if dk and not (br and bk2 < 6) and not vn:
+            if dt < 4:
                 p = (180, 260, 360)[dt - 1] + (6 - dk) * 40; r[4], r[5] = p & 255, p >> 8
                 mix &= ~0b000100
                 if dk >= 5: mix &= ~0b100000; r[6] = 12
                 r[10] = (15, 14, 12, 10, 8, 6)[6 - dk]
-            else:                                                    # side stick: a click of noise
+            else:
                 mix &= ~0b100000; r[6] = 2; r[10] = 12
             dk -= 1
         r[7] = mix; R[t] = r
@@ -142,24 +159,37 @@ VOL = [0, 0.0137, 0.0205, 0.0291, 0.0423, 0.0618, 0.0847, 0.1369, 0.1691, 0.2647
 
 
 def render(regs, sr=44100):
-    """A plain AY model: square tones, 17-bit LFSR noise, mixer, the chip's log volume steps."""
+    """A plain AY model: square tones, 17-bit LFSR noise, the envelope generator (shapes 8-15), mixer, the chip's
+    log volume steps. A channel with tone and noise both off outputs its volume (how the envelope is heard)."""
     out = np.zeros(int(len(regs) * sr / 50)); spt = sr / 50
-    ph = [0.0, 0.0, 0.0]; nph = 0.0; lfsr = 1; nbit = 1
+    ph = [0.0, 0.0, 0.0]; nph = 0.0; lfsr = 1; eph = 0.0; estep = 0; shape = 8
     for t, r in enumerate(regs):
+        if r[14]: estep = 0; eph = 0.0; shape = r[13]
         a = int(t * spt); b = int((t + 1) * spt)
+        nper = max(r[6] & 31, 1) * 16 / AY_CLOCK * 2
+        eper = max(r[11] | r[12] << 8, 1) * 16 / AY_CLOCK       # one of the envelope's 16 steps per cycle
         for i in range(a, b):
-            s = 0.0
-            nper = max(r[6] & 31, 1) * 16 / AY_CLOCK * 2
             nph += 1 / sr
             while nph >= nper:
                 nph -= nper; nbit = (lfsr ^ (lfsr >> 3)) & 1; lfsr = (lfsr >> 1) | (nbit << 16)
+            eph += 1 / sr
+            while eph >= eper: eph -= eper; estep += 1
+            cyc, pos = divmod(estep, 16)
+            att = shape & 4; alt = shape & 2
+            down = not att if not (alt and cyc % 2) else bool(att)
+            if not (shape & 8) and cyc: lvl = 0
+            elif shape in (9, 15) and cyc: lvl = 0
+            elif shape in (11, 13) and cyc: lvl = 15
+            else: lvl = 15 - pos if down else pos
+            s = 0.0
             for c in range(3):
                 p = max((r[2 * c] | (r[2 * c + 1] & 15) << 8), 1) * 16 / AY_CLOCK
                 ph[c] = (ph[c] + 1 / sr) % p
                 tone = 1 if ph[c] < p / 2 else 0
                 ton = not (r[7] >> c) & 1; non = not (r[7] >> (c + 3)) & 1
                 o = (tone if ton else 1) & (lfsr & 1 if non else 1)
-                if ton or non: s += o * VOL[r[8 + c] & 15]
+                v = lvl if r[8 + c] & 16 else r[8 + c] & 15
+                s += o * VOL[v]
             out[i] = s / 3
     return out - out.mean()
 
