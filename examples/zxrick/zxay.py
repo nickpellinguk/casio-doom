@@ -47,13 +47,15 @@ def analyse(path=os.path.join(OUT, "rick-audio.wav")):
 MIDI = os.path.join(OUT, "rick.mid")
 ROWS = 75
 BRASS_ARP = [0, -5, -17]                                         # set from the MIDI by song()
+KIT = {"C2": 5, "D2": 6, "D#2": 6, "F#2": 7, "A#2": 8}        # kick, snare (and clap), hat, open hat
 TOMS = {"C3": 1, "A2": 2, "F2": 3}                                  # tom pitches in the fill (high, mid, low)
 
 
 def song():
     """-> (ticks per 16th x256, start delay in ticks, rows x 4 bytes: violin, bass, brass, drum).
     violin/brass: 0 = carry on, 1 = stop, else MIDI note (brass: top note, the chord a fourth/octave below);
-    bass: 0 or a MIDI note (plucked); drum: 0, 1-3 = tom high/mid/low, 4 = side stick."""
+    bass: 0 or a MIDI note (plucked); drum: 0, 1-3 = tom high/mid/low, 4 = side stick, 5 kick, 6 snare,
+    7 closed hat, 8 open hat."""
     import pretty_midi
     per, t0, _ = analyse()
     m = pretty_midi.PrettyMIDI(MIDI); B = m.get_tempo_changes()[1][0] / 60
@@ -73,9 +75,13 @@ def song():
         if 0 <= r < ROWS: rows[r, 2] = max(rows[r, 2], n.pitch); chord.setdefault(r, set()).add(n.pitch)
     if chord:                                                        # the stab's chord, as offsets from its top note
         c = sorted(chord[min(chord)], reverse=True); BRASS_ARP[:] = [p - c[0] for p in c]
-    for n in m.instruments[0].notes:                                 # drums: the fill before the beat comes in
+    for n in m.instruments[0].notes:                                 # drums: the tom fill, then the kit
         r = row(n.start); nm = pretty_midi.note_number_to_name(n.pitch)
-        if 0 <= r < 12: rows[r, 3] = TOMS.get(nm, 4 if nm == "C#2" else 0)
+        if not 0 <= r < ROWS: continue
+        if r < 12: rows[r, 3] = TOMS.get(nm, 4 if nm == "C#2" else 0)
+        else:
+            k = KIT.get(nm, 0)
+            if k and (not rows[r, 3] or k < rows[r, 3]): rows[r, 3] = k     # kick over snare over hats
     return int(round(per / 4 * 50 * 256)), int(round(t0 * 50)), rows
 
 
@@ -93,7 +99,8 @@ def ticks(step256, delay, rows, n):
     A+C violin, an octave below the MIDI: C doubles A two period units flat (a chorus), A alone gets a light vibrato
     that fades in; notes swell in slowly, change pitch cleanly; released at their note-off.
     B buzz bass: the hardware envelope as a repeating sawtooth at the note's pitch, a tick of noise to pluck it.
-    The tom fill uses C before the strings. Brass stabs: the chord's top two notes held on A and C, no
+    Drums: the tom fill, then the MIDI's kit, each hit borrowing C
+    (the violin's double) for 1-3 ticks. Brass stabs: the chord's top two notes held on A and C, no
     arpeggio; a one-tick blat and breath, punchy volume, a fall on the last stab."""
     R = np.zeros((n, 15), int)
     acc = 0; row = -1; d = delay
@@ -121,7 +128,7 @@ def ticks(step256, delay, rows, n):
                         br = x; bk2 = 0; vn = 0
                         later = [q for q in range(row + 1, ROWS) if rows[q, 2]]
                         last = not later; blen = 16 if last else min(later[0] - row, 2) * 6 // 2 + 3
-                    if dr: dt = dr; dk = 6 if dr < 4 else 2
+                    if dr: dt = dr; dk = (6, 6, 6, 2, 3, 3, 1, 2)[dr - 1]
         r = np.zeros(15, int); mix = 0b111111
         if br and bk2 < blen:                                        # brass stab
             k = bk2
@@ -156,14 +163,25 @@ def ticks(step256, delay, rows, n):
             if bk == 0: r[13] = 8; r[14] = 1; mix &= ~0b010000; r[6] = 3   # restart the saw; a tick of noise
             else: r[13] = 8
             r[9] = 16; bt -= 1; bk += 1
-        if dk and not (br and bk2 < blen) and not vn:
-            if dt < 4:
+        if dk and not (br and bk2 < blen):                           # drums borrow C for a tick or three
+            if dt < 4:                                               # tom: falling tone with a breath of noise
                 p = (180, 260, 360)[dt - 1] + (6 - dk) * 40; r[4], r[5] = p & 255, p >> 8
-                mix &= ~0b000100
+                mix &= ~0b000100; mix |= 0b100000
                 if dk >= 5: mix &= ~0b100000; r[6] = 12
                 r[10] = (15, 14, 12, 10, 8, 6)[6 - dk]
-            else:
-                mix &= ~0b100000; r[6] = 2; r[10] = 12
+            elif dt == 5:                                            # kick: a fast falling thump
+                p = (300, 600, 1000)[3 - dk]; r[4], r[5] = p & 255, p >> 8
+                mix &= ~0b000100; mix |= 0b100000
+                if dk == 3: mix &= ~0b100000; r[6] = 20
+                r[10] = (15, 13, 10)[3 - dk]
+            elif dt == 6:                                            # snare: noise with a tone crack
+                mix &= ~0b100000
+                if dk == 3: p = 220; r[4], r[5] = p, 0; mix &= ~0b000100
+                else: mix |= 0b000100
+                r[6] = 6; r[10] = (14, 11, 8)[3 - dk]
+            else:                                                    # side stick, hats: a click of fine noise
+                mix &= ~0b100000; mix |= 0b000100; r[6] = 1 if dt != 4 else 2
+                r[10] = {4: 12, 7: 9, 8: 10 if dk == 2 else 7}[dt]
             dk -= 1
         r[7] = mix; R[t] = r
     return R
