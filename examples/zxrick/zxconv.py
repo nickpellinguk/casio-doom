@@ -222,6 +222,7 @@ def mono(frame, fig, figcell, ink, best, static, cls=None):
     L = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
     thr, _ = cv2.threshold(L[fig].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU) if fig.any() else (128, None)
     black = (L < thr) & fig
+    if getattr(mono, "fig", None) is not None: black = (mono.fig[0] | mono.fig[1]) & fig
     if cls is not None:                                                # skin: detail lines only, shading as dim white cells
         skin = np.isin(cls, (2, 3)) & fig
         G = L.astype(float)
@@ -325,6 +326,9 @@ def main():
     FACES = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "face*.npz")):
         h = np.load(p); FACES.update(zip(h["frames"].tolist(), h["lines"]))
+    FIGS = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "figure*.npz")):
+        h = np.load(p); FIGS.update(zip(h["frames"].tolist(), zip(h["dark"], h["lines"])))
     SHADOWS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "shadows*.npz")):
         h = np.load(p); SHADOWS.update(zip(h["frames"].tolist(), h["shadows"]))
@@ -388,7 +392,10 @@ def main():
                     statics[n] = (bg_convert(pl, pairs=PAIRS.get(n)), pl)
             (st_ink, st_best), pl = statics[n]; st = (st_ink, st_best)
             m = cv2.resize(ms[k].astype(np.uint8), (256, 192), interpolation=cv2.INTER_AREA) > 0
-            if k in PERSONS: m = PERSONS[k].copy()                        # the 4K person outline replaces the (head-fixed) matte
+            if k in PERSONS:
+                m = PERSONS[k].copy()
+                if k in FIGS:                                            # small figure: no thin spurs into the arches
+                    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0                        # the 4K person outline replaces the (head-fixed) matte
             if k in HAIRS: m = m | HAIRS[k]                              # the matte can miss lit hair: the 4K hair is figure
             sh = SHADOWS.get(k)
             if sh is not None:                                           # cast shadows are not the figure (zxbg.shadows_hi)
@@ -408,6 +415,8 @@ def main():
             from skimage.morphology import remove_small_objects
             cls = cls.copy(); cls[remove_small_objects(HANDS[k], max_size=15) & (cls != 3)] = 2
         mono.face = FACES.get(k) if STATIC else None
+        mono.fig = FIGS.get(k) if STATIC else None                       # the whole figure drawn from 4K (zxbg.figure_hi)
+        if mono.fig is not None: cls = None
         mono.tint = STATIC and n in TINT                                 # its dots carry on, black, in the figure's cells
         if STATIC and k in HAIRS and cls is not None:                    # hair traced on 4K (zxbg.hands_hi, cls=1)
             cls = cls.copy(); cls[HAIRS[k] & (cls != 3)] = 1

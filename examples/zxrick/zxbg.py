@@ -250,3 +250,24 @@ def face_lines_hi(n, frames, thr=6.0, sigma=16, frac=0.3):
         out.append(L.reshape(192, 8, 256, 8).mean((1, 3)) >= frac)
     np.savez(os.path.join(ROOT, "out", "zx", f"face{n}.npz"), lines=np.array(out), frames=np.array(list(frames)))
     return np.array(out)
+
+
+def figure_hi(n, frames, thr=6.0, sigma=8, frac=0.25):
+    """All of a small figure's drawing from the 4K original: dark areas (Otsu inside the 4K person mask) and detail
+    lines (darker than a `sigma` Gaussian by `thr`), each brought to 256x192. Saved as out/zx/figure{n}.npz;
+    zxconv's mono draws exactly these inside the figure in place of its 256x192 estimates."""
+    P = np.load(os.path.join(ROOT, "out", "zx", f"person{n}.npz"))
+    pm = dict(zip(P["frames"].tolist(), P["hands"]))
+    dark, lines = [], []
+    for i in frames:
+        g = cv2.cvtColor(cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png")), cv2.COLOR_BGR2GRAY)
+        m = cv2.resize(pm[i].astype(np.uint8), (2048, 1536), interpolation=cv2.INTER_NEAREST) > 0
+        g = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(g)
+        t, _ = cv2.threshold(g[m].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        d = cv2.medianBlur(((g < t) & m).astype(np.uint8) * 255, 9) > 0
+        gf = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 2)
+        L = ((cv2.GaussianBlur(gf, (0, 0), sigma) - gf) > thr) & m & ~d
+        dark.append(d.reshape(192, 8, 256, 8).mean((1, 3)) > 0.5)
+        lines.append(L.reshape(192, 8, 256, 8).mean((1, 3)) >= frac)
+    np.savez(os.path.join(ROOT, "out", "zx", f"figure{n}.npz"), dark=np.array(dark), lines=np.array(lines),
+             frames=np.array(list(frames)))
