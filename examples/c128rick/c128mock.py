@@ -24,7 +24,7 @@ SHOTS = {1: range(1, 8), 2: range(8, 12), 3: range(12, 25), 4: range(25, 30), 5:
 PAL = np.array([[0, 0, 0], [255, 255, 255], [104, 55, 43], [112, 164, 178], [111, 61, 134], [88, 141, 67],
                 [53, 40, 121], [184, 199, 111], [111, 79, 37], [67, 57, 0], [154, 103, 89], [68, 68, 68],
                 [108, 108, 108], [154, 210, 132], [108, 94, 181], [149, 149, 149]], np.uint8)
-BLACK, WHITE, BLUE, ORANGE, LRED, LGREY, GREY, YELLOW = 0, 1, 6, 8, 10, 15, 12, 7
+BLACK, WHITE, BLUE, ORANGE, LRED, LGREY, GREY, YELLOW, BROWN = 0, 1, 6, 8, 10, 15, 12, 7, 9
 BG_INK, BG_PAPER = BLUE, WHITE
 MC1, MC2, OWN = LRED, LGREY, ORANGE           # skin, coat/collar, hair
 

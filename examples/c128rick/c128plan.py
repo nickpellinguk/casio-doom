@@ -33,20 +33,25 @@ def target(i, c):
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
-    blond = (c == 1) & fig & (px[..., 0] > 120)               # bright hair: warm it (yellow, orange) over the greys
-    for k, f in ((7, 0.45), (8, 0.7), (11, 1.6), (12, 1.6), (15, 1.6)): d[blond, CHOICE.index(k)] *= f
-    d[~blond, CHOICE.index(7)] = 1e9                          # yellow only for blonde hair
+    d[:, :, CHOICE.index(7)] = 1e9                              # yellow: only the blonde ramp
     d[~skin, CHOICE.index(M.LRED)] = 1e9                       # ...which nothing else may use (shoes read as skin)
     want = np.where(fig, np.array(CHOICE)[d.argmin(-1)], -1)
     gb = cv2.GaussianBlur(g4, (0, 0), 2)
     lines = ((cv2.GaussianBlur(gb, (0, 0), 16) - gb) > 7).reshape(200, 8, 320, 8).mean((1, 3)) >= 0.3
     hair = (c == 1) & fig
-    if hair.sum() > 500 and np.median(px[..., 0][hair]) > 135:        # blonde: a yellow ramp, checkered on fat pixels
-        Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))
+    if hair.sum() > 200:                                           # hair: one hue, shaded by checkers with the shared
+        Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))     # light red and black (no hue patchwork)
+        blonde = np.median(Lh[hair]) > 135
+        hs = want[hair]; hs = hs[~np.isin(hs, SHARED)]
+        base = M.YELLOW if blonde else (int(np.bincount(hs).argmax()) if len(hs) else M.BROWN)
         yy, xx = np.indices(want.shape); chk = ((xx // 2) + yy) % 2 == 0
-        want[hair] = M.YELLOW                                          # highlights: yellow
-        want[hair & (Lh < t2) & chk] = M.LRED                        # most: yellow / light red, a warm blonde
-        want[hair & (Lh < t1)] = np.where(chk, M.BLACK, M.LRED)[hair & (Lh < t1)]   # shadow: light red / black
+        want[hair] = base
+        if blonde:
+            want[hair & (Lh < t2) & chk] = M.LRED                    # most: yellow / light red, a warm blonde
+            want[hair & (Lh < t1)] = np.where(chk, M.BLACK, M.LRED)[hair & (Lh < t1)]
+        else:
+            want[hair & (Lh >= t2) & chk] = M.LRED                   # highlights: base / light red
+            want[hair & (Lh < t1) & chk] = M.BLACK                   # shadows: base / black
     want[fig & lines] = M.BLACK
     out = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     want[out & ~fig] = M.BLACK                                # 1-px outline outside the figure
@@ -134,7 +139,24 @@ def plan_bands(want, dx=0, dy=0):
     return picks, None, count
 
 
-def compose(bg, want, picks):
+LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
+_MIX = {}
+
+
+def best_mix(v, own):
+    """How a sprite with this own colour best shows colour v: (error, colour, second colour of a checker or None).
+    Light red only stands in for skin-ish colours."""
+    key = (v, own)
+    if key not in _MIX:
+        have = [c for c in (M.BLACK, M.LRED, own)]
+        opts = [(np.linalg.norm(LAB[a] - LAB[v]), a, None) for a in have]
+        opts += [(np.linalg.norm((LAB[a] + LAB[b]) / 2 - LAB[v]) + 4, a, b) for i, a in enumerate(have) for b in have[i + 1:]]
+        if v != M.LRED: opts = [o for o in opts if o[1] != M.LRED or o[2] is not None] or opts   # no flat skin on non-skin
+        _MIX[key] = min(opts)
+    return _MIX[key]
+
+
+def compose(bg, want, picks, quick=False):
     """Backdrop, overflow cells, then the sprites (first picked in front) -> palette image, overflow cell count."""
     fg = want >= 0
     claim = np.full((200, 320), -1)
@@ -142,23 +164,30 @@ def compose(bg, want, picks):
         w, h = SIZES[k][:2]
         if len(picks[n]) > 4 and picks[n][4]: h -= SLACK              # its slot is re-used: last rows blank
         r = claim[y:y + h, x:x + w]; r[(r < 0) & fg[y:y + h, x:x + w]] = n
+    if quick:                                                  # grid search: coverage only
+        cells = (fg & (claim < 0)).reshape(25, 8, 40, 8).sum((1, 3)) >= 4
+        return None, cells
     spr = np.full((200, 320), -1); owns = {}
     for n, (x, y, k, *_) in enumerate(picks):
         w, h, pw, ph = SIZES[k]
         mine = (claim == n)
-        ws = want[mine]; ws = ws[~np.isin(ws, SHARED)]
-        own = int(np.bincount(ws).argmax()) if len(ws) else M.ORANGE
-        par = owns.get((x, y - h, k))                              # self-plexed: keep the colour above if it fits
-        if par is not None and (not len(ws) or (ws == par).mean() >= 0.6 * (ws == own).mean()): own = par
-        owns[(x, y, k)] = own
-        have = SHARED + (own,)
+        fat = []                                               # (y, x, wanted colour) per covered fat pixel
         for yy in range(y, min(y + h, 200), ph):
             for xx in range(x, min(x + w, 320), pw):
                 m = mine[yy:yy + ph, xx:xx + pw]
                 if m.sum() * 2 < m.size: continue
-                v = int(np.bincount(want[yy:yy + ph, xx:xx + pw][m]).argmax())
-                if v not in have: v = min([z for z in have if z != M.LRED], key=lambda z: np.abs(PAL[z] - PAL[v]).sum())   # skin only for skin
-                blk = spr[yy:yy + ph, xx:xx + pw]; blk[mine[yy:yy + ph, xx:xx + pw] | (blk < 0)] = v
+                fat.append((yy, xx, int(np.bincount(want[yy:yy + ph, xx:xx + pw][m]).argmax())))
+        vs = np.bincount([f[2] for f in fat], minlength=16)
+        cands = [int(c) for c in np.argsort(-vs)[:5] if vs[c] and c not in SHARED] or [M.ORANGE]
+        par = owns.get((x, y - h, k))
+        if par is not None and par not in cands: cands.append(par)
+        def err(o): return sum(vs[v] * best_mix(v, o)[0] for v in range(16) if vs[v])
+        own = min(cands, key=lambda o: err(o) * (0.85 if o == par else 1.0))   # continuity: keep the colour above
+        owns[(x, y, k)] = own
+        for yy, xx, v in fat:
+            _, a2, b2 = best_mix(v, own)
+            c = a2 if (b2 is None or ((xx // pw) + (yy // ph)) % 2 == 0) else b2   # unavailable: checker of two
+            blk = spr[yy:yy + ph, xx:xx + pw]; blk[mine[yy:yy + ph, xx:xx + pw] | (blk < 0)] = c
     img = np.where(bg, M.BG_INK, M.BG_PAPER)
     left = fg & (spr < 0)                                      # Rick's pixels no sprite drew
     cells = left.reshape(25, 8, 40, 8).sum((1, 3)) >= 4
@@ -191,10 +220,11 @@ def main():
         for dx in range(0, 24, 2):                                      # the grid offset with fewest overflow cells
             for dy in range(0, 21, 3):
                 pk, U, ct = plan_bands(want, dx, dy)
-                im, ce = compose(bg, want, pk)
+                _, ce = compose(bg, want, pk, quick=True)
                 key = (ce.sum(), len(pk))
-                if best is None or key < best[0]: best = (key, pk, ct, im, ce)
-        _, picks, count, img, cells = best
+                if best is None or key < best[0]: best = (key, pk, ct)
+        _, picks, count = best
+        img, cells = compose(bg, want, picks)
         img[bk] = M.BLACK
         rgb = M.PAL[img]; pics.append(rgb)
         tg.append(M.PAL[np.where(want >= 0, want, np.where(bg, M.BG_INK, M.BG_PAPER))])
