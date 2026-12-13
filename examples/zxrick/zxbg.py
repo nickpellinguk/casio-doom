@@ -174,3 +174,43 @@ def shadows_hi(n, frames, near=60, ratio=0.92):
         out.append(sh.reshape(192, 8, 256, 8).mean((1, 3)) > 0.5)
     np.savez(os.path.join(ROOT, "out", "zx", f"shadows{n}.npz"), shadows=np.array(out), frames=np.array(list(frames)))
     return np.array(out)
+
+
+def edge_figure_hi(n, frames, dark=70):
+    """For close shots where the figure fills one side of the screen (the jacket), traced on the 4K original:
+    the figure is everything right of the dark jacket's left edge (per row, median-smoothed, the thin stand
+    removed first), and the stand is the darkest thin upright left of it, fitted as a straight line. Saved as
+    out/zx/edge{n}.npz: mattes (frames x 384 x 512) to replace rembg's, stand masks at 256x192 (2 px)."""
+    from scipy.ndimage import median_filter
+    M, S = [], []
+    for i in frames:
+        f = cv2.imread(os.path.join(ROOT, "out", "zx", "hi", f"{i}.png"))
+        g = cv2.GaussianBlur(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (0, 0), 4).astype(float)
+        H, W = g.shape
+        lab = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 4), cv2.COLOR_BGR2LAB).astype(float)
+        warm = lab[..., 1] > np.median(lab[:, :150, 1]) + 6                  # skin: redder than the lilac wall
+        d = cv2.morphologyEx(((g < dark) | warm).astype(np.uint8), cv2.MORPH_OPEN, np.ones((1, 41), np.uint8))
+        xs = np.where(d.any(1), d.argmax(1), W).astype(float)
+        xs = median_filter(xs, size=121, mode="nearest")
+        fig = np.arange(W)[None, :] >= xs[:, None]
+        M.append(cv2.resize(fig.astype(np.uint8), (512, 384), interpolation=cv2.INTER_AREA) > 0)
+        hp = cv2.GaussianBlur(g, (0, 0), 12) - g                   # thin dark uprights
+        pts = []
+        for y in range(0, H, 16):
+            lim = int(xs[y]) - 30
+            if lim < 20: continue
+            x = int(hp[y, :lim].argmax())
+            if hp[y, x] > 6: pts.append((y, x))
+        st = np.zeros((192, 256), bool)
+        if len(pts) > 10:
+            P = np.array(pts, float); A = np.c_[np.ones(len(P)), P[:, 0]]
+            for _ in range(3):                                     # robust line fit x = a + b y
+                c = np.linalg.lstsq(A, P[:, 1], rcond=None)[0]; r = np.abs(A @ c - P[:, 1])
+                A, P = A[r < max(8, np.median(r) * 3)], P[r < max(8, np.median(r) * 3)]
+            yy = np.arange(192); x = (c[0] + c[1] * (yy * 8 + 4)) / 8
+            for y, xx in zip(yy, x):
+                xi = int(np.floor(xx))
+                if 0 <= xi < 255: st[y, xi:xi + 2] = True
+        S.append(st)
+    np.savez(os.path.join(ROOT, "out", "zx", f"edge{n}.npz"), mattes=np.array(M), stands=np.array(S), frames=np.array(list(frames)))
+    return np.array(M), np.array(S)

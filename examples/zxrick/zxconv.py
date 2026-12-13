@@ -138,9 +138,15 @@ def line_bg(plate, hole, gap=3):
     return (solid | fine | tint) & ~near
 
 
-BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg}
+def tint_bg(plate, hole):
+    """A plain backdrop: only the blue-grey dot tint (moving props, e.g. a stand in a panning shot, drawn per frame)."""
+    yy, xx = np.indices(hole.shape)
+    return (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0)
+
+
+BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
-TINT = {3}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
+TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
 EDGE_SOLIDS = {3}   # the floor shadow of the moving foot stays out of the static screen
 NO_SKIN = {3}       # no skin on screen: class maps only mislead (trouser creases taken for a face)
 
@@ -276,6 +282,11 @@ def main():
     HANDS = {}
     for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "hands*.npz")):
         h = np.load(p); HANDS.update(zip(h["frames"].tolist(), h["hands"]))
+    STANDS = {}
+    for p in __import__("glob").glob(os.path.join(ROOT, "out", "zx", "edge*.npz")):
+        h = np.load(p)                                                   # figure edge and stand traced on 4K (zxbg.edge_figure_hi)
+        for j, fno in enumerate(h["frames"].tolist()):
+            ms[fno] = h["mattes"][j]; STANDS[fno] = h["stands"][j]
     if STATIC:
         import zxbg
         for n in range(shot[-1] + 1):
@@ -325,6 +336,8 @@ def main():
             sh = SHADOWS[k] & ~m0                                        # joins the shoe (no white gap between)
             yy, xx = np.indices(sh.shape)
             ink = np.where(sh, (xx + yy) % 2 == 0, ink)
+        if STATIC and k in STANDS:                                      # the stand: per frame, blue on the backdrop
+            ink = np.where(STANDS[k] & ~np.repeat(np.repeat(fc, 8, 0), 8, 1), True, ink)
         if mic is not None and MONO:
             hand = cv2.dilate(((cls == 2) & (np.indices(cls.shape)[0] > MIC[n][0][3])).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             ink = np.where(halo & ~hand, mic[1], ink)                    # mic on top, one white pixel all round; the hand over the stand
