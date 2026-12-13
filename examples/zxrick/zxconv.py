@@ -44,7 +44,7 @@ CANDS = [(b, i, p) for b in (0, 1) for i in range(8) for p in range(i, 8)]
 CL = lin(Z.PALETTE.astype(float))                  # 16 x 3, index bright * 8 + colour
 
 
-PAIRS = {10: [(0, 1, 7)]}            # art direction: the arcade shots as blue ink on white paper
+PAIRS = {}            # art direction: the arcade shots as blue ink on white paper
 
 
 def bg_convert(plate, K=1, clip=3.0, noise=0.15, pairs=None):
@@ -144,10 +144,10 @@ def tint_bg(plate, hole):
     return (yy % 2 == 0) & ((xx + yy // 2) % 4 == 0)
 
 
-BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg, 9: line_bg}
+BESPOKE = {1: line_bg, 2: line_bg, 3: line_bg, 4: tint_bg, 5: line_bg, 6: line_bg, 7: line_bg, 8: line_bg, 9: line_bg, 10: line_bg}
 PAPER = {}          # paper colour per bespoke shot (7 white unless given; 5 cyan was tried for shot 3, too strong)
 TINT = {3, 4}          # bespoke shots whose white gets a sparse blue dot screen: a blue-grey cast
-FREE = {8: ((0, 1, 2, 6), 23, 29), 9: ((0, 1, 2, 6), None, None)}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
+FREE = {8: ((0, 1, 2, 6), 23, 29), 9: ((0, 1, 2, 6), None, None), 10: ((0, 1, 2, 6), None, None)}   # shot: (colours allowed, first and end cell columns) of the full-colour backdrop right of the
 # brickwork (which resumes right of the end column), down to the cell row where the figure first reaches that column
 
 
