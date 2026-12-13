@@ -192,8 +192,36 @@ def check_music(mem, S, loops=2):
     return bad
 
 
+def tap(mem, S, path):
+    """A .tap for a real 128K: a BASIC loader (CLEAR 24575: LOAD ""CODE: RANDOMIZE USR 24576), the machine-code
+    loader (zxloader.asm) at $6000, then headerless blocks: banks 0 1 3 4 6 7, bank 2, $7600-$7FFF of bank 5."""
+    def block(flag, data):
+        b = bytes([flag]) + data; x = 0
+        for c in b: x ^= c
+        b += bytes([x]); return struct.pack("<H", len(b)) + b
+
+    def header(kind, name, length, p1, p2):
+        return block(0, bytes([kind]) + name.ljust(10).encode()[:10] + struct.pack("<HHH", length, p1, p2))
+
+    num = lambda n: str(n).encode() + bytes([0x0E, 0, 0, n & 255, n >> 8, 0])
+    line = (bytes([0xFD]) + num(24575) + b":" + bytes([0xEF]) + b'""' + bytes([0xAF]) + b":"
+            + bytes([0xF9, 0xC0]) + num(24576) + b"\r")           # CLEAR 24575: LOAD ""CODE: RANDOMIZE USR 24576
+    basic = struct.pack(">H", 10) + struct.pack("<H", len(line)) + line
+    binp = os.path.join(OUT, "zxloader.bin")
+    subprocess.run(["pasmo", "--bin", os.path.join(HERE, "zxloader.asm"), binp], check=True, cwd=HERE)
+    ld = bytearray(open(binp, "rb").read())
+    i = ld.index(bytes([0xC3, 0x00, 0x80]))                         # jp START: point it at the player's entry
+    ld[i + 1:i + 3] = struct.pack("<H", S["start"])
+    t = header(0, "rick", len(basic), 10, len(basic)) + block(0xFF, basic)
+    t += header(3, "loader", len(ld), 0x6000, 0x8000) + block(0xFF, bytes(ld))
+    for b in (0, 1, 3, 4, 6, 7, 2): t += block(0xFF, bytes(mem[b]))
+    t += block(0xFF, bytes(mem[5][0x7600 - 0x4000:]))
+    open(path, "wb").write(t)
+
+
 if __name__ == "__main__":
     mem, S, want = build()
     path = os.path.join(OUT, "rick128.z80"); z80snap(mem, S, path); print("->", path)
+    path = os.path.join(OUT, "rick128.tap"); tap(mem, S, path); print("->", path)
     emulate(mem, S, want)
     check_music(mem, S)
