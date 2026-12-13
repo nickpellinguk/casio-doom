@@ -44,8 +44,10 @@ def analyse(path=os.path.join(OUT, "rick-audio.wav")):
 # The arrangement, 16th-note rows from the clip's first beat (row 0 at `delay` ticks), transcribed from the audio
 # (zxay analysis: CQT salience per 16th, chord bed removed, Viterbi-smoothed; octave slips corrected by hand):
 INTRO = {1: "K", 2: "K", 3: "S", 5: "T", 6: "T", 7: "S"}          # electro kit: kick, snare, falling tom
-VIOLIN = [(9, 61), (14, 63), (17, 68), (25, 63), (28, 72), (31, 70), (40, 61), (46, 63), (51, 68), (56, 63),
-          (61, 68), (68, 0)]                                       # (row, MIDI note; 0 = stop)
+# violin notes as given by ear (Ab Bb Eb, Bb C', Eb' Db' C', Ab Bb Eb, Eb), C4..B4 unprimed; placed on the
+# melody onsets found in the audio
+VIOLIN = [(9, 68), (14, 70), (17, 63), (25, 70), (28, 72), (31, 75), (33, 73), (37, 72), (40, 68), (46, 70),
+          (51, 63), (56, 63), (68, 0)]                             # (row, MIDI note; 0 = stop)
 BASS = [(9, 34), (16, 32), (21, 27), (24, 29), (29, 24), (39, 34), (49, 32), (56, 29), (61, 22), (70, 25)]
 BRASS = (68, (65, 68, 73))                                         # D-flat major cap: F4 A-flat4 D-flat5
 ROWS = 75
