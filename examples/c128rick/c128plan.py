@@ -357,9 +357,12 @@ POLE_ONLY = {3}                        # the shoe close-up: only the pole, no sc
 
 
 def shot_plate(n):
-    f = os.path.join(M.OUT, f"plate{n}.npy")
+    """The shot's plate, cached. Window shots keep anything seen even once (a frame where he stands aside shows the
+    lower tracery): mirroring and averaging clean it up there."""
+    f = os.path.join(M.OUT, f"plate{n}{'t' if n in SYMMETRIC else ''}.npy")
     if not os.path.exists(f):
-        fr, cl = fix_classes(n); np.save(f, M.plate(fr, cl).astype(np.float32))
+        fr, cl = fix_classes(n)
+        np.save(f, M.plate(fr, cl, min_frac=0.15 if n in SYMMETRIC else 0.4).astype(np.float32))
     return np.load(f)
 
 
@@ -381,6 +384,25 @@ def symmetric_backdrop(n):
         (dx, dy), _ = cv2.phaseCorrelate(filled[n], filled[o], win)     # where the other shot's window sits in this
         st.append(warp(pls[o], -4 * dx, -4 * dy))
     with np.errstate(all="ignore"): pl = np.nanmean(np.stack(st), 0)
+    r0 = 720                                                            # the lancets low down repeat across the
+    band = pl[r0:]                                                      # window: fill what he always hides from the
+    b6 = cv2.resize(np.nan_to_num(band, nan=0).astype(np.float32), (640, (1600 - r0) // 4), interpolation=cv2.INTER_AREA)
+    v6 = cv2.resize((~np.isnan(band)).astype(np.float32), (640, (1600 - r0) // 4), interpolation=cv2.INTER_AREA) > 0.99
+    hp = b6 - cv2.GaussianBlur(b6, (0, 0), 8)                          # fine detail (the haze hides a plain profile)
+    best = None
+    for lag in range(40, 200, 2):
+        mm = v6[:, :-lag] & v6[:, lag:]
+        if mm.sum() < 5000: continue
+        r = np.corrcoef(hp[:, :-lag][mm], hp[:, lag:][mm])[0, 1]
+        if best is None or r > best[0]: best = (r, 4 * lag)
+    if best is not None and best[0] > 0.1:
+        Pd = best[1]
+        for m in (1, -1, 2, -2):
+            src = np.roll(band, -m * Pd, 1)
+            if m > 0: src[:, -m * Pd:] = np.nan
+            else: src[:, :-m * Pd] = np.nan
+            band = np.where(np.isnan(band), src, band)
+        pl = pl.copy(); pl[r0:] = band
     s6 = sm(np.nan_to_num(pl, nan=-1).astype(np.float32)); ok = sm((~np.isnan(pl)).astype(np.float32)) > 0.99
     best = None
     for A in range(321, 960, 2):                                        # mirror at 640: x -> A - x (A odd: exact at 320)

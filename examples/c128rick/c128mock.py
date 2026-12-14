@@ -55,7 +55,7 @@ def classes(frames):
     return np.array(out)
 
 
-def plate(frames, cls):
+def plate(frames, cls, min_frac=0.4):
     """The shot's 4K grey plate: median of the pixels Rick never covers (frames lined up first on a pan), NaN
     where he always stands."""
     F, M = [], []
@@ -77,7 +77,7 @@ def plate(frames, cls):
     with np.errstate(all="ignore"):
         pl = np.nanmedian(np.where(np.array(M), np.nan, np.array(F)), 0)
     seen = (~np.array(M)).sum(0)                                  # seen in too few frames: edges of him echo there
-    pl[seen < max(2, int(0.4 * len(frames) + 0.5))] = np.nan
+    pl[seen < max(1 if min_frac == 0 else 2, int(min_frac * len(frames) + 0.5))] = np.nan
     hole = np.isnan(pl)
     if hole.any():                                                # first fall back to a tight mask's median
         with np.errstate(all="ignore"):
@@ -111,7 +111,9 @@ def render_plate(pl, thr=2.5, gaps="inpaint", local=False):
     if local:                                                     # haze washes the tracery out unevenly: a local
         g6 = cv2.resize(np.clip(pl, 0, 255).astype(np.float32), (320, 200), interpolation=cv2.INTER_AREA)   # cutoff,
         g6 = cv2.GaussianBlur(g6, (0, 0), 1.2)                    # and no small white holes inside the solid
-        solid = g6 < cv2.GaussianBlur(g6, (0, 0), 18) - 3
+        dd = g6 - cv2.GaussianBlur(g6, (0, 0), 12)                     # scaled to the local contrast, so the
+        sdv = np.sqrt(cv2.GaussianBlur(dd * dd, (0, 0), 12)) + 0.8      # faint tracery low in the haze still counts
+        solid = dd / sdv < -0.3
         solid = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
         nl, lb, st, _ = cv2.connectedComponentsWithStats((~solid).astype(np.uint8), connectivity=4)
@@ -121,10 +123,13 @@ def render_plate(pl, thr=2.5, gaps="inpaint", local=False):
         nl, lb, st, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(low.astype(np.uint8), cv2.MORPH_OPEN,
                                                                          np.ones((3, 3), np.uint8)), connectivity=4)
         hzc = np.bincount(lb[hz], minlength=nl)
-        fog = np.isin(lb, [k for k in range(1, nl) if hzc[k] < 0.02 * st[k, 4] + 3])
+        fog = np.isin(lb, [k for k in range(1, nl) if hzc[k] < 0.02 * st[k, 4] + 3]) & (sdv < 2.0)
         solid |= fog; fine &= ~cv2.dilate(fog.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
         er = cv2.erode(solid.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
         fine[150:] &= ~er[150:]                                         # stray marks inside the solid low down
+        nl, lb, st, _ = cv2.connectedComponentsWithStats(fine.astype(np.uint8), connectivity=8)   # small rings
+        ring = [k for k in range(1, nl) if st[k, 1] >= 165 and st[k, 2] <= 14 and st[k, 3] <= 20 and st[k, 2] > 2]
+        fine &= ~np.isin(lb, ring)                                      # low down: ghosts of his legs
     if gaps == "checker": solid |= gap.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5; fine &= ~(gap.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5)
     yy, xx = np.indices((200, 320))
     hole200 = hole.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5
