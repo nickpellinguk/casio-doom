@@ -42,6 +42,7 @@ def target(i, c, hairbase=None):
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
+    d[skin, CHOICE.index(1)] = 1e9                              # ...never white (a blurred bright hand read as paper)
     d[:, :, CHOICE.index(7)] = 1e9                              # yellow: only the blonde ramp
     cloth = np.isin(c, (4, 5)) & fig                           # clothes: greys only (no olive, orange, red or white,
     for k in (1, 2, 8, 9): d[cloth, CHOICE.index(k)] = 1e9     # which flickered against light grey on the coat)
