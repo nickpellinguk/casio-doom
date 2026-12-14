@@ -261,7 +261,7 @@ def main():
             border = x == 0 or y == 0 or x + w >= 320 or y + h >= 200
             if st[k, 4] > 150 and border and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
     bg, hole = M.backdrop(frames, cls)
-    pics, over, tg = [], [], []
+    pics, over, tg, ovc = [], [], [], []
     bases = []                                                          # one hair hue for the whole shot (it flickered)
     for i, c in zip(frames, cls):
         target.base = None; target(i, c)
@@ -290,7 +290,7 @@ def main():
         for (x, y, k, *_) in picks:
             w, h = SIZES[k][:2]; cv2.rectangle(o, (int(x), int(y)), (int(x) + w - 1, int(y) + h - 1), hues[k], 1)
         for cy, cx in zip(*np.nonzero(cells)): cv2.rectangle(o, (cx * 8, cy * 8), (cx * 8 + 7, cy * 8 + 7), (255, 0, 0), -1)
-        over.append(o)
+        over.append(o); ovc.append((cells, img.copy()))
         ks = np.bincount([p[2] for p in picks], minlength=4); nch = sum(p[3] for p in picks); ntr = sum(p[4] for p in picks)
         print(f"frame {i}: {len(picks)} sprites (plain {ks[0]}, X {ks[1]}, Y {ks[2]}, XY {ks[3]}), "
               f"{nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} solid colour-only cells, "
@@ -300,6 +300,9 @@ def main():
     grid = np.vstack([np.hstack([up(tg[a]), up(pics[a]), up(over[a])]), np.hstack([up(tg[b]), up(pics[b]), up(over[b])])])
     cv2.imwrite(os.path.join(M.OUT, f"plan{n}.png"), grid[..., ::-1])
     np.save(os.path.join(M.OUT, f"frames{n}.npy"), np.array(pics))
+    np.save(os.path.join(M.OUT, f"over{n}.npy"), np.array(over))
+    np.save(os.path.join(M.OUT, f"cells{n}.npy"), np.array([c for c, _ in ovc]))
+    np.save(os.path.join(M.OUT, f"img{n}.npy"), np.array([m for _, m in ovc]))
     print("->", os.path.join(M.OUT, f"plan{n}.png"))
 
 
