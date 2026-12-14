@@ -353,7 +353,6 @@ def fix_classes(n):
 SYM_GROUPS = [(2, 5), (7,)]            # rose-window shots: (the same view merged), mirrored about its centre
 SYMMETRIC = {k for g in SYM_GROUPS for k in g}
 PLAIN = {4}                            # a backdrop that never worked (a pan past a pole): the 50% blue checker
-STRIP_L, STRIP_R = (5, 90), (345, 450)   # shot 8: seen wall left and right of him (x at 640)
 BROAD = {8}                            # the smiling close-up: broad shapes only
 POLE_ONLY = {3}                        # the shoe close-up: only the pole, no scribbles round the leg
 
@@ -450,29 +449,18 @@ def brick_wall(frames, cls):
     with np.errstate(all="ignore"):
         lab = np.nanmedian(np.where(np.array(ms)[..., None], np.nan, np.array(labs)), 0)
     Lc = lab[..., 0]; seen = ~np.isnan(Lc)
-    wall = cv2.erode(((lab[..., 2] < 135) & seen).astype(np.uint8), np.ones((21, 21), np.uint8)) > 0
-    Lf = np.where(seen, Lc, np.nanmean(Lc)).astype(np.float32); hp = Lf - cv2.GaussianBlur(Lf, (0, 0), 6)
-    from scipy.signal import find_peaks
-    wl = (lab[..., 2] < 135) & seen
-    def lines(x0, x1):                                                  # mortar heights down a strip of seen wall
-        prof = np.array([hp[y, x0:x1][wl[y, x0:x1]].mean() if wl[y, x0:x1].sum() > (x1 - x0) // 3 else -9
-                         for y in range(400)])
-        pk, _ = find_peaks(prof, distance=18, prominence=1.0)
-        k = np.arange(len(pk)); good = np.r_[True, np.diff(pk) < 1.5 * np.median(np.diff(pk))]   # (none skipped)
-        k = np.cumsum(good) - 1
-        return np.polyfit(k, pk, 1)                                     # height of line k: a + b k
-    (bL, aL), (bR, aR) = lines(*STRIP_L), lines(*STRIP_R)              # left of him and right of him, joined in
-    xL, xR = sum(STRIP_L) / 2, sum(STRIP_R) / 2                         # order: each mortar line a straight line
-    yy, xx = np.indices((200, 320)); X, Y = 2 * xx + 0.5, 2 * yy + 0.5   # (they converge: the wall's perspective)
-    f = (X - xL) / (xR - xL)
-    a, bk = aL + (aR - aL) * f, bL + (bR - bL) * f                      # line k at this x: a + bk k
-    V = (Y - a) / bk                                                    # course coordinate
+    # Traced in frame 98 (the camera has settled): every mortar line runs to one vanishing point off to the right
+    # at about eye level, so the courses converge rightwards - the top ones run down across the screen, the low
+    # ones up. Where each line meets the left edge (640 scale) is a smooth function of its course number k.
+    xv, yv = 2260.0, 154.0
+    c2, c1, c0 = -0.0214, 16.4731, 3.6812                               # y at x=0 of course k: c0 + c1 k + c2 k^2
+    yy, xx = np.indices((200, 320)); X, Y = 2 * xx + 0.5, 2 * yy + 0.5
+    y0 = yv + (Y - yv) * xv / (xv - X)                                  # follow the line back to the left edge
+    V = (-c1 + np.sqrt(c1 * c1 - 4 * c2 * (c0 - y0))) / (2 * c2)       # course coordinate
     dV = np.abs(np.gradient(V, axis=0))
     mortar = np.abs(V - np.round(V)) < 0.5 * dV
-    h1 = (bR - bL) / (xR - xL)                                          # course height bk(x) is linear in x; bricks
-    S = np.log(np.abs(bk)) / h1 if abs(h1) > 1e-6 else X / bk           # along a course: x measured in course heights
-    U = S / 1.35 + 0.5 * (np.floor(V) % 2)
-    dU = np.abs(np.gradient(U, axis=1))
+    U = -xv * np.log(xv - X) / (3.0 * c1) + 0.5 * (np.floor(V) % 2)    # bricks three courses long, shrinking with
+    dU = np.abs(np.gradient(U, axis=1))                                 # the courses towards the vanishing point
     mortar |= np.abs(U - np.round(U)) < 0.5 * dU
     arch = cv2.resize((np.nan_to_num(lab[..., 2], nan=0) >= 135).astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA)
     arch = cv2.morphologyEx(cv2.morphologyEx(arch, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)), cv2.MORPH_CLOSE,
