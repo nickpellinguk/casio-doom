@@ -42,14 +42,15 @@ def target(i, c, hairbase=None):
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
-    d[skin, CHOICE.index(1)] = 1e9                              # ...never white (a blurred bright hand read as paper)
+    for k in (1, 11, 12, 15, 6, 14): d[skin, CHOICE.index(k)] = 1e9   # ...never white, grey or blue (washed-out faces)
     d[:, :, CHOICE.index(7)] = 1e9                              # yellow: only the blonde ramp
     cloth = np.isin(c, (4, 5)) & fig                           # clothes: greys only (no olive, orange, red or white,
     for k in (1, 2, 8, 9): d[cloth, CHOICE.index(k)] = 1e9     # which flickered against light grey on the coat)
     d[~skin, CHOICE.index(M.LRED)] = 1e9                       # ...which nothing else may use (shoes read as skin)
     want = np.where(fig, np.array(CHOICE)[d.argmin(-1)], -1)
     gb = cv2.GaussianBlur(g4, (0, 0), 2)
-    lines = ((cv2.GaussianBlur(gb, (0, 0), 16) - gb) > 7).reshape(200, 8, 320, 8).mean((1, 3)) >= 0.3
+    dog = (cv2.GaussianBlur(gb, (0, 0), 16) - gb).reshape(200, 8, 320, 8)
+    lines = np.where(np.isin(c, (2, 3)), (dog > 4).mean((1, 3)) >= 0.3, (dog > 7).mean((1, 3)) >= 0.3)  # fainter on faces
     hair = (c == 1) & fig
     if hair.sum() > 200:                                           # hair: one hue, shaded by checkers with the shared
         Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))     # light red and black (no hue patchwork)
