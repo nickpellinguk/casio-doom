@@ -223,6 +223,39 @@ def compose(bg, want, picks, quick=False):
     return img, cells
 
 
+def hires_pass(img, want, count, gain_min=24, most=24):
+    """Hires sprites (one colour, 1-px pixels, or 2-px when X-expanded) in slots the band tiler left free: each drawn
+    in front of the multicolour sprites, setting only the pixels Rick wants in its colour - mostly black outline and
+    detail lines the 2-px multicolour pixels blurred. Placed greedily by pixels fixed, where every line it spans (plus
+    SLACK either side, for the slot it re-uses) has fewer than 8 sprites. -> img, [(x, y, colour, x-expanded)]."""
+    img = img.copy(); count = count.copy(); fg = want >= 0; out = []
+    for _ in range(most):
+        best = None
+        for c in np.unique(want[fg]):
+            fix = ((want == c) & (img != c)).astype(np.int32)
+            pair = fix[:, 0::2] + fix[:, 1::2]                          # X-expanded: both pixels of a pair want c
+            pair = np.where((want[:, 0::2] == c) & (want[:, 1::2] == c), pair, 0)
+            for xe, m, w in ((False, fix, 24), (True, pair, 24)):
+                I = np.pad(m, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+                H, W = m.shape
+                g = I[21:, w:] - I[:-21, w:] - I[21:, :-w] + I[:-21, :-w]        # sum over every 21 x w box
+                full = np.array([(count[max(0, y - SLACK):y + 21 + SLACK] >= 8).any() for y in range(g.shape[0])])
+                g[full] = 0
+                y, x = np.unravel_index(g.argmax(), g.shape)
+                if best is None or g[y, x] > best[0]: best = (int(g[y, x]), int(x) * (2 if xe else 1), int(y), int(c), xe)
+        if best is None or best[0] < gain_min: break
+        _, x, y, c, xe = best
+        w = 48 if xe else 24; sl = np.s_[y:y + 21, x:x + w]
+        if xe:
+            ok = (want[sl][:, 0::2] == c) & (want[sl][:, 1::2] == c)
+            img[sl] = np.where(np.repeat(ok, 2, 1), c, img[sl])
+        else:
+            img[sl] = np.where(want[sl] == c, c, img[sl])
+        count[max(0, y - SLACK):y + 21 + SLACK] += 1
+        out.append((x, y, c, xe))
+    return img, out
+
+
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     frames = list(M.SHOTS[n]); M.extract(frames)
@@ -290,6 +323,7 @@ def main():
                 if best is None or key < best[0]: best = (key, pk, ct)
         _, picks, count = best
         img, cells = compose(bg, want, picks)
+        img, hires = hires_pass(img, want, count)
         img[bk] = solid[bk]
         rgb = M.PAL[img]; pics.append(rgb)
         tg.append(M.PAL[np.where(want >= 0, want, np.where(bk, solid, np.where(bg, M.BG_INK, M.BG_PAPER)))])
@@ -298,11 +332,12 @@ def main():
         for p in picks:
             w = SIZES[p[2]][0]
             for a, b, x in segs(p): cv2.rectangle(o, (int(x), int(a)), (int(x) + w - 1, int(b) - 1), hues[p[2]], 1)
+        for x, y, c, xe in hires: cv2.rectangle(o, (x, y), (x + (47 if xe else 23), y + 20), (255, 255, 255), 1)
         for cy, cx in zip(*np.nonzero(cells)): cv2.rectangle(o, (cx * 8, cy * 8), (cx * 8 + 7, cy * 8 + 7), (255, 0, 0), -1)
         over.append(o); ovc.append((cells, img.copy()))
         ks = np.bincount([p[2] for p in picks], minlength=4); nch = sum(p[3] for p in picks); ntr = sum(p[4] for p in picks)
         print(f"frame {i}: {len(picks)} sprites (plain {ks[0]}, X {ks[1]}, Y {ks[2]}, XY {ks[3]}), "
-              f"{nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} solid colour-only cells, "
+              f"{len(hires)} hires (colours {sorted(set(h[2] for h in hires))}), {nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} solid colour-only cells, "
               f"{(want >= 0).sum()} figure px")
     a, b = 1, min(3, len(frames) - 1)
     up = lambda im: cv2.resize(im, (960, 600), interpolation=cv2.INTER_NEAREST)
