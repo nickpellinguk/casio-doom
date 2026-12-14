@@ -290,7 +290,10 @@ def prepare(n):
                                cv2.COLOR_BGR2LAB).astype(int)           # floor and its shadow round the shoe; all of it
             dk = np.nonzero((m & (lab[..., 0] < 100)).sum(1) > 20)[0]   # (below the shoe's top: the trousers keep
             st0 = dk.min() if len(dk) else 0                            # their bluish highlights)
-            blu = (lab[..., 2] < 118) & (lab[..., 0] > 120); blu[:st0] = False
+            blu = (lab[..., 2] < 119) & (lab[..., 0] > 95); blu[:st0] = False
+            pk = st0 + int(np.argmax((m & (lab[..., 0] < 100)).sum(1)[st0:])) if len(dk) else 200
+            sh = (lab[..., 0] > 95) & (lab[..., 2] < 130); sh[:pk] = False   # below the shoe's widest: its sole and
+            blu |= sh                                                   # the grey shadow ahead of the toe
             m &= ~blu                                                   # clothes (no hair or skin in a shoe close-up)
             m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
             cls[j] = np.where(m, 4, 0)
