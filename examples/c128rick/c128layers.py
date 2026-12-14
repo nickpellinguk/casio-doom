@@ -124,13 +124,14 @@ def mc_plan(rw, resid, hneed, taken):
     return best[1], best[2]
 
 
-W_ALT, W_EDGE, W_INNER = 40, 4.0, 0.3     # an altered edge cell; a white pixel inside him; a pixel shown as paper
+W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
 
 def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
     """Hires and multicolour planned together: for each number of hires sprites placed first (their slots taken
     from the multicolour tiler), tile the colour around them, top up hires in what is left, and keep the cheapest
-    by a cost on altered edge cells, white showing inside him, and colour falling back to cell paper."""
+    by a cost on altered edge cells and colour falling back to cell paper. Edge pixels no sprite reached (white
+    specks inside him, mostly on the shoulders) are drawn black: their cell's ink turns black."""
     bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want)
     rw = np.where(resid, want, -1)
     o2 = (rw >= 0) & (rw != M.LRED)
@@ -145,10 +146,10 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
         hs2, hp2, cnt = hires_layer(hneed & ~hs1, mct + taken)
         hs = hs1 | hs2; hp = hp1 + hp2
         mc = mc_layer(want, resid, picks, s2)
-        left = hneed & ~hs
-        alt = cells(left).sum(-1) >= 2
         rl = resid & (mc < 0)
-        cost = W_ALT * alt.sum() + W_EDGE * (rl & eb).sum() + W_INNER * (rl & ~eb).sum()
+        left = (hneed & ~hs) | (rl & eb)                           # edge pixels nothing reached: black, not white
+        alt = (cells(hneed & ~hs).sum(-1) >= 2) | cells(rl & eb).any(-1)
+        cost = W_ALT * alt.sum() + W_INNER * (rl & ~eb).sum()
         if best is None or cost < best[0]: best = (cost, (picks, mc, hs, hp, alt, left, cnt), len(hp1))
     picks, mc, hs, hpicks, alt, left, count2 = best[1]
     ab = np.repeat(np.repeat(alt, 8, 0), 8, 1)
@@ -157,7 +158,7 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
     img = np.where(~bits & (mc >= 0), mc, img)                     # multicolour: behind the bitmap's ink
     img = np.where(hs, M.BLACK, img)                               # hires: in front
     rl = resid & (mc < 0)
-    st = dict(mc=len(picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), white_in=int((rl & eb).sum()),
+    st = dict(mc=len(picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), specks=int((rl & eb).sum()),
               paper_fallback=int((rl & ~eb).sum()), maxline=int(count2[:200].max()), s2=int(s2))
     return img, picks, hpicks, alt, st
 
