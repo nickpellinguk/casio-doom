@@ -143,7 +143,12 @@ def plan_bands(want, dx=0, dy=0):
         need = len(new) - len(cont) - (8 - len(prev))                     # re-used slots must end SLACK rows early
         ending = [j for j in prevj if (picks[j][0], picks[j][2]) not in cont]
         ending.sort(key=lambda j: fg[by - SLACK:by, picks[j][0]:picks[j][0] + SIZES[picks[j][2]][0]].sum())
-        for j in ending[:max(0, need)]: trim.add(j)
+        # a slot can also jump to its new x with no gap if its X and pointer are rewritten on the boundary line itself
+        # (not a badline): chained sprites need their pointer written there anyway, so the line's budget is shared
+        free = 0 if by % 8 == 0 else max(0, (BUDGET - len(cont)) // 2)
+        cut = ending[:max(0, need)]
+        for j in cut[::-1][:free]: cut.remove(j)
+        for j in cut: trim.add(j)
         prevj = []
         for (x, k) in new:
             prevj.append(len(picks)); picks.append((int(x), int(by), k, (x, k) in prev))
@@ -151,6 +156,64 @@ def plan_bands(want, dx=0, dy=0):
         prev = set(new)
     picks = [p + (j in trim,) for j, p in enumerate(picks)]
     return picks, None, count
+
+
+BUDGET = 8                                                 # register writes a boundary line affords
+MAXW = 2                                                   # X writes a raster line can afford besides plexing
+
+
+def segs(p):
+    """A pick's horizontal segments: [(first row, last row + 1, x)] in screen lines (mid-sprite X shifts)."""
+    x, y, k = p[:3]; h = SIZES[k][1] - (SLACK if len(p) > 4 and p[4] else 0)
+    sh = p[5] if len(p) > 5 else ()
+    rows = [y] + [y + r for r, _ in sh] + [y + h]; xs = [x] + [nx for _, nx in sh]
+    return [(rows[j], rows[j + 1], xs[j]) for j in range(len(xs))]
+
+
+def shift_pass(want, picks):
+    """Mid-sprite X shifts: each sprite's rows split into three chunks at ordinary lines (never a badline, never on a
+    band's first lines where slots are re-used), each moved sideways to cover Rick's pixels no sprite reaches,
+    within MAXW X writes per raster line."""
+    fg = want >= 0
+    picks = [tuple(p) + ((),) if len(p) < 6 else p for p in picks]
+    starts = {p[1] for p in picks}
+    writes = np.zeros(264, int)
+    def claimmap(skip=None):
+        cov = np.zeros((200, 320), int)
+        for n, p in enumerate(picks):
+            if n == skip: continue
+            w = SIZES[p[2]][0]
+            for a, b, x in segs(p): cov[a:min(b, 200), x:x + w] += 1
+        return cov
+    for _ in range(2):
+        for n, p in enumerate(picks):
+            x, y, k = p[:3]; w, h, pw, ph = SIZES[k]
+            h -= SLACK if p[4] else 0
+            cuts = []
+            for r in (h // 3, 2 * h // 3):
+                r -= r % ph
+                while r < h and ((y + r) % 8 == 0 or any(0 <= y + r - s0 < 3 for s0 in starts)): r += ph
+                if 0 < r < h and (not cuts or r > cuts[-1]): cuts.append(r)
+            if not cuts: continue
+            for a2, b2, _ in segs(p)[1:]: writes[a2] -= 1                 # undo this sprite's old shifts
+            cov = claimmap(n)
+            need = fg & (cov == 0)
+            bounds = [0] + cuts + [h]; newsh = []; prevx = x
+            for j in range(len(bounds) - 1):
+                a, b = y + bounds[j], min(y + bounds[j + 1], 200)
+                if j == 0: bx = x
+                else:
+                    best = (-1, x)
+                    for nx in range(max(0, x - 24), min(320 - w, x + 24) + 1, 2):
+                        g = need[a:b, nx:nx + w].sum() - 0.01 * abs(nx - x)
+                        if g > best[0] + 0.5: best = (g, nx)
+                    bx = best[1]
+                    if need[a:b, bx:bx + w].sum() <= need[a:b, x:x + w].sum(): bx = x
+                    if bx != prevx and writes[a] >= MAXW: bx = prevx
+                if j and bx != prevx: newsh.append((bounds[j], bx)); writes[a] += 1
+                prevx = bx
+            picks[n] = p[:5] + (tuple(newsh),)
+    return picks
 
 
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
@@ -174,10 +237,10 @@ def compose(bg, want, picks, quick=False):
     """Backdrop, overflow cells, then the sprites (first picked in front) -> palette image, overflow cell count."""
     fg = want >= 0
     claim = np.full((200, 320), -1)
-    for n, (x, y, k, *_) in enumerate(picks):
-        w, h = SIZES[k][:2]
-        if len(picks[n]) > 4 and picks[n][4]: h -= SLACK              # its slot is re-used: last rows blank
-        r = claim[y:y + h, x:x + w]; r[(r < 0) & fg[y:y + h, x:x + w]] = n
+    for n, p in enumerate(picks):
+        w = SIZES[p[2]][0]
+        for a, b, x in segs(p):                                   # (a re-used slot's last rows are blank)
+            r = claim[a:b, x:x + w]; r[(r < 0) & fg[a:b, x:x + w]] = n
     if quick:                                                  # grid search: coverage only
         cells = (fg & (claim < 0)).reshape(25, 8, 40, 8).sum((1, 3)) >= 4
         return None, cells
@@ -186,11 +249,11 @@ def compose(bg, want, picks, quick=False):
         w, h, pw, ph = SIZES[k]
         mine = (claim == n)
         fat = []                                               # (y, x, wanted colour) per covered fat pixel
-        for yy in range(y, min(y + h, 200), ph):
-            for xx in range(x, min(x + w, 320), pw):
-                m = mine[yy:yy + ph, xx:xx + pw]
-                if m.sum() * 2 < m.size: continue
-                fat.append((yy, xx, int(np.bincount(want[yy:yy + ph, xx:xx + pw][m]).argmax())))
+        for yy, xx in ((yy, xx) for a, b, sx in segs(picks[n]) for yy in range(a, min(b, 200), ph)
+                       for xx in range(sx, min(sx + w, 320), pw)):
+            m = mine[yy:yy + ph, xx:xx + pw]
+            if m.sum() * 2 < m.size: continue
+            fat.append((yy, xx, int(np.bincount(want[yy:yy + ph, xx:xx + pw][m]).argmax())))
         vs = np.bincount([f[2] for f in fat], minlength=16)
         cands = [int(c) for c in np.argsort(-vs)[:5] if vs[c] and c not in SHARED] or [M.ORANGE]
         par = owns.get((x, y - h, k))
@@ -281,19 +344,21 @@ def main():
                 key = (ce.sum(), len(pk))
                 if best is None or key < best[0]: best = (key, pk, ct)
         _, picks, count = best
+        picks = shift_pass(want, picks)
         img, cells = compose(bg, want, picks)
         img[bk] = solid[bk]
         rgb = M.PAL[img]; pics.append(rgb)
         tg.append(M.PAL[np.where(want >= 0, want, np.where(bk, solid, np.where(bg, M.BG_INK, M.BG_PAPER)))])
         o = (rgb * 0.6).astype(np.uint8)
         hues = [(255, 0, 255), (0, 255, 255), (255, 255, 0), (0, 255, 0)]
-        for (x, y, k, *_) in picks:
-            w, h = SIZES[k][:2]; cv2.rectangle(o, (int(x), int(y)), (int(x) + w - 1, int(y) + h - 1), hues[k], 1)
+        for p in picks:
+            w = SIZES[p[2]][0]
+            for a, b, x in segs(p): cv2.rectangle(o, (int(x), int(a)), (int(x) + w - 1, int(b) - 1), hues[p[2]], 1)
         for cy, cx in zip(*np.nonzero(cells)): cv2.rectangle(o, (cx * 8, cy * 8), (cx * 8 + 7, cy * 8 + 7), (255, 0, 0), -1)
         over.append(o); ovc.append((cells, img.copy()))
         ks = np.bincount([p[2] for p in picks], minlength=4); nch = sum(p[3] for p in picks); ntr = sum(p[4] for p in picks)
         print(f"frame {i}: {len(picks)} sprites (plain {ks[0]}, X {ks[1]}, Y {ks[2]}, XY {ks[3]}), "
-              f"{nch} self-plexed, {ntr} cut short, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} solid colour-only cells, "
+              f"{nch} self-plexed, {ntr} cut short, {sum(len(p[5]) for p in picks)} X shifts, max {count[:200].max()} per line incl. slack, {cells.sum()} overflow cells, {blk.sum()} solid colour-only cells, "
               f"{(want >= 0).sum()} figure px")
     a, b = 1, min(3, len(frames) - 1)
     up = lambda im: cv2.resize(im, (960, 600), interpolation=cv2.INTER_NEAREST)
