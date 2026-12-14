@@ -353,6 +353,7 @@ def fix_classes(n):
 SYM_GROUPS = [(2, 5), (7,)]            # rose-window shots: (the same view merged), mirrored about its centre
 SYMMETRIC = {k for g in SYM_GROUPS for k in g}
 PLAIN = {4}                            # a backdrop that never worked (a pan past a pole): the 50% blue checker
+BROAD = {8}                            # the smiling close-up: broad shapes only
 POLE_ONLY = {3}                        # the shoe close-up: only the pole, no scribbles round the leg
 
 
@@ -440,6 +441,20 @@ def shot_backdrop(n, frames, cls):
     yy, xx = np.indices((200, 320))
     if n in PLAIN: return (xx + yy) % 2 == 0
     if n in SYMMETRIC: return symmetric_backdrop(n)
+    if n in BROAD:                                                      # a close-up whose wall only scribbles:
+        labs, ms = [], []                                               # broad shapes by colour - the dark blue
+        for i, c in zip(frames, cls):                                   # wall solid, the lit orange arch and pale
+            f = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA)
+            labs.append(cv2.cvtColor(f, cv2.COLOR_BGR2LAB).astype(np.float32))   # pillar white, no fine lines
+            ms.append(cv2.dilate((c != 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0)
+        with np.errstate(all="ignore"):
+            lab = np.nanmedian(np.where(np.array(ms)[..., None], np.nan, np.array(labs)), 0)
+        wall = (np.nan_to_num(lab[..., 2], nan=0) < 135).astype(np.uint8)   # all but the orange arch
+        hole = np.isnan(lab[..., 0]).astype(np.uint8)                   # where he always is: from the wall round it
+        wall = cv2.inpaint(wall * 255, hole, 9, cv2.INPAINT_TELEA) > 127
+        wall = cv2.morphologyEx(cv2.morphologyEx(wall.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)),
+                                cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
+        return wall & ((xx + yy) % 2 == 0)
     bg = M.render_plate(shot_plate(n))
     if n in POLE_ONLY:                                                  # keep the tall thin uprights, nothing else
         nl, lb, st, _ = cv2.connectedComponentsWithStats(bg.astype(np.uint8), connectivity=8)
