@@ -55,13 +55,37 @@ def frame(want, bgc):
     return img, dict(hires=len(hp), black_missed=int((hneed & ~hs).sum()), maxline=int(cnt[:200].max()))
 
 
+STATIC = {9, 10}                                                    # one fixed screen: the pan taken out
+
+
+def shift(a, dx, dy, fill):
+    M_ = np.float32([[1, 0, dx], [0, 1, dy]])
+    return cv2.warpAffine(a.astype(np.float32), M_, (320, 200), flags=cv2.INTER_NEAREST,
+                          borderMode=cv2.BORDER_REPLICATE if fill is None else cv2.BORDER_CONSTANT,
+                          borderValue=0 if fill is None else fill).astype(int)
+
+
 def main():
     n = int(sys.argv[1])
     frames, cls, bg, hb = P.prepare(n)
+    wants = [P.target(i, c, hb) for i, c in zip(frames, cls)]
+    if n in STATIC:                                                 # camera offset of each frame from the middle one
+        g = [cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"), 0), (320, 200), interpolation=cv2.INTER_AREA)
+             .astype(np.float32) for i in frames]
+        sh = [np.round(cv2.phaseCorrelate(g[len(g) // 2], x)[0]).astype(int) for x in g]
+        qs = np.array([shift(backdrop(n, i, bg), -dx, -dy, -1) for i, (dx, dy) in zip(frames, sh)])
+        rk = np.array([shift((w >= 0).astype(int), -dx, -dy, 0) > 0 for w, (dx, dy) in zip(wants, sh)])
+        rk = np.array([cv2.dilate(r.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0 for r in rk])
+        static = np.zeros((200, 320), int)
+        for y in range(200):                                        # each pixel: its commonest colour where seen
+            for x in range(320):
+                v = qs[:, y, x]; ok = (v >= 0) & ~rk[:, y, x]
+                v = v[ok] if ok.any() else v[v >= 0]
+                static[y, x] = np.bincount(v, minlength=16).argmax() if len(v) else 0
+        wants = [shift(w, -dx, -dy, None) for w, (dx, dy) in zip(wants, sh)]   # Rick moved with the camera offset
     pics = []
-    for i, c in zip(frames, cls):
-        want = P.target(i, c, hb)
-        img, st = frame(want, backdrop(n, i, bg))
+    for i, want in zip(frames, wants):
+        img, st = frame(want, static if n in STATIC else backdrop(n, i, bg))
         pics.append(M.PAL[img])
         print(f"frame {i}: " + ", ".join(f"{k} {v}" for k, v in st.items()), flush=True)
     np.save(os.path.join(Ly.OUT, f"frames{n}.npy"), np.array(pics))
