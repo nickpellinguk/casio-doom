@@ -493,6 +493,11 @@ def symmetric_backdrop(n):
         out[r0:r1, ax - x1 + 1:ax - x0 + 1] = out[r0:r1, x0:x1][:, ::-1]   # the X panel again beyond its bar
         out[fx["flat"]:] = ((xx + yy) % 2 == 0)[fx["flat"]:]            # the strip below: flat, right across
         out[:, X[v & ~left]] = out[:, Xm[v & ~left]]                    # and mirrored onto the right again
+    d = (319 - (A - 1) // 2) // 2                                      # the axis moved to the screen's centre, and
+    out = np.roll(out, d, 1)                                            # the right half made from the left (half the
+    if d > 0: out[:, :d] = out[:, d:2 * d][:, ::-1]                     # screen to store)
+    out[:, 160:] = out[:, :160][:, ::-1]
+    print(f"shot {n}: mirror axis {((A - 1) // 2) / 2:.1f} -> 159.5 (shift {d})")
     return out
 
 
