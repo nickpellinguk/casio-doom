@@ -437,24 +437,49 @@ WINDOW_FIX = {7: dict(rows=(118, 176), src=(84, 109), axis2=227, flat=176)}   # 
                                                                     # mirrors across the bar at 109-118
 
 
+def brick_wall(frames, cls):
+    """The smiling close-up's wall, rebuilt: the bricks' courses (height, tilt, offset) and staggered joints
+    (length, offset) fitted to the mortar wherever the wall is seen, then drawn right across it - through where he
+    always stands - as 1-px paper lines on the solid checker. The orange-lit arch is left white."""
+    S = (640, 400); labs, ms = [], []
+    for i, c in zip(frames, cls):
+        f = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), S, interpolation=cv2.INTER_AREA)
+        labs.append(cv2.cvtColor(f, cv2.COLOR_BGR2LAB).astype(np.float32))
+        ms.append(cv2.dilate(cv2.resize((c != 0).astype(np.uint8), S, interpolation=cv2.INTER_NEAREST), np.ones((25, 25), np.uint8)) > 0)
+    with np.errstate(all="ignore"):
+        lab = np.nanmedian(np.where(np.array(ms)[..., None], np.nan, np.array(labs)), 0)
+    Lc = lab[..., 0]; seen = ~np.isnan(Lc)
+    wall = cv2.erode(((lab[..., 2] < 135) & seen).astype(np.uint8), np.ones((21, 21), np.uint8)) > 0
+    Lf = np.where(seen, Lc, np.nanmean(Lc)).astype(np.float32); hp = Lf - cv2.GaussianBlur(Lf, (0, 0), 6)
+    ys, xs = np.nonzero(wall); v = hp[ys, xs]                          # mortar is lighter than the bricks
+    best = None
+    for Py in np.arange(25, 31, 0.25):                                  # courses: a phase fit at each height and tilt
+        for sl in np.arange(-0.12, 0.121, 0.0025):
+            z = (v * np.exp(2j * np.pi * ((ys - sl * xs) % Py) / Py)).mean()
+            if best is None or abs(z) > best[0]: best = (abs(z), Py, sl, np.angle(z))
+    _, Py, sl, a = best; y0 = (a / (2 * np.pi) * Py) % Py
+    q = np.floor((ys - sl * xs - y0) / Py).astype(int); fy = ((ys - sl * xs - y0) % Py) / Py
+    inner = (fy > 0.2) & (fy < 0.8); best = None
+    for Px in np.arange(30, 90, 0.5):                                   # joints: staggered half a brick per course
+        z = (v[inner] * np.exp(2j * np.pi * ((xs + (q % 2) * Px / 2) % Px)[inner] / Px)).mean()
+        if best is None or abs(z) > best[0]: best = (abs(z), Px, np.angle(z))
+    _, Px, a = best; x0 = (a / (2 * np.pi) * Px) % Px
+    yy, xx = np.indices((200, 320)); X, Y = 2 * xx + 0.5, 2 * yy + 0.5    # each screen pixel's centre at 640
+    t = Y - sl * X - y0
+    mortar = np.abs(((t + Py / 2) % Py) - Py / 2) < 1.0
+    jx = ((X + (np.floor(t / Py) % 2) * Px / 2 - x0 + Px / 2) % Px) - Px / 2
+    mortar |= np.abs(jx) < 1.0
+    arch = cv2.resize((np.nan_to_num(lab[..., 2], nan=0) >= 135).astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA)
+    arch = cv2.morphologyEx(cv2.morphologyEx(arch, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)), cv2.MORPH_CLOSE,
+                            np.ones((9, 9), np.uint8)) > 0
+    return ~arch & ~mortar & ((xx + yy) % 2 == 0)
+
+
 def shot_backdrop(n, frames, cls):
     yy, xx = np.indices((200, 320))
     if n in PLAIN: return (xx + yy) % 2 == 0
     if n in SYMMETRIC: return symmetric_backdrop(n)
-    if n in BROAD:                                                      # a close-up whose wall only scribbles:
-        labs, ms = [], []                                               # broad shapes by colour - the dark blue
-        for i, c in zip(frames, cls):                                   # wall solid, the lit orange arch and pale
-            f = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA)
-            labs.append(cv2.cvtColor(f, cv2.COLOR_BGR2LAB).astype(np.float32))   # pillar white, no fine lines
-            ms.append(cv2.dilate((c != 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0)
-        with np.errstate(all="ignore"):
-            lab = np.nanmedian(np.where(np.array(ms)[..., None], np.nan, np.array(labs)), 0)
-        wall = (np.nan_to_num(lab[..., 2], nan=0) < 135).astype(np.uint8)   # all but the orange arch
-        hole = np.isnan(lab[..., 0]).astype(np.uint8)                   # where he always is: from the wall round it
-        wall = cv2.inpaint(wall * 255, hole, 9, cv2.INPAINT_TELEA) > 127
-        wall = cv2.morphologyEx(cv2.morphologyEx(wall.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)),
-                                cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
-        return wall & ((xx + yy) % 2 == 0)
+    if n in BROAD: return brick_wall(frames, cls)
     bg = M.render_plate(shot_plate(n))
     if n in POLE_ONLY:                                                  # keep the tall thin uprights, nothing else
         nl, lb, st, _ = cv2.connectedComponentsWithStats(bg.astype(np.uint8), connectivity=8)
