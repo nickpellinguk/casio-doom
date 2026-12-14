@@ -132,7 +132,7 @@ W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel 
 
 
 GREY_PAPER = {8}      # shots whose wall's mortar is grey, not white
-POLE = {4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
+POLE = {3: 9, 4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
 
 
 def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False):

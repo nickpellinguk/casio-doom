@@ -478,10 +478,10 @@ def shot_backdrop(n, frames, cls):
     if n in SYMMETRIC: return symmetric_backdrop(n)
     if n in BROAD: return brick_wall(frames, cls)
     bg = M.render_plate(shot_plate(n))
-    if n in POLE_ONLY:                                                  # keep the tall thin uprights, nothing else
-        nl, lb, st, _ = cv2.connectedComponentsWithStats(bg.astype(np.uint8), connectivity=8)
-        keep = [k for k in range(1, nl) if st[k, 3] >= 150 and st[k, 2] <= 32]
-        bg = np.isin(lb, keep)
+    if n in POLE_ONLY:                                                  # the shoe: the floor's two shadow bands
+        f = lambda x0, y0, x1, y1: y0 + (y1 - y0) * (xx - x0) / (x1 - x0)   # (traced in frame 18, static), as checker;
+        band = lambda t, b: (yy >= f(0, t[0], 320, t[1])) & (yy < f(0, b[0], 320, b[1]))   # the pole is drawn in front
+        bg = (band((63, 123), (85, 141)) | band((93, 150), (115, 170))) & ((xx + yy) % 2 == 0)
     return bg
 
 
