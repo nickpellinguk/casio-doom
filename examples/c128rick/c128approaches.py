@@ -73,6 +73,28 @@ def a_bm_hires(ref, want, bg):
     return img, by
 
 
+def a_overlay(ref, want, bg):
+    """Stored: a colour-only hires bitmap (his black taken out), a 1-bit black overlay for the whole screen and
+    the sprites' positions. The player merges: a cell left with one colour takes black as its other colour (in
+    the bitmap); black over a two-colour cell is an overlap, turned into hires sprites at run time."""
+    blk = want == M.BLACK
+    fill = ref.copy(); near = fill
+    for _ in range(6):                                                 # black filled from the colours round it
+        nb = cv2.dilate(np.where(blk & (fill == M.BLACK), 0, fill + 1).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(int) - 1
+        fill = np.where(blk & (fill == M.BLACK) & (nb >= 0), nb, fill).astype(int)
+    col, by = a_bitmap(fill, want, bg)
+    cc = col.reshape(25, 8, 40, 8).transpose(0, 2, 1, 3).reshape(25, 40, 64)
+    one = np.array([[len(np.unique(cc[y, x])) == 1 for x in range(40)] for y in range(25)])
+    onep = np.repeat(np.repeat(one, 8, 0), 8, 1)
+    shown = np.where(blk & onep, M.BLACK, col)                         # black taken into one-colour cells
+    hneed = blk & ~onep
+    hs, hp, _ = Ly.hires_layer(hneed, np.zeros(264, int))
+    img = np.where(hs, M.BLACK, shown)
+    ov = np.packbits(blk, axis=1).ravel()                              # 8000 bytes, 1 bit a pixel
+    pos = np.array([v for x, y in hp for v in (x & 255, (x >> 8) | (y << 1) & 255)], np.uint8)
+    return img, dict(bitmap=by["bitmap"], screen=by["screen"], overlay=ov, positions=pos, sprites=[])
+
+
 def a_mcbitmap(ref, want, bg):
     a, b = ref[:, 0::2], ref[:, 1::2]
     w = np.where(a == b, a, np.where(a == M.BLACK, b, np.where(b == M.BLACK, a, a)))
@@ -132,7 +154,7 @@ def a_sprites(ref, want, bg, static={}):
                      sprites=sprite_bytes(dict(hpicks=hp, hs=hs, picks=picks, mc=mc, s2=s2)))
 
 
-APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("mcbitmap", a_mcbitmap), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
+APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("overlay", a_overlay), ("mcbitmap", a_mcbitmap), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
               ("layered", a_layered), ("sprites", a_sprites)]
 
 
@@ -161,7 +183,8 @@ def main():
                         for key, b in v:
                             kind = [pb for pk, pb in p["sprites"] if pk[0] == key[0]]
                             cost += min([runs_cost(pb, b) for pb in kind] + [63]) + HDR
-                else: cost = len(v) if p is None else runs_cost(p[k], v)
+                elif p is None or len(p[k]) != len(v): cost = len(v)
+                else: cost = runs_cost(p[k], v)
                 R["parts"][k] = R["parts"].get(k, 0) + cost; R["delta"] += cost
             prev[name] = by
             if fi in (4, 20): shots.setdefault(name, []).append(img)
