@@ -23,6 +23,7 @@ SLACK = 2
 MATTE_SHOTS = {3, 9}
 DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
 LIGHT_CLOTHES = {3, 9, 10}                                 # shots whose clothes are genuinely light
+HEADLESS = {4}                                             # close-ups with no head: no hair, no face
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
 
@@ -59,7 +60,9 @@ def target(i, c, hairbase=None):
     hair = (c == 1) & fig
     nl, lb, st, _ = cv2.connectedComponentsWithStats(hair.astype(np.uint8))   # stray "hair" (on a shoulder, a
     if nl > 1:                                                                 # sleeve) is clothes: greys
-        near = cv2.dilate((c == 3).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0   # hair is by the face
+        fc = cv2.morphologyEx((c == 3).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        if fc.sum() < 150: fc[:] = 0                                    # (a real face, not a few stray pixels)
+        near = cv2.dilate(fc, np.ones((25, 25), np.uint8)) > 0          # hair is by the face
         ok = [k for k in range(1, nl) if (near & (lb == k)).any()]
         big = max([st[k, 4] for k in ok], default=0)
         small = np.isin(lb, [k for k in range(1, nl) if k not in ok or st[k, 4] < 0.3 * big])
@@ -328,6 +331,8 @@ def prepare(n):
             x, y, w, h = st[k, :4]                                       # ...that reach the screen edge (a collar never does)
             border = x == 0 or y == 0 or x + w >= 320 or y + h >= 200
             if st[k, 4] > 150 and border and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
+    for j in range(len(frames) if n in HEADLESS else 0):              # (the segmenter calls jacket hair there)
+        cls[j] = np.where(cls[j] == 1, 4, np.where(cls[j] == 3, 2, cls[j]))
     bg, hole = M.backdrop(frames, cls)
     bases = []                                                          # one hair hue for the whole shot (it flickered)
     for i, c in zip(frames, cls):
