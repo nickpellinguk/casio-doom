@@ -55,10 +55,9 @@ def classes(frames):
     return np.array(out)
 
 
-def backdrop(frames, cls, thr=2.5):
-    """The shot's static backdrop from the 4K plate (median of the pixels Rick never covers): fine dark lines as
-    single pixels, solid dark areas as a 50% checker -> 200x320 bool (ink) and the hole Rick always covers."""
-    from skimage.morphology import skeletonize, remove_small_objects
+def plate(frames, cls):
+    """The shot's 4K grey plate: median of the pixels Rick never covers (frames lined up first on a pan), NaN
+    where he always stands."""
     F, M = [], []
     for i, c in zip(frames, cls):
         F.append(cv2.cvtColor(cv2.imread(os.path.join(HI, f"{i}.png")), cv2.COLOR_BGR2GRAY).astype(np.float32))
@@ -86,6 +85,16 @@ def backdrop(frames, cls, thr=2.5):
             T = [cv2.dilate(t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))) > 0 for t in T]
             p2 = np.nanmedian(np.where(np.array(T), np.nan, np.array(F)), 0)
         pl = np.where(hole, p2, pl); hole = np.isnan(pl)
+    return pl
+
+
+def render_plate(pl, thr=2.5, gaps="inpaint"):
+    """A 4K plate -> the 200x320 ink mask: fine dark lines as single pixels, solid dark areas as a 50% checker.
+    Unseen (NaN) areas are inpainted from the wall round them, or with gaps="checker" drawn solid."""
+    from skimage.morphology import skeletonize, remove_small_objects
+    hole = np.isnan(pl)
+    gap = hole.copy()
+    if gaps == "checker": pl = np.where(hole, np.nanmedian(pl), pl).astype(np.float32); hole = np.zeros_like(hole)
     if hole.any():                                                # never seen: inpainted from the wall around it
         sm = cv2.resize(np.nan_to_num(pl, nan=0).astype(np.uint8), (640, 400), interpolation=cv2.INTER_AREA)
         hm = cv2.dilate(cv2.resize(hole.astype(np.uint8), (640, 400), interpolation=cv2.INTER_NEAREST), np.ones((5, 5), np.uint8))
@@ -96,12 +105,20 @@ def backdrop(frames, cls, thr=2.5):
     L = remove_small_objects(skeletonize(L), max_size=60, connectivity=2)
     fine = remove_small_objects(skeletonize(L.reshape(200, 8, 320, 8).any((1, 3))), max_size=4, connectivity=2)
     k = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(np.clip(cv2.GaussianBlur(pl, (0, 0), 3), 0, 255).astype(np.uint8))
-    t, _ = cv2.threshold(k[~hole].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    t, _ = cv2.threshold(k[~gap].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     sd = cv2.morphologyEx(((k < t - 8) & ~hole).astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
     solid = sd.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5
+    if gaps == "checker": solid |= gap.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5; fine &= ~(gap.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5)
     yy, xx = np.indices((200, 320))
     hole200 = hole.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5
-    return (fine | (solid & ((xx + yy) % 2 == 0))), hole200
+    return fine | (solid & ((xx + yy) % 2 == 0))
+
+
+
+
+def backdrop(frames, cls, thr=2.5):
+    """The shot's static backdrop (ink mask, 200x320) and no hole (unseen areas are inpainted)."""
+    return render_plate(plate(frames, cls), thr), np.zeros((200, 320), bool)
 
 
 def figure(i, c):

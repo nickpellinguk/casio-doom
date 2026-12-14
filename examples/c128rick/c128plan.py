@@ -277,8 +277,8 @@ def hires_pass(img, want, count, gain_min=24, most=24):
     return img, out
 
 
-def prepare(n):
-    """A shot's frames, corrected class maps, backdrop (ink mask) and hair hue."""
+def fix_classes(n):
+    """A shot's frames and corrected class maps."""
     frames = list(M.SHOTS[n]); M.extract(frames)
     cls = M.classes(frames)
     mt = np.load(os.path.join(M.ROOT, "out", "zx", "mattes.npy"))     # the Spectrum version's corrected mattes (4:3)
@@ -336,7 +336,73 @@ def prepare(n):
             if st[k, 4] > 150 and border and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
     for j in range(len(frames) if n in HEADLESS else 0):              # (the segmenter calls jacket hair there)
         cls[j] = np.where(cls[j] == 1, 4, np.where(cls[j] == 3, 2, cls[j]))
-    bg, hole = M.backdrop(frames, cls)
+    return frames, cls
+
+
+SYMMETRIC = (2, 5)                     # the same rose window: merged, then mirrored about its centre
+PLAIN = {4}                            # a backdrop that never worked (a pan past a pole): the 50% blue checker
+POLE_ONLY = {3}                        # the shoe close-up: only the pole, no scribbles round the leg
+
+
+def shot_plate(n):
+    f = os.path.join(M.OUT, f"plate{n}.npy")
+    if not os.path.exists(f):
+        fr, cl = fix_classes(n); np.save(f, M.plate(fr, cl).astype(np.float32))
+    return np.load(f)
+
+
+def symmetric_backdrop(n):
+    """Both shots' plates lined up and merged (each fills the other's gaps), mirrored about the window's centre
+    (found by best agreement with its own reflection, averaged with it), gaps left drawn as solid checker, and the
+    320x200 result mirrored exactly, left onto right."""
+    sm = lambda a: cv2.resize(a, (640, 400), interpolation=cv2.INTER_AREA)
+    pls = {k: shot_plate(k) for k in SYMMETRIC}
+    filled = {k: sm(np.where(np.isnan(v), np.nanmean(v), v).astype(np.float32)) for k, v in pls.items()}
+    win = cv2.createHanningWindow((640, 400), cv2.CV_32F)
+    def warp(a, dx, dy):
+        T = np.float32([[1, 0, dx], [0, 1, dy]])
+        return cv2.warpAffine(a, T, (a.shape[1], a.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan)
+    o = [k for k in SYMMETRIC if k != n][0]
+    (dx, dy), _ = cv2.phaseCorrelate(filled[n], filled[o], win)         # where the other shot's window sits in this
+    pl = np.nanmean(np.stack([pls[n], warp(pls[o], -4 * dx, -4 * dy)]), 0)
+    s6 = sm(np.nan_to_num(pl, nan=-1).astype(np.float32)); ok = sm((~np.isnan(pl)).astype(np.float32)) > 0.99
+    best = None
+    for A in range(321, 960, 2):                                        # mirror at 640: x -> A - x (A odd: exact at 320)
+        x = np.arange(640); xm = A - x; v = (xm >= 0) & (xm < 640)
+        if v.sum() < 400: continue
+        both = ok[:, x[v]] & ok[:, xm[v]]
+        if both.sum() < 20000: continue
+        d = np.abs(s6[:, x[v]] - s6[:, xm[v]])[both].mean()
+        if best is None or d < best[0]: best = (d, A)
+    A = best[1]
+    x4 = np.arange(2560); xm4 = 4 * A + 3 - x4; v4 = (xm4 >= 0) & (xm4 < 2560)
+    mir = np.full_like(pl, np.nan); mir[:, x4[v4]] = pl[:, xm4[v4]]
+    with np.errstate(all="ignore"): pl = np.nanmean(np.stack([pl, mir]), 0)
+    bg = M.render_plate(pl, gaps="checker")
+    bg[:, :2] = bg[:, 2:4]; bg[:, -2:] = bg[:, -4:-2]                 # (the merge's own edges drew lines there)
+    bg[:2] = bg[2:4]; bg[-2:] = bg[-4:-2]
+    X = np.arange(320); Xm = (A - 1) // 2 - X; v = (Xm >= 0) & (Xm < 320)
+    left = X < Xm                                                       # left of the axis: the master half
+    out = bg.copy(); out[:, X[v & ~left]] = bg[:, Xm[v & ~left]]
+    return out
+
+
+def shot_backdrop(n, frames, cls):
+    yy, xx = np.indices((200, 320))
+    if n in PLAIN: return (xx + yy) % 2 == 0
+    if n in SYMMETRIC: return symmetric_backdrop(n)
+    bg = M.render_plate(shot_plate(n))
+    if n in POLE_ONLY:                                                  # keep the tall thin uprights, nothing else
+        nl, lb, st, _ = cv2.connectedComponentsWithStats(bg.astype(np.uint8), connectivity=8)
+        keep = [k for k in range(1, nl) if st[k, 3] >= 150 and st[k, 2] <= 32]
+        bg = np.isin(lb, keep)
+    return bg
+
+
+def prepare(n):
+    """A shot's frames, corrected class maps, backdrop (ink mask) and hair hue."""
+    frames, cls = fix_classes(n)
+    bg = shot_backdrop(n, frames, cls)
     bases = []                                                          # one hair hue for the whole shot (it flickered)
     for i, c in zip(frames, cls):
         target.base = None; target(i, c)
