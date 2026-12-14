@@ -27,7 +27,10 @@ def backdrop(n, i, bgmask):
         q = np.where(blu, np.where(L < 32, M.BLACK, np.where(L > 150, 14, M.BLUE)), q)
     if n == 8:                                                      # the rebuilt wall: blue bricks, grey mortar;
         warm = cv2.morphologyEx((lab[..., 2] >= 135).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
-        q = np.where(warm, q, np.where(bgmask, M.BLUE, 11))         # the lit arch as seen
+        mortar = cv2.dilate((~bgmask).astype(np.uint8), np.ones((1, 2), np.uint8)) > 0   # joints a full wide pixel
+        L = lab[..., 0]                                             # the lit arch: orange, brown in its shade, black
+        arch = np.where(L > 85, M.ORANGE, np.where(L > 50, M.BROWN, M.BLACK))
+        q = np.where(warm, arch, np.where(mortar, 11, M.BLUE))
     return q
 
 

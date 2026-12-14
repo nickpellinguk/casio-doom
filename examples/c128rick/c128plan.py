@@ -20,14 +20,14 @@ CHOICE = [0, 1, 2, 7, 8, 9, 10, 11, 12, 15, 6, 14]          # colours Rick's pix
 SIZES = [(24, 21, 2, 1), (48, 21, 4, 1), (24, 42, 2, 2), (48, 42, 4, 2)]   # w, h, fat px w, h
 WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites lose detail: prefer plain ones
 SLACK = 2
-MATTE_SHOTS = {3, 9}
+MATTE_SHOTS = {3, 9}                                       # shots whose figure needs the Spectrum mattes
 DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
-LIGHT_CLOTHES = {3, 8, 9, 10}
-RIM_FRAMES = range(93, 99)
+LIGHT_CLOTHES = {3, 8, 9, 10}                              # shots whose clothes are genuinely light
+RIM_FRAMES = range(93, 99)                                 # shot 8's blue rim-lit face
 HAIR_TRACE = range(51, 66)                                 # shot 6: hair edge from the 4K
-WARM_FRAMES = range(66, 93)                                # the blurred hand (shot 7) only: lit jackets stay grey                                 # shot 8's blue rim-lit face                                 # shots whose clothes are genuinely light
+WARM_FRAMES = range(66, 93)                               # shot 7: motion-blurred hands the segmenter calls clothes
 HEADLESS = {4}                                             # close-ups with no head: no hair, no face
-MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
+MATTE_ONLY = {3}                                           # ...and those where it alone is the figure
 
 
 def target(i, c, hairbase=None):
@@ -59,6 +59,11 @@ def target(i, c, hairbase=None):
     skin = np.isin(c, (2, 3)) & fig
     dark = skin & (px[..., 0] < 75)                            # "skin" that dark is jacket the segmenter mistook
     skin &= ~dark; c = np.where(dark, 4, c)                    # (it came out olive): clothes
+    nl, lb = cv2.connectedComponents((skin & (c == 2)).astype(np.uint8))   # "skin" with no red in it (a lit
+    for k in range(1, nl):                                     # shoulder, not a hand): jacket
+        m = lb == k
+        if m.sum() < 300 and lab4[..., 1][m].mean() < 143 and not (cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & (c == 3)).any():
+            skin &= ~m; c = np.where(m, 4, c)
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
     for k in (1, 11, 12, 15, 6, 14): d[skin, CHOICE.index(k)] = 1e9   # ...never white, grey or blue (washed-out faces)
     if i in RIM_FRAMES:                                        # blue rim light down the lit side of the face
