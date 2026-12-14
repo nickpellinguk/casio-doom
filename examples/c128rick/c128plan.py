@@ -451,24 +451,34 @@ def brick_wall(frames, cls):
     Lc = lab[..., 0]; seen = ~np.isnan(Lc)
     wall = cv2.erode(((lab[..., 2] < 135) & seen).astype(np.uint8), np.ones((21, 21), np.uint8)) > 0
     Lf = np.where(seen, Lc, np.nanmean(Lc)).astype(np.float32); hp = Lf - cv2.GaussianBlur(Lf, (0, 0), 6)
-    ys, xs = np.nonzero(wall); v = hp[ys, xs]                          # mortar is lighter than the bricks
+    ys, xs = np.nonzero(wall); v = hp[ys, xs]; X, Y = xs / 640, ys / 400   # mortar is lighter than the bricks
+    from scipy.optimize import minimize
+    def lin(p, X, Y, g, h): return (p[0] * X + p[1] * Y + p[2]) / (1 + g * X + h * Y)   # a plane in perspective
     best = None
-    for Py in np.arange(25, 31, 0.25):                                  # courses: a phase fit at each height and tilt
+    for Py in np.arange(25, 31, 0.25):                                  # courses, flat first: height, tilt, offset
         for sl in np.arange(-0.12, 0.121, 0.0025):
             z = (v * np.exp(2j * np.pi * ((ys - sl * xs) % Py) / Py)).mean()
             if best is None or abs(z) > best[0]: best = (abs(z), Py, sl, np.angle(z))
     _, Py, sl, a = best; y0 = (a / (2 * np.pi) * Py) % Py
-    q = np.floor((ys - sl * xs - y0) / Py).astype(int); fy = ((ys - sl * xs - y0) % Py) / Py
-    inner = (fy > 0.2) & (fy < 0.8); best = None
-    for Px in np.arange(30, 90, 0.5):                                   # joints: staggered half a brick per course
-        z = (v[inner] * np.exp(2j * np.pi * ((xs + (q % 2) * Px / 2) % Px)[inner] / Px)).mean()
-        if best is None or abs(z) > best[0]: best = (abs(z), Px, np.angle(z))
-    _, Px, a = best; x0 = (a / (2 * np.pi) * Px) % Px
-    yy, xx = np.indices((200, 320)); X, Y = 2 * xx + 0.5, 2 * yy + 0.5    # each screen pixel's centre at 640
-    t = Y - sl * X - y0
-    mortar = np.abs(((t + Py / 2) % Py) - Py / 2) < 1.0
-    jx = ((X + (np.floor(t / Py) % 2) * Px / 2 - x0 + Px / 2) % Px) - Px / 2
-    mortar |= np.abs(jx) < 1.0
+    fv = lambda p: -abs((v * np.exp(2j * np.pi * lin(p[:3], X, Y, p[3], p[4]))).mean())
+    rv = None
+    for g0 in (-0.3, 0, 0.3):                                           # then in perspective: the courses converge
+        for h0 in (-0.3, 0, 0.3):
+            r = minimize(fv, np.array([-sl * 640 / Py, 400 / Py, -y0 / Py, g0, h0]), method="Nelder-Mead",
+                         options=dict(maxiter=4000, xatol=1e-5, fatol=1e-7))
+            if rv is None or r.fun < rv.fun: rv = r
+    pv = rv.x; g, h = pv[3], pv[4]
+    vv = lin(pv[:3], X, Y, g, h); q = np.floor(vv); fy = vv - q; inner = (fy > 0.2) & (fy < 0.8)
+    fu = lambda p: -abs((v[inner] * np.exp(2j * np.pi * (lin(p, X, Y, g, h) + 0.5 * (q % 2))[inner])).mean()) + 0.05 * max(0, abs(p[1]) - 1)
+    ru = None
+    for Px in np.arange(30, 85, 2.5):                                   # joints, near vertical, staggered half a brick
+        for e0 in (-1, 0, 1):
+            r = minimize(fu, np.array([640 / Px, e0, 0]), method="Nelder-Mead", options=dict(maxiter=3000))
+            if ru is None or r.fun < ru.fun: ru = r
+    yy, xx = np.indices((200, 320)); Xs, Ys = (2 * xx + 0.5) / 640, (2 * yy + 0.5) / 400
+    V = lin(pv[:3], Xs, Ys, g, h); Ub = lin(ru.x, Xs, Ys, g, h) + 0.5 * (np.floor(V) % 2)
+    dV = np.abs(np.gradient(V, axis=0)); dU = np.abs(np.gradient(Ub, axis=1))
+    mortar = (np.abs(V - np.round(V)) < 0.5 * dV) | (np.abs(Ub - np.round(Ub)) < 0.5 * dU)
     arch = cv2.resize((np.nan_to_num(lab[..., 2], nan=0) >= 135).astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA)
     arch = cv2.morphologyEx(cv2.morphologyEx(arch, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)), cv2.MORPH_CLOSE,
                             np.ones((9, 9), np.uint8)) > 0
