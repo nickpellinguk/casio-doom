@@ -66,6 +66,8 @@ def backdrop(frames, cls, thr=2.5):
         M.append(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (161, 161))) > 0)   # wide: no ghost edges
     with np.errstate(all="ignore"):
         pl = np.nanmedian(np.where(np.array(M), np.nan, np.array(F)), 0)
+    seen = (~np.array(M)).sum(0)                                  # seen in too few frames: edges of him echo there
+    pl[seen < max(2, int(0.4 * len(frames) + 0.5))] = np.nan
     hole = np.isnan(pl)
     if hole.any():                                                # never seen: inpainted from the wall around it
         sm = cv2.resize(np.nan_to_num(pl, nan=0).astype(np.uint8), (640, 400), interpolation=cv2.INTER_AREA)

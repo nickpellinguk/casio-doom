@@ -32,6 +32,10 @@ def target(i, c, hairbase=None):
     g4 = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32)
     rgb = cv2.resize(f, (320, 200), interpolation=cv2.INTER_AREA)[..., ::-1].astype(int)
     fig = cv2.morphologyEx((c != 0).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    pad = np.pad(fig, ((0, 1), (0, 0)), constant_values=True).astype(np.uint8)   # gaps closed by him or the bottom
+    nl, lb = cv2.connectedComponents((pad == 0).astype(np.uint8))                # edge (a belt buckle): filled, unless
+    out = set(lb[0]) | set(lb[:, 0]) | set(lb[:, -1])                           # it reaches the top, left or right
+    hole = ~np.isin(lb[:200], list(out)) & ~fig; c = np.where(hole & (c == 0), 4, c); fig |= hole
     c = np.where(fig, c, 0)
     lab = lambda a: cv2.cvtColor(np.uint8(a).reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(int)
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
