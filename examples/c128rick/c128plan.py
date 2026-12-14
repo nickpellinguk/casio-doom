@@ -143,12 +143,7 @@ def plan_bands(want, dx=0, dy=0):
         need = len(new) - len(cont) - (8 - len(prev))                     # re-used slots must end SLACK rows early
         ending = [j for j in prevj if (picks[j][0], picks[j][2]) not in cont]
         ending.sort(key=lambda j: fg[by - SLACK:by, picks[j][0]:picks[j][0] + SIZES[picks[j][2]][0]].sum())
-        # a slot can also jump to its new x with no gap if its X and pointer are rewritten on the boundary line itself
-        # (not a badline): chained sprites need their pointer written there anyway, so the line's budget is shared
-        free = 0 if by % 8 == 0 else max(0, (BUDGET - len(cont)) // 2)
-        cut = ending[:max(0, need)]
-        for j in cut[::-1][:free]: cut.remove(j)
-        for j in cut: trim.add(j)
+        for j in ending[:max(0, need)]: trim.add(j)
         prevj = []
         for (x, k) in new:
             prevj.append(len(picks)); picks.append((int(x), int(by), k, (x, k) in prev))
@@ -158,7 +153,6 @@ def plan_bands(want, dx=0, dy=0):
     return picks, None, count
 
 
-BUDGET = 8                                                 # register writes a boundary line affords
 MAXW = 2                                                   # X writes a raster line can afford besides plexing
 
 
