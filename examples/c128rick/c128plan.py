@@ -422,7 +422,18 @@ def symmetric_backdrop(n):
     X = np.arange(320); Xm = (A - 1) // 2 - X; v = (Xm >= 0) & (Xm < 320)
     left = X < Xm                                                       # left of the axis: the master half
     out = bg.copy(); out[:, X[v & ~left]] = bg[:, Xm[v & ~left]]
+    fx = WINDOW_FIX.get(n)
+    if fx:                                                              # what the haze hid, set by eye:
+        yy, xx = np.indices(out.shape)
+        (r0, r1), (x0, x1), ax = fx["rows"], fx["src"], fx["axis2"]
+        out[r0:r1, ax - x1 + 1:ax - x0 + 1] = out[r0:r1, x0:x1][:, ::-1]   # the X panel again beyond its bar
+        out[fx["flat"]:] = ((xx + yy) % 2 == 0)[fx["flat"]:]            # the strip below: flat, right across
+        out[:, X[v & ~left]] = out[:, Xm[v & ~left]]                    # and mirrored onto the right again
     return out
+
+
+WINDOW_FIX = {7: dict(rows=(118, 176), src=(84, 109), axis2=227, flat=176)}   # shot 7: the X panel at x 84-108
+                                                                    # mirrors across the bar at 109-118
 
 
 def shot_backdrop(n, frames, cls):
