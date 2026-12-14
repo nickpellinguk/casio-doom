@@ -73,6 +73,11 @@ def main():
     n = int(sys.argv[1])
     frames, cls, bg, hb = P.prepare(n)
     wants = [P.target(i, c, hb) for i, c in zip(frames, cls)]
+    for k, w in enumerate(wants):                                   # small pieces apart from him (something in an
+        nl, lb, st, _ = cv2.connectedComponentsWithStats((w >= 0).astype(np.uint8))   # arch the segmenter took for
+        if nl > 2:                                                  # a person) are backdrop
+            big = st[1:, 4].max()
+            wants[k] = np.where(np.isin(lb, [j for j in range(1, nl) if st[j, 4] < 0.2 * big]), -1, w)
     if n in STATIC:                                                 # camera offset of each frame from the middle one
         g = [cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"), 0), (320, 200), interpolation=cv2.INTER_AREA)
              .astype(np.float32) for i in frames]
