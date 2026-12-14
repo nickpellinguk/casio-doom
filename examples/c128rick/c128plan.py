@@ -116,7 +116,7 @@ def plan(want):
     return picks, U, count
 
 
-def plan_bands(want, dx=0, dy=0):
+def plan_bands(want, dx=0, dy=0, taken=None):
     """Band tiler: 21-line bands from Rick's top, each tiled on one 24-px column grid fixed for the frame; while a
     band needs more than 8 columns, the adjacent pair losing least detail becomes one X-expanded sprite. A sprite
     below one of the same x and size is the same hardware sprite plexed with itself (only y and pointer change)."""
@@ -128,7 +128,8 @@ def plan_bands(want, dx=0, dy=0):
         cols = [q for q in range(-(-(320 - x0) // 24)) if band[:, x0 + q * 24:x0 + q * 24 + 24].any()]
         if not cols: prev = set(); continue
         runs = [[q] for q in cols]                                       # groups: 1 column plain, 2 X-expanded
-        while len(runs) > 8:
+        lim = 8 if taken is None else 8 - int(taken[max(0, by - SLACK):by + 21 + SLACK].max())   # slots others hold
+        while len(runs) > lim:
             best = None
             for j in range(len(runs) - 1):
                 a, b = runs[j], runs[j + 1]
@@ -138,9 +139,12 @@ def plan_bands(want, dx=0, dy=0):
                 if best is None or loss < best[0]: best = (loss, j)
             if best is None: break
             j = best[1]; runs[j:j + 2] = [runs[j] + runs[j + 1]]
-        new = [(x0 + r[0] * 24, 1 if len(r) == 2 else 0) for r in runs[:8]]
+        while len(runs) > max(0, lim):                                   # still too many: drop the least needed
+            val = [band[:, x0 + r[0] * 24:x0 + r[0] * 24 + 24 * len(r)].sum() for r in runs]
+            runs.pop(int(np.argmin(val)))
+        new = [(x0 + r[0] * 24, 1 if len(r) == 2 else 0) for r in runs]
         cont = [q for q in new if q in prev]
-        need = len(new) - len(cont) - (8 - len(prev))                     # re-used slots must end SLACK rows early
+        need = len(new) - len(cont) - (lim - len(prev))                     # re-used slots must end SLACK rows early
         ending = [j for j in prevj if (picks[j][0], picks[j][2]) not in cont]
         ending.sort(key=lambda j: fg[by - SLACK:by, picks[j][0]:picks[j][0] + SIZES[picks[j][2]][0]].sum())
         for j in ending[:max(0, need)]: trim.add(j)

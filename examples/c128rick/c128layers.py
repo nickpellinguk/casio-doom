@@ -110,33 +110,55 @@ def hires_layer(hneed, count, gain_min=6, most=40):
     return spr, out, count
 
 
-def frame(bg, want):
-    bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want)
-    rw = np.where(resid, want, -1)
-    s2 = np.bincount(rw[(rw >= 0) & (rw != M.LRED)], minlength=16).argmax() if ((rw >= 0) & (rw != M.LRED)).any() else M.GREY
+def mc_plan(rw, resid, hneed, taken):
+    """Band tiler over the residual, around the slots the hires sprites hold: best grid offset."""
     best = None
-    for dx in range(0, 24, 2):                                     # grid offset: fewest residual pixels uncovered,
-        for dy in range(0, 21, 3):                                 # then fewest sprites
-            if not resid.any(): break
-            pk, _, ct = P.plan_bands(rw, dx, dy)
+    for dx in range(0, 24, 2):
+        for dy in range(0, 21, 3):
+            pk, _, ct = P.plan_bands(rw, dx, dy, taken)
             cov = np.zeros((200, 320), bool)
             for p in pk:
                 for a, b, x in P.segs(p): cov[a:b, x:x + P.SIZES[p[2]][0]] = True
-            key = ((resid & ~cov).sum() + 0.5 * (hneed & (ct[:200, None] >= 7)).sum(), len(pk))
+            key = ((resid & ~cov).sum(), len(pk))
             if best is None or key < best[0]: best = (key, pk, ct)
-    picks, count = (best[1], best[2]) if best else ([], np.zeros(264, int))
-    mc = mc_layer(want, resid, picks, s2)
-    hs, hpicks, count2 = hires_layer(hneed, count)
-    left = hneed & ~hs                                             # outline no hires sprite reached: its cell's ink
-    alt = cells(left).sum(-1) >= 2                                 # turns black (backdrop lines there go black too)
+    return best[1], best[2]
+
+
+W_ALT, W_EDGE, W_INNER = 40, 4.0, 0.3     # an altered edge cell; a white pixel inside him; a pixel shown as paper
+
+
+def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
+    """Hires and multicolour planned together: for each number of hires sprites placed first (their slots taken
+    from the multicolour tiler), tile the colour around them, top up hires in what is left, and keep the cheapest
+    by a cost on altered edge cells, white showing inside him, and colour falling back to cell paper."""
+    bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want)
+    rw = np.where(resid, want, -1)
+    o2 = (rw >= 0) & (rw != M.LRED)
+    s2 = np.bincount(rw[o2], minlength=16).argmax() if o2.any() else M.GREY
+    eb = np.repeat(np.repeat(edge, 8, 0), 8, 1)
+    best = None
+    for k in tries:
+        hs1, hp1, taken = hires_layer(hneed, np.zeros(264, int), most=k)
+        if k and len(hp1) < k and best is not None and best[2] < k: continue   # same as a smaller try
+        if resid.any(): picks, mct = mc_plan(rw, resid, hneed, taken)
+        else: picks, mct = [], np.zeros(264, int)
+        hs2, hp2, cnt = hires_layer(hneed & ~hs1, mct + taken)
+        hs = hs1 | hs2; hp = hp1 + hp2
+        mc = mc_layer(want, resid, picks, s2)
+        left = hneed & ~hs
+        alt = cells(left).sum(-1) >= 2
+        rl = resid & (mc < 0)
+        cost = W_ALT * alt.sum() + W_EDGE * (rl & eb).sum() + W_INNER * (rl & ~eb).sum()
+        if best is None or cost < best[0]: best = (cost, (picks, mc, hs, hp, alt, left, cnt), len(hp1))
+    picks, mc, hs, hpicks, alt, left, count2 = best[1]
     ab = np.repeat(np.repeat(alt, 8, 0), 8, 1)
     bits = np.where(ab, bits | left, bits); ink = np.where(ab, M.BLACK, ink)
     img = np.where(bits, ink, paper)
     img = np.where(~bits & (mc >= 0), mc, img)                     # multicolour: behind the bitmap's ink
     img = np.where(hs, M.BLACK, img)                               # hires: in front
-    st = dict(mc=len(picks), hires=len(hpicks), inner=int(inner.sum()), edge=int(edge.sum()), altered=int(alt.sum()),
-              resid_left=int((resid & (mc < 0)).sum()), black_left=int((left & ~ab).sum()), maxline=int(count2[:200].max()),
-              s2=int(s2))
+    rl = resid & (mc < 0)
+    st = dict(mc=len(picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), white_in=int((rl & eb).sum()),
+              paper_fallback=int((rl & ~eb).sum()), maxline=int(count2[:200].max()), s2=int(s2))
     return img, picks, hpicks, alt, st
 
 
