@@ -24,6 +24,7 @@ MATTE_SHOTS = {3, 9}
 DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
 LIGHT_CLOTHES = {3, 8, 9, 10}
 RIM_FRAMES = range(93, 99)
+HAIR_TRACE = range(51, 66)                                 # shot 6: hair edge from the 4K
 WARM_FRAMES = range(66, 93)                                # the blurred hand (shot 7) only: lit jackets stay grey                                 # shot 8's blue rim-lit face                                 # shots whose clothes are genuinely light
 HEADLESS = {4}                                             # close-ups with no head: no hair, no face
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
@@ -40,6 +41,15 @@ def target(i, c, hairbase=None):
     out = set(lb[0]) | set(lb[:, 0]) | set(lb[:, -1])                           # it reaches the top, left or right
     hole = ~np.isin(lb[:200], list(out)) & ~fig; c = np.where(hole & (c == 0), 4, c); fig |= hole
     c = np.where(fig, c, 0)
+    edge = np.zeros((200, 320), bool)
+    if i in HAIR_TRACE:                                        # the hair's edge traced in the 4K: warm hair against the
+        b4 = cv2.cvtColor(f, cv2.COLOR_BGR2LAB)[..., 2]        # cool window, then outlined in black
+        w4 = cv2.morphologyEx((b4 > 130).astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+        w = cv2.resize(w4.astype(np.float32), (320, 200), interpolation=cv2.INTER_AREA) > 0.5
+        band = (cv2.dilate((c == 1).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0) & \
+               ~(cv2.dilate(np.isin(c, (4, 5)).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+        c = np.where(band & w & ~fig, 1, np.where(band & ~w & (c == 1), 0, c)); fig = c != 0
+        edge = band & fig & ~(cv2.erode(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
     lab = lambda a: cv2.cvtColor(np.uint8(a).reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(int)
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
@@ -94,6 +104,7 @@ def target(i, c, hairbase=None):
     want[fig & lines] = M.BLACK
     out = cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     want[out & ~fig] = M.BLACK                                # 1-px outline outside the figure
+    want[edge] = M.BLACK
     return want
 
 
