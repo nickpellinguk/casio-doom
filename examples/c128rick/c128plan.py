@@ -59,6 +59,10 @@ def target(i, c, hairbase=None):
     skin = np.isin(c, (2, 3)) & fig
     dark = skin & (px[..., 0] < 75)                            # "skin" that dark is jacket the segmenter mistook
     skin &= ~dark; c = np.where(dark, 4, c)                    # (it came out olive): clothes
+    if hairbase == M.YELLOW:                                   # blonde hair blurred across a face (the segmenter
+        fly = skin & (lab4[..., 2] - lab4[..., 1] > 2) & (lab4[..., 0] > 115)   # says skin): yellower than red,
+        fly = cv2.morphologyEx(fly.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0   # and bright
+        skin &= ~fly; c = np.where(fly, 1, c)
     nl, lb = cv2.connectedComponents((skin & (c == 2)).astype(np.uint8))   # "skin" with no red in it (a lit
     for k in range(1, nl):                                     # shoulder, not a hand): jacket
         m = lb == k
@@ -87,6 +91,8 @@ def target(i, c, hairbase=None):
         if fc.sum() < 150: fc[:] = 0                                    # (a real face, not a few stray pixels)
         near = cv2.dilate(fc, np.ones((25, 25), np.uint8)) > 0          # hair is by the face
         ok = [k for k in range(1, nl) if (near & (lb == k)).any()]
+        if not fc.any() and st[1:, 4].max() > 2000:                     # no face (seen from behind): the head of
+            ok = [1 + int(st[1:, 4].argmax())]                          # hair is the largest piece
         big = max([st[k, 4] for k in ok], default=0)
         small = np.isin(lb, [k for k in range(1, nl) if k not in ok or st[k, 4] < 0.3 * big])
         hair &= ~small
@@ -94,7 +100,7 @@ def target(i, c, hairbase=None):
         want = np.where(small, np.array(CHOICE)[np.array(gi)[d[..., gi].argmin(-1)]], want)
     if hair.sum() > 200:                                           # hair: one hue, shaded by checkers with the shared
         Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))     # light red and black (no hue patchwork)
-        blonde = np.median(Lh[hair]) > 135
+        blonde = np.median(Lh[hair]) > 135 or hairbase == M.YELLOW      # (the shot's verdict: blonde in shadow too)
         hs = want[hair]; hs = hs[~np.isin(hs, SHARED)]
         base = M.YELLOW if blonde else (hairbase if hairbase is not None else (int(np.bincount(hs).argmax()) if len(hs) else M.BROWN))
         target.base = base
