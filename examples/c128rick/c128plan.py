@@ -339,7 +339,8 @@ def fix_classes(n):
     return frames, cls
 
 
-SYMMETRIC = (2, 5)                     # the same rose window: merged, then mirrored about its centre
+SYM_GROUPS = [(2, 5), (7,)]            # rose-window shots: (the same view merged), mirrored about its centre
+SYMMETRIC = {k for g in SYM_GROUPS for k in g}
 PLAIN = {4}                            # a backdrop that never worked (a pan past a pole): the 50% blue checker
 POLE_ONLY = {3}                        # the shoe close-up: only the pole, no scribbles round the leg
 
@@ -356,15 +357,19 @@ def symmetric_backdrop(n):
     (found by best agreement with its own reflection, averaged with it), gaps left drawn as solid checker, and the
     320x200 result mirrored exactly, left onto right."""
     sm = lambda a: cv2.resize(a, (640, 400), interpolation=cv2.INTER_AREA)
-    pls = {k: shot_plate(k) for k in SYMMETRIC}
+    grp = [g for g in SYM_GROUPS if n in g][0]
+    pls = {k: shot_plate(k) for k in grp}
     filled = {k: sm(np.where(np.isnan(v), np.nanmean(v), v).astype(np.float32)) for k, v in pls.items()}
     win = cv2.createHanningWindow((640, 400), cv2.CV_32F)
     def warp(a, dx, dy):
         T = np.float32([[1, 0, dx], [0, 1, dy]])
         return cv2.warpAffine(a, T, (a.shape[1], a.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan)
-    o = [k for k in SYMMETRIC if k != n][0]
-    (dx, dy), _ = cv2.phaseCorrelate(filled[n], filled[o], win)         # where the other shot's window sits in this
-    pl = np.nanmean(np.stack([pls[n], warp(pls[o], -4 * dx, -4 * dy)]), 0)
+    st = [pls[n]]
+    for o in grp:
+        if o == n: continue
+        (dx, dy), _ = cv2.phaseCorrelate(filled[n], filled[o], win)     # where the other shot's window sits in this
+        st.append(warp(pls[o], -4 * dx, -4 * dy))
+    with np.errstate(all="ignore"): pl = np.nanmean(np.stack(st), 0)
     s6 = sm(np.nan_to_num(pl, nan=-1).astype(np.float32)); ok = sm((~np.isnan(pl)).astype(np.float32)) > 0.99
     best = None
     for A in range(321, 960, 2):                                        # mirror at 640: x -> A - x (A odd: exact at 320)
@@ -378,7 +383,7 @@ def symmetric_backdrop(n):
     x4 = np.arange(2560); xm4 = 4 * A + 3 - x4; v4 = (xm4 >= 0) & (xm4 < 2560)
     mir = np.full_like(pl, np.nan); mir[:, x4[v4]] = pl[:, xm4[v4]]
     with np.errstate(all="ignore"): pl = np.nanmean(np.stack([pl, mir]), 0)
-    bg = M.render_plate(pl, gaps="checker")
+    bg = M.render_plate(pl, gaps="checker", local=True)
     bg[:, :2] = bg[:, 2:4]; bg[:, -2:] = bg[:, -4:-2]                 # (the merge's own edges drew lines there)
     bg[:2] = bg[2:4]; bg[-2:] = bg[-4:-2]
     X = np.arange(320); Xm = (A - 1) // 2 - X; v = (Xm >= 0) & (Xm < 320)

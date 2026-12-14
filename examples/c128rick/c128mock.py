@@ -88,7 +88,7 @@ def plate(frames, cls):
     return pl
 
 
-def render_plate(pl, thr=2.5, gaps="inpaint"):
+def render_plate(pl, thr=2.5, gaps="inpaint", local=False):
     """A 4K plate -> the 200x320 ink mask: fine dark lines as single pixels, solid dark areas as a 50% checker.
     Unseen (NaN) areas are inpainted from the wall round them, or with gaps="checker" drawn solid."""
     from skimage.morphology import skeletonize, remove_small_objects
@@ -108,6 +108,23 @@ def render_plate(pl, thr=2.5, gaps="inpaint"):
     t, _ = cv2.threshold(k[~gap].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     sd = cv2.morphologyEx(((k < t - 8) & ~hole).astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
     solid = sd.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5
+    if local:                                                     # haze washes the tracery out unevenly: a local
+        g6 = cv2.resize(np.clip(pl, 0, 255).astype(np.float32), (320, 200), interpolation=cv2.INTER_AREA)   # cutoff,
+        g6 = cv2.GaussianBlur(g6, (0, 0), 1.2)                    # and no small white holes inside the solid
+        solid = g6 < cv2.GaussianBlur(g6, (0, 0), 18) - 3
+        solid = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)) > 0
+        nl, lb, st, _ = cv2.connectedComponentsWithStats((~solid).astype(np.uint8), connectivity=4)
+        solid |= np.isin(lb, [k for k in range(1, nl) if st[k, 4] < 12])
+        hz = fine & np.roll(fine, 1, 1) & np.roll(fine, -1, 1) & np.roll(fine, 2, 1)   # straight leading: a pane
+        low = ~solid.copy(); low[:140] = False                          # white low down with no leading is haze
+        nl, lb, st, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(low.astype(np.uint8), cv2.MORPH_OPEN,
+                                                                         np.ones((3, 3), np.uint8)), connectivity=4)
+        hzc = np.bincount(lb[hz], minlength=nl)
+        fog = np.isin(lb, [k for k in range(1, nl) if hzc[k] < 0.02 * st[k, 4] + 3])
+        solid |= fog; fine &= ~cv2.dilate(fog.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+        er = cv2.erode(solid.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        fine[150:] &= ~er[150:]                                         # stray marks inside the solid low down
     if gaps == "checker": solid |= gap.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5; fine &= ~(gap.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5)
     yy, xx = np.indices((200, 320))
     hole200 = hole.reshape(200, 8, 320, 8).mean((1, 3)) > 0.5
