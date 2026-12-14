@@ -134,7 +134,17 @@ def a_mc4hires(ref, want, bg, static={}):
     return a_mcbitmap(np.where(want >= 0, want, static["b"]), want, bg, detail=True)
 
 
-def a_mcbitmap(ref, want, bg, detail=False):
+HEAD = [None]                                                          # this frame's head (hair + face), dilated
+
+
+def a_mchead(ref, want, bg, static={}):
+    """Plain four-colour Rick on the four-colour backdrop; hires sprites (black, then single colours) only on
+    his head and face."""
+    if "b" not in static: static["b"] = bg4(bg)
+    return a_mcbitmap(np.where(want >= 0, want, static["b"]), want, bg, detail=True, only=HEAD[0])
+
+
+def a_mcbitmap(ref, want, bg, detail=False, only=None):
     a, b = ref[:, 0::2], ref[:, 1::2]
     w = np.where(a == b, a, np.where(a == M.BLACK, b, np.where(b == M.BLACK, a, a)))
     out = w.copy(); cols = np.zeros((25, 40, 3), int)
@@ -147,9 +157,10 @@ def a_mcbitmap(ref, want, bg, detail=False):
             out[cy * 8:cy * 8 + 8, cx * 4:cx * 4 + 4] = lut[c]; cols[cy, cx, :len(have) - 1] = have[1:]
     shown = np.repeat(out, 2, 1)
     hneed = (want == M.BLACK) & (shown != M.BLACK)
+    if only is not None: hneed &= only
     hs, hp, cnt = Ly.hires_layer(hneed, np.zeros(264, int))
     img = np.where(hs, M.BLACK, shown); extra = []
-    if detail: img, extra = colour_detail(img, want, cnt)
+    if detail: img, extra = colour_detail(img, want if only is None else np.where(only, want, -1), cnt)
     code = np.zeros((200, 160), np.uint8)                              # 2 bits a wide pixel: which of the four
     for cy in range(25):
         for cx in range(40):
@@ -194,7 +205,7 @@ def a_sprites(ref, want, bg, static={}):
                      sprites=sprite_bytes(dict(hpicks=hp, hs=hs, picks=picks, mc=mc, s2=s2)))
 
 
-APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("overlay", a_overlay), ("mcbitmap", a_mcbitmap), ("mc4+hires", a_mc4hires), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
+APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("overlay", a_overlay), ("mcbitmap", a_mcbitmap), ("mc4+hires", a_mc4hires), ("mc4+head", a_mchead), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
               ("layered", a_layered), ("sprites", a_sprites)]
 
 
@@ -207,6 +218,7 @@ def main():
     res = {k: dict(whole=0, delta=0, parts={}, de=[], defig=[], spr=0) for k, _ in APPROACHES}
     prev = {}; shots = {}
     for fi, (i, c) in enumerate(zip(frames, cls)):
+        HEAD[0] = cv2.dilate(np.isin(c, (1, 3)).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
         want = P.target(i, c, hb); ref = np.where(want >= 0, want, under); L0 = lab(ref); fig = want >= 0
         for name, fn in APPROACHES:
             img, by = fn(ref, want, bg)
