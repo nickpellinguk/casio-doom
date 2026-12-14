@@ -163,12 +163,16 @@ def plan(want):
     return picks, U, count
 
 
+ANCHORED = False       # band tiler: grid from the screen's corner (steady slots) instead of from Rick
+
+
 def plan_bands(want, dx=0, dy=0, taken=None):
     """Band tiler: 21-line bands from Rick's top, each tiled on one 24-px column grid fixed for the frame; while a
     band needs more than 8 columns, the adjacent pair losing least detail becomes one X-expanded sprite. A sprite
     below one of the same x and size is the same hardware sprite plexed with itself (only y and pointer change)."""
     fg = want >= 0; V = value_maps(want)
     ys, xs = np.nonzero(fg); x0 = max(0, (xs.min() - dx) & ~1); y0 = max(0, ys.min() - dy)
+    if ANCHORED: x0, y0 = dx, dy                                         # a grid fixed to the screen, not to him
     picks, count = [], np.zeros(264, int); prev = set(); prevj = []; trim = set()
     for by in range(y0, 200, 21):
         band = fg[by:by + 21]

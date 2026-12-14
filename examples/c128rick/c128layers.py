@@ -117,17 +117,18 @@ def hires_layer(hneed, count, gain_min=6, most=40):
 def mc_plan(rw, resid, hneed, taken):
     """Band tiler over the residual, around the slots the hires sprites hold: best grid offset."""
     best = None
-    for dx in range(0, 24, 2):
-        for dy in range(0, 21, 3):
-            pk, _, ct = P.plan_bands(rw, dx, dy, taken)
-            cov = np.zeros((200, 320), bool)
-            for p in pk:
-                for a, b, x in P.segs(p): cov[a:b, x:x + P.SIZES[p[2]][0]] = True
-            key = ((resid & ~cov).sum(), len(pk))
-            if best is None or key < best[0]: best = (key, pk, ct)
+    offs = [FIXED_OFFSET] if FIXED_OFFSET else [(dx, dy) for dx in range(0, 24, 2) for dy in range(0, 21, 3)]
+    for dx, dy in offs:
+        pk, _, ct = P.plan_bands(rw, dx, dy, taken)
+        cov = np.zeros((200, 320), bool)
+        for p in pk:
+            for a, b, x in P.segs(p): cov[a:b, x:x + P.SIZES[p[2]][0]] = True
+        key = ((resid & ~cov).sum(), len(pk))
+        if best is None or key < best[0]: best = (key, pk, ct)
     return best[1], best[2]
 
 
+FIXED_OFFSET = None    # (dx, dy): the colour sprites' grid offset held for the shot (None: best per frame)
 W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
 
@@ -177,6 +178,7 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False
     rl = resid & (mc < 0)
     st = dict(mc=len(picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), specks=int((rl & eb).sum()),
               paper_fallback=int((rl & ~eb).sum()), maxline=int(count2[:200].max()), s2=int(s2))
+    frame.raw = dict(bits=bits, ink=ink, paper=paper, mc=mc, hs=hs, picks=picks, hpicks=hpicks, s2=int(s2))
     return img, picks, hpicks, alt, st
 
 
