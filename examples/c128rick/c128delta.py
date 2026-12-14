@@ -69,6 +69,7 @@ def main():
                 if best is None or miss < best[0]: best = (miss, dx, dy)
         Ly.FIXED_OFFSET = best[1:]; print("screen grid at", Ly.FIXED_OFFSET)
     frames, cls, bg, hb = P.prepare(n)
+    Ly.YDOUBLE_DE = Ly.YDOUBLE.get(n, 0)
     if fixed:                                                                  # the commonest per-frame offset
         offs = []
         for i, c in zip(frames, cls):

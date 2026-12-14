@@ -128,6 +128,9 @@ def mc_plan(rw, resid, hneed, taken):
     return best[1], best[2]
 
 
+YDOUBLE = {7: 2.0}     # shot -> merge threshold. YDOUBLE_DE (set per shot) >0: stacked colour sprites merged into one Y-expanded sprite where that changes
+                       # the picture by less than this (mean Lab difference)
+YDOUBLE_DE = 0
 FIXED_OFFSET = None    # (dx, dy): the colour sprites' grid offset held for the shot (None: best per frame)
 W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
@@ -135,6 +138,34 @@ W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel 
 HALO = {}              # shot -> width of the plain-checker band round him
 GREY_PAPER = {8}      # shots whose wall's mortar is grey, not white
 POLE = {3: 9, 4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
+
+
+def ydouble(want, resid, picks, s2, mc, bits, under, hs):
+    """Merge each colour sprite with the one of the same column and size below it into one Y-expanded sprite
+    (21 rows drawn twice), top down, wherever the picture changes by less than YDOUBLE_DE (mean Lab difference
+    over his pixels there, lightly blurred)."""
+    def lab(m):
+        img = np.where(hs, M.BLACK, np.where(~bits & (m >= 0), m, under))   # the picture as seen
+        return cv2.GaussianBlur(cv2.cvtColor(M.PAL[img].astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32), (0, 0), 1.0)
+    pk = list(picks); base = lab(mc); tried = set()
+    while True:
+        cand = sorted((p for p in pk if p[2] < 2 and (p[0], p[1]) not in tried), key=lambda p: (p[1], p[0]))
+        pair = None
+        for top in cand:
+            tried.add((top[0], top[1]))
+            low = next((q for q in pk if q[2] == top[2] and q[0] == top[0] and q[1] == top[1] + 21), None)
+            if low is not None: pair = (top, low); break
+        if pair is None: break
+        top, low = pair
+        q = [p for p in pk if p is not top and p is not low] + [(top[0], top[1], top[2] + 2, top[3], low[4])]
+        m2 = mc_layer(want, resid, q, s2)
+        x, y, k = top[:3]; reg = np.s_[y:min(200, y + 42), x:x + P.SIZES[k][0]]
+        sel = want[reg] >= 0
+        d = np.linalg.norm(lab(m2)[reg] - base[reg], axis=-1)[sel].mean() if sel.any() else 0
+        lost = ((mc[reg] >= 0) & (m2[reg] < 0)).sum()
+        if d < YDOUBLE_DE and lost == 0:
+            pk = q; mc = m2; base = lab(mc); tried.add((low[0], low[1]))
+    return pk, mc
 
 
 def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False):
@@ -164,6 +195,8 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False
         cost = W_ALT * alt.sum() + W_INNER * (rl & ~eb).sum()
         if best is None or cost < best[0]: best = (cost, (picks, mc, hs, hp, alt, left, cnt), len(hp1))
     picks, mc, hs, hpicks, alt, left, count2 = best[1]
+    if YDOUBLE_DE and picks:                                       # stacked colour sprites: one Y-expanded sprite
+        picks, mc = ydouble(want, resid, picks, s2, mc, bits, np.where(bits, ink, paper), hs)    # where that barely shows
     ab = np.repeat(np.repeat(alt, 8, 0), 8, 1)
     busy = cells(bg & (want < 0)).sum(-1) > 6                     # backdrop ink there would all turn black (a dark
     bb = np.repeat(np.repeat(busy, 8, 0), 8, 1)                    # box flashing round him): keep its ink blue
@@ -176,9 +209,10 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False
     img = np.where(~bits & (mc >= 0), mc, img)                     # multicolour: behind the bitmap's ink
     img = np.where(hs, M.BLACK, img)                               # hires: in front
     rl = resid & (mc < 0)
-    st = dict(mc=len(picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), specks=int((rl & eb).sum()),
+    st = dict(mc=len(picks), ydoubled=sum(p[2] >= 2 for p in picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), specks=int((rl & eb).sum()),
               paper_fallback=int((rl & ~eb).sum()), maxline=int(count2[:200].max()), s2=int(s2))
-    frame.raw = dict(bits=bits, ink=ink, paper=paper, mc=mc, hs=hs, picks=picks, hpicks=hpicks, s2=int(s2))
+    frame.raw = dict(bits=bits, ink=ink, paper=paper, mc=mc, hs=hs, picks=picks, hpicks=hpicks, s2=int(s2),
+                     want=want, resid=resid, img=img)
     return img, picks, hpicks, alt, st
 
 
@@ -186,6 +220,7 @@ def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     os.makedirs(OUT, exist_ok=True)
     frames, cls, bg, hb = P.prepare(n)
+    global YDOUBLE_DE; YDOUBLE_DE = YDOUBLE.get(n, 0)
     pics, ovs = [], []
     for i, c in zip(frames, cls):
         want = P.target(i, c, hb)
