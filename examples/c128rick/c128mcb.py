@@ -55,6 +55,7 @@ def frame(want, bgc):
     return img, dict(hires=len(hp), black_missed=int((hneed & ~hs).sum()), maxline=int(cnt[:200].max()))
 
 
+TEX = 5.0                                                           # mortar contrast (grey levels)
 STATIC = {9, 10}                                                    # one fixed screen: the pan taken out
 
 
@@ -82,6 +83,12 @@ def main():
                 v = qs[:, y, x]; ok = (v >= 0) & ~rk[:, y, x]
                 v = v[ok] if ok.any() else v[v >= 0]
                 static[y, x] = np.bincount(v, minlength=16).argmax() if len(v) else 0
+        gs = np.array([cv2.warpAffine(x, np.float32([[1, 0, -dx], [0, 1, -dy]]), (320, 200),
+                                      borderMode=cv2.BORDER_REPLICATE) for x, (dx, dy) in zip(g, sh)])
+        Ls = np.nanmedian(np.where(rk, np.nan, gs), 0); Ls = np.where(np.isnan(Ls), np.median(gs, 0), Ls)
+        hp = Ls - cv2.GaussianBlur(Ls.astype(np.float32), (0, 0), 3)
+        static = np.where((static == M.BLUE) & (hp > TEX), 14, static)   # the bricks' lit mortar back on the walls
+        static = np.where((static == 14) & (hp < -TEX), M.BLUE, static)
         wants = [shift(w, -dx, -dy, None) for w, (dx, dy) in zip(wants, sh)]   # Rick moved with the camera offset
     pics = []
     for i, want in zip(frames, wants):
