@@ -22,7 +22,8 @@ WEIGHT = {0: 1.0, 1: 0.72, 2: 0.8, 3: 0.6}                # expanded sprites los
 SLACK = 2
 MATTE_SHOTS = {3, 9}
 DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
-LIGHT_CLOTHES = {3, 9, 10}                                 # shots whose clothes are genuinely light
+LIGHT_CLOTHES = {3, 8, 9, 10}
+RIM_FRAMES = range(93, 99)                                 # shot 8's blue rim-lit face                                 # shots whose clothes are genuinely light
 HEADLESS = {4}                                             # close-ups with no head: no hair, no face
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
@@ -49,6 +50,9 @@ def target(i, c, hairbase=None):
     skin &= ~dark; c = np.where(dark, 4, c)                    # (it came out olive): clothes
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
     for k in (1, 11, 12, 15, 6, 14): d[skin, CHOICE.index(k)] = 1e9   # ...never white, grey or blue (washed-out faces)
+    if i in RIM_FRAMES:                                        # blue rim light down the lit side of the face
+        rim = skin & (lab4[..., 2] < 124) & (lab4[..., 0] > 125)
+        d[rim, :] = 1e9; d[rim, CHOICE.index(14)] = 0
     d[:, :, CHOICE.index(7)] = 1e9                              # yellow: only the blonde ramp
     cloth = np.isin(c, (4, 5)) & fig                           # clothes: greys only (no olive, orange, red or white,
     for k in (1, 2, 8, 9): d[cloth, CHOICE.index(k)] = 1e9     # which flickered against light grey on the coat)
