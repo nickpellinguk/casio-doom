@@ -153,7 +153,9 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
         if best is None or cost < best[0]: best = (cost, (picks, mc, hs, hp, alt, left, cnt), len(hp1))
     picks, mc, hs, hpicks, alt, left, count2 = best[1]
     ab = np.repeat(np.repeat(alt, 8, 0), 8, 1)
-    bits = np.where(ab, bits | left, bits); ink = np.where(ab, M.BLACK, ink)
+    busy = cells(bg & (want < 0)).sum(-1) > 6                     # backdrop ink there would all turn black (a dark
+    bb = np.repeat(np.repeat(busy, 8, 0), 8, 1)                    # box flashing round him): keep its ink blue
+    bits = np.where(ab, bits | left, bits); ink = np.where(ab & ~bb, M.BLACK, ink)
     img = np.where(bits, ink, paper)
     img = np.where(~bits & (mc >= 0), mc, img)                     # multicolour: behind the bitmap's ink
     img = np.where(hs, M.BLACK, img)                               # hires: in front

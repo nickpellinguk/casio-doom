@@ -281,6 +281,8 @@ def prepare(n):
         top = np.nonzero((cls[j] != 0).any(1))[0].min() if (cls[j] != 0).any() else 0
         add = m & (cls[j] == 0)                                         # else what it adds that touches the figure,
         add[:top] = False                                               # never above its head (an arch's shadow)
+        hd = np.nonzero(np.isin(cls[j], (1, 3)).any(1))[0]             # nor beside it: the mattes are a little out
+        if len(hd): add[:hd.max() + 1] = False                          # of line there (a box flashed round his head)
         nl, lb = cv2.connectedComponents(add.astype(np.uint8))
         near = cv2.dilate((cls[j] != 0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         for k in range(1, nl):
