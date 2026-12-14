@@ -373,11 +373,53 @@ BROAD = {8}                            # the smiling close-up: broad shapes only
 POLE_ONLY = {3}                        # the shoe close-up: only the pole, no scribbles round the leg
 
 
+LANCETS = {6: 320}     # close-up shots before a row of identical lancets -> their spacing (1280 scale)
+
+
+def lancet_plate(n):
+    """The close-up's window rebuilt from all its frames: each frame lined up on the middle one, Rick cut out along
+    his segmentation and the 4K's warm hair edge (and the glow round it), the median taken; the lancet he always
+    hides is copied from its neighbours one spacing either side (the window is a row of identical lancets, as shot
+    11 shows), its fine pattern laid on the haze interpolated across from round it."""
+    fr, cls = fix_classes(n); F, Ms = [], []
+    for i, c in zip(fr, cls):
+        im = cv2.imread(os.path.join(M.HI, f"{i}.png"))
+        F.append(cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (1280, 800), interpolation=cv2.INTER_AREA).astype(np.float32))
+        b = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2LAB)[..., 2], (1280, 800), interpolation=cv2.INTER_AREA)
+        m = cv2.resize((c != 0).astype(np.uint8), (1280, 800), interpolation=cv2.INTER_NEAREST) | (b > 128).astype(np.uint8)
+        Ms.append(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))) > 0)
+    def flat(j):
+        g = cv2.resize(F[j], (640, 400)); m = cv2.resize(Ms[j].astype(np.uint8), (640, 400)) > 0
+        return np.where(m, g[~m].mean(), g).astype(np.float32)
+    ref = len(F) // 2
+    for j in range(len(F)):
+        dx, dy = cv2.phaseCorrelate(flat(ref), flat(j))[0]; T = np.float32([[1, 0, -2 * dx], [0, 1, -2 * dy]])
+        F[j] = cv2.warpAffine(F[j], T, (1280, 800), borderMode=cv2.BORDER_REPLICATE)
+        Ms[j] = cv2.warpAffine(Ms[j].astype(np.uint8), T, (1280, 800), borderValue=1) > 0
+    with np.errstate(all="ignore"):
+        pl = np.nanmedian(np.where(np.array(Ms), np.nan, np.array(F)), 0)
+    pl[cv2.dilate(np.isnan(pl).astype(np.uint8), np.ones((31, 31), np.uint8)) > 0] = np.nan
+    h, w = pl.shape; P = LANCETS[n]; hole = np.isnan(pl)
+    Lf = np.roll(pl, P, 1); Lf[:, :P] = np.nan; Rf = np.roll(pl, -P, 1); Rf[:, w - P:] = np.nan
+    with np.errstate(all="ignore"):
+        both = np.nanmean(np.array([Lf, Rf]), 0)
+    def blurnan(a, sg):
+        o = ~np.isnan(a); v = cv2.GaussianBlur(np.where(o, a, 0).astype(np.float32), (0, 0), sg)
+        return v / np.maximum(cv2.GaussianBlur(o.astype(np.float32), (0, 0), sg), 1e-4)
+    lo = blurnan(pl, 40); low = np.where(hole, blurnan(np.where(hole, np.nan, lo), 80), lo)
+    q = np.where(hole, low + (both - blurnan(both, 20)), pl)
+    for y in range(h):                                                  # anything still unseen: across its row
+        r = q[y]; o = ~np.isnan(r)
+        if o.any() and (~o).any(): q[y] = np.interp(np.arange(w), np.arange(w)[o], r[o])
+    return cv2.resize(q.astype(np.float32), (2560, 1600), interpolation=cv2.INTER_LINEAR)
+
+
 def shot_plate(n):
     """The shot's plate, cached. Window shots keep anything seen even once (a frame where he stands aside shows the
     lower tracery): mirroring and averaging clean it up there."""
     f = os.path.join(M.OUT, f"plate{n}{'t' if n in SYMMETRIC else ''}.npy")
     if not os.path.exists(f):
+        if n in LANCETS: np.save(f, lancet_plate(n)); return np.load(f)
         fr, cl = fix_classes(n)
         np.save(f, M.plate(fr, cl, min_frac=0.15 if n in SYMMETRIC else 0.4).astype(np.float32))
     return np.load(f)
