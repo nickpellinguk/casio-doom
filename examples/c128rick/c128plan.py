@@ -479,9 +479,10 @@ def shot_backdrop(n, frames, cls):
     if n in BROAD: return brick_wall(frames, cls)
     bg = M.render_plate(shot_plate(n))
     if n in POLE_ONLY:                                                  # the shoe: the floor's two shadow bands
-        f = lambda x0, y0, x1, y1: y0 + (y1 - y0) * (xx - x0) / (x1 - x0)   # (traced in frame 18, static), as checker;
+        f = lambda x0, y0, x1, y1: y0 + (y1 - y0) * (xx - x0) / (x1 - x0)   # (traced in frame 18's 4K, static), as checker;
         band = lambda t, b: (yy >= f(0, t[0], 320, t[1])) & (yy < f(0, b[0], 320, b[1]))   # the pole is drawn in front
-        bg = (band((63, 123), (85, 141)) | band((93, 150), (115, 170))) & ((xx + yy) % 2 == 0)
+        b2 = (yy >= 180 - 0.33 * xx) & (yy < 238 - 0.45 * xx) & (xx < 200)   # the lower one slants the other way
+        bg = (band((68, 133), (122, 168)) | b2) & ((xx + yy) % 2 == 0)
     return bg
 
 
