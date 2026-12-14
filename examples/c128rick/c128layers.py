@@ -131,7 +131,7 @@ def mc_plan(rw, resid, hneed, taken):
 W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
 
-HALO = {6: 25}         # shot -> width of the plain-checker band round him
+HALO = {}              # shot -> width of the plain-checker band round him
 GREY_PAPER = {8}      # shots whose wall's mortar is grey, not white
 POLE = {3: 9, 4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
 
