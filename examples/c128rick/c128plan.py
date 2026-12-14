@@ -353,6 +353,7 @@ def fix_classes(n):
 SYM_GROUPS = [(2, 5), (7,)]            # rose-window shots: (the same view merged), mirrored about its centre
 SYMMETRIC = {k for g in SYM_GROUPS for k in g}
 PLAIN = {4}                            # a backdrop that never worked (a pan past a pole): the 50% blue checker
+STRIP_L, STRIP_R = (5, 90), (345, 450)   # shot 8: seen wall left and right of him (x at 640)
 BROAD = {8}                            # the smiling close-up: broad shapes only
 POLE_ONLY = {3}                        # the shoe close-up: only the pole, no scribbles round the leg
 
@@ -451,34 +452,28 @@ def brick_wall(frames, cls):
     Lc = lab[..., 0]; seen = ~np.isnan(Lc)
     wall = cv2.erode(((lab[..., 2] < 135) & seen).astype(np.uint8), np.ones((21, 21), np.uint8)) > 0
     Lf = np.where(seen, Lc, np.nanmean(Lc)).astype(np.float32); hp = Lf - cv2.GaussianBlur(Lf, (0, 0), 6)
-    ys, xs = np.nonzero(wall); v = hp[ys, xs]; X, Y = xs / 640, ys / 400   # mortar is lighter than the bricks
-    from scipy.optimize import minimize
-    def lin(p, X, Y, g, h): return (p[0] * X + p[1] * Y + p[2]) / (1 + g * X + h * Y)   # a plane in perspective
-    best = None
-    for Py in np.arange(25, 31, 0.25):                                  # courses, flat first: height, tilt, offset
-        for sl in np.arange(-0.12, 0.121, 0.0025):
-            z = (v * np.exp(2j * np.pi * ((ys - sl * xs) % Py) / Py)).mean()
-            if best is None or abs(z) > best[0]: best = (abs(z), Py, sl, np.angle(z))
-    _, Py, sl, a = best; y0 = (a / (2 * np.pi) * Py) % Py
-    fv = lambda p: -abs((v * np.exp(2j * np.pi * lin(p[:3], X, Y, p[3], p[4]))).mean())
-    rv = None
-    for g0 in (-0.3, 0, 0.3):                                           # then in perspective: the courses converge
-        for h0 in (-0.3, 0, 0.3):
-            r = minimize(fv, np.array([-sl * 640 / Py, 400 / Py, -y0 / Py, g0, h0]), method="Nelder-Mead",
-                         options=dict(maxiter=4000, xatol=1e-5, fatol=1e-7))
-            if rv is None or r.fun < rv.fun: rv = r
-    pv = rv.x; g, h = pv[3], pv[4]
-    vv = lin(pv[:3], X, Y, g, h); q = np.floor(vv); fy = vv - q; inner = (fy > 0.2) & (fy < 0.8)
-    fu = lambda p: -abs((v[inner] * np.exp(2j * np.pi * (lin(p, X, Y, g, h) + 0.5 * (q % 2))[inner])).mean()) + 0.05 * max(0, abs(p[1]) - 1)
-    ru = None
-    for Px in np.arange(30, 85, 2.5):                                   # joints, near vertical, staggered half a brick
-        for e0 in (-1, 0, 1):
-            r = minimize(fu, np.array([640 / Px, e0, 0]), method="Nelder-Mead", options=dict(maxiter=3000))
-            if ru is None or r.fun < ru.fun: ru = r
-    yy, xx = np.indices((200, 320)); Xs, Ys = (2 * xx + 0.5) / 640, (2 * yy + 0.5) / 400
-    V = lin(pv[:3], Xs, Ys, g, h); Ub = lin(ru.x, Xs, Ys, g, h) + 0.5 * (np.floor(V) % 2)
-    dV = np.abs(np.gradient(V, axis=0)); dU = np.abs(np.gradient(Ub, axis=1))
-    mortar = (np.abs(V - np.round(V)) < 0.5 * dV) | (np.abs(Ub - np.round(Ub)) < 0.5 * dU)
+    from scipy.signal import find_peaks
+    wl = (lab[..., 2] < 135) & seen
+    def lines(x0, x1):                                                  # mortar heights down a strip of seen wall
+        prof = np.array([hp[y, x0:x1][wl[y, x0:x1]].mean() if wl[y, x0:x1].sum() > (x1 - x0) // 3 else -9
+                         for y in range(400)])
+        pk, _ = find_peaks(prof, distance=18, prominence=1.0)
+        k = np.arange(len(pk)); good = np.r_[True, np.diff(pk) < 1.5 * np.median(np.diff(pk))]   # (none skipped)
+        k = np.cumsum(good) - 1
+        return np.polyfit(k, pk, 1)                                     # height of line k: a + b k
+    (bL, aL), (bR, aR) = lines(*STRIP_L), lines(*STRIP_R)              # left of him and right of him, joined in
+    xL, xR = sum(STRIP_L) / 2, sum(STRIP_R) / 2                         # order: each mortar line a straight line
+    yy, xx = np.indices((200, 320)); X, Y = 2 * xx + 0.5, 2 * yy + 0.5   # (they converge: the wall's perspective)
+    f = (X - xL) / (xR - xL)
+    a, bk = aL + (aR - aL) * f, bL + (bR - bL) * f                      # line k at this x: a + bk k
+    V = (Y - a) / bk                                                    # course coordinate
+    dV = np.abs(np.gradient(V, axis=0))
+    mortar = np.abs(V - np.round(V)) < 0.5 * dV
+    h1 = (bR - bL) / (xR - xL)                                          # course height bk(x) is linear in x; bricks
+    S = np.log(np.abs(bk)) / h1 if abs(h1) > 1e-6 else X / bk           # along a course: x measured in course heights
+    U = S / 1.35 + 0.5 * (np.floor(V) % 2)
+    dU = np.abs(np.gradient(U, axis=1))
+    mortar |= np.abs(U - np.round(U)) < 0.5 * dU
     arch = cv2.resize((np.nan_to_num(lab[..., 2], nan=0) >= 135).astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA)
     arch = cv2.morphologyEx(cv2.morphologyEx(arch, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)), cv2.MORPH_CLOSE,
                             np.ones((9, 9), np.uint8)) > 0
