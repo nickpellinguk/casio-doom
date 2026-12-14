@@ -95,7 +95,46 @@ def a_overlay(ref, want, bg):
     return img, dict(bitmap=by["bitmap"], screen=by["screen"], overlay=ov, positions=pos, sprites=[])
 
 
-def a_mcbitmap(ref, want, bg):
+def bg4(bg):
+    """The hires backdrop in wide pixels: both ink blue, both paper white, mixed (the checker) light blue."""
+    a, b = bg[:, 0::2], bg[:, 1::2]
+    w = np.where(a & b, M.BG_INK, np.where(~a & ~b, M.BG_PAPER, 14))
+    return np.repeat(w, 2, 1)
+
+
+def colour_detail(shown, want, count, most=40, gain_min=40):
+    """Hires sprites of any one colour in the slots left: each greedily where it puts back the most colour
+    difference (Lab distance between what shows and what he should be, over pixels of its colour)."""
+    Ls, Lw = lab(shown), lab(np.where(want >= 0, want, shown))
+    err = np.where(want >= 0, np.linalg.norm(Ls - Lw, axis=-1), 0)
+    img = shown.copy(); out = []; count = count.copy()
+    for _ in range(most):
+        best = None
+        full = np.array([(count[max(0, y - Ly.SLACK):y + 21 + Ly.SLACK] >= 8).any() for y in range(180)])
+        for c in np.unique(want[(want >= 0) & (err > 0)]):
+            g0 = np.where((want == c) & (img != c), err, 0)
+            I = np.pad(g0, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+            g = I[21:, 24:] - I[:-21, 24:] - I[21:, :-24] + I[:-21, :-24]; g[full] = 0
+            y, x = np.unravel_index(g.argmax(), g.shape)
+            if best is None or g[y, x] > best[0]: best = (g[y, x], int(x), int(y), int(c))
+        if best is None or best[0] < gain_min: break
+        _, x, y, c = best
+        m = (want[y:y + 21, x:x + 24] == c) & (img[y:y + 21, x:x + 24] != c)
+        img[y:y + 21, x:x + 24][m] = c; err[y:y + 21, x:x + 24][m] = 0
+        count[max(0, y - Ly.SLACK):y + 21 + Ly.SLACK] += 1
+        mm = np.zeros((21, 24), bool); mm[:m.shape[0], :m.shape[1]] = m
+        out.append((("c", x, y, 0, c), np.packbits(mm, axis=1).ravel()))
+    return img, out
+
+
+def a_mc4hires(ref, want, bg, static={}):
+    """Backdrop in four-colour mode (static), his colour in the same bitmap, detail by hires sprites: black outline
+    first, then sprites of other single colours wherever slots are left."""
+    if "b" not in static: static["b"] = bg4(bg)
+    return a_mcbitmap(np.where(want >= 0, want, static["b"]), want, bg, detail=True)
+
+
+def a_mcbitmap(ref, want, bg, detail=False):
     a, b = ref[:, 0::2], ref[:, 1::2]
     w = np.where(a == b, a, np.where(a == M.BLACK, b, np.where(b == M.BLACK, a, a)))
     out = w.copy(); cols = np.zeros((25, 40, 3), int)
@@ -108,8 +147,9 @@ def a_mcbitmap(ref, want, bg):
             out[cy * 8:cy * 8 + 8, cx * 4:cx * 4 + 4] = lut[c]; cols[cy, cx, :len(have) - 1] = have[1:]
     shown = np.repeat(out, 2, 1)
     hneed = (want == M.BLACK) & (shown != M.BLACK)
-    hs, hp, _ = Ly.hires_layer(hneed, np.zeros(264, int))
-    img = np.where(hs, M.BLACK, shown)
+    hs, hp, cnt = Ly.hires_layer(hneed, np.zeros(264, int))
+    img = np.where(hs, M.BLACK, shown); extra = []
+    if detail: img, extra = colour_detail(img, want, cnt)
     code = np.zeros((200, 160), np.uint8)                              # 2 bits a wide pixel: which of the four
     for cy in range(25):
         for cx in range(40):
@@ -119,7 +159,7 @@ def a_mcbitmap(ref, want, bg):
     cb = code.reshape(25, 8, 40, 4).transpose(0, 2, 1, 3)
     bm = ((cb[..., 0] << 6) | (cb[..., 1] << 4) | (cb[..., 2] << 2) | cb[..., 3]).astype(np.uint8).ravel()
     sc = ((cols[..., 0] << 4) | cols[..., 1]).astype(np.uint8).ravel(); cr = cols[..., 2].astype(np.uint8).ravel()
-    sp = sprite_bytes(dict(hpicks=hp, hs=hs, picks=[], mc=np.full((200, 320), -1), s2=0))
+    sp = sprite_bytes(dict(hpicks=hp, hs=hs, picks=[], mc=np.full((200, 320), -1), s2=0)) + extra
     return img, dict(bitmap=bm, screen=sc, colour=cr, sprites=sp)
 
 
@@ -154,7 +194,7 @@ def a_sprites(ref, want, bg, static={}):
                      sprites=sprite_bytes(dict(hpicks=hp, hs=hs, picks=picks, mc=mc, s2=s2)))
 
 
-APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("overlay", a_overlay), ("mcbitmap", a_mcbitmap), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
+APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("overlay", a_overlay), ("mcbitmap", a_mcbitmap), ("mc4+hires", a_mc4hires), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
               ("layered", a_layered), ("sprites", a_sprites)]
 
 
