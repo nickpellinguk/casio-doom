@@ -69,6 +69,12 @@ def backdrop(frames, cls, thr=2.5):
     seen = (~np.array(M)).sum(0)                                  # seen in too few frames: edges of him echo there
     pl[seen < max(2, int(0.4 * len(frames) + 0.5))] = np.nan
     hole = np.isnan(pl)
+    if hole.any():                                                # first fall back to a tight mask's median
+        with np.errstate(all="ignore"):
+            T = [cv2.resize((c != 0).astype(np.uint8), (2560, 1600), interpolation=cv2.INTER_NEAREST) for c in cls]
+            T = [cv2.dilate(t, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))) > 0 for t in T]
+            p2 = np.nanmedian(np.where(np.array(T), np.nan, np.array(F)), 0)
+        pl = np.where(hole, p2, pl); hole = np.isnan(pl)
     if hole.any():                                                # never seen: inpainted from the wall around it
         sm = cv2.resize(np.nan_to_num(pl, nan=0).astype(np.uint8), (640, 400), interpolation=cv2.INTER_AREA)
         hm = cv2.dilate(cv2.resize(hole.astype(np.uint8), (640, 400), interpolation=cv2.INTER_NEAREST), np.ones((5, 5), np.uint8))
