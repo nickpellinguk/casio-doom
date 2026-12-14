@@ -129,11 +129,16 @@ def mc_plan(rw, resid, hneed, taken):
 W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
 
-def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
+POLE = {4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
+
+
+def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None):
     """Hires and multicolour planned together: for each number of hires sprites placed first (their slots taken
     from the multicolour tiler), tile the colour around them, top up hires in what is left, and keep the cheapest
     by a cost on altered edge cells and colour falling back to cell paper. Edge pixels no sprite reached (white
     specks inside him, mostly on the shoulders) are drawn black: their cell's ink turns black."""
+    if pole is not None:                                           # the pole's column: nothing of his to plan there
+        want = want.copy(); want[:, pole * 8:pole * 8 + 8] = -1
     bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want)
     rw = np.where(resid, want, -1)
     o2 = (rw >= 0) & (rw != M.LRED)
@@ -158,6 +163,10 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40)):
     busy = cells(bg & (want < 0)).sum(-1) > 6                     # backdrop ink there would all turn black (a dark
     bb = np.repeat(np.repeat(busy, 8, 0), 8, 1)                    # box flashing round him): keep its ink blue
     bits = np.where(ab, bits | left, bits); ink = np.where(ab & ~bb, M.BLACK, ink)
+    if pole is not None:                                           # bitmap cells: light grey ink, black paper edges
+        sl = np.s_[:, pole * 8:pole * 8 + 8]
+        bits[sl] = False; bits[:, pole * 8 + 1:pole * 8 + 7] = True; ink[sl] = M.LGREY; paper[sl] = M.BLACK
+        hs = hs.copy(); hs[sl] = False; mc = mc.copy(); mc[sl] = -1
     img = np.where(bits, ink, paper)
     img = np.where(~bits & (mc >= 0), mc, img)                     # multicolour: behind the bitmap's ink
     img = np.where(hs, M.BLACK, img)                               # hires: in front
@@ -174,7 +183,7 @@ def main():
     pics, ovs = [], []
     for i, c in zip(frames, cls):
         want = P.target(i, c, hb)
-        img, picks, hpicks, alt, st = frame(bg, want)
+        img, picks, hpicks, alt, st = frame(bg, want, pole=POLE.get(n))
         rgb = M.PAL[img]; pics.append(rgb)
         o = (rgb * 0.55).astype(np.uint8)
         for p in picks:
