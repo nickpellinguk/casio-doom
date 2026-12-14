@@ -255,7 +255,9 @@ def main():
         br = np.isin(cls[j], (4, 5)) & (g > 120)
         nl, lb, st, _ = cv2.connectedComponentsWithStats(br.astype(np.uint8))
         for k in range(1, nl):
-            if st[k, 4] > 150 and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
+            x, y, w, h = st[k, :4]                                       # ...that reach the screen edge (a collar never does)
+            border = x == 0 or y == 0 or x + w >= 320 or y + h >= 200
+            if st[k, 4] > 150 and border and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
     bg, hole = M.backdrop(frames, cls)
     pics, over, tg = [], [], []
     bases = []                                                          # one hair hue for the whole shot (it flickered)
