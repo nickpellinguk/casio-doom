@@ -41,6 +41,8 @@ def target(i, c, hairbase=None):
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     skin = np.isin(c, (2, 3)) & fig
+    dark = skin & (px[..., 0] < 75)                            # "skin" that dark is jacket the segmenter mistook
+    skin &= ~dark; c = np.where(dark, 4, c)                    # (it came out olive): clothes
     d[skin, CHOICE.index(M.LRED)] *= 0.5                      # skin prefers the shared skin colour
     for k in (1, 11, 12, 15, 6, 14): d[skin, CHOICE.index(k)] = 1e9   # ...never white, grey or blue (washed-out faces)
     d[:, :, CHOICE.index(7)] = 1e9                              # yellow: only the blonde ramp
@@ -50,8 +52,20 @@ def target(i, c, hairbase=None):
     want = np.where(fig, np.array(CHOICE)[d.argmin(-1)], -1)
     gb = cv2.GaussianBlur(g4, (0, 0), 2)
     dog = (cv2.GaussianBlur(gb, (0, 0), 16) - gb).reshape(200, 8, 320, 8)
-    lines = np.where(np.isin(c, (2, 3)), (dog > 4).mean((1, 3)) >= 0.3, (dog > 7).mean((1, 3)) >= 0.3)  # fainter on faces
+    lines = (dog > 7).mean((1, 3)) >= 0.3
+    sk = np.isin(c, (2, 3)) & fig                                  # a low-contrast face (the dancer's) gets fainter
+    if sk.sum() > 200 and (lines & sk).mean() / sk.mean() < 0.04:    # lines too; a well-lit one keeps the usual
+        lines = np.where(sk, (dog > 4).mean((1, 3)) >= 0.3, lines)
     hair = (c == 1) & fig
+    nl, lb, st, _ = cv2.connectedComponentsWithStats(hair.astype(np.uint8))   # stray "hair" (on a shoulder, a
+    if nl > 1:                                                                 # sleeve) is clothes: greys
+        near = cv2.dilate((c == 3).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0   # hair is by the face
+        ok = [k for k in range(1, nl) if (near & (lb == k)).any()]
+        big = max([st[k, 4] for k in ok], default=0)
+        small = np.isin(lb, [k for k in range(1, nl) if k not in ok or st[k, 4] < 0.3 * big])
+        hair &= ~small
+        gi = [CHOICE.index(k) for k in (M.BLACK, 11, M.GREY, M.LGREY)]
+        want = np.where(small, np.array(CHOICE)[np.array(gi)[d[..., gi].argmin(-1)]], want)
     if hair.sum() > 200:                                           # hair: one hue, shaded by checkers with the shared
         Lh = px[..., 0]; t1, t2 = np.percentile(Lh[hair], (30, 80))     # light red and black (no hue patchwork)
         blonde = np.median(Lh[hair]) > 135
@@ -268,8 +282,15 @@ def prepare(n):
     for j, i in enumerate(frames if n in MATTE_SHOTS else []):         # cropped as the 4K frames were, then merged:
         m = mt[i][int(384 / 9 * 0.3):int(384 / 9 * 0.3) + 341]          # what they add (a lone trouser leg) is clothes,
         m = cv2.resize(m.astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA) > 0   # less small blobs
-        if n in MATTE_ONLY:                                             # the matte is the figure: what the segmenter
-            cls[j] = np.where(m, np.where(np.isin(cls[j], (2, 3)), cls[j], 4), 0)   # calls hair there is clothes too
+        if n in MATTE_ONLY:                                             # the matte is the figure, less the bluish light
+            lab = cv2.cvtColor(cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA),
+                               cv2.COLOR_BGR2LAB).astype(int)           # floor and its shadow round the shoe; all of it
+            dk = np.nonzero((m & (lab[..., 0] < 100)).sum(1) > 20)[0]   # (below the shoe's top: the trousers keep
+            st0 = dk.min() if len(dk) else 0                            # their bluish highlights)
+            blu = (lab[..., 2] < 118) & (lab[..., 0] > 120); blu[:st0] = False
+            m &= ~blu                                                   # clothes (no hair or skin in a shoe close-up)
+            m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+            cls[j] = np.where(m, 4, 0)
             continue
         f0 = cls[j] != 0                                                # the segmenter's figure, less far-off bits (a lamp)
         nl, lb, st, _ = cv2.connectedComponentsWithStats(f0.astype(np.uint8))

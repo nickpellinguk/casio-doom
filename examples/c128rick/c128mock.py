@@ -64,6 +64,17 @@ def backdrop(frames, cls, thr=2.5):
         F.append(cv2.cvtColor(cv2.imread(os.path.join(HI, f"{i}.png")), cv2.COLOR_BGR2GRAY).astype(np.float32))
         m = cv2.resize((c != 0).astype(np.uint8), (2560, 1600), interpolation=cv2.INTER_NEAREST)
         M.append(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (161, 161))) > 0)   # wide: no ghost edges
+    sm = lambda a: cv2.resize(a, (640, 400), interpolation=cv2.INTER_AREA)
+    ref = len(F) // 2; win = cv2.createHanningWindow((640, 400), cv2.CV_32F)
+    def flat(j):                                                  # the frame with him blanked out, for alignment
+        g = sm(F[j]); m = sm(M[j].astype(np.float32)) > 0
+        return np.where(m, g[~m].mean() if (~m).any() else g.mean(), g).astype(np.float32)
+    sh = [cv2.phaseCorrelate(flat(ref), flat(j), win)[0] for j in range(len(F))]
+    if max(abs(dx) + abs(dy) for dx, dy in sh) > 3:              # a camera pan: line the frames up on the middle one
+        for j, (dx, dy) in enumerate(sh):                        # first (else poles and edges smear into ghosts)
+            T = np.float32([[1, 0, -4 * dx], [0, 1, -4 * dy]])
+            F[j] = cv2.warpAffine(F[j], T, (2560, 1600), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            M[j] = cv2.warpAffine(M[j].astype(np.uint8), T, (2560, 1600), flags=cv2.INTER_NEAREST, borderValue=1) > 0
     with np.errstate(all="ignore"):
         pl = np.nanmedian(np.where(np.array(M), np.nan, np.array(F)), 0)
     seen = (~np.array(M)).sum(0)                                  # seen in too few frames: edges of him echo there

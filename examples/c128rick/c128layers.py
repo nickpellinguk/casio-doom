@@ -63,6 +63,8 @@ def mix(v, have):
     o = [(np.linalg.norm(L[a] - L[v]), a, None) for a in have]
     o += [(np.linalg.norm((L[a] + L[b]) / 2 - L[v]) + 4, a, b) for i, a in enumerate(have) for b in have[i + 1:]]
     if v != M.LRED: o = [q for q in o if q[1] != M.LRED or q[2] is not None] or o
+    GR = (M.BLACK, M.WHITE, 11, M.GREY, M.LGREY)                  # greys only ever from greys (no brown flashes)
+    if v in GR: o = [q for q in o if q[1] in GR and (q[2] is None or q[2] in GR)] or o
     return min(o)
 
 
