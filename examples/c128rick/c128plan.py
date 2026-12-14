@@ -23,7 +23,8 @@ SLACK = 2
 MATTE_SHOTS = {3, 9}
 DARK_SHOTS = {4}                                           # shots whose dark clothes need adding by darkness
 LIGHT_CLOTHES = {3, 8, 9, 10}
-RIM_FRAMES = range(93, 99)                                 # shot 8's blue rim-lit face                                 # shots whose clothes are genuinely light
+RIM_FRAMES = range(93, 99)
+WARM_FRAMES = range(66, 93)                                # the blurred hand (shot 7) only: lit jackets stay grey                                 # shot 8's blue rim-lit face                                 # shots whose clothes are genuinely light
 HEADLESS = {4}                                             # close-ups with no head: no hair, no face
 MATTE_ONLY = {3}                                           # ...and those where it alone is the figure                                         # shots whose figure needs the Spectrum mattes
 
@@ -43,7 +44,7 @@ def target(i, c, hairbase=None):
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
     lab4 = cv2.cvtColor(np.uint8(rgb[..., ::-1]), cv2.COLOR_BGR2LAB).astype(int)
-    warm = np.isin(c, (4, 5)) & fig & (lab4[..., 1] >= 143) & (lab4[..., 2] >= 132)   # a motion-blurred hand the
+    warm = (i in WARM_FRAMES) & np.isin(c, (4, 5)) & fig & (lab4[..., 1] >= 143) & (lab4[..., 2] >= 132)   # a motion-blurred hand the
     c = np.where(warm, 2, c)                                   # segmenter calls clothes (it came out grey): skin
     skin = np.isin(c, (2, 3)) & fig
     dark = skin & (px[..., 0] < 75)                            # "skin" that dark is jacket the segmenter mistook

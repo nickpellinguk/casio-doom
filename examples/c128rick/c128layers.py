@@ -131,6 +131,7 @@ def mc_plan(rw, resid, hneed, taken):
 W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
 
+HALO = {6: 25}         # shot -> width of the plain-checker band round him
 GREY_PAPER = {8}      # shots whose wall's mortar is grey, not white
 POLE = {3: 9, 4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
 
@@ -186,7 +187,12 @@ def main():
     pics, ovs = [], []
     for i, c in zip(frames, cls):
         want = P.target(i, c, hb)
-        img, picks, hpicks, alt, st = frame(bg, want, pole=POLE.get(n), grey_paper=n in GREY_PAPER)
+        bgf = bg
+        if n in HALO:                                                # the plate is unreliable right round his head:
+            yy, xx = np.indices(bg.shape)                            # plain checker in a band around him
+            near = cv2.dilate((want >= 0).astype(np.uint8), np.ones((HALO[n], HALO[n]), np.uint8)) > 0
+            bgf = np.where(near, (xx + yy) % 2 == 0, bg)
+        img, picks, hpicks, alt, st = frame(bgf, want, pole=POLE.get(n), grey_paper=n in GREY_PAPER)
         rgb = M.PAL[img]; pics.append(rgb)
         o = (rgb * 0.55).astype(np.uint8)
         for p in picks:
