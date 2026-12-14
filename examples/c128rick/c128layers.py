@@ -1,0 +1,164 @@
+"""Layered C128 (VIC-II, PAL) Rick: bitmap detail, hires edge sprites, multicolour colour underneath.
+
+Three layers per frame, back to front as the VIC-II draws them:
+  * multicolour sprites with sprite-behind-background priority: Rick's colour. They show only through the
+    bitmap's paper (0) pixels, so they never need black: shared 01 light red (skin), shared 11 the frame's
+    commonest other colour, 10 the sprite's own.
+  * the hires bitmap. Cells wholly inside Rick are rewritten: ink black for his detail lines, paper his commonest
+    fill colour there (so flat areas need no sprite at all). Cells on his edge keep the backdrop's pixels outside
+    him (blue ink on white) and are cleared under him, so the sprites behind show through.
+  * hires sprites (one colour, 1-px pixels) in front: black outline and detail in the edge cells, where the ink
+    belongs to the backdrop. Lower sprite numbers than the multicolour ones, so they win where they overlap.
+Never more than 8 sprites on a raster line, with 2 lines' slack where a slot is re-used. What no sprite reaches:
+interior colour falls back to the cell's paper; edge outline left over turns its cell's ink black ("altered edge
+cells", backdrop lines in it drawn black) - the count to keep small.
+
+    python3 examples/c128rick/c128layers.py [shot]   -> out/c128/L/frames{shot}.npy, plan{shot}.png
+"""
+import os, sys
+import numpy as np, cv2
+sys.path.insert(0, os.path.dirname(__file__))
+import c128mock as M
+import c128plan as P
+
+OUT = os.path.join(M.OUT, "L")
+SLACK = P.SLACK
+
+
+def cells(a):
+    return a.reshape(25, 8, 40, 8).transpose(0, 2, 1, 3).reshape(25, 40, 64)
+
+
+def uncells(a):
+    return a.reshape(25, 40, 8, 8).transpose(0, 2, 1, 3).reshape(200, 320)
+
+
+def bitmap(bg, want):
+    """-> bits, ink, paper (200x320 each, per pixel), interior / edge cell masks (25x40), hires-need, residual."""
+    F = want >= 0
+    cF, cw, cb = cells(F), cells(want), cells(bg)
+    inner = cF.all(-1); edge = cF.any(-1) & ~inner
+    bits, ink, paper = cb.copy(), np.full(cb.shape, M.BG_INK), np.full(cb.shape, M.BG_PAPER)
+    # interior: black lines as ink, commonest other colour as paper
+    for cy, cx in zip(*np.nonzero(inner)):
+        w = cw[cy, cx]; nb = w[w != M.BLACK]
+        p = np.bincount(nb, minlength=16).argmax() if len(nb) else M.BLACK
+        bits[cy, cx] = w == M.BLACK; ink[cy, cx] = M.BLACK; paper[cy, cx] = p
+    # edge: backdrop outside him; under him cleared. If no backdrop ink is left outside, his black goes in the ink.
+    clean = edge & ~(cb & ~cF).any(-1)
+    for cy, cx in zip(*np.nonzero(edge)):
+        b = cb[cy, cx] & ~cF[cy, cx]
+        if clean[cy, cx]: b = b | (cw[cy, cx] == M.BLACK); ink[cy, cx] = M.BLACK
+        bits[cy, cx] = b
+    bits, ink, paper = uncells(bits), uncells(ink), uncells(paper)
+    shown = np.where(bits, ink, paper)
+    resid = F & (want != M.BLACK) & (shown != want)               # colour the bitmap can't give: sprites behind
+    hneed = F & (want == M.BLACK) & (shown != M.BLACK)            # black it can't give: hires sprites in front
+    return bits, ink, paper, inner, edge, hneed, resid
+
+
+def mix(v, have):
+    """Best way to show colour v from the colours a sprite has: (err, a, b or None for a checker)."""
+    L = P.LAB
+    o = [(np.linalg.norm(L[a] - L[v]), a, None) for a in have]
+    o += [(np.linalg.norm((L[a] + L[b]) / 2 - L[v]) + 4, a, b) for i, a in enumerate(have) for b in have[i + 1:]]
+    if v != M.LRED: o = [q for q in o if q[1] != M.LRED or q[2] is not None] or o
+    return min(o)
+
+
+def mc_layer(want, resid, picks, s2):
+    """Multicolour sprites over the residual: -> 200x320 colour (-1 transparent)."""
+    rw = np.where(resid, want, -1)
+    claim = np.full((200, 320), -1)
+    for n, p in enumerate(picks):
+        for a, b, x in P.segs(p):
+            w = P.SIZES[p[2]][0]; r = claim[a:b, x:x + w]; r[(r < 0) & resid[a:b, x:x + w]] = n
+    spr = np.full((200, 320), -1); owns = {}
+    for n, p in enumerate(picks):
+        x, y, k = p[:3]; w, h, pw, ph = P.SIZES[k]
+        mine = claim == n; fat = []
+        for a, b, sx in P.segs(p):
+            for yy in range(a, min(b, 200), ph):
+                for xx in range(sx, min(sx + w, 320), pw):
+                    m = mine[yy:yy + ph, xx:xx + pw]
+                    if m.any(): fat.append((yy, xx, int(np.bincount(rw[yy:yy + ph, xx:xx + pw][m]).argmax())))
+        vs = np.bincount([f[2] for f in fat], minlength=16)
+        cands = [int(c) for c in np.argsort(-vs)[:5] if vs[c] and c not in (M.LRED, s2)] or [s2]
+        par = owns.get((x, y - h, k))
+        if par is not None and par not in cands: cands.append(par)
+        err = lambda o: sum(vs[v] * mix(v, (M.LRED, s2, o))[0] for v in range(16) if vs[v])
+        own = min(cands, key=lambda o: err(o) * (0.85 if o == par else 1.0)); owns[(x, y, k)] = own
+        for yy, xx, v in fat:
+            _, a2, b2 = mix(v, (M.LRED, s2, own))
+            c = a2 if (b2 is None or ((xx // pw) + (yy // ph)) % 2 == 0) else b2
+            spr[yy:yy + ph, xx:xx + pw] = c                        # whole fat pixel (2 px): it is behind the bitmap
+    return spr
+
+
+def hires_layer(hneed, count, gain_min=6, most=40):
+    """Black hires sprites in free slots, greedily over the black the bitmap can't give -> mask, [(x, y)]."""
+    need = hneed.copy(); count = count.copy(); out = []; spr = np.zeros((200, 320), bool)
+    for _ in range(most):
+        I = np.pad(need.astype(np.int32), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        g = I[21:, 24:] - I[:-21, 24:] - I[21:, :-24] + I[:-21, :-24]
+        full = np.array([(count[max(0, y - SLACK):y + 21 + SLACK] >= 8).any() for y in range(g.shape[0])])
+        g[full] = 0
+        y, x = np.unravel_index(g.argmax(), g.shape)
+        if g[y, x] < gain_min: break
+        spr[y:y + 21, x:x + 24] |= need[y:y + 21, x:x + 24]; need[y:y + 21, x:x + 24] = False
+        count[max(0, y - SLACK):y + 21 + SLACK] += 1; out.append((int(x), int(y)))
+    return spr, out, count
+
+
+def frame(bg, want):
+    bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want)
+    rw = np.where(resid, want, -1)
+    s2 = np.bincount(rw[(rw >= 0) & (rw != M.LRED)], minlength=16).argmax() if ((rw >= 0) & (rw != M.LRED)).any() else M.GREY
+    best = None
+    for dx in range(0, 24, 2):                                     # grid offset: fewest residual pixels uncovered,
+        for dy in range(0, 21, 3):                                 # then fewest sprites
+            if not resid.any(): break
+            pk, _, ct = P.plan_bands(rw, dx, dy)
+            cov = np.zeros((200, 320), bool)
+            for p in pk:
+                for a, b, x in P.segs(p): cov[a:b, x:x + P.SIZES[p[2]][0]] = True
+            key = ((resid & ~cov).sum() + 0.5 * (hneed & (ct[:200, None] >= 7)).sum(), len(pk))
+            if best is None or key < best[0]: best = (key, pk, ct)
+    picks, count = (best[1], best[2]) if best else ([], np.zeros(264, int))
+    mc = mc_layer(want, resid, picks, s2)
+    hs, hpicks, count2 = hires_layer(hneed, count)
+    left = hneed & ~hs                                             # outline no hires sprite reached: its cell's ink
+    alt = cells(left).sum(-1) >= 2                                 # turns black (backdrop lines there go black too)
+    ab = np.repeat(np.repeat(alt, 8, 0), 8, 1)
+    bits = np.where(ab, bits | left, bits); ink = np.where(ab, M.BLACK, ink)
+    img = np.where(bits, ink, paper)
+    img = np.where(~bits & (mc >= 0), mc, img)                     # multicolour: behind the bitmap's ink
+    img = np.where(hs, M.BLACK, img)                               # hires: in front
+    st = dict(mc=len(picks), hires=len(hpicks), inner=int(inner.sum()), edge=int(edge.sum()), altered=int(alt.sum()),
+              resid_left=int((resid & (mc < 0)).sum()), black_left=int((left & ~ab).sum()), maxline=int(count2[:200].max()),
+              s2=int(s2))
+    return img, picks, hpicks, alt, st
+
+
+def main():
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    os.makedirs(OUT, exist_ok=True)
+    frames, cls, bg, hb = P.prepare(n)
+    pics, ovs = [], []
+    for i, c in zip(frames, cls):
+        want = P.target(i, c, hb)
+        img, picks, hpicks, alt, st = frame(bg, want)
+        rgb = M.PAL[img]; pics.append(rgb)
+        o = (rgb * 0.55).astype(np.uint8)
+        for p in picks:
+            for a, b, x in P.segs(p): cv2.rectangle(o, (x, a), (x + P.SIZES[p[2]][0] - 1, b - 1), (255, 0, 255), 1)
+        for x, y in hpicks: cv2.rectangle(o, (x, y), (x + 23, y + 20), (255, 255, 255), 1)
+        for cy, cx in zip(*np.nonzero(alt)): cv2.rectangle(o, (cx * 8, cy * 8), (cx * 8 + 7, cy * 8 + 7), (255, 0, 0), -1)
+        ovs.append(o)
+        print(f"frame {i}: " + ", ".join(f"{k} {v}" for k, v in st.items()), flush=True)
+    np.save(os.path.join(OUT, f"frames{n}.npy"), np.array(pics))
+    np.save(os.path.join(OUT, f"over{n}.npy"), np.array(ovs))
+
+
+if __name__ == "__main__":
+    main()

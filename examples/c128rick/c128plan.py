@@ -256,8 +256,8 @@ def hires_pass(img, want, count, gain_min=24, most=24):
     return img, out
 
 
-def main():
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+def prepare(n):
+    """A shot's frames, corrected class maps, backdrop (ink mask) and hair hue."""
     frames = list(M.SHOTS[n]); M.extract(frames)
     cls = M.classes(frames)
     mt = np.load(os.path.join(M.ROOT, "out", "zx", "mattes.npy"))     # the Spectrum version's corrected mattes (4:3)
@@ -302,12 +302,18 @@ def main():
             border = x == 0 or y == 0 or x + w >= 320 or y + h >= 200
             if st[k, 4] > 150 and border and (edge & (lb == k)).sum() > 10: cls[j][lb == k] = 0
     bg, hole = M.backdrop(frames, cls)
-    pics, over, tg, ovc = [], [], [], []
     bases = []                                                          # one hair hue for the whole shot (it flickered)
     for i, c in zip(frames, cls):
         target.base = None; target(i, c)
         if target.base is not None: bases.append(target.base)
     hb = max(set(bases), key=bases.count) if bases else None
+    return frames, cls, bg, hb
+
+
+def main():
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    frames, cls, bg, hb = prepare(n)
+    pics, over, tg, ovc = [], [], [], []
     for i, c in zip(frames, cls):
         want = target(i, c, hb)
         cw = want.reshape(25, 8, 40, 8).transpose(0, 2, 1, 3).reshape(25, 40, 64)
