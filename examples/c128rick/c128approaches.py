@@ -55,6 +55,24 @@ def a_bitmap(ref, want, bg):
                      sprites=[])
 
 
+def a_bm_hires(ref, want, bg):
+    """Hires bitmap for the colour, black hires sprites for his outline and lines: the cells' two colours go to
+    real colours wherever the sprites can give the black."""
+    hneed0 = want == M.BLACK
+    hs, hp, _ = Ly.hires_layer(hneed0, np.zeros(264, int))
+    fill = ref.copy()                                                  # where a sprite gives the black, the cell
+    blk = hs & hneed0                                                  # sees the colour round it instead
+    if blk.any():
+        near = cv2.dilate(np.where(blk, 0, fill + 1).astype(np.uint8), np.ones((3, 3), np.uint8)) - 1
+        for _ in range(4):
+            fill = np.where(blk & (fill == M.BLACK), near, fill).clip(0, 15)
+            near = cv2.dilate(fill.astype(np.uint8) + 1, np.ones((3, 3), np.uint8)) - 1
+    img, by = a_bitmap(fill, want, bg)
+    img = np.where(hs, M.BLACK, img)
+    by["sprites"] = sprite_bytes(dict(hpicks=hp, hs=hs, picks=[], mc=np.full((200, 320), -1), s2=0))
+    return img, by
+
+
 def a_mcbitmap(ref, want, bg):
     a, b = ref[:, 0::2], ref[:, 1::2]
     w = np.where(a == b, a, np.where(a == M.BLACK, b, np.where(b == M.BLACK, a, a)))
@@ -114,12 +132,14 @@ def a_sprites(ref, want, bg, static={}):
                      sprites=sprite_bytes(dict(hpicks=hp, hs=hs, picks=picks, mc=mc, s2=s2)))
 
 
-APPROACHES = [("bitmap", a_bitmap), ("mcbitmap", a_mcbitmap), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
+APPROACHES = [("bitmap", a_bitmap), ("bm+hires", a_bm_hires), ("mcbitmap", a_mcbitmap), ("bm+mc", lambda r, w, b: a_layered(r, w, b, 0, False)),
               ("layered", a_layered), ("sprites", a_sprites)]
 
 
 def main():
     n = int(sys.argv[1])
+    global APPROACHES
+    if len(sys.argv) > 2: APPROACHES = [a for a in APPROACHES if a[0] in sys.argv[2].split(",")]
     frames, cls, bg, hb = P.prepare(n)
     under = np.where(bg, M.BG_INK, M.BG_PAPER)
     res = {k: dict(whole=0, delta=0, parts={}, de=[], defig=[], spr=0) for k, _ in APPROACHES}
@@ -156,7 +176,7 @@ def main():
     sheet = np.vstack(rows)[..., ::-1].astype(np.uint8)
     for j, (name, _) in enumerate(APPROACHES):
         cv2.putText(sheet, name, (4, j * 200 + 16), 0, 0.5, (0, 255, 255), 1)
-    cv2.imwrite(os.path.join(M.OUT, f"approaches{n}.png"), cv2.resize(sheet, (1280, 2000), interpolation=cv2.INTER_NEAREST))
+    cv2.imwrite(os.path.join(M.OUT, f"approaches{n}.png"), cv2.resize(sheet, (1280, 400 * len(APPROACHES)), interpolation=cv2.INTER_NEAREST))
 
 
 if __name__ == "__main__":
