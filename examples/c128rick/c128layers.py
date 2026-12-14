@@ -33,12 +33,14 @@ def uncells(a):
     return a.reshape(25, 40, 8, 8).transpose(0, 2, 1, 3).reshape(200, 320)
 
 
-def bitmap(bg, want):
+def bitmap(bg, want, grey_paper=False):
     """-> bits, ink, paper (200x320 each, per pixel), interior / edge cell masks (25x40), hires-need, residual."""
     F = want >= 0
     cF, cw, cb = cells(F), cells(want), cells(bg)
     inner = cF.all(-1); edge = cF.any(-1) & ~inner
     bits, ink, paper = cb.copy(), np.full(cb.shape, M.BG_INK), np.full(cb.shape, M.BG_PAPER)
+    if grey_paper:                                                 # a dim wall: its gaps grey, lit cells left white
+        paper[cb.sum(-1) > 32] = M.GREY
     # interior: black lines as ink, commonest other colour as paper
     for cy, cx in zip(*np.nonzero(inner)):
         w = cw[cy, cx]; nb = w[w != M.BLACK]
@@ -129,17 +131,18 @@ def mc_plan(rw, resid, hneed, taken):
 W_ALT, W_INNER = 40, 0.3     # an altered edge cell (ink turned black); a pixel of his shown as its cell's paper
 
 
+GREY_PAPER = {8}      # shots whose wall's mortar is grey, not white
 POLE = {4: 9}          # shot -> character column of a mic-stand pole drawn in front of everything (x 72-79)
 
 
-def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None):
+def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False):
     """Hires and multicolour planned together: for each number of hires sprites placed first (their slots taken
     from the multicolour tiler), tile the colour around them, top up hires in what is left, and keep the cheapest
     by a cost on altered edge cells and colour falling back to cell paper. Edge pixels no sprite reached (white
     specks inside him, mostly on the shoulders) are drawn black: their cell's ink turns black."""
     if pole is not None:                                           # the pole's column: nothing of his to plan there
         want = want.copy(); want[:, pole * 8:pole * 8 + 8] = -1
-    bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want)
+    bits, ink, paper, inner, edge, hneed, resid = bitmap(bg, want, grey_paper)
     rw = np.where(resid, want, -1)
     o2 = (rw >= 0) & (rw != M.LRED)
     s2 = np.bincount(rw[o2], minlength=16).argmax() if o2.any() else M.GREY
@@ -183,7 +186,7 @@ def main():
     pics, ovs = [], []
     for i, c in zip(frames, cls):
         want = P.target(i, c, hb)
-        img, picks, hpicks, alt, st = frame(bg, want, pole=POLE.get(n))
+        img, picks, hpicks, alt, st = frame(bg, want, pole=POLE.get(n), grey_paper=n in GREY_PAPER)
         rgb = M.PAL[img]; pics.append(rgb)
         o = (rgb * 0.55).astype(np.uint8)
         for p in picks:

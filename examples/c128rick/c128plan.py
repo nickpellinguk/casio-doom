@@ -465,7 +465,7 @@ def brick_wall(frames, cls):
     arch = cv2.resize((np.nan_to_num(lab[..., 2], nan=0) >= 135).astype(np.uint8), (320, 200), interpolation=cv2.INTER_AREA)
     arch = cv2.morphologyEx(cv2.morphologyEx(arch, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)), cv2.MORPH_CLOSE,
                             np.ones((9, 9), np.uint8)) > 0
-    return ~arch & (~mortar | ((xx + yy) % 2 == 0))                    # dark bricks, half-lit mortar
+    return ~arch & ~mortar                                              # dark bricks, mortar the (grey) paper
 
 
 def shot_backdrop(n, frames, cls):
