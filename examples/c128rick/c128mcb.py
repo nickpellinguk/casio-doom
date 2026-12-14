@@ -12,14 +12,19 @@ import c128layers as Ly
 MCB_SHOTS = {8, 9, 10}
 BGPAL = [0, 1, 2, 6, 8, 9, 11, 12, 14, 15]                          # night colours the backdrop may use
 GR = (0, 1, 11, 12, 15)
+DARKEN_DROP = (14, 15)                                              # shots 9-10: left out
 
 
 def backdrop(n, i, bgmask):
     """The frame outside Rick in palette colours (no lift: the night stays dark)."""
     f = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA)
     lab = cv2.cvtColor(f, cv2.COLOR_BGR2LAB).astype(float)
-    d = ((lab[:, :, None] - P.LAB[BGPAL][None, None]) ** 2).sum(-1)
-    q = np.array(BGPAL)[d.argmin(-1)]
+    pal = [k for k in BGPAL if n == 8 or k not in DARKEN_DROP]
+    d = ((lab[:, :, None] - P.LAB[pal][None, None]) ** 2).sum(-1)
+    q = np.array(pal)[d.argmin(-1)]
+    if n != 8:                                                      # the arcade: anything bluish is deep blue (or
+        L = lab[..., 0]; blu = lab[..., 2] < 122                    # black where dark, pale blue only where lit)
+        q = np.where(blu, np.where(L < 32, M.BLACK, np.where(L > 150, 14, M.BLUE)), q)
     if n == 8:                                                      # the rebuilt wall: blue bricks, grey mortar;
         warm = cv2.morphologyEx((lab[..., 2] >= 135).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
         q = np.where(warm, q, np.where(bgmask, M.BLUE, 11))         # the lit arch as seen
