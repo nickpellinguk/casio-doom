@@ -54,8 +54,75 @@ def frame(want, bgc):
     shown = np.repeat(out, 2, 1)
     hneed = (want == M.BLACK) & (shown != M.BLACK)
     hs, hp, cnt = Ly.hires_layer(hneed, np.zeros(264, int))
-    img = np.where(hs, M.BLACK, shown)
-    return img, dict(hires=len(hp), black_missed=int((hneed & ~hs).sum()), maxline=int(cnt[:200].max()))
+    return shown, hneed, want == M.BLACK, hp
+
+
+LIB_COVER, LIB_WRONG, LIB_SHIFT = 0.8, 3, 2       # a library shape stands in if it covers 80% of the sprite's black,
+                                                   # adds at most 3 wrong black pixels, within 2 px of its place
+
+
+def box(a, x, y):
+    o = np.zeros((21, 24), a.dtype); h, w = a[y:y + 21, x:x + 24].shape
+    if h > 0 and w > 0 and x >= 0 and y >= 0: o[:h, :w] = a[y:y + 21, x:x + 24]
+    return o
+
+
+KEYED = {}                                         # shot -> key frame (index) whose sprite shapes serve every frame
+KEY_SHIFT = 10
+
+
+def keyed(frames_out, key):
+    """One set of shapes for the whole shot, taken from the key frame; each frame moves every shape to where it
+    fits its black best (the shapes stay, only their positions change) -> images, stats, library."""
+    shown, hneed, okblk, hp = frames_out[key]
+    need = hneed.copy(); lib = []
+    for x, y in hp:
+        S = box(need, x, y)
+        if S.any(): lib.append(S); need[y:y + 21, x:x + 24] &= ~S[:min(21, 200 - y), :min(24, 320 - x)]
+    pos0 = [p for p in hp][:len(lib)]
+    imgs, stats = [], []
+    for shown, hneed, okblk, hp in frames_out:
+        need = hneed.copy(); hs = np.zeros((200, 320), bool); placed = 0
+        for Lb, (x, y) in zip(lib, pos0):
+            best = None
+            for dy in range(-KEY_SHIFT, KEY_SHIFT + 1):
+                for dx in range(-KEY_SHIFT, KEY_SHIFT + 1):
+                    X, Y = x + dx, y + dy
+                    if X < 0 or Y < 0 or X > 296 or Y > 179: continue
+                    sc = (Lb & box(need, X, Y)).sum() - 3 * (Lb & ~box(okblk, X, Y)).sum()
+                    if best is None or sc > best[0]: best = (sc, X, Y)
+            if best[0] <= 0: continue
+            _, X, Y = best; placed += 1
+            hs[Y:Y + 21, X:X + 24] |= Lb; need[Y:Y + 21, X:X + 24] &= ~Lb
+        imgs.append(np.where(hs, M.BLACK, shown))
+        stats.append(dict(hires=placed, black_missed=int((hneed & ~hs).sum()), wrong=int((hs & ~okblk).sum())))
+    return imgs, stats, lib
+
+
+def reuse(frames_out, lib):
+    """Each frame's hires sprites drawn from one library of shapes for the shot: -> images, stats."""
+    imgs, stats = [], []
+    for shown, hneed, okblk, hp in frames_out:
+        need = hneed.copy(); hs = np.zeros((200, 320), bool); used = 0
+        for x, y in hp:
+            S = box(need, x, y)
+            if not S.any(): continue
+            best = None
+            for k, Lb in enumerate(lib):
+                for dy in range(-LIB_SHIFT, LIB_SHIFT + 1):
+                    for dx in range(-LIB_SHIFT, LIB_SHIFT + 1):
+                        X, Y = x + dx, y + dy
+                        if X < 0 or Y < 0 or X > 296 or Y > 179: continue
+                        cov = (Lb & box(need, X, Y)).sum(); wrong = (Lb & ~box(okblk, X, Y)).sum()
+                        if cov >= LIB_COVER * S.sum() and wrong <= LIB_WRONG and (best is None or cov - 3 * wrong > best[0]):
+                            best = (cov - 3 * wrong, k, X, Y)
+            if best is None: lib.append(S); Lb, X, Y = S, x, y
+            else: _, k, X, Y = best; Lb = lib[k]; used += 1
+            hs[Y:Y + 21, X:X + 24] |= Lb[:min(21, 200 - Y), :min(24, 320 - X)]
+            need[Y:Y + 21, X:X + 24] &= ~Lb[:min(21, 200 - Y), :min(24, 320 - X)]
+        imgs.append(np.where(hs, M.BLACK, shown))
+        stats.append(dict(hires=len(hp), reused=used, black_missed=int((hneed & ~hs).sum())))
+    return imgs, stats
 
 
 TEX = 5.0                                                           # mortar contrast (grey levels)
@@ -98,11 +165,13 @@ def main():
         static = np.where((static == M.BLUE) & (hp > TEX), 14, static)   # the bricks' lit mortar back on the walls
         static = np.where((static == 14) & (hp < -TEX), M.BLUE, static)
         wants = [shift(w, -dx, -dy, None) for w, (dx, dy) in zip(wants, sh)]   # Rick moved with the camera offset
-    pics = []
-    for i, want in zip(frames, wants):
-        img, st = frame(want, static if n in STATIC else backdrop(n, i, bg))
-        pics.append(M.PAL[img])
-        print(f"frame {i}: " + ", ".join(f"{k} {v}" for k, v in st.items()), flush=True)
+    fo = [frame(want, static if n in STATIC else backdrop(n, i, bg)) for i, want in zip(frames, wants)]
+    if n in KEYED: imgs, sts, lib = keyed(fo, KEYED[n])
+    else: lib = []; imgs, sts = reuse(fo, lib)
+    pics = [M.PAL[img] for img in imgs]
+    for i, st in zip(frames, sts): print(f"frame {i}: " + ", ".join(f"{k} {v}" for k, v in st.items()), flush=True)
+    tot = sum(len(f[3]) for f in fo)
+    print(f"shot {n}: {tot} hires sprites, {len(lib)} distinct shapes ({len(lib) * 64} bytes, was {tot * 64} with a shape per sprite per frame)")
     np.save(os.path.join(Ly.OUT, f"frames{n}.npy"), np.array(pics))
 
 
