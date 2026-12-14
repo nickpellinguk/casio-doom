@@ -41,6 +41,9 @@ def target(i, c, hairbase=None):
     lab = lambda a: cv2.cvtColor(np.uint8(a).reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(int)
     pl, px = lab(PAL[CHOICE]), lab(np.clip(rgb * 1.15 + 10, 0, 255)).reshape(200, 320, 3)   # lifted a little
     d = ((px[:, :, None, :] - pl[None, None]) ** 2).sum(-1).astype(float)
+    lab4 = cv2.cvtColor(np.uint8(rgb[..., ::-1]), cv2.COLOR_BGR2LAB).astype(int)
+    warm = np.isin(c, (4, 5)) & fig & (lab4[..., 1] >= 143) & (lab4[..., 2] >= 132)   # a motion-blurred hand the
+    c = np.where(warm, 2, c)                                   # segmenter calls clothes (it came out grey): skin
     skin = np.isin(c, (2, 3)) & fig
     dark = skin & (px[..., 0] < 75)                            # "skin" that dark is jacket the segmenter mistook
     skin &= ~dark; c = np.where(dark, 4, c)                    # (it came out olive): clothes
@@ -314,6 +317,14 @@ def fix_classes(n):
         near = cv2.dilate((cls[j] != 0).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         for k in range(1, nl):
             if (near & (lb == k)).any(): cls[j][lb == k] = 4
+    for j, i in enumerate(frames if n not in LIGHT_CLOTHES else []):  # bright bluish haze round a blurred hand,
+        lab = cv2.cvtColor(cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA),
+                           cv2.COLOR_BGR2LAB).astype(int)              # called clothes, mostly on his outer edge: gone
+        out = cv2.dilate((cls[j] == 0).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+        hz = np.isin(cls[j], (4, 5)) & (lab[..., 0] > 135) & (lab[..., 2] < 126)
+        nl, lb, st, _ = cv2.connectedComponentsWithStats(hz.astype(np.uint8))
+        for k in range(1, nl):
+            if st[k, 4] > 40 and (out & (lb == k)).sum() > 0.2 * st[k, 4]: cls[j][lb == k] = 0
     for j, i in enumerate(frames if n in DARK_SHOTS else []):          # dark clothes the segmenter misses, against
         g = cv2.cvtColor(cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png")), (320, 200), interpolation=cv2.INTER_AREA),
                          cv2.COLOR_BGR2GRAY)                            # a light backdrop: dark areas joined to him
