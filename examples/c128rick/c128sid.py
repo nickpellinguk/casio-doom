@@ -62,12 +62,12 @@ def ticks(step256, delay, rows, n):
                     v, b, x, dr = (int(q) for q in rows[row])
                     if v == 1: vgate = 0
                     elif v: vn = v - 12; vt = 0; vgate = 1
-                    if b: bn = b; bt = 4; bk = 0
+                    if b: bn = b; bt = 5; bk = 0
                     if x:
                         br = x; bk2 = 0; vn = 0
                         later = [q for q in range(row + 1, AY.ROWS) if rows[q, 2]]
                         blen = 40 if not later else min(later[0] - row, 2) * 3 + 3
-                    if dr: dt = dr; dn = 0; dk = (6, 6, 6, 2, 4, 3, 1, 3, 4)[dr - 1]
+                    if dr: dt = dr; dn = 0; dk = (5, 5, 5, 2, 4, 3, 1, 3, 4)[dr - 1]   # each hit ends before the next row: the gate drops, the envelope restarts
         r = np.zeros(25, int)
         brass = br and bk2 < blen
         if brass:                                                   # stab: saw chord on 1 and 3, gate held then cut
@@ -79,12 +79,12 @@ def ticks(step256, delay, rows, n):
             p = freq(vn); depth = min(max(vt - 10, 0) // 6, 2)
             p += p * VIB[vt % 10] * depth // 1024
             pw = 0x800 + int(0x500 * np.sin(vt / 50 * 2 * np.pi * 0.7))   # the width sweeps slowly
-            voice(r, 0, p, pw, PUL | vgate, 0x96, 0xA9)
+            voice(r, 0, p, pw, PUL | vgate, 0x96, 0x59)          # sustain 5: under the bass
             vt += 1
         if bn:                                                      # bass: filtered saw, plucked
-            voice(r, 1, freq(bn), 0, SAW | (GATE if bt else 0), 0x06, 0x84)
+            voice(r, 1, freq(bn), 0, SAW | (GATE if bt else 0), 0x08, 0xF6)   # full sustain while held, release 6
             if bt: bt -= 1
-            cut = 300 + max(0, 900 - 180 * bk)                      # the filter snaps open on the pluck, closes
+            cut = 500 + max(0, 1000 - 150 * bk)                      # the filter snaps open on the pluck, closes
             r[21], r[22] = cut & 7, cut >> 3
             bk += 1
         r[23] = 0xA2                                                # resonance 10, voice 2 into the filter
@@ -92,7 +92,7 @@ def ticks(step256, delay, rows, n):
         if dk and not brass:                                        # drums on voice 3
             k = dn
             if dt <= 3:                                             # toms: a falling triangle
-                f = freq((52, 47, 43)[dt - 1] - 2 * k); voice(r, 2, f, 0, TRI | GATE, 0x09, 0x00)
+                f = freq((52, 47, 43)[dt - 1] - 2 * k); voice(r, 2, f, 0x600, (NOI if k == 0 else PUL) | GATE, 0x09, 0x00)
             elif dt == 4:                                           # side stick: a click of noise
                 voice(r, 2, freq(100), 0, NOI | (GATE if k == 0 else 0), 0x00, 0x00)
             elif dt == 5:                                           # kick: pulse thump falling fast
@@ -103,7 +103,6 @@ def ticks(step256, delay, rows, n):
             else:                                                   # hats: high noise, short / open
                 voice(r, 2, freq(118), 0, NOI | (GATE if k == 0 or dt == 8 else 0), 0x00, 0x06 if dt == 8 else 0x00)
             dk -= 1; dn += 1
-            if not dk: r[18] &= ~GATE
         R[t] = r
     return R
 
@@ -164,9 +163,20 @@ def render(regs, sr=44100):
     return x - x.mean()
 
 
+def loudness(regs):
+    """RMS of each part on its own (strings, bass, drums and brass), the rest muted."""
+    out = {}
+    for name, keep in (("strings+brass", 0), ("bass", 1), ("drums+brass", 2)):
+        r = regs.copy()
+        for v in {0, 1, 2} - {keep}: r[:, 7 * v + 4] = 0
+        r[:, 24] = 15; x = render(r); out[name] = round(float(np.sqrt((x ** 2).mean())), 3)
+    return out
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     step256, delay, rows = AY.song()
     print(f"16th = {step256 / 256:.3f} ticks, start after {delay} ticks, {len(rows)} rows")
     regs = ticks(step256, delay, rows, 512)                         # 128 frames x 4 ticks = 10.24 s
+    print("loudness:", loudness(regs))
     p = os.path.join(OUT, "rick-sid.wav"); AY.wav(render(regs), p); print("->", p)
