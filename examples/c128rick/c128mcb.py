@@ -69,6 +69,30 @@ def shift(a, dx, dy, fill):
                           borderValue=0 if fill is None else fill).astype(int)
 
 
+def static_back(n, frames, bg, wants):
+    """One fixed screen of the backdrop for a panning shot, with each frame's camera offset and Rick moved by it."""
+    g = [cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"), 0), (320, 200), interpolation=cv2.INTER_AREA)
+         .astype(np.float32) for i in frames]
+    sh = [np.round(cv2.phaseCorrelate(g[len(g) // 2], x)[0]).astype(int) for x in g]
+    qs = np.array([shift(backdrop(n, i, bg), -dx, -dy, -1) for i, (dx, dy) in zip(frames, sh)])
+    rk = np.array([shift((w >= 0).astype(int), -dx, -dy, 0) > 0 for w, (dx, dy) in zip(wants, sh)])
+    rk = np.array([cv2.dilate(r.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0 for r in rk])
+    static = np.zeros((200, 320), int)
+    for y in range(200):                                        # each pixel: its commonest colour where seen
+        for x in range(320):
+            v = qs[:, y, x]; ok = (v >= 0) & ~rk[:, y, x]
+            v = v[ok] if ok.any() else v[v >= 0]
+            static[y, x] = np.bincount(v, minlength=16).argmax() if len(v) else 0
+    gs = np.array([cv2.warpAffine(x, np.float32([[1, 0, -dx], [0, 1, -dy]]), (320, 200),
+                                  borderMode=cv2.BORDER_REPLICATE) for x, (dx, dy) in zip(g, sh)])
+    Ls = np.nanmedian(np.where(rk, np.nan, gs), 0); Ls = np.where(np.isnan(Ls), np.median(gs, 0), Ls)
+    hp = Ls - cv2.GaussianBlur(Ls.astype(np.float32), (0, 0), 3)
+    static = np.where((static == M.BLUE) & (hp > TEX), 14, static)   # the bricks' lit mortar back on the walls
+    static = np.where((static == 14) & (hp < -TEX), M.BLUE, static)
+    wants = [shift(w, -dx, -dy, None) for w, (dx, dy) in zip(wants, sh)]   # Rick moved with the camera offset
+    return static, sh, wants
+
+
 def main():
     n = int(sys.argv[1])
     frames, cls, bg, hb = P.prepare(n)
@@ -78,26 +102,8 @@ def main():
         if nl > 2:                                                  # a person) are backdrop
             big = st[1:, 4].max()
             wants[k] = np.where(np.isin(lb, [j for j in range(1, nl) if st[j, 4] < 0.2 * big]), -1, w)
-    if n in STATIC:                                                 # camera offset of each frame from the middle one
-        g = [cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"), 0), (320, 200), interpolation=cv2.INTER_AREA)
-             .astype(np.float32) for i in frames]
-        sh = [np.round(cv2.phaseCorrelate(g[len(g) // 2], x)[0]).astype(int) for x in g]
-        qs = np.array([shift(backdrop(n, i, bg), -dx, -dy, -1) for i, (dx, dy) in zip(frames, sh)])
-        rk = np.array([shift((w >= 0).astype(int), -dx, -dy, 0) > 0 for w, (dx, dy) in zip(wants, sh)])
-        rk = np.array([cv2.dilate(r.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0 for r in rk])
-        static = np.zeros((200, 320), int)
-        for y in range(200):                                        # each pixel: its commonest colour where seen
-            for x in range(320):
-                v = qs[:, y, x]; ok = (v >= 0) & ~rk[:, y, x]
-                v = v[ok] if ok.any() else v[v >= 0]
-                static[y, x] = np.bincount(v, minlength=16).argmax() if len(v) else 0
-        gs = np.array([cv2.warpAffine(x, np.float32([[1, 0, -dx], [0, 1, -dy]]), (320, 200),
-                                      borderMode=cv2.BORDER_REPLICATE) for x, (dx, dy) in zip(g, sh)])
-        Ls = np.nanmedian(np.where(rk, np.nan, gs), 0); Ls = np.where(np.isnan(Ls), np.median(gs, 0), Ls)
-        hp = Ls - cv2.GaussianBlur(Ls.astype(np.float32), (0, 0), 3)
-        static = np.where((static == M.BLUE) & (hp > TEX), 14, static)   # the bricks' lit mortar back on the walls
-        static = np.where((static == 14) & (hp < -TEX), M.BLUE, static)
-        wants = [shift(w, -dx, -dy, None) for w, (dx, dy) in zip(wants, sh)]   # Rick moved with the camera offset
+    if n in STATIC:
+        static, sh, wants = static_back(n, frames, bg, wants)
     pics = []
     for i, want in zip(frames, wants):
         img, st = frame(want, static if n in STATIC else backdrop(n, i, bg))

@@ -27,7 +27,8 @@ LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
 
 
-MCB_BACK = {8}                                                       # backdrop: c128mcb's multicolour version
+MCB_BACK = {8, 9}
+WIDE = {9}                                                          # full-length shots: key pictures slid, no face sprites                                                       # backdrop: c128mcb's multicolour version
 
 
 def load():
@@ -45,8 +46,14 @@ def load():
             import c128plan as P, c128mcb as MB
             frames, cls, bg, hb = P.prepare(SHOT)
             mid = list(frames)[len(frames) // 2]
-            np.save(g, MB.frame(np.full((200, 320), -1), MB.backdrop(SHOT, mid, bg))[0])
+            if SHOT in MB.STATIC:                                       # panning: one fixed wall, Rick moved with
+                static, sh, w2 = MB.static_back(SHOT, frames, bg, list(wants))   # the pan taken out
+                np.save(g.replace("mcback", "mcwants"), np.array(w2))
+            else:
+                static = MB.backdrop(SHOT, mid, bg)
+            np.save(g, MB.frame(np.full((200, 320), -1), static)[0])
         under = np.load(g)
+        if os.path.exists(g.replace("mcback", "mcwants")): wants = np.load(g.replace("mcback", "mcwants"))
     return wants, under
 
 
@@ -195,7 +202,10 @@ def main():
     import c128puppet as PP                                             # shot 7's helpers: mic infill, 4K rows below
     mm5 = cv2.dilate(mm.astype(np.uint8), np.ones((5, 7), np.uint8)) > 0
     clean = np.stack([PP.unmic(w, mm5) for w in wants])                 # the mic is drawn on its own
-    clean = np.stack([extend_close(c, i, mm5) for c, i in zip(clean, M.SHOTS[SHOT])])   # 225 rows: room to move up
+    if SHOT in WIDE:                                                    # whole figure in frame: no 4K rows needed
+        clean = np.concatenate([clean, np.full((T, 25, 320), -1)], 1)
+    else:
+        clean = np.stack([extend_close(c, i, mm5) for c, i in zip(clean, M.SHOTS[SHOT])])   # 225 rows: room to move up
     def show(img): return np.where(img >= 0, img, under)
     def fe(img, t):
         a, b = show(img), show(wants[t]); m = (img >= 0) | (wants[t] >= 0)
@@ -224,6 +234,9 @@ def main():
               f"error {np.mean([E[k, t] for t, k in enumerate(pick)]):.1f}")
     if SLIDE:
         return slide_sheet(res[1], S, wants, under)
+    if SHOT in WIDE:
+        for K in KS: slide_sheet(res[K], S, wants, under, f"-K{K}")
+        return
     # ---- eye and mouth sprites on top of the puppet
     FE = features(wants, under)
     for t in range(T):
@@ -273,18 +286,18 @@ def main():
         os.path.join(M.OUT, f"compare{SHOT}{tag}.png"))
 
 
-def slide_sheet(r, S, wants, under):
+def slide_sheet(r, S, wants, under, tag=None):
     """Video next to the one key picture, slid to each frame: the whole puppet is a move."""
-    keys, pick, imgs = r; T = len(wants); tag = "-slide" + ("-cell" if CELL else "")
+    keys, pick, imgs = r; T = len(wants); tag = tag or "-slide" + ("-cell" if CELL else "")
     def rgb(img): return M.PAL[np.where(img >= 0, img, under)].astype(np.uint8)
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
-        dy, dx = S[keys[0], t]
+        k = pick[t]; dy, dx = S[k, t]
         im = np.hstack([src, np.zeros((200, 4, 3), np.uint8), rgb(imgs[t])])
         im = cv2.copyMakeBorder(im, 0, 14, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
         cv2.putText(im, f"frame {i}: video", (4, 210), cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
-        cv2.putText(im, f"frame {keys[0] + M.SHOTS[SHOT][0]} slid {dy:+d},{dx:+d}", (328, 210),
+        cv2.putText(im, f"frame {k + M.SHOTS[SHOT][0]} slid {dy:+d},{dx:+d}", (328, 210),
                     cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
         pairs.append(cv2.copyMakeBorder(im, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=(40, 40, 40)))
     pairs += [np.zeros_like(pairs[0])] * (-T % 3)
