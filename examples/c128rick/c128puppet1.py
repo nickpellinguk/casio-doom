@@ -22,6 +22,7 @@ SHOT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 1)        # a close-u
 KS = (2, 3, 4) if SHOT == 6 else (1, 2, 3)                          # key-picture counts tried
 KA, KB = KS[1], KS[2]                                               # ... and given eye/mouth sprites
 CELL = "cell" in sys.argv[1:]
+SLIDE = "slide" in sys.argv[1:]                                     # one key picture slid about, nothing else
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
 
@@ -209,6 +210,8 @@ def main():
         print(f"K={K}: key frames {[k + 1 for k in keys]}, per frame {' '.join(str(k + 1) for k in pick)}, "
               f"moves {' '.join(f'{S[k, t][0]:+d},{S[k, t][1]:+d}' for t, k in enumerate(pick))}; "
               f"error {np.mean([E[k, t] for t, k in enumerate(pick)]):.1f}")
+    if SLIDE:
+        return slide_sheet(res[1], S, wants, under)
     # ---- eye and mouth sprites on top of the puppet
     FE = features(wants, under)
     for t in range(T):
@@ -256,6 +259,27 @@ def main():
     pairs += [np.zeros_like(pairs[0])] * (-T % 3)
     Image.fromarray(np.vstack([np.hstack(pairs[i:i + 3]) for i in range(0, len(pairs), 3)])).save(
         os.path.join(M.OUT, f"compare{SHOT}{tag}.png"))
+
+
+def slide_sheet(r, S, wants, under):
+    """Video next to the one key picture, slid to each frame: the whole puppet is a move."""
+    keys, pick, imgs = r; T = len(wants); tag = "-slide" + ("-cell" if CELL else "")
+    def rgb(img): return M.PAL[np.where(img >= 0, img, under)].astype(np.uint8)
+    pairs = []
+    for t, i in enumerate(M.SHOTS[SHOT]):
+        src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
+        dy, dx = S[keys[0], t]
+        im = np.hstack([src, np.zeros((200, 4, 3), np.uint8), rgb(imgs[t])])
+        im = cv2.copyMakeBorder(im, 0, 14, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        cv2.putText(im, f"frame {i}: video", (4, 210), cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        cv2.putText(im, f"frame {keys[0] + M.SHOTS[SHOT][0]} slid {dy:+d},{dx:+d}", (328, 210),
+                    cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        pairs.append(cv2.copyMakeBorder(im, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=(40, 40, 40)))
+    pairs += [np.zeros_like(pairs[0])] * (-T % 3)
+    Image.fromarray(np.vstack([np.hstack(pairs[i:i + 3]) for i in range(0, len(pairs), 3)])).save(
+        os.path.join(M.OUT, f"compare{SHOT}{tag}.png"))
+    fr = [Image.fromarray(rgb(imgs[t])).resize((640, 400), Image.NEAREST) for t in range(T)]
+    fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.gif"), save_all=True, append_images=fr[1:], duration=80, loop=0)
 
 
 if __name__ == "__main__":
