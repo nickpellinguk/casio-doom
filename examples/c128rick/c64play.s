@@ -11,6 +11,7 @@
 
         .setcpu "6502"
         .include "frames.inc"
+.include "music.inc"
 REU     = $DF00
 OPBUF   = $8000                     ; up to 4 KB of ops (3 bytes each)
 MINROOM = 5                         ; lines: less is not worth a look
@@ -41,6 +42,12 @@ rel     = $1B
 opy     = $1E
 pre     = $1F                       ; the frame whose code is already in its buffer (prebuilt)
 regs    = $20                       ; (7) REU registers kept across a flip
+mptr    = $28                       ; (2) the music: next tick's data
+mtick   = $2A                       ; (2) and its number
+mcnt    = $2C
+obh     = $2D                       ; the op buffer getlist fills (page)
+OPBUF2  = $B000                     ; the flip's (colour RAM ops)
+MUSIC   = $9800                     ; the tune, copied here at the start (it loads under the code buffers)
 DONE    = 5                         ; jobs: 1 F, 2 S, 3 X, 4 K, 5 done; 6 K(h+1) ahead, 7 that done; 8 flipped
 
 
@@ -65,6 +72,32 @@ start:  sei
         sta $FFFA
         lda #>nmi
         sta $FFFB
+        lda #<musicsrc              ; the tune to $9800 (the code buffers will cover where it loaded)
+        sta tp
+        lda #>musicsrc
+        sta tp+1
+        lda #<MUSIC
+        sta dst
+        lda #>MUSIC
+        sta dst+1
+        ldx #>(MUSICLEN + 255)
+        ldy #0
+:       lda (tp),y
+        sta (dst),y
+        iny
+        bne :-
+        inc tp+1
+        inc dst+1
+        dex
+        bne :-
+        ldx #24                     ; SID silent until the first tick
+        lda #0
+:       sta $D400,x
+        dex
+        bpl :-
+        jsr mrestart
+        lda #>OPBUF
+        sta obh
         lda #0
         sta $D020
         sta $D015
@@ -255,6 +288,7 @@ vbl:    pha
         pha
         lda #1
         sta $D019
+        jsr mplay                   ; the music first: a steady 50 Hz
         inc shown
         lda job
         cmp #DONE
@@ -345,6 +379,10 @@ flip:   ldx h
         sta regs,x
         dex
         bpl :-
+        lda len                     ; (getlist's too: the flip can come in the middle of one)
+        pha
+        lda len+1
+        pha
         lda cnt
         pha
         lda cnt+1
@@ -360,8 +398,12 @@ flip:   ldx h
         lda tp+1
         pha
         jsr tableptr
+        lda #>OPBUF2                ; its own op buffer: a build may be part way through OPBUF
+        sta obh
         ldy #6                      ; C list
         jsr runlist_sync
+        lda #>OPBUF
+        sta obh
         ldy #9
         lda (tp),y
         sta first
@@ -379,6 +421,10 @@ flip:   ldx h
         sta cnt+1
         pla
         sta cnt
+        pla
+        sta len+1
+        pla
+        sta len
         ldx #6
 :       lda regs,x
         sta REU+2,x
@@ -460,6 +506,8 @@ nextjob:                            ; (the vertical blank may flip meanwhile: jo
         cmp h
         bne nj9
         inc job
+        lda #$FF                    ; used: a loop later that buffer holds other code
+        sta pre
 nj9:    plp
         rts
 
@@ -532,10 +580,10 @@ getlist:
         lda len+1
         adc cnt+1
         sta REU+8
-        lda #<OPBUF
+        lda #0                      ; ops to the page in obh (OPBUF, or OPBUF2 for the flip's colour list)
         sta REU+2
         sta zp_op
-        lda #>OPBUF
+        lda obh
         sta REU+3
         sta zp_op+1
         lda #$91
@@ -605,3 +653,45 @@ io_do:  and #$7F
         sta $01
         plp
         rts
+
+; ---- the music: one tick per refresh; a tick is a count and (register, value) pairs
+mplay:  ldy #0
+        lda (mptr),y
+        beq mdone
+        sta mcnt
+:       iny
+        lda (mptr),y
+        tax
+        iny
+        lda (mptr),y
+        sta $D400,x
+        dec mcnt
+        bne :-
+mdone:  iny                         ; past this tick
+        tya
+        clc
+        adc mptr
+        sta mptr
+        bcc :+
+        inc mptr+1
+:       inc mtick
+        bne :+
+        inc mtick+1
+:       lda mtick
+        cmp #<MUSICTICKS
+        bne :+
+        lda mtick+1
+        cmp #>MUSICTICKS
+        bne :+
+mrestart:
+        lda #<MUSIC
+        sta mptr
+        lda #>MUSIC
+        sta mptr+1
+        lda #0
+        sta mtick
+        sta mtick+1
+:       rts
+
+musicsrc:
+        .include "musicdata.inc"

@@ -183,6 +183,21 @@ def sprite_ops(now, held):
     return ops
 
 
+def music(n):
+    """The SID tune (c128sid: the Spectrum 128 arrangement), one tick per refresh, 4 a frame: per tick the
+    registers that changed, as (count, then register, value pairs); per voice the control register last, so
+    the frequency and envelope are set before a gate opens. Tick 0 writes them all (the loop's start)."""
+    import c128sid as SID, zxay as AY
+    step, delay, rows = AY.song(); R = SID.ticks(step, delay, rows, n)
+    order = [r for v in range(3) for r in (7 * v, 7 * v + 1, 7 * v + 2, 7 * v + 3, 7 * v + 5, 7 * v + 6, 7 * v + 4)] + [21, 22, 23, 24]
+    out = bytearray()
+    for t in range(n):
+        ch = [r for r in order if t == 0 or R[t][r] != R[t - 1][r]]
+        out.append(len(ch))
+        for r in ch: out += bytes([r, int(R[t][r]) & 255])
+    return bytes(out)
+
+
 def main():
     frames = []
     for n in C.SHOTS:
@@ -221,6 +236,11 @@ def main():
           f"sprite bytes sent {nnew} of {nspr}; first interrupt line {min(first_line)}-{max(first_line)}")
     here = os.path.dirname(os.path.abspath(__file__))
     open(os.path.join(C.OUT, "frames.inc"), "w").write(f"NFRAMES = {N}\n")
+    mus = music(4 * N)
+    open(os.path.join(C.OUT, "music.inc"), "w").write(f"MUSICLEN = {len(mus)}\nMUSICTICKS = {4 * N}\n")
+    with open(os.path.join(C.OUT, "musicdata.inc"), "w") as fh:
+        for o in range(0, len(mus), 32): fh.write(".byte " + ",".join(str(x) for x in mus[o:o + 32]) + "\n")
+    print(f"music: {4 * N} ticks, {len(mus)} bytes")
     subprocess.run(["cl65", "-t", "none", "-C", os.path.join(here, "c64play.cfg"), "--asm-include-dir", C.OUT,
                     "-o", os.path.join(C.OUT, "rick64.prg"), os.path.join(here, "c64play.s")], check=True)
     for fn in os.listdir(here):
