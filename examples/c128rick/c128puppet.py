@@ -3,8 +3,11 @@
 Starts from the per-frame C64-colour targets of the layered pipeline (c128plan.target: 320x200, palette index
 per pixel, -1 where the backdrop shows). Shot 7's mirror axis is already moved to x = 159.5, so a flip is x -> 319 - x.
 
-  body  rows from the chin line down. Two jackets ("left" and "third-left": the pair of frames that best stand in
-        for all the others), each either way round: four states, L l r R. Each frame picks one, with a small shift.
+  body  rows from the chin line down, grown by the 25 rows of the 4K frame below the crop. Two jackets ("left" and
+        "third-left"), each either way round: four states, L l r R. The shoulders decide: a pose landmarker on the
+        4K frames gives each frame's shoulder yaw (how far he has turned) and shoulder points; the pair of frames
+        whose yaws (and their mirrors) best cover every frame's yaw become the jackets, each frame takes the state
+        nearest its yaw, placed so the jacket's shoulders sit on the frame's shoulders.
   head  rows above the chin line (each frame's own chin). K head poses = k-medoids over the frames' heads,
         each frame picks its nearest pose and its best shift.
 
@@ -93,6 +96,58 @@ def mic_sprite():
     return spr
 
 
+FULL = os.path.join(M.OUT, "hifull")      # the 4K frames uncropped (2560x1800): crop row 0 is full row 60, and
+HH = 225                                   # 140 more 4K rows below the crop = rows 200-224 of the C64 grid
+
+
+def full(i):
+    p = os.path.join(FULL, f"{i}.png")
+    if not os.path.exists(p):
+        os.makedirs(FULL, exist_ok=True)
+        V = __import__("glob").glob("/mnt/user-data/uploads/*/*4K Remaster*.webm")[0]
+        __import__("subprocess").run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{i * 0.08 + 0.005}", "-i", V,
+                        "-frames:v", "1", "-vf", "crop=ih*4/3:ih:(iw-ih*4/3)/2:0,scale=2560:1800:flags=area", p], check=True)
+    return cv2.imread(p)[60:60 + HH * 8, :, ::-1]
+
+
+def pose():
+    """Shoulders from the 4K frames (MediaPipe pose landmarker, heavy): per frame yaw (degrees, from the 3D shoulder
+    positions: how far he has turned), and the two shoulder points on the C64 grid."""
+    f = os.path.join(M.OUT, f"pose{SHOT}.npy")
+    if os.path.exists(f): return np.load(f)
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    det = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(base_options=BaseOptions(
+        model_asset_path=os.path.join(M.ROOT, "out", "models", "pose_landmarker_heavy.task"))))
+    out = []
+    for i in M.SHOTS[SHOT]:
+        full(i)
+        im = np.ascontiguousarray(cv2.imread(os.path.join(FULL, f"{i}.png"))[..., ::-1])
+        r = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=im))
+        l, w = r.pose_landmarks[0], r.pose_world_landmarks[0]
+        yaw = np.degrees(np.arctan2(w[11].z - w[12].z, w[11].x - w[12].x))
+        out.append([yaw] + [v for j in (11, 12) for v in (l[j].x * 320, (l[j].y * 1800 - 60) / 8)])
+    np.save(f, np.array(out)); return np.array(out)
+
+
+def extend(want, i):
+    """A frame's target grown downwards by the 25 rows below the crop: each new pixel (an 8x8 4K block) takes the
+    label (colour, or -1 backdrop) of its nearest neighbours in colour among the frame's own bottom 50 rows."""
+    from sklearn.neighbors import KNeighborsClassifier
+    im = full(i).astype(np.float32)
+    blk = cv2.resize(im, (320, HH), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor((blk / 255).astype(np.float32), cv2.COLOR_RGB2LAB).reshape(HH, 320, 3)
+    X = lab[150:200].reshape(-1, 3); y = want[150:200].ravel()
+    knn = KNeighborsClassifier(7).fit(X, y)
+    out = np.full((HH, 320), -1); out[:200] = want
+    out[200:] = knn.predict(lab[200:].reshape(-1, 3)).reshape(HH - 200, 320)
+    m = out[200:] >= 0                                                  # keep only what joins his body above
+    n, cc = cv2.connectedComponents((out >= 0).astype(np.uint8))
+    keep = np.isin(cc, np.unique(cc[:200][want >= 0]))
+    out[~keep] = -1
+    return out
+
+
 def unmic(a, mm):
     """Take the mic out of a picture of Rick: each covered pixel takes the nearest uncovered one in its row."""
     a = a.copy()
@@ -122,37 +177,33 @@ def main():
     for t in range(T):                                                  # head sprites: from the chin line up
         heads[t, :chins[t]] = clean[t, :chins[t]]; bodies[t, chins[t]:] = clean[t, chins[t]:]
 
-    # ---- body: two jackets, each either way round = four states; the pair that best stands in for every frame
-    E = np.zeros((T, 2, T)); ESH = {}
-    for s_ in range(T):
-        for f in range(2):
-            c = bodies[s_][:, ::-1] if f else bodies[s_]
-            for t in range(T):
-                e, n, dy, dx = best_shift(c, wants[t], under, body_rows, BSH)
-                E[s_, f, t] = e; ESH[s_, f, t] = (dy, dx)
-    Em = E.min(1)
-    pair = min(((i, j) for i in range(T) for j in range(i + 1, T)), key=lambda p: np.minimum(Em[p[0]], Em[p[1]]).sum())
-    # name them: the more lopsided one (its own mirror fits it worst) is "left", the other "third-left"; each turned
-    # so the striped shirt shows right of the jacket's middle (both facing the same way)
-    def lopsided(s_): return err(bodies[s_][:, ::-1], wants[s_], under, body_rows)[0]
-    def facing(s_):
-        b = bodies[s_]; ys, xs = np.where(b >= 0); sy, sx = np.where(np.isin(b, [15]) & (np.arange(200)[:, None] < 150))
-        return int(sx.mean() < xs.mean()) if len(sx) else 0              # 1: flip it to face the agreed way
-    order = sorted(pair, key=lopsided, reverse=True)
-    canon = [(s_, facing(s_)) for s_ in order]                          # (frame, flip) of "left" and "third-left"
-    STATES = [(canon[0][0], canon[0][1], "L"), (canon[1][0], canon[1][1], "l"),
-              (canon[1][0], 1 - canon[1][1], "r"), (canon[0][0], 1 - canon[0][1], "R")]
+    # ---- body: two jackets ("left", "third-left"), each either way round = four states L l r R, chosen by how far
+    # his shoulders have turned (yaw from the pose landmarker on the 4K frames); placed by his shoulders
+    P7 = pose(); yaw = P7[:, 0]; mid = np.stack([(P7[:, 1] + P7[:, 3]) / 2, (P7[:, 2] + P7[:, 4]) / 2], 1)   # x, y
+    tall = np.stack([extend(clean[t], i) for t, i in enumerate(M.SHOTS[SHOT])])
+    if MIC:                                                             # the stand goes on down
+        mm2 = np.vstack([mm, np.repeat(mm[-1:], HH - 200, 0)]); tall = np.stack([unmic(w, mm2) for w in tall])
+    bodies = np.full_like(tall, -1)
+    for t in range(T): bodies[t, chins[t]:] = tall[t, chins[t]:]
+    # the pair: same side, a further round than b; four yaws a, b, -b, -a; every frame takes the nearest
+    def fit(a, b): Y = np.array([yaw[a], yaw[b], -yaw[b], -yaw[a]]); return ((yaw[:, None] - Y) ** 2).min(1).sum()
+    pair = min(((a, b) for a in range(T) for b in range(T) if a != b and yaw[a] * yaw[b] > 0 and abs(yaw[a]) > abs(yaw[b])),
+               key=lambda p: fit(*p))
+    STATES = [(pair[0], 0, "L"), (pair[1], 0, "l"), (pair[1], 1, "r"), (pair[0], 1, "R")]
+    SY = np.array([yaw[pair[0]], yaw[pair[1]], -yaw[pair[1]], -yaw[pair[0]]])
     bpick = []
     for t in range(T):
-        k = min(range(4), key=lambda k: E[STATES[k][0], STATES[k][1], t])
-        bpick.append((k, E[STATES[k][0], STATES[k][1], t]) + ESH[STATES[k][0], STATES[k][1], t])
-    print(f"jackets: left = frame {order[0]}, third-left = frame {order[1]}; per frame (L l r R):")
-    print("   " + "".join(STATES[p[0]][2] for p in bpick))
+        k = int(np.abs(yaw[t] - SY).argmin()); s_, f, _ = STATES[k]
+        sx, sy = mid[s_]; sx = 319 - sx if f else sx
+        bpick.append((k, 0.0, int(round(mid[t, 1] - sy)), 2 * int(round((mid[t, 0] - sx) / 2))))
+    print(f"shoulder yaw per frame: {' '.join(f'{v:.0f}' for v in yaw)}")
+    print(f"jackets: left = frame {M.SHOTS[SHOT][pair[0]]} (yaw {yaw[pair[0]]:.0f}), third-left = frame "
+          f"{M.SHOTS[SHOT][pair[1]]} (yaw {yaw[pair[1]]:.0f}); states L l r R at {' '.join(f'{v:.0f}' for v in SY)}")
+    print("   per frame: " + "".join(STATES[p[0]][2] for p in bpick))
 
     def body_img(t):
         k, _, dy, dx = bpick[t]; s_, f, _ = STATES[k]
-        return shift(bodies[s_][:, ::-1] if f else bodies[s_], dy, dx)
-    self_flip = [err(bodies[t][:, ::-1], wants[t], under, body_rows) for t in range(T)]
+        return shift(bodies[s_][:, ::-1] if f else bodies[s_], dy, dx)[:200]
 
     # ---- heads: k-medoids with shifts
     # every head sits on the jacket's neck: chin anchor (row, middle of the jaw) of the head's own frame goes onto
@@ -211,8 +262,6 @@ def main():
     # what a perfect head would give (only the body is wrong): lower bound for the head count
     floor = np.mean([frame_err(np.where(heads[t] >= 0, heads[t], body_img(t)), t) for t in range(T)])
     print(f"body-only floor (every frame's real head over the puppet body): {floor:.1f}")
-    sf = np.mean([e / max(n, 1) for e, n in self_flip])
-    print(f"asymmetry: each frame's own body mirrored vs itself: {sf:.1f} per pixel of Rick's body")
 
     def body_img_k(k):
         s_, f, _ = STATES[k]; return bodies[s_][:, ::-1] if f else bodies[s_]
@@ -264,7 +313,8 @@ def main():
     hb = int(chins.max()); poses = [rgb(heads[k])[:hb] for k in med]
     Image.fromarray(np.hstack(poses)).resize((320 * K, hb * 2), Image.NEAREST).save(
         os.path.join(M.OUT, f"puppet{SHOT}{TAG}-heads.png"))
-    Image.fromarray(np.hstack([rgb(body_img_k(k)) for k in range(4)])).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-body.png"))
+    Image.fromarray(np.hstack([M.PAL[np.where(body_img_k(k) >= 0, body_img_k(k), 0)].astype(np.uint8)
+                               for k in range(4)])).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-body.png"))
 
 
 if __name__ == "__main__":
