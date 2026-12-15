@@ -153,6 +153,28 @@ def patches(target, base, cent, mic):
     return out, used
 
 
+def extend_close(want, i, mm):
+    """A close-up frame grown by the 25 rows below the crop, traced from its 4K: each new pixel (an 8x8 4K block) takes
+    the label (colour, or -1 backdrop) of its nearest neighbours in colour among the whole frame (so collar, shirt
+    and jacket colours are known, not only the face's); the mic's columns carried down and painted out."""
+    import c128puppet as PP
+    from sklearn.neighbors import KNeighborsClassifier
+    HH = PP.HH
+    im = PP.full(i).astype(np.float32)
+    blk = cv2.resize(im, (320, HH), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor((blk / 255).astype(np.float32), cv2.COLOR_RGB2LAB).reshape(HH, 320, 3)
+    ok = ~mm; ok[:20] = False
+    knn = KNeighborsClassifier(7).fit(lab[:200][ok], want[ok])
+    out = np.full((HH, 320), -1); out[:200] = want
+    out[200:] = knn.predict(lab[200:].reshape(-1, 3)).reshape(HH - 200, 320)
+    big = np.zeros((HH, 320), bool); big[:200] = mm
+    big[200:] = mm[190:200].any(0)                                      # the grille goes on below the crop
+    out = PP.unmic(out, big)
+    n, cc = cv2.connectedComponents((out >= 0).astype(np.uint8))       # keep only what joins him above
+    out[~np.isin(cc, np.unique(cc[:200][want >= 0]))] = -1
+    return out
+
+
 def main():
     wants, under = load(); T = len(wants)
     mic = mic_traced(); mm = mic >= 0
@@ -160,12 +182,12 @@ def main():
     import c128puppet as PP                                             # shot 7's helpers: mic infill, 4K rows below
     mm5 = cv2.dilate(mm.astype(np.uint8), np.ones((5, 7), np.uint8)) > 0
     clean = np.stack([PP.unmic(w, mm5) for w in wants])                 # the mic is drawn on its own
-    clean = np.stack([PP.extend(c, i) for c, i in zip(clean, M.SHOTS[SHOT])])   # 225 rows: room to move up
+    clean = np.stack([extend_close(c, i, mm5) for c, i in zip(clean, M.SHOTS[SHOT])])   # 225 rows: room to move up
     def show(img): return np.where(img >= 0, img, under)
     def fe(img, t):
         a, b = show(img), show(wants[t]); m = (img >= 0) | (wants[t] >= 0)
         return D[a, b][m].mean()
-    YS = range(-48, 49, 8) if CELL else range(-48, 49)
+    YS = range(-24, 49, 8) if CELL else range(-25, 49)               # up no further than the 4K reaches
     XS = range(-48, 49, 8) if CELL else range(-48, 49, 2)
     E = np.zeros((T, T)); S = {}
     for s in range(T):
