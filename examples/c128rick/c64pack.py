@@ -77,6 +77,28 @@ def slots(spr):
     return lost
 
 
+def same_colour_below(spr, mc1, mc2):
+    """A colour sprite straight on below another in its slot keeps that one's own colour (there is no time to change
+    the colour register between them): its own-colour pixels take the nearest of the three it then has."""
+    L = P.LAB; n = 0
+    by = {}
+    for s in sorted(spr, key=lambda s: s.y): by.setdefault(s.slot, []).append(s)
+    for ss in by.values():
+        for p, s in zip(ss, ss[1:]):
+            if not (s.mc and p.mc and p.end == s.y and s.colour != p.colour): continue
+            old, s.colour = s.colour, p.colour; n += 1
+            best = min((1, 2, 3), key=lambda c: np.linalg.norm(L[(mc1, s.colour, mc2)[c - 1]] - L[old]))
+            d = bytearray(s.data)
+            for i, b in enumerate(d):
+                v = 0
+                for j in range(4):
+                    c = (b >> (6 - 2 * j)) & 3
+                    v |= (best if c == 2 else c) << (6 - 2 * j)
+                d[i] = v
+            s.data = bytes(d)
+    return n
+
+
 def pack(n):
     hw = pickle.load(open(os.path.join(LDIR, f"hw{n}.pkl"), "rb"))
     out = []
@@ -108,6 +130,7 @@ def pack(n):
             spr = [hires_sprite(x, y, raw["hs"]) for x, y in raw["hpicks"]]
             f["mc1"], f["mc2"] = M.LRED, M.GREY
         f["lost"] = slots(spr); f["sprites"] = [s for s in spr if s.slot is not None]
+        f["recoloured"] = same_colour_below(f["sprites"], f["mc1"], f["mc2"])
         f["want"] = raw["img"]
         out.append(f)
     return out

@@ -129,7 +129,8 @@ def mc_plan(rw, resid, hneed, taken):
     return best[1], best[2]
 
 
-YDOUBLE = {7: 2.0}     # shot -> merge threshold. YDOUBLE_DE (set per shot) >0: stacked colour sprites merged into one Y-expanded sprite where that changes
+YDOUBLE = {}           # was {7: 2.0}: Y-expanded sprites restacked under plain ones need their expand bit flipped
+                       # in the horizontal blank on the C64, so the merge is off     # shot -> merge threshold. YDOUBLE_DE (set per shot) >0: stacked colour sprites merged into one Y-expanded sprite where that changes
                        # the picture by less than this (mean Lab difference)
 YDOUBLE_DE = 0
 FIXED_OFFSET = None    # (dx, dy): the colour sprites' grid offset held for the shot (None: best per frame)
