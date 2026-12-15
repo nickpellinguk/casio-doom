@@ -15,7 +15,7 @@ def build(frame):
     data = Wv.encode(lv).bytes()
     open(os.path.join(Wv.OUT, "frame.bin"), "wb").write(data)
     prg = os.path.join(Wv.OUT, "wave.prg")
-    subprocess.run(["ca65", "--bin-include-dir", Wv.OUT, "-o", "/tmp/claude-0/s/734098753066/scratchpad/wavedec.o", os.path.join(HERE, "wavedec.s")],
+    subprocess.run(["ca65", "-g", "--bin-include-dir", Wv.OUT, "-o", "/tmp/claude-0/s/734098753066/scratchpad/wavedec.o", os.path.join(HERE, "wavedec.s")],
                    check=True, cwd=HERE)
     subprocess.run(["ld65", "-C", os.path.join(HERE, "wavedec.cfg"), "-o", prg, "-Ln",
                     "/tmp/claude-0/s/734098753066/scratchpad/wavedec.lbl", "/tmp/claude-0/s/734098753066/scratchpad/wavedec.o"],
