@@ -18,8 +18,8 @@ from PIL import Image
 
 import c128mock as M
 
-SHOT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 1)        # a close-up shot: 1 or 6
-KS = (1, 2, 3) if SHOT == 1 else (2, 3, 4)                          # key-picture counts tried
+SHOT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 1)        # a close-up shot: 1, 6 or 8
+KS = (2, 3, 4) if SHOT == 6 else (1, 2, 3)                          # key-picture counts tried
 KA, KB = KS[1], KS[2]                                               # ... and given eye/mouth sprites
 CELL = "cell" in sys.argv[1:]
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
@@ -177,7 +177,7 @@ def extend_close(want, i, mm):
 
 def main():
     wants, under = load(); T = len(wants)
-    mic = mic_traced(); mm = mic >= 0
+    mic = mic_traced() if SHOT in (1, 6) else np.full((200, 320), -1); mm = mic >= 0   # shot 8: no mic
     print(f"shot {SHOT}: {T} frames; mic: {mm.sum()} pixels")
     import c128puppet as PP                                             # shot 7's helpers: mic infill, 4K rows below
     mm5 = cv2.dilate(mm.astype(np.uint8), np.ones((5, 7), np.uint8)) > 0
@@ -221,7 +221,7 @@ def main():
             im = np.where(mic >= 0, mic, im); imgs.append(im)
             for _, y0, _ in used: lines[t, max(0, y0):min(200, y0 + PH)] += 1
         mic_rows = np.where((mic >= 0).any(1))[0]
-        lines[:, mic_rows] += int(np.ceil(np.ptp(np.where((mic >= 0).any(0))[0] + 1) / 24))
+        if len(mic_rows): lines[:, mic_rows] += int(np.ceil(np.ptp(np.where((mic >= 0).any(0))[0] + 1) / 24))
         pat[K] = imgs
         print(f"K={K} + sprites: error {np.mean([fe(imgs[t], t) for t in range(T)]):.1f} "
               f"(without {np.mean([fe(res[K][2][t], t) for t in range(T)]):.1f}); "
