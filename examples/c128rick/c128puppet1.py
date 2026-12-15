@@ -52,6 +52,75 @@ def mic_mask(wants):
     return cc == k
 
 
+FEAT = {"eye L": (33, 133, 48), "eye R": (362, 263, 48), "mouth": (61, 291, 72)}   # landmark pair, patch width
+PH = 21                                                                 # patch height: one sprite tall
+
+
+def features(wants, under):
+    """Centre of each eye and the mouth per frame on the C64 grid: from the face landmarker on the 4K frame where
+    it finds the face, else tracked on from the frame before by template matching on the C64 target."""
+    f = os.path.join(M.OUT, f"feat{SHOT}.npy")
+    if os.path.exists(f): return np.load(f)
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(base_options=BaseOptions(
+        model_asset_path=os.path.join(M.ROOT, "out", "models", "face_landmarker.task"))))
+    T = len(wants); out = np.full((T, len(FEAT), 2), np.nan)
+    rgbs = [M.PAL[np.where(w >= 0, w, under)].astype(np.float32) for w in wants]
+    for t, i in enumerate(M.SHOTS[SHOT]):
+        im = np.ascontiguousarray(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1])
+        r = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=im))
+        if r.face_landmarks:
+            L = r.face_landmarks[0]
+            for j, (a, b, _) in enumerate(FEAT.values()):
+                out[t, j] = [(L[a].x + L[b].x) * 160, (L[a].y + L[b].y) * 100]
+            continue
+        # track from the frame before: the features move together (one offset for all, the face is rigid)
+        best = None
+        for dy in range(-4, 17):
+            for dx in range(-8, 13, 2):
+                e = n = 0
+                for j, (_, _, w) in enumerate(FEAT.values()):
+                    x, y = out[t - 1, j]; x0, y0 = int(x) - w // 2, int(y) - PH // 2
+                    if y0 + PH + dy > 200 or y0 + PH > 200: continue      # off the bottom: no say
+                    a_ = rgbs[t - 1][y0:y0 + PH, x0:x0 + w]; b_ = rgbs[t][y0 + dy:y0 + dy + PH, x0 + dx:x0 + dx + w]
+                    e += ((a_ - b_) ** 2).sum(); n += a_.size
+                if n and (best is None or e / n < best[0]): best = (e / n, dy, dx)
+        out[t] = out[t - 1] + [best[2], best[1]]
+    np.save(f, out); return out
+
+
+def patches(target, base, cent, mic):
+    """Sprites over the puppet frame: for each feature, a row of 24-pixel multicolour sprites (12 fat pixels x 21
+    rows) cut from the real frame round its centre. Colours: two shared by all sprites (black, skin) and one of its
+    own; a pixel goes transparent where the puppet already shows something at least as close."""
+    shared = [M.BLACK, M.LRED]
+    out = base.copy(); used = []
+    for j, (name, (_, _, w)) in enumerate(FEAT.items()):
+        x, y = cent[j]
+        if not np.isfinite(y) or y > 200 + PH // 2: continue
+        x0, y0 = 2 * int(round((x - w / 2) / 2)), int(round(y - PH / 2))
+        for k in range(w // 24):
+            sx = x0 + 24 * k
+            ys, xs = slice(max(0, y0), min(200, y0 + PH)), slice(max(0, sx), min(320, sx + 24))
+            tg = np.where(target[ys, xs] >= 0, target[ys, xs], -1); bs = base[ys, xs]
+            if tg.size == 0: continue
+            vals, cnt = np.unique(tg[(tg >= 0) & ~np.isin(tg, shared)], return_counts=True)
+            own = int(vals[cnt.argmax()]) if len(vals) else M.GREY
+            cols = shared + [own]
+            spr = np.full(tg.shape, -1)
+            for yy in range(tg.shape[0]):
+                for xx in range(0, tg.shape[1] - 1, 2):                 # fat pixels: a pair takes one value
+                    want = tg[yy, xx]
+                    if want < 0: continue
+                    c = min(cols, key=lambda c: D[c, want])
+                    if D[bs[yy, xx], want] <= D[c, want] or mic[ys][yy, xs][xx] >= 0: continue
+                    spr[yy, xx:xx + 2] = c
+            if (spr >= 0).any():
+                out[ys, xs] = np.where(spr >= 0, spr, out[ys, xs]); used.append((name, y0, sx))
+    return out, used
+
+
 def main():
     wants, under = load(); T = len(wants)
     mm = mic_mask(wants)
@@ -87,20 +156,37 @@ def main():
         print(f"K={K}: key frames {[k + 1 for k in keys]}, per frame {' '.join(str(k + 1) for k in pick)}, "
               f"moves {' '.join(f'{S[k, t][0]:+d},{S[k, t][1]:+d}' for t, k in enumerate(pick))}; "
               f"error {np.mean([E[k, t] for t, k in enumerate(pick)]):.1f}")
+    # ---- eye and mouth sprites on top of the puppet
+    FE = features(wants, under)
+    for t in range(T):
+        print(f"  frame {t + 1}: " + ", ".join(f"{n} {FE[t, j, 0]:.0f},{FE[t, j, 1]:.0f}" for j, n in enumerate(FEAT)))
+    pat = {}
+    for K in (2, 3):
+        imgs, lines = [], np.zeros((T, 200), int)
+        for t in range(T):
+            im, used = patches(wants[t], show(res[K][2][t]), FE[t], mic)
+            im = np.where(mic >= 0, mic, im); imgs.append(im)
+            for _, y0, _ in used: lines[t, max(0, y0):min(200, y0 + PH)] += 1
+        mic_rows = np.where((mic >= 0).any(1))[0]
+        lines[:, mic_rows] += int(np.ceil(np.ptp(np.where((mic >= 0).any(0))[0] + 1) / 24))
+        pat[K] = imgs
+        print(f"K={K} + sprites: error {np.mean([fe(imgs[t], t) for t in range(T)]):.1f} "
+              f"(without {np.mean([fe(res[K][2][t], t) for t in range(T)]):.1f}); "
+              f"sprites on one line at most {lines.max()} (mic included)")
     def rgb(img): return M.PAL[show(img)].astype(np.uint8)
     rows = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
-        tiles = [src, rgb(wants[t])] + [rgb(res[K][2][t]) for K in (1, 2, 3)]
+        tiles = [src, rgb(wants[t]), rgb(res[2][2][t]), rgb(pat[2][t]), rgb(pat[3][t])]
         row = np.hstack([np.pad(x, ((2, 2), (2, 2), (0, 0))) for x in tiles])
         rows.append(row)
     sheet = np.vstack(rows)
     hdr = np.zeros((16, sheet.shape[1], 3), np.uint8)
-    for j, txt in enumerate(["video", "C64 target", "puppet: 1 key picture", "2 key pictures", "3 key pictures"]):
+    for j, txt in enumerate(["video", "C64 target", "2 key pictures", "2 keys + eye/mouth sprites", "3 keys + eye/mouth sprites"]):
         cv2.putText(hdr, txt, (j * 324 + 6, 12), cv2.FONT_HERSHEY_PLAIN, 0.9, (255, 255, 255), 1)
     tag = "-cell" if CELL else ""
     Image.fromarray(np.vstack([hdr, sheet])).save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.png"))
-    fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(res[2][2][t])]))
+    fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(pat[2][t])]))
           .resize((1296, 400), Image.NEAREST) for t in range(T)]
     fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.gif"), save_all=True, append_images=fr[1:], duration=80, loop=0)
 
