@@ -160,11 +160,11 @@ def main():
     FE = features(wants, under)
     for t in range(T):
         print(f"  frame {t + 1}: " + ", ".join(f"{n} {FE[t, j, 0]:.0f},{FE[t, j, 1]:.0f}" for j, n in enumerate(FEAT)))
-    pat = {}
+    pat, nspr = {}, {}
     for K in (2, 3):
-        imgs, lines = [], np.zeros((T, 200), int)
+        imgs, lines = [], np.zeros((T, 200), int); nspr[K] = []
         for t in range(T):
-            im, used = patches(wants[t], show(res[K][2][t]), FE[t], mic)
+            im, used = patches(wants[t], show(res[K][2][t]), FE[t], mic); nspr[K].append(len(used))
             im = np.where(mic >= 0, mic, im); imgs.append(im)
             for _, y0, _ in used: lines[t, max(0, y0):min(200, y0 + PH)] += 1
         mic_rows = np.where((mic >= 0).any(1))[0]
@@ -189,6 +189,20 @@ def main():
     fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(pat[2][t])]))
           .resize((1296, 400), Image.NEAREST) for t in range(T)]
     fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.gif"), save_all=True, append_images=fr[1:], duration=80, loop=0)
+    # comparison sheet: video grab next to the sprite puppet (2 key pictures + eye/mouth sprites + mic)
+    K = 2; pairs = []
+    for t, i in enumerate(M.SHOTS[SHOT]):
+        src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
+        k = res[K][1][t]; dy, dx = S[k, t]
+        im = np.hstack([src, np.zeros((200, 4, 3), np.uint8), rgb(pat[K][t])])
+        im = cv2.copyMakeBorder(im, 0, 14, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        cv2.putText(im, f"frame {i}: video", (4, 210), cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        cv2.putText(im, f"puppet: key {k + 1} moved {dy:+d},{dx:+d}, {nspr[K][t]} face sprites", (328, 210),
+                    cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        pairs.append(cv2.copyMakeBorder(im, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=(40, 40, 40)))
+    pairs += [np.zeros_like(pairs[0])] * (-T % 3)
+    Image.fromarray(np.vstack([np.hstack(pairs[i:i + 3]) for i in range(0, len(pairs), 3)])).save(
+        os.path.join(M.OUT, f"compare{SHOT}{tag}.png"))
 
 
 if __name__ == "__main__":
