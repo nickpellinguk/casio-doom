@@ -23,6 +23,7 @@ import c128mock as M
 SHOT = 7
 MIC = "mic" in sys.argv[1:]                                       # the mic as its own sprite on top
 FACE = "fit" not in sys.argv[1:]                                  # heads by face angle (default) or best fit
+NECK = "chin" not in sys.argv[1:]                                 # heads anchored at the neck (default) or chin
 SEAT = "free" not in sys.argv[1:]                                 # heads sit on the jacket (default)
 TAG = ("-mic" if MIC else "") + ("" if SEAT else "-free")
 CACHE = os.path.join(M.OUT, f"puppet{SHOT}.npz")
@@ -248,11 +249,20 @@ def main():
     def neck(t):
         k, _, dy, dx = bpick[t]; s_, f, _ = STATES[k]
         y, x = anchor[s_]; return y + dy, (319 - x if f else x) + dx
+    # anchored at the neck: a head keeps the place it had over its own frame's shoulders, moved onto the shoulders
+    # the jacket now sits on (= this frame's shoulder midpoint). A side-on head's chin juts forward of its neck, so
+    # anchoring the chin would pull it off the collar; the shoulders don't move with the face.
+    # Each head brings its own neck (the skin and outline just under its chin) drawn behind the jacket.
+    necks = np.full_like(wants, -1)
+    for t in range(T):
+        y0, y1, xc = chins[t], min(200, chins[t] + 16), int(FA[t, 3])
+        band = clean[t, y0:y1, max(0, xc - 16):xc + 16]
+        necks[t, y0:y1, max(0, xc - 16):xc + 16] = np.where(np.isin(band, [M.LRED, M.BLACK]), band, -1)
     H = np.zeros((T, T)); SH = {}
     for s in range(T):
         for t in range(T):
-            ny, nx = neck(t)
-            sh = (int(ny - anchor[s][0]), 2 * int(round((nx - anchor[s][1]) / 2)))
+            if NECK: sh = (int(round(mid[t, 1] - mid[s, 1])), 2 * int(round((mid[t, 0] - mid[s, 0]) / 2)))
+            else: ny, nx = neck(t); sh = (int(ny - anchor[s][0]), 2 * int(round((nx - anchor[s][1]) / 2)))
             if not SEAT: e, n, *sh = best_shift(heads[s], wants[t], under, head_rows, HSH)
             else: e = err(shift(heads[s], *sh), wants[t], under, head_rows)[0]
             H[s, t] = e; SH[s, t] = tuple(sh)
@@ -284,6 +294,7 @@ def main():
         k = med[int(np.argmin(Hs[med, t]))]
         b = body_img(t)
         h = shift(heads[k], *SH[k, t])
+        if NECK: n = shift(necks[k], *SH[k, t]); b = np.where(b >= 0, b, n)    # its neck, behind the jacket
         out = np.where(h >= 0, h, b)
         return np.where(mic >= 0, mic, out), k
 
