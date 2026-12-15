@@ -21,6 +21,11 @@ LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
 SH = [(dy, dx) for dy in range(-24, 25, 8) for dx in range(-24, 25, 8)] if CELL else \
      [(dy, dx) for dy in range(-16, 17, 2) for dx in range(-16, 17, 2)]
+if SHOT == 4:          # the body holds still bar a little drift (cells); the hand flies about (sprites: anywhere)
+    SHB = [(dy, dx) for dy in range(-16, 17, 8) for dx in range(-16, 17, 8)]
+    SHF = [(dy, dx) for dy in range(-40, 41, 2) for dx in range(-64, 65, 2)]
+else:
+    SHB = SHF = SH
 
 
 def load():
@@ -56,8 +61,12 @@ def split(w):
     shoe = np.isin(cc, keep)
     shoe = cv2.morphologyEx(shoe.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
     shoe &= w >= 0
+    if SHOT == 4:                                                       # the hand's outline and shade go with it
+        ring = cv2.dilate(shoe.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+        shoe |= ring & np.isin(w, [M.BLACK, 11, 12]) & (w != M.BLACK) | (ring & (w == 11)) | (ring & (w == 12))
+        shoe |= cv2.dilate(shoe.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & (w == M.BLACK)
     tr = np.where(~shoe & (w >= 0), w, -1)
-    for x in np.where(shoe.any(0))[0]:                                  # trouser cloth carries on down behind the
+    for x in (np.where(shoe.any(0))[0] if SHOT == 3 else []):           # trouser cloth carries on down behind the
         last = -1                                                       # shoe, so a moved leg leaves no hole
         for y in range(200):
             if tr[y, x] >= 0 and not shoe[y, x]: last = tr[y, x]
@@ -70,13 +79,13 @@ def main():
     shoes, trous = map(np.stack, zip(*[split(w) for w in wants]))
     # the mic-stand pole (backdrop layer of the pipeline, drawn in front of everything): character column 9
     pole = np.full((200, 320), -1); pole[:, 72] = pole[:, 79] = M.BLACK; pole[:, 73:79] = M.LGREY
-    def show(img): return np.where(pole >= 0, pole, np.where(img >= 0, img, under))
+    def show(img): return np.where(img >= 0, img, under) if SHOT == 4 else np.where(pole >= 0, pole, np.where(img >= 0, img, under))
     def ferr(img, t, region=None):
         a, b = show(img), show(wants[t]); m = (img >= 0) | (wants[t] >= 0)
         if region is not None: m &= region
         return D[a, b][m].sum(), m.sum()
     # each part on its own: error against the frame where that part (or the moved one) is
-    def table(parts, real):
+    def table(parts, real, SH):
         E, S = np.zeros((T, T)), {}
         for s in range(T):
             for t in range(T):
@@ -88,7 +97,24 @@ def main():
                     if best is None or e < best[0]: best = (e, dy, dx)
                 E[s, t] = best[0]; S[s, t] = best[1:]
         return E, S
-    Es, Ss = table(shoes, shoes); Et, St = table(trous, trous)
+    if SHOT == 4:
+        # one clean jacket: each frame's jacket with the hand's place filled from the other frames, lined up by
+        # the jacket's own drift (best whole-cell move on the pixels both show)
+        filled = []
+        for b in range(T):
+            pl = trous[b].copy()
+            for o in sorted(range(T), key=lambda o: abs(o - b)):
+                if o == b: continue
+                def mis(dy, dx):
+                    q = shift(trous[o], dy, dx); m = (q >= 0) & (pl >= 0)
+                    return (q[m] != pl[m]).mean() if m.sum() > 2000 else 1
+                dy, dx = min(SHB, key=lambda d: mis(*d))
+                q = shift(trous[o], dy, dx); hole = (pl < 0) & (shoes[b] >= 0)
+                pl[hole] = q[hole]
+            hole = (pl < 0) & (shoes[b] >= 0); pl[hole] = M.BLACK          # never seen: the jacket is black there
+            filled.append(pl)
+        trous = np.stack(filled)
+    Es, Ss = table(shoes, shoes, SHF); Et, St = table(trous, trous, SHB)
     def keys(E, K):
         k = min(itertools.combinations(range(T), K), key=lambda c: E[list(c)].min(0).sum())
         return k, [k[int(np.argmin(E[list(k), t]))] for t in range(T)]
@@ -97,18 +123,21 @@ def main():
         imgs = []
         for t in range(T):
             b = shift(trous[pt[t]], *St[pt[t], t]); f = shift(shoes[ps[t]], *Ss[ps[t], t])
-            imgs.append(np.where(f >= 0, f, b))
+            im = np.where(f >= 0, f, b)
+            if SHOT == 4:                                               # the pole travels with the jacket (camera)
+                im = np.where(shift(pole, *St[pt[t], t]) >= 0, shift(pole, *St[pt[t], t]), im)
+            imgs.append(im)
         e = np.mean([ferr(im, t)[0] / max(1, ferr(im, t)[1]) for t, im in enumerate(imgs)])
         return imgs, e, (ks, ps, kt, pt)
     res = {}
-    for Ks, Kt in [(1, 1), (2, 1), (2, 2), (3, 2), (3, 3), (4, 3)]:
+    for Ks, Kt in ([(1, 1), (2, 1), (3, 1), (4, 1)] if SHOT == 4 else [(1, 1), (2, 1), (2, 2), (3, 2), (3, 3), (4, 3)]):
         imgs, e, (ks, ps, kt, pt) = puppet(Ks, Kt); res[Ks, Kt] = (imgs, e, ps, pt)
         print(f"{NAMES[0]}s {Ks}, {NAMES[1]} {Kt}: error {e:5.1f}   {NAMES[0]} keys {[k + M.SHOTS[SHOT][0] for k in ks]} "
               f"per frame {' '.join(str(ks.index(k) + 1) for k in ps)}   {NAMES[1]} keys "
               f"{[k + M.SHOTS[SHOT][0] for k in kt]} per frame {' '.join(str(kt.index(k) + 1) for k in pt)}")
     def rgb(img): return M.PAL[show(img)].astype(np.uint8)
     tag = "-cell" if CELL else ""
-    cols = [(2, 1), (3, 2), (4, 3)]
+    cols = [(1, 1), (2, 1), (3, 1)] if SHOT == 4 else [(2, 1), (3, 2), (4, 3)]
     rows = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
@@ -118,7 +147,7 @@ def main():
     for j, txt in enumerate(["video", "C64 target"] + [f"{a} {NAMES[0]}s + {b} {NAMES[1]}" for a, b in cols]):
         cv2.putText(hdr, txt, (j * 324 + 6, 12), cv2.FONT_HERSHEY_PLAIN, 0.9, (255, 255, 255), 1)
     Image.fromarray(np.vstack([hdr] + rows)).save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.png"))
-    C = (3, 2) if SHOT == 3 else (3, 3); imgs, _, ps, pt = res[C]
+    C = (3, 2) if SHOT == 3 else (2, 1); imgs, _, ps, pt = res[C]
     ks = sorted(set(ps)); kt = sorted(set(pt))
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
