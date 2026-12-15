@@ -52,13 +52,23 @@ def oplist(ops):
     return bytes(b)
 
 
+def byte_runs(a, b, gap=12):
+    """Byte runs where a differs from b (b None: all), merging gaps shorter than an op's 4-byte header."""
+    d = np.flatnonzero(np.ones(len(a), bool) if b is None else a != b)
+    out = []
+    for i in d:
+        if out and i - out[-1][1] <= gap: out[-1][1] = i + 1
+        else: out.append([i, i + 1])
+    return out
+
+
 def screen_ops(f, prev):
-    bm, sc = f["bitmap"], f["screen"]
-    ch = np.ones((25, 40), bool) if prev is None else ((prev["bitmap"] != bm).any(-1) | (prev["screen"] != sc))
+    """Changed bytes of the bitmap and screen RAM, bank-relative."""
     ops = []
-    for cy, x0, x1 in runs(ch):
-        ops.append((0x2000 + cy * 320 + x0 * 8, BANKREL | (x1 - x0) * 8, bm[cy, x0:x1].tobytes()))
-        ops.append((cy * 40 + x0, BANKREL | (x1 - x0), sc[cy, x0:x1].tobytes()))
+    for base, key in ((0x2000, "bitmap"), (0, "screen")):
+        a = f[key].reshape(-1); b = None if prev is None else prev[key].reshape(-1)
+        for i0, i1 in byte_runs(a, b):
+            ops.append((base + i0, BANKREL | (i1 - i0), a[i0:i1].astype(np.uint8).tobytes()))
     return ops
 
 

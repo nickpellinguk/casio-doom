@@ -34,6 +34,7 @@ dlo     = $14
 bud     = $15                       ; DMA budget (2)
 tmp     = $17                       ; (2)
 tmp2    = $19                       ; (2)
+rel     = $1B
 
 .segment "CODE"
         .word $0801
@@ -413,9 +414,12 @@ oneop:  lda cnt
         sta zp_op
         bcc :+
         inc zp_op+1
-:       lda len+1
+:       lda #0
+        sta rel
+        lda len+1
         bpl :+
-        and #$3F                    ; bank-relative
+        dec rel                     ; bank-relative (only these can be RAM under I/O)
+        and #$3F
         sta len+1
         lda dst+1
         clc
@@ -444,9 +448,8 @@ go:     lda dst
         bcc plain
         cmp #$E0
         bcs plain
-        lda bankhi                  ; $D000-$DFFF of the $C000 bank: RAM under I/O
-        cmp #$C0
-        bne plain
+        lda rel                     ; $D000-$DFFF of the $C000 bank: RAM under I/O
+        beq plain                   ; (absolute $D8xx is colour RAM: plain I/O write)
         lda #$81                    ; armed: starts on a write to $FF00
         sta REU+1
         php
