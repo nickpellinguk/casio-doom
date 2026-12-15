@@ -44,6 +44,36 @@ def shift(a, dy, dx):
     out[yd, xd] = a[ys, xs]; return out
 
 
+def mic_traced():
+    """The mic traced from the 4K frames: their median (the mic holds still, his face moves behind it), the mic
+    being the grey there (low saturation, against skin and hair), its largest blob reaching the bottom; then a
+    multicolour sprite: 16x8 4K px per fat pixel, the nearest of black / dark grey / grey / light grey / white."""
+    Y0, X0, X1 = 1200, 800, 1760
+    F = np.stack([cv2.imread(os.path.join(M.HI, f"{i}.png"))[Y0:, X0:X1] for i in M.SHOTS[SHOT]])
+    med = np.median(F, 0).astype(np.uint8)
+    sat = cv2.cvtColor(med, cv2.COLOR_BGR2HSV)[..., 1]
+    grey = (sat < 70).astype(np.uint8)
+    grey = cv2.morphologyEx(grey, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    n, cc, st, _ = cv2.connectedComponentsWithStats(grey)
+    ks = [k for k in range(1, n) if st[k, cv2.CC_STAT_TOP] + st[k, cv2.CC_STAT_HEIGHT] >= grey.shape[0] - 2]
+    k = max(ks, key=lambda k: st[k, cv2.CC_STAT_AREA])
+    mask = cv2.morphologyEx((cc == k).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((25, 25), np.uint8)) > 0
+    rgb = med[..., ::-1]
+    cols = [M.BLACK, 11, 12, M.LGREY, M.WHITE]
+    spr = np.full((200, 320), -1)
+    for yy in range(Y0 // 8, 200):
+        for xx in range(X0 // 16, X1 // 16):
+            ys, xs = yy * 8 - Y0, xx * 16 - X0
+            m = mask[ys:ys + 8, xs:xs + 16]
+            if m.mean() < 0.5: continue
+            c = cv2.cvtColor(rgb[ys:ys + 8, xs:xs + 16][m].mean(0).reshape(1, 1, 3).astype(np.uint8),
+                             cv2.COLOR_RGB2LAB).reshape(3).astype(float)
+            spr[yy, 2 * xx:2 * xx + 2] = cols[int(np.argmin([((LAB[g] - c) ** 2).sum() for g in cols]))]
+    ys, xs = np.where(spr >= 0)
+    print(f"mic traced from the 4K median: rows {ys.min()}-{ys.max()}, x {xs.min()}-{xs.max()}")
+    return spr
+
+
 def mic_mask(wants):
     """The mic: the bottom-middle block whose colours hold still across the shot (it is on a stand)."""
     st = (wants == wants[0]).all(0) & (wants[0] >= 0)
@@ -125,11 +155,10 @@ def patches(target, base, cent, mic):
 
 def main():
     wants, under = load(); T = len(wants)
-    mm = mic_mask(wants)
-    mic = np.where(mm, wants[0], -1)
-    print(f"shot {SHOT}: {T} frames; mic: {mm.sum()} pixels held still at the bottom")
+    mic = mic_traced(); mm = mic >= 0
+    print(f"shot {SHOT}: {T} frames; mic: {mm.sum()} pixels")
     import c128puppet as PP                                             # shot 7's helpers: mic infill, 4K rows below
-    mm5 = cv2.dilate(mm.astype(np.uint8), np.ones((3, 5), np.uint8)) > 0
+    mm5 = cv2.dilate(mm.astype(np.uint8), np.ones((5, 7), np.uint8)) > 0
     clean = np.stack([PP.unmic(w, mm5) for w in wants])                 # the mic is drawn on its own
     clean = np.stack([PP.extend(c, i) for c, i in zip(clean, M.SHOTS[SHOT])])   # 225 rows: room to move up
     def show(img): return np.where(img >= 0, img, under)
