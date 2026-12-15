@@ -27,6 +27,9 @@ LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
 
 
+MCB_BACK = {8}                                                       # backdrop: c128mcb's multicolour version
+
+
 def load():
     f = os.path.join(M.OUT, f"puppet{SHOT}.npz")
     if not os.path.exists(f):
@@ -35,7 +38,16 @@ def load():
         bits, ink, paper = Ly.bitmap(bg, np.full((200, 320), -1))[:3]
         np.savez_compressed(f, wants=np.stack([P.target(i, c, hb) for i, c in zip(frames, cls)]),
                             under=np.where(bits, ink, paper))
-    z = np.load(f); return z["wants"], z["under"]
+    z = np.load(f); wants, under = z["wants"], z["under"]
+    if SHOT in MCB_BACK:                                                # the night wall from c128mcb (multicolour)
+        g = os.path.join(M.OUT, f"mcback{SHOT}.npy")
+        if not os.path.exists(g):
+            import c128plan as P, c128mcb as MB
+            frames, cls, bg, hb = P.prepare(SHOT)
+            mid = list(frames)[len(frames) // 2]
+            np.save(g, MB.frame(np.full((200, 320), -1), MB.backdrop(SHOT, mid, bg))[0])
+        under = np.load(g)
+    return wants, under
 
 
 def shift(a, dy, dx):
