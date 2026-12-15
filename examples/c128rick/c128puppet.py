@@ -22,6 +22,7 @@ import c128mock as M
 
 SHOT = 7
 MIC = "mic" in sys.argv[1:]                                       # the mic as its own sprite on top
+FACE = "fit" not in sys.argv[1:]                                  # heads by face angle (default) or best fit
 SEAT = "free" not in sys.argv[1:]                                 # heads sit on the jacket (default)
 TAG = ("-mic" if MIC else "") + ("" if SEAT else "-free")
 CACHE = os.path.join(M.OUT, f"puppet{SHOT}.npz")
@@ -130,6 +131,39 @@ def pose():
     np.save(f, np.array(out)); return np.array(out)
 
 
+def face():
+    """Face from the 4K frames (MediaPipe face landmarker): yaw, pitch, roll in degrees (its head transform) and
+    the chin point (landmark 152) as x, row on the C64 grid."""
+    f = os.path.join(M.OUT, f"face{SHOT}.npy")
+    if os.path.exists(f): return np.load(f)
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(base_options=BaseOptions(
+        model_asset_path=os.path.join(M.ROOT, "out", "models", "face_landmarker.task")),
+        output_facial_transformation_matrixes=True))
+    out = []
+    for i in M.SHOTS[SHOT]:
+        full(i)
+        im = np.ascontiguousarray(cv2.imread(os.path.join(FULL, f"{i}.png"))[..., ::-1])
+        res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=im)); sc, ox, oy = 1, 0, 0
+        if not res.facial_transformation_matrixes:                      # motion blur: try the face crop at 2x
+            sc, ox, oy = 2, 800, 0
+            big = np.ascontiguousarray(cv2.resize(im[0:1000, 800:1800], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC))
+            res = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=big))
+        if not res.facial_transformation_matrixes: print(f"  no face found in frame {i}"); out.append([np.nan] * 5); continue
+        R = np.array(res.facial_transformation_matrixes[0])[:3, :3]
+        h, w = (1000 * sc, 1000 * sc) if sc > 1 else im.shape[:2]
+        c = res.face_landmarks[0][152]                                  # the chin point
+        cx, cy = ox + c.x * w / sc, oy + c.y * h / sc
+        yaw = np.degrees(np.arctan2(R[0, 2], R[2, 2])); pitch = np.degrees(np.arcsin(-R[1, 2]))
+        roll = np.degrees(np.arctan2(R[1, 0], R[1, 1]))
+        out.append([yaw, pitch, roll, cx / 8, (cy - 60) / 8])            # chin on the C64 grid
+    out = np.array(out)
+    for c in range(5):                                                  # a missed frame: between its neighbours
+        bad = np.isnan(out[:, c]); out[bad, c] = np.interp(np.where(bad)[0], np.where(~bad)[0], out[~bad, c])
+    np.save(f, out); return out
+
+
 def extend(want, i):
     """A frame's target grown downwards by the 25 rows below the crop: each new pixel (an 8x8 4K block) takes the
     label (colour, or -1 backdrop) of its nearest neighbours in colour among the frame's own bottom 50 rows."""
@@ -166,7 +200,7 @@ def main():
         sk = np.convolve((w[40:140] == M.LRED).sum(1), np.ones(5) / 5, "same")   # eyes and mouth dip for a row
         top = int(sk.argmax()); low = sk < 0.6 * sk.max()                         # or two: wait for a lasting drop
         return 40 + next(y for y in range(top, 94) if low[y:y + 6].all())
-    chins = np.array([chin(w) for w in wants])
+    FA = face(); chins = np.round(FA[:, 4]).astype(int)                # the chin line: from the face landmarker
     print(f"shot {SHOT}: {T} frames, chin rows {chins.min()}-{chins.max()} (median {int(np.median(chins))})")
     head_rows = slice(0, int(chins.max()) + 2)
     body_rows = slice(int(chins.min()), 200)
@@ -210,7 +244,7 @@ def main():
     # the neck anchor the jacket's frame had (its own chin), flipped and shifted with the jacket
     def jaw_x(t):
         ys, xs = np.where(clean[t, chins[t] - 8:chins[t]] == M.LRED); return xs.mean()
-    anchor = [(chins[t], jaw_x(t)) for t in range(T)]
+    anchor = [(chins[t], FA[t, 3]) for t in range(T)]
     def neck(t):
         k, _, dy, dx = bpick[t]; s_, f, _ = STATES[k]
         y, x = anchor[s_]; return y + dy, (319 - x if f else x) + dx
@@ -223,10 +257,18 @@ def main():
             else: e = err(shift(heads[s], *sh), wants[t], under, head_rows)[0]
             H[s, t] = e; SH[s, t] = tuple(sh)
 
+    # which head: by face angle (yaw, pitch, roll from the face landmarker on the 4K frames), like the jackets by
+    # shoulders: the K poses are the k-medoids of the frames' face angles, each frame takes the nearest pose
+    print(f"face yaw per frame:   {' '.join(f'{v:.0f}' for v in FA[:, 0])}")
+    print(f"face pitch per frame: {' '.join(f'{v:.0f}' for v in FA[:, 1])}")
+    print(f"face roll per frame:  {' '.join(f'{v:.0f}' for v in FA[:, 2])}")
+    A = np.sqrt((((FA[:, None, :3] - FA[None, :, :3]) * [1, 1, 0.5]) ** 2).sum(2))
+    Hs = A if FACE else H
+
     def kmedoids(K):
-        med = [int(H.sum(1).argmin())]
+        med = [int(Hs.sum(1).argmin())]
         while len(med) < K:                                             # greedy build, then swap
-            gain = [(H[med].min(0) - np.minimum(H[med].min(0), H[s])).sum() if s not in med else -1 for s in range(T)]
+            gain = [(Hs[med].min(0) - np.minimum(Hs[med].min(0), Hs[s])).sum() if s not in med else -1 for s in range(T)]
             med.append(int(np.argmax(gain)))
         improved = True
         while improved:
@@ -235,11 +277,11 @@ def main():
                 for s in range(T):
                     if s in med: continue
                     m2 = med.copy(); m2[i] = s
-                    if H[m2].min(0).sum() < H[med].min(0).sum() - 1e-9: med, improved = m2, True
+                    if Hs[m2].min(0).sum() < Hs[med].min(0).sum() - 1e-9: med, improved = m2, True
         return med
 
     def compose(t, med):
-        k = med[int(np.argmin(H[med, t]))]
+        k = med[int(np.argmin(Hs[med, t]))]
         b = body_img(t)
         h = shift(heads[k], *SH[k, t])
         out = np.where(h >= 0, h, b)
