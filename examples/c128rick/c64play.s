@@ -12,14 +12,17 @@
         .setcpu "6502"
         .include "frames.inc"
 REU     = $DF00
-OPBUF   = $8000                     ; up to 4 KB of ops
+OPBUF   = $8000                     ; up to 4 KB of ops (3 bytes each)
+MINROOM = 5                         ; lines: less is not worth a look
+OPCOST  = 35                        ; cycles an op costs beyond its bytes
+LISTCOST = 150                      ; fetching a list's op headers
 TABLE   = $9000                     ; the frame table: 16 bytes a frame
 
 zp_op   = $FA
 cnt     = $02                       ; ops left in the job (16-bit)
 dst     = $04
 len     = $06
-job     = $08                       ; 0 idle, 1 S(g-1), 2 S(g), 3 X(g), 4 done
+job     = $08                       ; see DONE
 g       = $09                       ; frame shown
 h       = $0A                       ; frame being built (g+1, wrapping)
 shown   = $0B                       ; screens shown of frame g
@@ -35,6 +38,11 @@ bud     = $15                       ; DMA budget (2)
 tmp     = $17                       ; (2)
 tmp2    = $19                       ; (2)
 rel     = $1B
+opy     = $1E
+pre     = $1F                       ; the frame whose code is already in its buffer (prebuilt)
+regs    = $20                       ; (7) REU registers kept across a flip
+DONE    = 5                         ; jobs: 1 F, 2 S, 3 X, 4 K, 5 done; 6 K(h+1) ahead, 7 that done; 8 flipped
+
 
 .segment "CODE"
         .word $0801
@@ -79,12 +87,19 @@ start:  sei
         ; frame 0 built in full, synchronously, then shown
         lda #$FF                    ; g = -1, so h = 0
         sta g
+        lda #$FF
+        sta pre
         jsr newjob
+        lda #1
+        sta job
 :       jsr step
         lda job
-        cmp #4
+        cmp #DONE
         bne :-
         jsr flip
+        jsr newjob
+        lda #1                      ; frame 1 too from its full screen (the main loop builds it)
+        sta job
         lda #<vbl
         sta $FFFE
         lda #>vbl
@@ -100,40 +115,44 @@ start:  sei
         sta $D019
         cli
 idle:   lda job                     ; build the next frame whenever the raster leaves room
-        cmp #4
+        cmp #8
+        bne :+
+        jsr newjob                  ; flipped: start on the next
+        jmp idle
+:       cmp #7
         beq idle
+        cmp #DONE
+        bne bld
+        php                         ; built and waiting: the code of the one after, ahead
+        sei
+        lda job
+        cmp #DONE
+        bne :+
+        lda #6
+        sta job
+        lda #0
+        sta loaded
+:       plp
+        jmp idle
+bld:
         jsr room                    ; dlo: lines to the next sprite interrupt (if carry)
         bcc idle
-        lda dlo                     ; budget = (lines - 6) * 56 bytes of DMA and overhead
+        lda dlo                     ; budget = (lines - 3) * 44 cycles: x 32 + x 8 + x 4
         sec
-        sbc #6
+        sbc #3
         sta bud
         lda #0
         sta bud+1
-        ldx #4                      ; x 16
-:       asl bud
+        asl bud                     ; x 4
         rol bud+1
-        dex
-        bne :-
-        lda bud                     ; x 16 + x 32 + x 8 = x 56
-        sta tmp
-        lda bud+1
-        sta tmp+1
-        asl tmp
-        rol tmp+1
-        lda bud+1
-        lsr
-        sta tmp2+1
+        asl bud
+        rol bud+1
         lda bud
-        ror
-        sta tmp2
-        clc
-        lda tmp
-        adc tmp2
         sta tmp
-        lda tmp+1
-        adc tmp2+1
+        lda bud+1
         sta tmp+1
+        asl tmp                     ; x 8
+        rol tmp+1
         clc
         lda bud
         adc tmp
@@ -141,30 +160,90 @@ idle:   lda job                     ; build the next frame whenever the raster l
         lda bud+1
         adc tmp+1
         sta bud+1
-more:   lda #80                     ; an op's own cost: 80 + its length
-        sta len
-        lda #0
-        sta len+1
-        jsr step
-        lda job
-        cmp #4
-        beq idle
-        lda bud                     ; budget -= 80 + len
-        sec
-        sbc len
+        asl tmp                     ; x 32
+        rol tmp+1
+        asl tmp
+        rol tmp+1
+        clc
+        lda bud
+        adc tmp
         sta bud
         lda bud+1
-        sbc len+1
+        adc tmp+1
         sta bud+1
+more:   lda job
+        cmp #DONE
+        beq idle3
+        cmp #7
+        bcc :+
+idle3:  jmp idle
+:       lda loaded
+        bne ops
+        lda bud                     ; fetching a list
+        sec
+        sbc #<LISTCOST
+        sta bud
+        lda bud+1
+        sbc #>LISTCOST
+        sta bud+1
+        bpl :+
+        jmp idle
+:       jsr fetch
+        jmp more
+ops:    ldy opy                     ; the ops, inline: each one's cost checked before it runs (no overrun)
+oploop: lda cnt
+        ora cnt+1
+        beq endl
+        iny
+        iny
+        lda (zp_op),y               ; length | under I/O
+        dey
+        dey
+        tax
+        and #$7F
+        clc
+        adc #OPCOST
+        sta tmp
         lda bud
         sec
-        sbc #80
+        sbc tmp
         sta bud
-        lda bud+1
-        sbc #0
-        sta bud+1
-        bpl more
+        bcs :+
+        dec bud+1
+        bmi stop
+:       lda (zp_op),y
+        sta REU+2
+        iny
+        lda (zp_op),y
+        sta REU+3
+        iny
+        iny
+        txa
+        bmi ioop
+        sta REU+7
+        lda #$91
+        sta REU+1
+nx:     lda cnt
+        bne :+
+        dec cnt+1
+:       dec cnt
+        cpy #250
+        bcc oploop
+        tya
+        clc
+        adc zp_op
+        sta zp_op
+        bcc :+
+        inc zp_op+1
+:       ldy #0
+        beq oploop
+ioop:   jsr io_do
+        jmp nx
+stop:   sty opy
         jmp idle
+endl:   sty opy
+        jsr endlist
+        jmp more
 
 nmi:    rti
 
@@ -178,12 +257,16 @@ vbl:    pha
         sta $D019
         inc shown
         lda job
-        cmp #4
-        bne :+
+        cmp #DONE
+        bcc :+
+        cmp #8
+        beq :+
         lda shown
         cmp #4
         bcc :+
         jsr flip
+        lda #8                      ; the main loop starts the next
+        sta job
 :       jsr setup                   ; frame g's setup: its first interrupt (and nextirq)
         pla
         tay
@@ -193,10 +276,16 @@ vbl:    pha
         rti
 
 setup:  lda g
-        and #1
-        bne :+
-        jmp $1000
-:       jmp $2800
+        and #3
+        asl
+        tax
+        lda codebufs,x
+        sta sj+1
+        lda codebufs+1,x
+        sta sj+2
+sj:     jmp $FFFF
+
+codebufs: .word $1000, $1A00, $2400, $2E00
 
 ; carry set if the next sprite interrupt is more than 12 lines off: room for one op (at most ~9 lines of DMA)
 room:   lda $D011                   ; raster high bit
@@ -212,7 +301,7 @@ room:   lda $D011                   ; raster high bit
         sbc rhi
         bmi neg
         lda dlo                     ; 0 <= d <= 251
-        cmp #13
+        cmp #MINROOM
         rts
 neg:    cmp #$FF
         bne neg2
@@ -221,13 +310,13 @@ neg:    cmp #$FF
         adc #56
         bcs big
         sta dlo
-        cmp #13
+        cmp #MINROOM
         rts
 neg2:   lda dlo                     ; d < -256: d + 312 = dlo - 200
         sec
         sbc #200
         sta dlo
-        cmp #13
+        cmp #MINROOM
         rts
 big:    lda #255
         sta dlo
@@ -235,11 +324,15 @@ big:    lda #255
         rts
 
 ; ---- flip: frame h goes on screen (its colour RAM ops now), and the next one starts building
-flip:   lda h
-        sta g
-        lda #0
-        sta shown
-        jsr tableptr                ; tp -> h's entry
+flip:   ldx h
+        stx g
+        lda shown                   ; 4 refreshes a frame on average: a late frame's extra ones come off
+        sec                         ; the next (it shows for 3), keeping to 12.5 frames a second
+        sbc #4
+        cmp #13
+        bcc :+
+        lda #12                     ; (at most 12 behind: a second's slip, about)
+:       sta shown
         lda g
         and #1
         tax
@@ -247,12 +340,53 @@ flip:   lda h
         and #$FC
         ora banksel,x
         sta $DD00
+        ldx #6                      ; the REU registers, for a build in progress
+:       lda REU+2,x
+        sta regs,x
+        dex
+        bpl :-
+        lda cnt
+        pha
+        lda cnt+1
+        pha
+        lda zp_op
+        pha
+        lda zp_op+1
+        pha
+        lda opy
+        pha
+        lda tp
+        pha
+        lda tp+1
+        pha
+        jsr tableptr
         ldy #6                      ; C list
         jsr runlist_sync
         ldy #9
         lda (tp),y
         sta first
-        ; fall through: start building h = g + 1
+        pla
+        sta tp+1
+        pla
+        sta tp
+        pla
+        sta opy
+        pla
+        sta zp_op+1
+        pla
+        sta zp_op
+        pla
+        sta cnt+1
+        pla
+        sta cnt
+        ldx #6
+:       lda regs,x
+        sta REU+2,x
+        dex
+        bpl :-
+        rts
+
+; start building h = g + 1
 newjob: lda g
         clc
         adc #1
@@ -266,7 +400,7 @@ newjob: lda g
         sta bankhi
         lda codehis,x
         sta codehi
-        lda #1
+        lda #2                      ; (job 1, the full screen, only at the start)
         sta job
         lda #0
         sta loaded
@@ -293,45 +427,73 @@ tpa:    sta tp
         sta tp+1
         rts
 
-; one step of the build: fetch the job's op list, or do one op; next job when a list is done
+; one step of the build (no budget): fetch the job's list, or do one op, or finish the list
 step:   lda loaded
-        bne doop
-        ; which list: job 1 S(h-1), 2 S(h), 3 X(h)
-        lda job
-        cmp #1
         bne :+
-        lda h                       ; h - 1, wrapping
-        sec
-        sbc #1
-        bcs s1
-        lda #NFRAMES - 1
-s1:     jsr tpa
-        ldy #0
         jmp fetch
+:       lda cnt
+        ora cnt+1
+        beq endlist
+        jmp fastop
+endlist:
+        lda #0
+        sta loaded
+nextjob:                            ; (the vertical blank may flip meanwhile: job 8 stays)
+        php
+        sei
+        lda job
+        cmp #8
+        beq nj9
+        cmp #6
+        bne :+
+        lda h                       ; K(h+1) is in
+        jsr hnext
+        sta pre
+        lda #7
+        sta job
+        bne nj9
+:       inc job
+        lda job
+        cmp #4
+        bne nj9
+        lda pre                     ; K(h) already there?
+        cmp h
+        bne nj9
+        inc job
+nj9:    plp
+        rts
+
+hnext:  clc                         ; A + 1, wrapping
+        adc #1
+        cmp #NFRAMES
+        bcc :+
+        lda #0
+:       rts
+
+; the job's list into OPBUF: job 1 F(h) (start only), 2 S(h), 3 X(h); empty: next job
+fetch:  lda job
+        cmp #6
+        bne :+
+        lda h                       ; K(h+1)
+        jsr hnext
+        jsr tpa
+        ldy #13
+        bne fl
 :       lda h
         jsr tpa
-        ldy #0
-        lda job
-        cmp #2
-        beq fetch
-        ldy #3
-fetch:  jsr getlist                 ; carry clear: empty
+        ldx job
+        ldy listoff-1,x
+fl:     jsr getlist                 ; carry clear: empty
         bcs :+
-        inc job
-        rts
+        jmp nextjob
 :       lda #1
         sta loaded
         rts
-doop:   lda cnt
-        ora cnt+1
-        bne :+
-        lda #0
-        sta loaded
-        inc job
-        rts
-:       jmp oneop
 
-; list REU address at (tp),y (3 bytes, 0 = none) -> count and ops into OPBUF; REU address left at the data
+listoff: .byte 10, 0, 3, 13           ; F, S, X, K in a frame's table entry
+
+; list REU address at (tp),y (3 bytes, 0 = none) -> count and its ops (3 bytes each) into OPBUF;
+; the REU address is left at the data
 getlist:
         lda (tp),y
         sta REU+4
@@ -357,17 +519,18 @@ getlist:
         sta REU+8
         lda #$91
         sta REU+1
-        lda cnt                     ; ops: 4 x count bytes
+        lda cnt                     ; ops: 3 x count bytes
         asl
         sta len
         lda cnt+1
         rol
         sta len+1
-        asl len
-        rol len+1
         lda len
+        clc
+        adc cnt
         sta REU+7
         lda len+1
+        adc cnt+1
         sta REU+8
         lda #<OPBUF
         sta REU+2
@@ -377,6 +540,9 @@ getlist:
         sta zp_op+1
         lda #$91
         sta REU+1
+        lda #0
+        sta REU+8                   ; every op is under 128 bytes
+        sta opy
         sec
         rts
 
@@ -387,69 +553,46 @@ runlist_sync:
 :       lda cnt
         ora cnt+1
         beq done
-        jsr oneop
+        jsr fastop
         jmp :-
 done:   rts
 
-; one op from OPBUF: REU -> dest
-oneop:  lda cnt
+; one op: destination (absolute, the build knew the bank) and length; bit 7 of the length:
+; the destination is RAM under I/O ($D000-$DFFF of the $C000 bank)
+fastop: ldy opy
+        lda (zp_op),y
+        sta REU+2
+        iny
+        lda (zp_op),y
+        sta REU+3
+        iny
+        lda (zp_op),y
+        iny
+        sty opy
+        tax
+        bmi fio
+        sta REU+7
+        lda #$91
+        sta REU+1
+next:   lda cnt
         bne :+
         dec cnt+1
 :       dec cnt
-        ldy #0
-        lda (zp_op),y
-        sta dst
-        iny
-        lda (zp_op),y
-        sta dst+1
-        iny
-        lda (zp_op),y
-        sta len
-        iny
-        lda (zp_op),y
-        sta len+1
-        lda zp_op
+        lda opy                     ; keep y in reach: move the pointer on
+        cmp #250
+        bcc :++
         clc
-        adc #4
+        adc zp_op
         sta zp_op
         bcc :+
         inc zp_op+1
 :       lda #0
-        sta rel
-        lda len+1
-        bpl :+
-        dec rel                     ; bank-relative (only these can be RAM under I/O)
-        and #$3F
-        sta len+1
-        lda dst+1
-        clc
-        adc bankhi
-        sta dst+1
-        jmp go
-:       and #$40
-        beq go
-        lda len+1                   ; code-buffer relative
-        and #$3F
-        sta len+1
-        lda dst+1
-        clc
-        adc codehi
-        sta dst+1
-go:     lda dst
-        sta REU+2
-        lda dst+1
-        sta REU+3
-        lda len
+        sta opy
+:       rts
+fio:    jsr io_do
+        jmp next
+io_do:  and #$7F
         sta REU+7
-        lda len+1
-        sta REU+8
-        lda dst+1
-        cmp #$D0
-        bcc plain
-        cmp #$E0
-        bcs plain
-        lda rel                     ; $D000-$DFFF of the $C000 bank: RAM under I/O
-        beq plain                   ; (absolute $D8xx is colour RAM: plain I/O write)
         lda #$81                    ; armed: starts on a write to $FF00
         sta REU+1
         php
@@ -461,7 +604,4 @@ go:     lda dst
         lda #$35
         sta $01
         plp
-        rts
-plain:  lda #$91
-        sta REU+1
         rts

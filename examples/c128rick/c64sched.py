@@ -23,7 +23,7 @@ LINE = 63                                                           # PAL cycles
 TOP = 51                                                            # raster line of screen line 0
 YSCROLL = 3
 VBLANK = 251                                                        # the chain hands back here
-FAR = 4                                                             # lines: a longer wait is a new interrupt
+FAR = 2                                                             # lines: a longer wait is a new interrupt
 SPR_FETCH = {0: 58, 1: 60, 2: 62, 3: 1, 4: 3, 5: 5, 6: 7, 7: 9}       # first fetch cycle of each sprite (3-7: next line)
 REG_X, REG_Y = 0xD000, 0xD001
 MSB, YEXP, PRIO, MCB, XEXP, ENA = 0xD010, 0xD017, 0xD01B, 0xD01C, 0xD01D, 0xD015
@@ -76,7 +76,8 @@ def regs_of(s, base_ptr, k):
 def plan(frame, ptr0=16):
     """-> (setup writes [(reg, value)], events [(earliest, deadline, slot, field, value, sprite)])."""
     spr = sorted(frame["sprites"], key=lambda s: (s.y, s.slot))
-    for i, s in enumerate(spr): s.block = ptr0 + i                  # its 64-byte block in the VIC bank
+    if not frame.get("blocks"):
+        for i, s in enumerate(spr): s.block = ptr0 + i                  # its 64-byte block in the VIC bank
     first, events = {}, []
     last = {}
     for s in spr:
