@@ -240,6 +240,20 @@ def main():
     tiles += [np.zeros_like(tiles[0])] * (-T % C)
     Image.fromarray(np.vstack([np.hstack(tiles[i:i + C]) for i in range(0, len(tiles), C)])).save(
         os.path.join(M.OUT, f"contact{SHOT}{TAG}-puppet.png"))
+    # comparison: the source video grab (the 4K frame, as cropped for the C64 screen) next to the sprite Rick
+    pairs = []
+    for t, i in enumerate(M.SHOTS[SHOT]):
+        src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
+        im = np.hstack([src, np.zeros((200, 4, 3), np.uint8), rgb(outs[K0][t])])
+        im = cv2.copyMakeBorder(im, 0, 14, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        cv2.putText(im, f"frame {i}: video", (4, 210), cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        cv2.putText(im, f"sprites: jacket {STATES[bpick[t][0]][2]}, head {med0.index(ks0[t]) + 1}", (328, 210),
+                    cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        pairs.append(cv2.copyMakeBorder(im, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=(40, 40, 40)))
+    C = 3
+    pairs += [np.zeros_like(pairs[0])] * (-T % C)
+    Image.fromarray(np.vstack([np.hstack(pairs[i:i + C]) for i in range(0, len(pairs), C)])).save(
+        os.path.join(M.OUT, f"compare{SHOT}{TAG}.png"))
     for K in (2, 4, 8):
         fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(outs[K][t])]))
               .resize((1296, 400), Image.NEAREST) for t in range(T)]
