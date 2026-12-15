@@ -18,3 +18,5 @@ __pycache__/
 
 # Web emulator build output (the page itself, docs/emulator/index.html, is kept)
 /web/build/
+examples/zxrick/zxplayer_script.inc
+examples/zxrick/zxplayer_music.inc
