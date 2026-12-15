@@ -18,6 +18,8 @@ from PIL import Image
 import c128mock as M
 
 SHOT = 7
+MIC = "mic" in sys.argv[1:]                                       # the mic as its own sprite on top
+TAG = "-mic" if MIC else ""
 CACHE = os.path.join(M.OUT, f"puppet{SHOT}.npz")
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))                 # palette colour distance
@@ -62,6 +64,43 @@ def best_shift(part, want, under, rows, shifts):
     return best
 
 
+def mic_sprite():
+    """The mic and its stand, traced from the 4K frames: the shot's median (Rick moves behind it, the stand never
+    moves) inside a silhouette measured off that median (head 86-177, clip 100-162, stand 106-137 4K px across the
+    crop at x 1100), then a multicolour sprite: 16x8 4K px per fat pixel, black / grey 12 / light grey 15."""
+    X0, Y0 = 1100, 560
+    F = np.stack([cv2.imread(os.path.join(M.HI, f"{i}.png"))[Y0:, X0:X0 + 320] for i in M.SHOTS[SHOT]]).astype(float)
+    med = np.median(F, 0)[..., ::-1]
+    mask = np.zeros(med.shape[:2], bool)
+    mask[90:262, 86:177] = True; mask[262:420, 100:162] = True; mask[420:, 106:137] = True
+    cols = [M.BLACK, 12, 15]
+    spr = np.full((200, 320), -1)
+    for yy in range(Y0 // 8, 200):
+        for xx in range(X0 // 16 + 1, (X0 + 320) // 16):
+            ys, xs = yy * 8 - Y0, xx * 16 - X0
+            m = mask[ys:ys + 8, xs:xs + 16]
+            if m.mean() < 0.4: continue
+            c = cv2.cvtColor(med[ys:ys + 8, xs:xs + 16][m].mean(0).reshape(1, 1, 3).astype(np.uint8),
+                             cv2.COLOR_RGB2LAB).reshape(3).astype(float)
+            spr[yy, 2 * xx:2 * xx + 2] = cols[int(np.argmin([((LAB[g] - c) ** 2).sum() for g in cols]))]
+    st = np.where(spr[150] >= 0)[0]                                     # stand: grey with a dark right edge (a rod)
+    spr[124:, st[0]:st[-1] + 1] = -1; spr[124:, st[0]:st[0] + 2] = 12; spr[124:, st[0] + 2:st[0] + 4] = M.BLACK
+    for y in range(Y0 // 8, 124):                                       # black outline round head and clip, as drawn
+        xs = np.where(spr[y] >= 0)[0]
+        if len(xs): spr[y, xs[0]:xs[0] + 2] = spr[y, xs[-1] - 1:xs[-1] + 1] = M.BLACK
+    top = np.where((spr >= 0).any(1))[0][0]; spr[top][spr[top] >= 0] = M.BLACK
+    return spr
+
+
+def unmic(a, mm):
+    """Take the mic out of a picture of Rick: each covered pixel takes the nearest uncovered one in its row."""
+    a = a.copy()
+    for y in np.where(mm.any(1))[0]:
+        xs = np.where(mm[y])[0]; l, r = xs.min() - 1, xs.max() + 1
+        for x in xs: a[y, x] = a[y, l] if x - l <= r - x else a[y, min(r, 319)]
+    return a
+
+
 def main():
     wants, under = load()
     T = len(wants)
@@ -72,8 +111,11 @@ def main():
     print(f"shot {SHOT}: {T} frames, neck at row {neck}")
     head_rows = slice(0, neck + 6)                                      # head sprite overlaps the collar a little
     body_rows = slice(neck, 200)
-    heads = np.full_like(wants, -1); heads[:, head_rows] = wants[:, head_rows]
-    bodies = np.full_like(wants, -1); bodies[:, body_rows] = wants[:, body_rows]
+    mic = mic_sprite() if MIC else np.full((200, 320), -1)
+    mm = cv2.dilate((mic >= 0).astype(np.uint8), np.ones((1, 5), np.uint8)) > 0
+    clean = np.stack([unmic(w, mm) for w in wants]) if MIC else wants
+    heads = np.full_like(wants, -1); heads[:, head_rows] = clean[:, head_rows]
+    bodies = np.full_like(wants, -1); bodies[:, body_rows] = clean[:, body_rows]
     bodies_f = bodies[:, :, ::-1]
 
     # ---- body: the frame (either way round) that best stands in for all frames, each frame picking a flip + shift
@@ -125,7 +167,7 @@ def main():
         b = shift(body[:, ::-1] if f else body, dy, dx)
         h = shift(heads[k], *SH[k, t])
         out = np.where(h >= 0, h, b)
-        return out, k
+        return np.where(mic >= 0, mic, out), k
 
     def frame_err(img, t):
         a = np.where(img >= 0, img, under); b = np.where(wants[t] >= 0, wants[t], under)
@@ -158,18 +200,18 @@ def main():
     rows = [np.hstack(sheet[i:i + 9] + [np.zeros_like(sheet[0])] * (9 - len(sheet[i:i + 9]))) for i in range(0, T, 9)]
     cs = np.vstack(rows)
     cs = cv2.resize(cs, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-    Image.fromarray(cs).save(os.path.join(M.OUT, f"puppet{SHOT}.png"))
+    Image.fromarray(cs).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}.png"))
     for K in (2, 4, 8):
         fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(outs[K][t])]))
               .resize((1296, 400), Image.NEAREST) for t in range(T)]
-        fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}-K{K}.gif"), save_all=True, append_images=fr[1:],
+        fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-K{K}.gif"), save_all=True, append_images=fr[1:],
                    duration=80, loop=0)
     # the poses themselves + the body both ways
     K = K0; med = sorted(table[Ks.index(K)][2])
     poses = [rgb(heads[k])[:neck + 6] for k in med]
     Image.fromarray(np.hstack(poses)).resize((320 * K, (neck + 6) * 2), Image.NEAREST).save(
-        os.path.join(M.OUT, f"puppet{SHOT}-heads.png"))
-    Image.fromarray(np.hstack([rgb(body), rgb(body[:, ::-1])])).save(os.path.join(M.OUT, f"puppet{SHOT}-body.png"))
+        os.path.join(M.OUT, f"puppet{SHOT}{TAG}-heads.png"))
+    Image.fromarray(np.hstack([rgb(body), rgb(body[:, ::-1])])).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-body.png"))
 
 
 if __name__ == "__main__":
