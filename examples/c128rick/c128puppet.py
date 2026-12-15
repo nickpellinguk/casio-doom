@@ -3,9 +3,9 @@
 Starts from the per-frame C64-colour targets of the layered pipeline (c128plan.target: 320x200, palette index
 per pixel, -1 where the backdrop shows). Shot 7's mirror axis is already moved to x = 159.5, so a flip is x -> 319 - x.
 
-  body  rows from the neck down. One body image (the frame that best stands in for all the others, either
-        way round) and its mirror. Each frame picks the better of the two, with a small shift.
-  head  rows above the neck (plus a little overlap). K head poses = k-medoids over the frames' heads,
+  body  rows from the chin line down. Two jackets ("left" and "third-left": the pair of frames that best stand in
+        for all the others), each either way round: four states, L l r R. Each frame picks one, with a small shift.
+  head  rows above the chin line (each frame's own chin). K head poses = k-medoids over the frames' heads,
         each frame picks its nearest pose and its best shift.
 
 Error: mean CIELAB distance per pixel between the puppet frame and the real target, over the area where either
@@ -105,39 +105,53 @@ def main():
     wants, under = load()
     T = len(wants)
     fig = wants >= 0
-    # neck: the narrowest row between head and shoulders (median over frames)
-    width = np.median([[np.ptp(np.where(r)[0]) + 1 if r.any() else 0 for r in f] for f in fig], 0)
-    neck = 55 + int(np.argmin(width[55:100]))
-    print(f"shot {SHOT}: {T} frames, neck at row {neck}")
-    head_rows = slice(0, neck + 6)                                      # head sprite overlaps the collar a little
-    body_rows = slice(neck, 200)
+    # chin: per frame, the row under the face where the skin narrows to the neck (face width -> < 60% for good)
+    def chin(w):
+        sk = np.convolve((w[40:140] == M.LRED).sum(1), np.ones(5) / 5, "same")   # eyes and mouth dip for a row
+        top = int(sk.argmax()); low = sk < 0.6 * sk.max()                         # or two: wait for a lasting drop
+        return 40 + next(y for y in range(top, 94) if low[y:y + 6].all())
+    chins = np.array([chin(w) for w in wants])
+    print(f"shot {SHOT}: {T} frames, chin rows {chins.min()}-{chins.max()} (median {int(np.median(chins))})")
+    head_rows = slice(0, int(chins.max()) + 2)
+    body_rows = slice(int(chins.min()), 200)
     mic = mic_sprite() if MIC else np.full((200, 320), -1)
     mm = cv2.dilate((mic >= 0).astype(np.uint8), np.ones((1, 5), np.uint8)) > 0
     clean = np.stack([unmic(w, mm) for w in wants]) if MIC else wants
-    heads = np.full_like(wants, -1); heads[:, head_rows] = clean[:, head_rows]
-    bodies = np.full_like(wants, -1); bodies[:, body_rows] = clean[:, body_rows]
-    bodies_f = bodies[:, :, ::-1]
+    heads = np.full_like(wants, -1); bodies = np.full_like(wants, -1)
+    for t in range(T):                                                  # head sprites: from the chin line up
+        heads[t, :chins[t]] = clean[t, :chins[t]]; bodies[t, chins[t]:] = clean[t, chins[t]:]
 
-    # ---- body: the frame (either way round) that best stands in for all frames, each frame picking a flip + shift
-    def body_cost(b):
-        tot, picks = 0.0, []
-        for t in range(T):
-            o = [best_shift(c, wants[t], under, body_rows, BSH) for c in (b, b[:, ::-1])]
-            f = int(o[1][0] < o[0][0]); tot += o[f][0]; picks.append((f,) + o[f][1:])
-        return tot, picks
-    # pre-screen candidates without shifts, then search shifts on the best few
-    quick = [sum(min(err(c, wants[t], under, body_rows)[0] for c in (bodies[s], bodies_f[s])) for t in range(T))
-             for s in range(T)]
-    cands = np.argsort(quick)[:4]
-    res = {s: body_cost(bodies[s]) for s in cands}
-    bsrc = min(res, key=lambda s: res[s][0]); bpick = res[bsrc][1]
-    body = bodies[bsrc]
-    flips = [p[0] for p in bpick]
-    print(f"body: frame {bsrc}; flipped in {sum(flips)} of {T} frames: {''.join('F' if f else '.' for f in flips)}")
+    # ---- body: two jackets, each either way round = four states; the pair that best stands in for every frame
+    E = np.zeros((T, 2, T)); ESH = {}
+    for s_ in range(T):
+        for f in range(2):
+            c = bodies[s_][:, ::-1] if f else bodies[s_]
+            for t in range(T):
+                e, n, dy, dx = best_shift(c, wants[t], under, body_rows, BSH)
+                E[s_, f, t] = e; ESH[s_, f, t] = (dy, dx)
+    Em = E.min(1)
+    pair = min(((i, j) for i in range(T) for j in range(i + 1, T)), key=lambda p: np.minimum(Em[p[0]], Em[p[1]]).sum())
+    # name them: the more lopsided one (its own mirror fits it worst) is "left", the other "third-left"; each turned
+    # so the striped shirt shows right of the jacket's middle (both facing the same way)
+    def lopsided(s_): return err(bodies[s_][:, ::-1], wants[s_], under, body_rows)[0]
+    def facing(s_):
+        b = bodies[s_]; ys, xs = np.where(b >= 0); sy, sx = np.where(np.isin(b, [15]) & (np.arange(200)[:, None] < 150))
+        return int(sx.mean() < xs.mean()) if len(sx) else 0              # 1: flip it to face the agreed way
+    order = sorted(pair, key=lopsided, reverse=True)
+    canon = [(s_, facing(s_)) for s_ in order]                          # (frame, flip) of "left" and "third-left"
+    STATES = [(canon[0][0], canon[0][1], "L"), (canon[1][0], canon[1][1], "l"),
+              (canon[1][0], 1 - canon[1][1], "r"), (canon[0][0], 1 - canon[0][1], "R")]
+    bpick = []
+    for t in range(T):
+        k = min(range(4), key=lambda k: E[STATES[k][0], STATES[k][1], t])
+        bpick.append((k, E[STATES[k][0], STATES[k][1], t]) + ESH[STATES[k][0], STATES[k][1], t])
+    print(f"jackets: left = frame {order[0]}, third-left = frame {order[1]}; per frame (L l r R):")
+    print("   " + "".join(STATES[p[0]][2] for p in bpick))
 
-    # body-only check: per frame, error of the chosen body vs. its own real body, and the 'honest' one: each frame's
-    # own body mirrored onto itself, i.e. how asymmetric he really is
-    self_flip = [err(bodies_f[t], wants[t], under, body_rows) for t in range(T)]
+    def body_img(t):
+        k, _, dy, dx = bpick[t]; s_, f, _ = STATES[k]
+        return shift(bodies[s_][:, ::-1] if f else bodies[s_], dy, dx)
+    self_flip = [err(bodies[t][:, ::-1], wants[t], under, body_rows) for t in range(T)]
 
     # ---- heads: k-medoids with shifts
     H = np.zeros((T, T)); SH = {}
@@ -163,8 +177,7 @@ def main():
 
     def compose(t, med):
         k = med[int(np.argmin(H[med, t]))]
-        f, _, dy, dx = bpick[t]
-        b = shift(body[:, ::-1] if f else body, dy, dx)
+        b = body_img(t)
         h = shift(heads[k], *SH[k, t])
         out = np.where(h >= 0, h, b)
         return np.where(mic >= 0, mic, out), k
@@ -184,11 +197,13 @@ def main():
         table.append((K, e, med, ks)); outs[K] = imgs
         print(f"K={K:2d} heads {sorted(med)}: frame error {e:5.1f}   sequence {' '.join(str(sorted(med).index(k)) for k in ks)}")
     # what a perfect head would give (only the body is wrong): lower bound for the head count
-    floor = np.mean([frame_err(np.where(heads[t] >= 0, heads[t], shift(body[:, ::-1] if bpick[t][0] else body,
-                                                                           *bpick[t][2:])), t) for t in range(T)])
+    floor = np.mean([frame_err(np.where(heads[t] >= 0, heads[t], body_img(t)), t) for t in range(T)])
     print(f"body-only floor (every frame's real head over the puppet body): {floor:.1f}")
     sf = np.mean([e / max(n, 1) for e, n in self_flip])
     print(f"asymmetry: each frame's own body mirrored vs itself: {sf:.1f} per pixel of Rick's body")
+
+    def body_img_k(k):
+        s_, f, _ = STATES[k]; return bodies[s_][:, ::-1] if f else bodies[s_]
 
     # ---- pictures
     def rgb(img): return M.PAL[np.where(img >= 0, img, under)].astype(np.uint8)
@@ -208,10 +223,10 @@ def main():
                    duration=80, loop=0)
     # the poses themselves + the body both ways
     K = K0; med = sorted(table[Ks.index(K)][2])
-    poses = [rgb(heads[k])[:neck + 6] for k in med]
-    Image.fromarray(np.hstack(poses)).resize((320 * K, (neck + 6) * 2), Image.NEAREST).save(
+    hb = int(chins.max()); poses = [rgb(heads[k])[:hb] for k in med]
+    Image.fromarray(np.hstack(poses)).resize((320 * K, hb * 2), Image.NEAREST).save(
         os.path.join(M.OUT, f"puppet{SHOT}{TAG}-heads.png"))
-    Image.fromarray(np.hstack([rgb(body), rgb(body[:, ::-1])])).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-body.png"))
+    Image.fromarray(np.hstack([rgb(body_img_k(k)) for k in range(4)])).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-body.png"))
 
 
 if __name__ == "__main__":
