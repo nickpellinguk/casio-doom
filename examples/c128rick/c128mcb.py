@@ -55,6 +55,7 @@ def frame(want, bgc):
     hneed = (want == M.BLACK) & (shown != M.BLACK)
     hs, hp, cnt = Ly.hires_layer(hneed, np.zeros(264, int))
     img = np.where(hs, M.BLACK, shown)
+    frame.raw = dict(fat=out, hs=hs, hpicks=hp, img=img)            # 200x160 fat-pixel colours per legal cell
     return img, dict(hires=len(hp), black_missed=int((hneed & ~hs).sum()), maxline=int(cnt[:200].max()))
 
 
@@ -104,12 +105,14 @@ def main():
             wants[k] = np.where(np.isin(lb, [j for j in range(1, nl) if st[j, 4] < 0.2 * big]), -1, w)
     if n in STATIC:
         static, sh, wants = static_back(n, frames, bg, wants)
-    pics = []
+    pics, raws = [], []
     for i, want in zip(frames, wants):
         img, st = frame(want, static if n in STATIC else backdrop(n, i, bg))
-        pics.append(M.PAL[img])
+        pics.append(M.PAL[img]); raws.append(frame.raw)
         print(f"frame {i}: " + ", ".join(f"{k} {v}" for k, v in st.items()), flush=True)
     np.save(os.path.join(Ly.OUT, f"frames{n}.npy"), np.array(pics))
+    import pickle                                                   # the hardware data, for the C64 player
+    pickle.dump(dict(kind="multi", frames=list(frames), raw=raws), open(os.path.join(Ly.OUT, f"hw{n}.pkl"), "wb"))
 
 
 if __name__ == "__main__":

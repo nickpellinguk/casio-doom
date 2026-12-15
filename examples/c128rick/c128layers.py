@@ -77,7 +77,7 @@ def mc_layer(want, resid, picks, s2):
     for n, p in enumerate(picks):
         for a, b, x in P.segs(p):
             w = P.SIZES[p[2]][0]; r = claim[a:b, x:x + w]; r[(r < 0) & resid[a:b, x:x + w]] = n
-    spr = np.full((200, 320), -1); owns = {}
+    spr = np.full((200, 320), -1); owns = {}; mc_layer.owns = []
     for n, p in enumerate(picks):
         x, y, k = p[:3]; w, h, pw, ph = P.SIZES[k]
         mine = claim == n; fat = []
@@ -92,6 +92,7 @@ def mc_layer(want, resid, picks, s2):
         if par is not None and par not in cands: cands.append(par)
         err = lambda o: sum(vs[v] * mix(v, (M.LRED, s2, o))[0] for v in range(16) if vs[v])
         own = min(cands, key=lambda o: err(o) * (0.85 if o == par else 1.0)); owns[(x, y, k)] = own
+        mc_layer.owns.append(own)
         for yy, xx, v in fat:
             _, a2, b2 = mix(v, (M.LRED, s2, own))
             c = a2 if (b2 is None or ((xx // pw) + (yy // ph)) % 2 == 0) else b2
@@ -211,7 +212,8 @@ def frame(bg, want, tries=(0, 4, 8, 12, 16, 24, 40), pole=None, grey_paper=False
     rl = resid & (mc < 0)
     st = dict(mc=len(picks), ydoubled=sum(p[2] >= 2 for p in picks), hires=len(hpicks), first=best[2], altered=int(alt.sum()), specks=int((rl & eb).sum()),
               paper_fallback=int((rl & ~eb).sum()), maxline=int(count2[:200].max()), s2=int(s2))
-    frame.raw = dict(bits=bits, ink=ink, paper=paper, mc=mc, hs=hs, picks=picks, hpicks=hpicks, s2=int(s2),
+    mc_layer(want, resid, picks, s2); owns = list(mc_layer.owns)  # each colour sprite's own colour, in pick order
+    frame.raw = dict(bits=bits, ink=ink, paper=paper, mc=mc, hs=hs, picks=picks, hpicks=hpicks, s2=int(s2), owns=owns,
                      want=want, resid=resid, img=img)
     return img, picks, hpicks, alt, st
 
@@ -221,7 +223,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     frames, cls, bg, hb = P.prepare(n)
     global YDOUBLE_DE; YDOUBLE_DE = YDOUBLE.get(n, 0)
-    pics, ovs = [], []
+    pics, ovs, raws = [], [], []
     for i, c in zip(frames, cls):
         want = P.target(i, c, hb)
         bgf = bg
@@ -236,10 +238,12 @@ def main():
             for a, b, x in P.segs(p): cv2.rectangle(o, (x, a), (x + P.SIZES[p[2]][0] - 1, b - 1), (255, 0, 255), 1)
         for x, y in hpicks: cv2.rectangle(o, (x, y), (x + 23, y + 20), (255, 255, 255), 1)
         for cy, cx in zip(*np.nonzero(alt)): cv2.rectangle(o, (cx * 8, cy * 8), (cx * 8 + 7, cy * 8 + 7), (255, 0, 0), -1)
-        ovs.append(o)
+        ovs.append(o); raws.append(frame.raw)
         print(f"frame {i}: " + ", ".join(f"{k} {v}" for k, v in st.items()), flush=True)
     np.save(os.path.join(OUT, f"frames{n}.npy"), np.array(pics))
     np.save(os.path.join(OUT, f"over{n}.npy"), np.array(ovs))
+    import pickle                                                   # the hardware data, for the C64 player
+    pickle.dump(dict(kind="hires", frames=list(frames), raw=raws), open(os.path.join(OUT, f"hw{n}.pkl"), "wb"))
 
 
 if __name__ == "__main__":
