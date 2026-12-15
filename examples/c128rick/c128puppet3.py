@@ -15,7 +15,7 @@ from PIL import Image
 
 import c128mock as M
 
-SHOT = 3
+SHOT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 3)        # 3: shoe + trousers, 4: hand + jacket
 CELL = "cell" in sys.argv[1:]
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
@@ -41,11 +41,17 @@ def shift(a, dy, dx):
     out[yd, xd] = a[ys, xs]; return out
 
 
+FRONT = {3: [M.BLACK, 11, 12], 4: [M.LRED, M.ORANGE, 2, M.BROWN, 9]}  # colours of the front part per shot
+LOWER = {3: 120, 4: 0}
+NAMES = {3: ("shoe", "trousers"), 4: ("hand", "jacket")}[SHOT]                                                  # front part must reach below this row
+
+
 def split(w):
-    """Shoe: the connected dark (black, dark grey, grey) mass touching the lower half; the rest is trouser."""
-    dark = np.isin(w, [M.BLACK, 11, 12])
+    """Front part (shot 3: the shoe, the dark mass reaching the lower half; shot 4: the hand, the skin); the rest
+    is the back part (trousers / jacket)."""
+    dark = np.isin(w, FRONT[SHOT])
     n, cc, st, _ = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
-    keep = [k for k in range(1, n) if st[k, cv2.CC_STAT_TOP] + st[k, cv2.CC_STAT_HEIGHT] > 120
+    keep = [k for k in range(1, n) if st[k, cv2.CC_STAT_TOP] + st[k, cv2.CC_STAT_HEIGHT] > LOWER[SHOT]
             and st[k, cv2.CC_STAT_AREA] > 400]
     shoe = np.isin(cc, keep)
     shoe = cv2.morphologyEx(shoe.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
@@ -97,8 +103,8 @@ def main():
     res = {}
     for Ks, Kt in [(1, 1), (2, 1), (2, 2), (3, 2), (3, 3), (4, 3)]:
         imgs, e, (ks, ps, kt, pt) = puppet(Ks, Kt); res[Ks, Kt] = (imgs, e, ps, pt)
-        print(f"shoes {Ks}, trousers {Kt}: error {e:5.1f}   shoe keys {[k + M.SHOTS[SHOT][0] for k in ks]} "
-              f"per frame {' '.join(str(ks.index(k) + 1) for k in ps)}   trouser keys "
+        print(f"{NAMES[0]}s {Ks}, {NAMES[1]} {Kt}: error {e:5.1f}   {NAMES[0]} keys {[k + M.SHOTS[SHOT][0] for k in ks]} "
+              f"per frame {' '.join(str(ks.index(k) + 1) for k in ps)}   {NAMES[1]} keys "
               f"{[k + M.SHOTS[SHOT][0] for k in kt]} per frame {' '.join(str(kt.index(k) + 1) for k in pt)}")
     def rgb(img): return M.PAL[show(img)].astype(np.uint8)
     tag = "-cell" if CELL else ""
@@ -109,10 +115,10 @@ def main():
         rows.append(np.hstack([np.pad(x, ((2, 2), (2, 2), (0, 0))) for x in
                                [src, rgb(wants[t])] + [rgb(res[c][0][t]) for c in cols]]))
     hdr = np.zeros((16, rows[0].shape[1], 3), np.uint8)
-    for j, txt in enumerate(["video", "C64 target"] + [f"{a} shoes + {b} trousers" for a, b in cols]):
+    for j, txt in enumerate(["video", "C64 target"] + [f"{a} {NAMES[0]}s + {b} {NAMES[1]}" for a, b in cols]):
         cv2.putText(hdr, txt, (j * 324 + 6, 12), cv2.FONT_HERSHEY_PLAIN, 0.9, (255, 255, 255), 1)
     Image.fromarray(np.vstack([hdr] + rows)).save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.png"))
-    C = (3, 2); imgs, _, ps, pt = res[C]
+    C = (3, 2) if SHOT == 3 else (3, 3); imgs, _, ps, pt = res[C]
     ks = sorted(set(ps)); kt = sorted(set(pt))
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
@@ -120,7 +126,7 @@ def main():
         im = cv2.copyMakeBorder(np.hstack([src, np.zeros((200, 4, 3), np.uint8), rgb(imgs[t])]), 0, 14, 0, 0,
                                 cv2.BORDER_CONSTANT, value=(0, 0, 0))
         cv2.putText(im, f"frame {i}: video", (4, 210), cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
-        cv2.putText(im, f"puppet: shoe {ks.index(ps[t]) + 1} {Ss[ps[t], t][0]:+d},{Ss[ps[t], t][1]:+d}, trousers "
+        cv2.putText(im, f"puppet: {NAMES[0]} {ks.index(ps[t]) + 1} {Ss[ps[t], t][0]:+d},{Ss[ps[t], t][1]:+d}, {NAMES[1]} "
                     f"{kt.index(pt[t]) + 1} {St[pt[t], t][0]:+d},{St[pt[t], t][1]:+d}", (328, 210),
                     cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
         pairs.append(cv2.copyMakeBorder(im, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=(40, 40, 40)))
