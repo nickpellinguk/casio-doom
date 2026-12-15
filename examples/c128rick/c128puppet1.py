@@ -27,8 +27,8 @@ LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
 
 
-MCB_BACK = {8, 9}
-WIDE = {9}                                                          # full-length shots: key pictures slid, no face sprites                                                       # backdrop: c128mcb's multicolour version
+MCB_BACK = {8, 9, 10}                                               # backdrop: c128mcb's multicolour version
+WIDE = {9, 10}                                                      # whole figure in frame: key pictures slid, no face sprites
 
 
 def load():
