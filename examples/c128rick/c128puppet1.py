@@ -18,7 +18,9 @@ from PIL import Image
 
 import c128mock as M
 
-SHOT = 1
+SHOT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 1)        # a close-up shot: 1 or 6
+KS = (1, 2, 3) if SHOT == 1 else (2, 3, 4)                          # key-picture counts tried
+KA, KB = KS[1], KS[2]                                               # ... and given eye/mouth sprites
 CELL = "cell" in sys.argv[1:]
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))
@@ -147,7 +149,7 @@ def main():
                     if best is None or e < best[0]: best = (e, dy, dx)
             E[s, t] = best[0]; S[s, t] = best[1:]
     res = {}
-    for K in (1, 2, 3):
+    for K in KS:
         import itertools
         keys = min(itertools.combinations(range(T), K), key=lambda c: E[list(c)].min(0).sum())
         pick = [keys[int(np.argmin(E[list(keys), t]))] for t in range(T)]
@@ -161,7 +163,7 @@ def main():
     for t in range(T):
         print(f"  frame {t + 1}: " + ", ".join(f"{n} {FE[t, j, 0]:.0f},{FE[t, j, 1]:.0f}" for j, n in enumerate(FEAT)))
     pat, nspr = {}, {}
-    for K in (2, 3):
+    for K in (KA, KB):
         imgs, lines = [], np.zeros((T, 200), int); nspr[K] = []
         for t in range(T):
             im, used = patches(wants[t], show(res[K][2][t]), FE[t], mic); nspr[K].append(len(used))
@@ -177,20 +179,20 @@ def main():
     rows = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
-        tiles = [src, rgb(wants[t]), rgb(res[2][2][t]), rgb(pat[2][t]), rgb(pat[3][t])]
+        tiles = [src, rgb(wants[t]), rgb(res[KA][2][t]), rgb(pat[KA][t]), rgb(pat[KB][t])]
         row = np.hstack([np.pad(x, ((2, 2), (2, 2), (0, 0))) for x in tiles])
         rows.append(row)
     sheet = np.vstack(rows)
     hdr = np.zeros((16, sheet.shape[1], 3), np.uint8)
-    for j, txt in enumerate(["video", "C64 target", "2 key pictures", "2 keys + eye/mouth sprites", "3 keys + eye/mouth sprites"]):
+    for j, txt in enumerate(["video", "C64 target", f"{KA} key pictures", f"{KA} keys + eye/mouth sprites", f"{KB} keys + eye/mouth sprites"]):
         cv2.putText(hdr, txt, (j * 324 + 6, 12), cv2.FONT_HERSHEY_PLAIN, 0.9, (255, 255, 255), 1)
     tag = "-cell" if CELL else ""
     Image.fromarray(np.vstack([hdr, sheet])).save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.png"))
-    fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(pat[2][t])]))
+    fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(pat[KA][t])]))
           .resize((1296, 400), Image.NEAREST) for t in range(T)]
     fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.gif"), save_all=True, append_images=fr[1:], duration=80, loop=0)
     # comparison sheet: video grab next to the sprite puppet (2 key pictures + eye/mouth sprites + mic)
-    K = 2; pairs = []
+    K = KA; pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
         k = res[K][1][t]; dy, dx = S[k, t]
