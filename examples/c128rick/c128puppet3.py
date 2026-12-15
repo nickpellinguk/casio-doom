@@ -79,7 +79,7 @@ def main():
     shoes, trous = map(np.stack, zip(*[split(w) for w in wants]))
     # the mic-stand pole (backdrop layer of the pipeline, drawn in front of everything): character column 9
     pole = np.full((200, 320), -1); pole[:, 72] = pole[:, 79] = M.BLACK; pole[:, 73:79] = M.LGREY
-    def show(img): return np.where(img >= 0, img, under) if SHOT == 4 else np.where(pole >= 0, pole, np.where(img >= 0, img, under))
+    def show(img): return np.where(pole >= 0, pole, np.where(img >= 0, img, under))     # the pole holds still
     def ferr(img, t, region=None):
         a, b = show(img), show(wants[t]); m = (img >= 0) | (wants[t] >= 0)
         if region is not None: m &= region
@@ -124,8 +124,6 @@ def main():
         for t in range(T):
             b = shift(trous[pt[t]], *St[pt[t], t]); f = shift(shoes[ps[t]], *Ss[ps[t], t])
             im = np.where(f >= 0, f, b)
-            if SHOT == 4:                                               # the pole travels with the jacket (camera)
-                im = np.where(shift(pole, *St[pt[t], t]) >= 0, shift(pole, *St[pt[t], t]), im)
             imgs.append(im)
         e = np.mean([ferr(im, t)[0] / max(1, ferr(im, t)[1]) for t, im in enumerate(imgs)])
         return imgs, e, (ks, ps, kt, pt)
