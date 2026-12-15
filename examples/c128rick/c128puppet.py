@@ -228,6 +228,18 @@ def main():
     cs = np.vstack(rows)
     cs = cv2.resize(cs, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
     Image.fromarray(cs).save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}.png"))
+    # the puppet on its own: every frame at full size, labelled frame / jacket state / head pose
+    med0 = sorted(table[Ks.index(K0)][2]); ks0 = table[Ks.index(K0)][3]
+    tiles = []
+    for t in range(T):
+        im = cv2.copyMakeBorder(rgb(outs[K0][t]), 0, 14, 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        cv2.putText(im, f"{M.SHOTS[SHOT][t]}  jacket {STATES[bpick[t][0]][2]}  head {med0.index(ks0[t]) + 1}",
+                    (4, 210), cv2.FONT_HERSHEY_PLAIN, 0.8, (255, 255, 255), 1)
+        tiles.append(cv2.copyMakeBorder(im, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=(0, 0, 0)))
+    C = 6
+    tiles += [np.zeros_like(tiles[0])] * (-T % C)
+    Image.fromarray(np.vstack([np.hstack(tiles[i:i + C]) for i in range(0, len(tiles), C)])).save(
+        os.path.join(M.OUT, f"contact{SHOT}{TAG}-puppet.png"))
     for K in (2, 4, 8):
         fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(outs[K][t])]))
               .resize((1296, 400), Image.NEAREST) for t in range(T)]
