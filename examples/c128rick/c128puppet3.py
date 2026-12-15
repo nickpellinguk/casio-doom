@@ -147,6 +147,7 @@ def main():
     Image.fromarray(np.vstack([hdr] + rows)).save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.png"))
     C = (3, 2) if SHOT == 3 else (2, 1); imgs, _, ps, pt = res[C]
     ks = sorted(set(ps)); kt = sorted(set(pt))
+    np.save(os.path.join(M.OUT, f"seq{SHOT}{tag}.npy"), np.array([rgb(x) for x in imgs]).astype(np.uint8))
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)

@@ -271,6 +271,7 @@ def main():
           .resize((1296, 400), Image.NEAREST) for t in range(T)]
     fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{tag}.gif"), save_all=True, append_images=fr[1:], duration=80, loop=0)
     # comparison sheet: video grab next to the sprite puppet (2 key pictures + eye/mouth sprites + mic)
+    np.save(os.path.join(M.OUT, f"seq{SHOT}{tag}.npy"), np.array([rgb(x) for x in pat[KA]]).astype(np.uint8))
     K = KA; pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
@@ -290,6 +291,7 @@ def slide_sheet(r, S, wants, under, tag=None):
     """Video next to the one key picture, slid to each frame: the whole puppet is a move."""
     keys, pick, imgs = r; T = len(wants); tag = tag or "-slide" + ("-cell" if CELL else "")
     def rgb(img): return M.PAL[np.where(img >= 0, img, under)].astype(np.uint8)
+    np.save(os.path.join(M.OUT, f"seq{SHOT}{tag}.npy"), np.array([rgb(x) for x in imgs]).astype(np.uint8))
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)

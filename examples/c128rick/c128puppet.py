@@ -389,6 +389,7 @@ def main():
     Image.fromarray(np.vstack([np.hstack(tiles[i:i + C]) for i in range(0, len(tiles), C)])).save(
         os.path.join(M.OUT, f"contact{SHOT}{TAG}-puppet.png"))
     # comparison: the source video grab (the 4K frame, as cropped for the C64 screen) next to the sprite Rick
+    np.save(os.path.join(M.OUT, f"seq{SHOT}{TAG}.npy"), np.array([rgb(outs[K0][t]) for t in range(T)]).astype(np.uint8))
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
