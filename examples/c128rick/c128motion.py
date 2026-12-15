@@ -69,7 +69,7 @@ def code_frame(prev, cur, R, minsize=2):
 
 
 def main():
-    R = int(sys.argv[1]) if len(sys.argv) > 1 else 10
+    R = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 10
     frames, cls, bg, hb = P.prepare(SHOT)
     bits, ink, paper = Ly.bitmap(bg, np.full((200, 320), -1))[:3]
     under = np.where(bits, ink, paper)
@@ -97,5 +97,87 @@ def main():
                 cv2.resize(np.vstack(rows)[..., ::-1], None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST))
 
 
+
+
+BND = 0.3                                                       # bytes per cell edge of region outline (chain code)
+
+
+def regions_frame(prev, cur, R, cell, lam, passes=12):
+    """Per cell (cell x cell px) a vector label, grown into regions: each cell takes the vector minimising
+    its wrong pixels * MISS + lam * neighbours with another vector (checkerboard ICM, candidates: all vectors).
+    -> bytes (vectors per region + outline edges * BND + wrong px * MISS), regions, labels, misses."""
+    H, W = cur.shape; Hc, Wc = H // cell, W // cell
+    vecs = [(dx, dy) for dy in range(-R, R + 1) for dx in range(-R, R + 1)]
+    C = np.zeros((len(vecs), Hc, Wc), np.int32)
+    for k, (dx, dy) in enumerate(vecs):
+        sh = np.full_like(prev, -99)
+        ys, yd = (slice(0, H - dy), slice(dy, H)) if dy >= 0 else (slice(-dy, H), slice(0, H + dy))
+        xs, xd = (slice(0, W - dx), slice(dx, W)) if dx >= 0 else (slice(-dx, W), slice(0, W + dx))
+        sh[yd, xd] = prev[ys, xs]
+        C[k] = (sh == cur)[:Hc * cell, :Wc * cell].reshape(Hc, cell, Wc, cell).sum((1, 3))
+    miss = cell * cell - C
+    zero = vecs.index((0, 0))
+    lab = np.where(miss[zero] == miss.min(0), zero, miss.argmin(0))
+    yy, xx = np.indices((Hc, Wc))
+    for it in range(passes):
+        for par in (0, 1):
+            nb = np.zeros_like(miss)                            # neighbours carrying each vector
+            for sy, sx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                l2 = np.roll(lab, (sy, sx), (0, 1)); ok = np.ones((Hc, Wc), bool)
+                if sy == 1: ok[0] = False
+                if sy == -1: ok[-1] = False
+                if sx == 1: ok[:, 0] = False
+                if sx == -1: ok[:, -1] = False
+                np.add.at(nb, (l2[ok], yy[ok], xx[ok]), 1)
+            deg = nb.sum(0)
+            E = MISS * miss + lam * (deg[None] - nb)
+            E[zero] -= 1e-3                                     # ties: no motion
+            new = E.argmin(0)
+            m = (yy + xx) % 2 == par; lab = np.where(m, new, lab)
+    edges = int((lab[1:] != lab[:-1]).sum() + (lab[:, 1:] != lab[:, :-1]).sum())
+    nreg = 0; nmov = 0
+    for v in np.unique(lab):
+        n, _ = cv2.connectedComponents((lab == v).astype(np.uint8), connectivity=4)
+        nreg += n - 1; nmov += (n - 1) if v != zero else 0
+    wrong = int(np.take_along_axis(miss, lab[None], 0).sum())
+    return dict(bytes=nmov * VEC + edges * BND + wrong * MISS, regions=nreg, moving=nmov, edges=edges,
+                wrong=wrong, lab=lab, vecs=vecs)
+
+
+def main_regions():
+    R = 10
+    frames, cls, bg, hb = P.prepare(SHOT)
+    bits, ink, paper = Ly.bitmap(bg, np.full((200, 320), -1))[:3]
+    under = np.where(bits, ink, paper)
+    pics = [np.where(w >= 0, w, under) for w in (P.target(i, c, hb) for i, c in zip(frames, cls))]
+    pics = [np.pad(p, ((0, 8), (0, 0)), mode="edge") for p in pics]
+    ts = list(range(1, len(pics), 3))
+    print(f"regions grown from per-cell vectors; frames {ts}; cost: {VEC} B per moving region, {BND} B per outline "
+          f"cell edge, {MISS} B per wrong px")
+    print("cell  lambda   bytes/frame   regions (moving)   outline edges   wrong px")
+    keep = None
+    for cell in (4, 2):
+        for lam in (0.5, 2, 4, 8, 16):
+            rs = [regions_frame(pics[t - 1], pics[t], R, cell, lam) for t in ts]
+            print(f"{cell:4d}  {lam:6.1f}   {np.mean([r['bytes'] for r in rs]):11.0f}   "
+                  f"{np.mean([r['regions'] for r in rs]):7.0f} ({np.mean([r['moving'] for r in rs]):4.0f})   "
+                  f"{np.mean([r['edges'] for r in rs]):13.0f}   {np.mean([r['wrong'] for r in rs]):8.0f}", flush=True)
+            if keep is None or np.mean([r['bytes'] for r in rs]) < keep[0]: keep = (np.mean([r['bytes'] for r in rs]), cell, lam, rs)
+    _, cell, lam, rs = keep
+    print(f"best: cell {cell}, lambda {lam}")
+    rows = []
+    rng = np.random.default_rng(1); colours = rng.integers(60, 255, (len(rs[0]['vecs']), 3)).astype(np.uint8)
+    zero = rs[0]['vecs'].index((0, 0)); colours[zero] = 235
+    for t, r in list(zip(ts, rs))[1:4]:
+        a = M.PAL[pics[t][:200]].astype(np.uint8)
+        L = np.repeat(np.repeat(r['lab'], cell, 0), cell, 1)[:200]
+        b = colours[L]
+        edge = np.zeros(L.shape, bool); edge[1:] |= L[1:] != L[:-1]; edge[:, 1:] |= L[:, 1:] != L[:, :-1]
+        b[edge] = 0
+        rows.append(np.hstack([a, (b * 0.7 + a * 0.3).astype(np.uint8)]))
+    cv2.imwrite(os.path.join(M.OUT, f"regions{SHOT}.png"),
+                cv2.resize(np.vstack(rows)[..., ::-1], None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST))
+
+
 if __name__ == "__main__":
-    main()
+    main_regions() if "regions" in sys.argv else main()
