@@ -19,7 +19,8 @@ import c128mock as M
 
 SHOT = 7
 MIC = "mic" in sys.argv[1:]                                       # the mic as its own sprite on top
-TAG = "-mic" if MIC else ""
+SEAT = "free" not in sys.argv[1:]                                 # heads sit on the jacket (default)
+TAG = ("-mic" if MIC else "") + ("" if SEAT else "-free")
 CACHE = os.path.join(M.OUT, f"puppet{SHOT}.npz")
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
 D = np.sqrt(((LAB[:, None] - LAB[None]) ** 2).sum(2))                 # palette colour distance
@@ -154,11 +155,22 @@ def main():
     self_flip = [err(bodies[t][:, ::-1], wants[t], under, body_rows) for t in range(T)]
 
     # ---- heads: k-medoids with shifts
+    # every head sits on the jacket's neck: chin anchor (row, middle of the jaw) of the head's own frame goes onto
+    # the neck anchor the jacket's frame had (its own chin), flipped and shifted with the jacket
+    def jaw_x(t):
+        ys, xs = np.where(clean[t, chins[t] - 8:chins[t]] == M.LRED); return xs.mean()
+    anchor = [(chins[t], jaw_x(t)) for t in range(T)]
+    def neck(t):
+        k, _, dy, dx = bpick[t]; s_, f, _ = STATES[k]
+        y, x = anchor[s_]; return y + dy, (319 - x if f else x) + dx
     H = np.zeros((T, T)); SH = {}
     for s in range(T):
         for t in range(T):
-            e, n, dy, dx = best_shift(heads[s], wants[t], under, head_rows, HSH)
-            H[s, t] = e; SH[s, t] = (dy, dx)
+            ny, nx = neck(t)
+            sh = (int(ny - anchor[s][0]), 2 * int(round((nx - anchor[s][1]) / 2)))
+            if not SEAT: e, n, *sh = best_shift(heads[s], wants[t], under, head_rows, HSH)
+            else: e = err(shift(heads[s], *sh), wants[t], under, head_rows)[0]
+            H[s, t] = e; SH[s, t] = tuple(sh)
 
     def kmedoids(K):
         med = [int(H.sum(1).argmin())]
