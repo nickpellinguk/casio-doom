@@ -255,15 +255,26 @@ ORDER = "KXCFS"                                                     # the REU gr
 
 
 def layout(L):
-    """Addresses in the REU for every list (none straddling 512 KB: the REU's counter does not carry) -> table, size."""
-    table = bytearray(TABLE16); at = TABLE16; start = {}
-    for name in ORDER:
-        start[name] = at
-        for g, l in enumerate(L):
-            if name not in l or not l[name] or l[name][:2] == b"\0\0": continue
-            n = len(l[name])
-            if at // B.HALF != (at + n - 1) // B.HALF: at += B.HALF - at % B.HALF
-            table[g * 16 + FIELDS_OFF[name]:g * 16 + FIELDS_OFF[name] + 3] = at.to_bytes(3, "little"); l[name + "@"] = at; at += n
+    """Addresses in the REU for every list (none straddling 512 KB: the REU's counter does not carry) -> table, size,
+    and where the screen lists start (F then S: the loader's scratch until its screen pass). The first half is filled
+    from the code, sprite and colour lists in order, each that fits; the rest follow in the second half."""
+    table = bytearray(TABLE16)
+    items = [(g, name) for name in "KXC" for g, l in enumerate(L) if name in l and l[name] and l[name][:2] != b"\0\0"]
+    late = [(g, name) for name in "FS" for g, l in enumerate(L) if name in l and l[name] and l[name][:2] != b"\0\0"]
+    at = TABLE16; rest = []
+
+    def put(g, name):
+        nonlocal at
+        table[g * 16 + FIELDS_OFF[name]:g * 16 + FIELDS_OFF[name] + 3] = at.to_bytes(3, "little")
+        L[g][name + "@"] = at; at += len(L[g][name])
+
+    for g, name in items:
+        if at + len(L[g][name]) <= B.HALF: put(g, name)
+        else: rest.append((g, name))
+    at = B.HALF
+    for g, name in rest: put(g, name)
+    start = {"S": at}
+    for g, name in late: put(g, name)
     for g, l in enumerate(L): table[g * 16 + 9] = l["first"]
     return bytes(table), at, start
 
@@ -282,6 +293,33 @@ def reference(P):
 # ---- the disk: streams crunched for the loader's 16 KB window, the loader, the player, a 1571 image ----
 WINDOW = 16384
 DISK = os.path.join(C.OUT, "rick.d71")
+
+
+DIRTRACK = ("TAB", "C")                                            # files put in track 18's spare sectors
+
+
+def dirtrack(path, files):
+    """Files into the directory track's unused sectors (2-18: a one-sector directory leaves them free), as SEQ
+    files in the directory and used in the BAM. The fast loader follows any sector chain."""
+    d = bytearray(open(path, "rb").read()); T18 = 357 * 256
+    sec = lambda s: T18 + s * 256
+    order = [2 + (3 * i) % 17 for i in range(17)]                   # interleave 3
+    free = list(order); bam = sec(0) + 4 + 4 * 17
+    dirs = sec(1)
+    for name, data in files:
+        chunks = [data[i:i + 254] for i in range(0, len(data), 254)]
+        assert len(chunks) <= len(free), "track 18 full"
+        mine = [free.pop(0) for _ in chunks]
+        for i, (s, c) in enumerate(zip(mine, chunks)):
+            nxt = (18, mine[i + 1]) if i + 1 < len(mine) else (0, len(c) + 1)
+            d[sec(s):sec(s) + 256] = bytes(nxt) + c + bytes(254 - len(c))
+            d[bam + 1 + s // 8] &= ~(1 << (s % 8)) & 255; d[bam] -= 1
+        e = next(dirs + 32 * k for k in range(8) if d[dirs + 32 * k + 2] == 0)
+        assert d[sec(1)] == 0, "one directory sector"
+        d[e + 2:e + 5] = bytes((0x81, 18, mine[0]))
+        d[e + 5:e + 21] = name.encode() + b"\xa0" * (16 - len(name))
+        d[e + 30:e + 32] = len(chunks).to_bytes(2, "little")
+    open(path, "wb").write(bytes(d))
 
 
 def crunch(data, path):
@@ -324,8 +362,10 @@ def disk():
     subprocess.run([EXO, "sfx", "2061", "-q", "-o", os.path.join(OUT, "rick.prg"), os.path.join(OUT, "rick")], check=True)
     if os.path.exists(DISK): os.remove(DISK)
     cmd = ["c1541", "-format", "rick,64", "d71", DISK, "-write", os.path.join(OUT, "rick.prg"), "rick"]
-    for k in files: cmd += ["-write", os.path.join(OUT, k), k.lower() + ",s"]
+    for k in files:
+        if k not in DIRTRACK: cmd += ["-write", os.path.join(OUT, k), k.lower() + ",s"]
     cmd += ["-write", os.path.join(OUT, "play.prg"), "play"]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+    dirtrack(DISK, [(k, open(os.path.join(OUT, k), "rb").read()) for k in DIRTRACK])
     print("packed:", {k: v for k, v in sizes.items()}, "total", sum(sizes.values()), "bytes")
     print(subprocess.run(["c1541", DISK, "-dir"], capture_output=True, text=True).stdout)
