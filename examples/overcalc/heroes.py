@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OVERCLOCK: a hero-shooter parody's hero select (the float model; original characters, mood only).
+"""OVERCALC: a hero-shooter parody's hero select (the float model; original characters, mood only).
 
 Four heroes, white silhouettes on black, each a maths joke:
   SIN  damage   WAVE DASH    a lithe ninja, headband tails trailing as a sine wave
@@ -108,9 +108,9 @@ END = LINEUP + 40
 def frame(f):
     big = Image.new("1", (W * K, H * K), 0); d = ImageDraw.Draw(big)
     texts = []                                                  # (string, x or None, y, scale, value)
-    if f < SELECT:                                              # OVERCLOCK slams in
+    if f < SELECT:                                              # OVERCALC slams in
         s = max(2, round(3 - 1 * smooth(f / 6)))
-        texts.append(("OVERCLOCK", None, 32 - 5 * s // 2, s, True))
+        texts.append(("OVERCALC", None, 32 - 5 * s // 2, s, True))
         if f in (6, 7): d.rectangle([0, 0, W * K, H * K], fill=1); texts[-1] = (texts[-1][0], None, 27, 2, False)
     elif f < INTRO:
         texts.append(("SELECT", None, 18, 2, True)); texts.append(("YOUR HERO", None, 34, 2, True))
