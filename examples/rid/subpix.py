@@ -119,3 +119,107 @@ if __name__ == "__main__":
         frames.append(im)
     frames[0].save(os.path.join(HERE, "rid-subpix.gif"), save_all=True, append_images=frames[1:], duration=190, loop=0)
     print("rid-subpix.gif:", len(frames), "frames")
+
+
+# ---------------------------------------------------------------- the presets as the native code will do them
+# Unsigned bytes and branches only, one routine per case. The reference above is signed (divmod);
+# check() runs both over every edge and line of the plan and wants them identical.
+
+CASES = {}
+
+
+def preset8(ix, f, D, q, rm, d, K, rnd, sm):
+    """Start pixel and byte accumulator. ix, f: the minor start (whole, F-bit fraction); D: 2K times
+    the major distance to the first sample (signed: lines can start past it); q, rm: the slope's whole
+    steps and remainder per major step (bytes, d the normalised major); rnd: 1 to sample pixel
+    centres on the minor axis (face edges); sm: the minor direction. The accumulator always counts
+    up: going the negative way it is reflected (d - 1 - a)."""
+    K2, T = 2 * K, 2 * K * d
+    base = 2 * f + rnd * K                       # < 4K
+    s = sm if D >= 0 else -sm                    # the slope term's sign in x
+    aD = abs(D)
+    R = aD * rm                                  # < T
+    if s > 0:
+        W = base + aD * q
+        xo, E = W // K2, (W % K2) * d + R        # (a shift and a mask: 2K is a power of 2)
+        if E >= T: E -= T; xo += 1
+    else:
+        W = base - aD * q
+        if W >= 0: xo, Wm = W // K2, W % K2
+        else: n = -W; xo = -((n + K2 - 1) // K2); Wm = W - K2 * xo
+        E = Wm * d - R
+        if E < 0: E += T; xo -= 1
+    a = E // K2                                  # a byte: the per-step adds are multiples of 2K
+    return ix + xo, (a if sm > 0 else d - 1 - a)
+
+
+def run(q, rm, d, sm, x, a, n):
+    """The unchanged per-step loop: x += sm q; a += rm, past d: one more."""
+    out = []
+    for _ in range(n):
+        out.append(x)
+        x += sm * q; a += rm
+        if a >= d: a -= d; x += sm
+    return out
+
+
+def edge8(A, B, F):
+    if B[1] < A[1]: A, B = B, A
+    K = 1 << F
+    qv = lambda v: v >> (8 - F)
+    r0 = (2 * qv(A[1]) + K) // (2 * K); r1 = (2 * qv(B[1]) + K) // (2 * K)
+    if r1 <= r0: return []
+    dxn, dyn = norm(B[0] - A[0], B[1] - A[1]); dyn = max(dyn, 1)
+    sm = 1 if B[0] >= A[0] else -1
+    q, rm = divmod(dxn, dyn)
+    CASES[("edge", "shallow" if q else "steep", "+x" if sm > 0 else "-x")] = CASES.get(("edge", "shallow" if q else "steep", "+x" if sm > 0 else "-x"), 0) + 1
+    D = (2 * r0 + 1) * K - 2 * qv(A[1])
+    x, a = preset8(A[0] >> 8, qv(A[0]) & (K - 1), D, q, rm, dyn, K, 1, sm)
+    lo, hi = sorted((A[0] >> 8, (B[0] >> 8) + 1))
+    return [(r, min(max(x_, lo), hi)) for r, x_ in zip(range(r0, r1), run(q, rm, dyn, sm, x, a, r1 - r0))]
+
+
+def line8(A, B, F):
+    ax, ay = abs((B[0] >> 8) - (A[0] >> 8)), abs((B[1] >> 8) - (A[1] >> 8))
+    M = 0 if ax >= ay else 1
+    m = 1 - M
+    if B[M] < A[M]: A, B = B, A
+    K = 1 << F
+    qv = lambda v: v >> (8 - F)
+    dMn, dmn = norm(B[M] - A[M], B[m] - A[m]); dMn = max(dMn, 1)
+    sm = 1 if B[m] >= A[m] else -1
+    q, rm = divmod(dmn, dMn)
+    p0 = A[M] >> 8
+    D = (2 * p0 + 1) * K - 2 * qv(A[M])
+    key = ("line", "x-major" if M == 0 else "y-major", ("+y" if sm > 0 else "-y") if M == 0 else ("+x" if sm > 0 else "-x"))
+    CASES[key] = CASES.get(key, 0) + 1
+    v, a = preset8(A[m] >> 8, qv(A[m]) & (K - 1), D, q, rm, dMn, K, 0, sm)
+    mlo, mhi = sorted((A[m] >> 8, B[m] >> 8))
+    n = (B[M] >> 8) - p0 + 1
+    return [((p, min(max(v_, mlo), mhi)) if M == 0 else (min(max(v_, mlo), mhi), p)) for p, v_ in zip(range(p0, p0 + n), run(q, rm, dMn, sm, v, a, n))]
+
+
+def check():
+    """Every edge and line of every frame: the eight presets against the signed reference."""
+    class Rec:                                   # records toggles / pixels instead of drawing
+        def __init__(self): self.t = []
+    raw, ab, unit, Nn, black, edges, bfaces, fedges = N.SOL
+    bad = total = 0
+    for F in (1, 2, 3):
+        for view, ang, mir in N.PLAN_D:
+            comps, bits, lines = N.VIEWS_D[view]
+            vn = N.verts(view, ang, mir)
+            for j, f in enumerate(bfaces):
+                if not bits[j >> 3] >> (j & 7) & 1: continue
+                for va, vb in fedges[f]:
+                    ref = [[0] * 98 for _ in range(8)]; mine = [[0] * 98 for _ in range(8)]
+                    edge(ref, vn[va], vn[vb], F)
+                    for r, x in edge8(vn[va], vn[vb], F): S.toggle(mine, r, x)
+                    total += 1; bad += ref != mine
+            for i in lines:
+                va, vb, w, k = edges[i]
+                ref = np.zeros((66, 99), np.uint8); mine = np.zeros((66, 99), np.uint8)
+                line(ref, vn[va], vn[vb], F)
+                for x, y in line8(vn[va], vn[vb], F): mine[y, x] = 1
+                total += 1; bad += int((ref != mine).any())
+    return total, bad
