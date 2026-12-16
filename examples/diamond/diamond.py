@@ -57,7 +57,7 @@ def env(o, d):
     dn = d[:, 1] < -1e-6
     t = (FLOOR - o[dn, 1]) / d[dn, 1]
     p = o[dn] + t[:, None] * d[dn]
-    ch = ((np.floor(p[:, 0] / 0.5) + np.floor(p[:, 2] / 0.5)).astype(int) & 1)
+    ch = ((np.floor(p[:, 0] / 0.5 + .5) + np.floor(p[:, 2] / 0.5 + .5)).astype(int) & 1)   # a square's middle at the centre
     on = np.hypot(p[:, 0], p[:, 2]) < BOARD                     # round board, black beyond
     out[dn] = np.where(on & (ch == 1), 1.0, 0.0)
     return out
@@ -125,13 +125,13 @@ def rot(spin, tip):
     return Rx @ Ry
 
 
-def render(spin=0.0, tip=0.12, w=380, h=252, ss=2):
+def render(spin=0.0, tip=0.0, w=380, h=252, ss=2):
     N0, D = facets()
-    N = N0 @ rot(spin, tip).T
+    N = N0 @ rot(0.0, tip).T
     elev = np.radians(50)
-    cam = 5.0 * np.array([0, np.sin(elev), -np.cos(elev)])
+    cam = 5.0 * np.array([np.sin(spin) * np.cos(elev), np.sin(elev), -np.cos(spin) * np.cos(elev)])
     fwd = -cam / np.linalg.norm(cam)
-    right = np.array([1.0, 0, 0]); upv = np.cross(right, fwd) * -1
+    right = np.array([np.cos(spin), 0, np.sin(spin)]); upv = np.cross(right, fwd) * -1
     W, H = w * ss, h * ss
     xs = (np.arange(W) + .5) / W * 2 - 1
     ys = 1 - (np.arange(H) + .5) / H * 2
@@ -162,7 +162,16 @@ def casio(img, edge):
     return ((g < 0.35) ^ e).astype(np.uint8)
 
 
+def spin_frames(n=24):
+    """A quarter turn: stone (8-fold), centred square board and light grid (4-fold) all repeat.
+    Orbiting the camera is the same as turning the whole scene the other way."""
+    return [casio(*render(spin=k * (np.pi / 2) / n)) for k in range(n)]
+
+
 if __name__ == "__main__":
+    fr = spin_frames()
+    im = [Image.fromarray(((1 - f) * 255).astype(np.uint8)).resize((380, 252), Image.NEAREST) for f in fr]
+    im[0].save("diamond-spin.gif", save_all=True, append_images=im[1:], duration=83, loop=0)
     big, edge = render()
     Image.fromarray((tone(big) * 255).astype(np.uint8)).save("diamond-grey.png")
     lcd = casio(big, edge)
