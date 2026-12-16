@@ -30,22 +30,25 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, os.pardir, os.pardir)
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools"), os.path.join(ROOT, "examples", "solids"),
-                os.path.join(ROOT, "examples", "teapot")]
+                os.path.join(ROOT, "examples", "teapot"), os.path.join(ROOT, "examples", "space")]
 import extrom
 from asm import Asm, CMD, DAT
 import solids as S
 import rid, sym
+import lines as L
 
 PHI = rid.PHI
 CODE, EDGE = 0x8000, 0xB140
 QE, QF = 0x0000, 0x0400                # quarter-square tables (lo, lo, hi, hi pages)
 ROWT = S.ROWT                          # $0800: row -> band page, then the walker entry pages
-BITT, SINT, VLO, VHI, ETA, ETB = 0x1300, 0x1400, 0x1500, 0x1600, 0x1700, 0x1800
-PLAN, VIEWS = 0x1900, 0x1C00
-VREC = 0x4A00
+SINT, VLO, VHI, ETA, ETB = 0x1300, 0x1400, 0x1500, 0x1600, 0x1700
+LINE, XT, GPAGE, YLO, LROWS, LIM = 0x1800, 0x3C00, 0x3D20, 0x3DA0, 0x3E20, 0x3F00   # space/lines.py
+PLAN = 0xB7C0                          # 3 bytes a frame
+VIEW_FREE = [(0x3480, 0x3C00), (0xA0A0, 0xB120), (0xBA90, 0xC000)]   # view records go here
+VREC = 0x5000
+OFB = 0x4800                           # outline buffer: band b at OFB + 256 b, column c at + 8 + c
 BUF = S.BUF
 CX, CY = S.CX, S.CY
-OVL = 0x80                             # overlay offset in each band page
 
 
 # ---------------------------------------------------------------- data
@@ -141,7 +144,7 @@ def model(view, ang, mir):
         if bits[j >> 3] >> (j & 7) & 1:
             for va, vb in fedges[f]: S.edge(buf, vn[va], vn[vb])
     for i in lines:
-        va, vb, w, k = edges[i]; line(over, vn[va], vn[vb])
+        va, vb, w, k = edges[i]; line(over, vn[va][0] >> 8, vn[va][1] >> 8, vn[vb][0] >> 8, vn[vb][1] >> 8)
     img = np.zeros((64, 96), np.uint8)
     for band in range(8):
         acc = 0
@@ -154,80 +157,47 @@ def model(view, ang, mir):
 
 # ---------------------------------------------------------------- native
 
-def line(over, A, B):
-    """Major-axis Bresenham between the pixels of two 8.8 points, pixels set (native order)."""
-    x, y, x1, y1 = A[0] >> 8, A[1] >> 8, B[0] >> 8, B[1] >> 8
-    dx, dy = abs(x1 - x), abs(y1 - y)
-    sx, sy = (1 if x1 >= x else -1), (1 if y1 >= y else -1)
-    if dx >= dy:
-        n, err = dx, dx >> 1
-        for i in range(n + 1):
-            over[y, x] = 1
-            if i == n: return
-            x += sx; err -= dy
-            if err < 0: err += dx; y += sy
+def line(fb, xa, ya, xb, yb):
+    """space/ship.py's Bresenham, which space/lines.py draws pixel for pixel."""
+    dx, dy = xb - xa, yb - ya
+    ax, ay = abs(dx), abs(dy)
+    sgn = lambda v: -1 if v < 0 else 1
+    if ax >= ay:
+        (x, y), d = ((xb, yb), -sgn(dy)) if dx < 0 else ((xa, ya), sgn(dy))
+        if dy == 0: d = 0
+        err = ax >> 1
+        for _ in range(ax + 1):
+            fb[y, x] = 1
+            err -= ay
+            if err < 0: err += ax; y += d
+            x += 1
     else:
-        n, err = dy, dy >> 1
-        for i in range(n + 1):
-            over[y, x] = 1
-            if i == n: return
-            y += sy; err -= dx
-            if err < 0: err += dy; x += sx
+        (x, y), d = ((xb, yb), -sgn(dx)) if dy < 0 else ((xa, ya), sgn(dx))
+        err = ay >> 1
+        for _ in range(ay + 1):
+            fb[y, x] = 1
+            err -= ax
+            if err < 0: err += ay; x += d
+            y += 1
 
 
-def emit_line(a):
-    """OR the line() from A ($18-$1B) to B ($1C-$1F) into the overlay. The band page and bit are
-    looked up only when y changes."""
-    X, Y, DX, DY, E, N, T, PG = 0x50, 0x51, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59
-    SX0, SY0, DX0, DY0, BT0 = 0x10, 0x11, 0x12, 0x13, 0x16
-
-    def ypage():
-        a.movrr0(0x14, Y); a.ld(0x78, ROWT >> 8); a.ld0(0x38, 0); a.ld_ro(PG, 0x14)
-        a.ld(0x78, BITT >> 8); a.ld_ro(0x5A, 0x14)
-        a.movrr0(0x15, PG); a.movrr(0x7A, 0x15); a.movrr0(BT0, 0x5A)
-
-    def plot():
-        a.movrr0(0x3A, X); a.ad(0x3A, OVL); a.ld_dec(T, 2); a.orrr(T, BT0); a.st_inc(T, 2)
-
-    a.label("line")
-    a.movrr(X, 0x19); a.movrr(Y, 0x1B)
-    a.movrr(DX, 0x1D); a.subrr(DX, 0x19); a.ld0(SX0, 1); a.jmp("lxp", cc="C", neg=True)
-    a.cmp(DX); a.ld0(SX0, 0xFF)
-    a.label("lxp")
-    a.movrr(DY, 0x1F); a.subrr(DY, 0x1B); a.ld0(SY0, 1); a.jmp("lyp", cc="C", neg=True)
-    a.cmp(DY); a.ld0(SY0, 0xFF)
-    a.label("lyp")
-    a.movrr0(DX0, DX); a.movrr0(DY0, DY)
-    ypage()
-    a.movrr(T, DX0); a.subrr(T, DY0); a.jmp("lym", cc="C")
-    a.movrr(N, DX0); a.sb(N, 0xFF); a.movrr(E, DX0); a.clc(); a.rod(E)
-    a.label("LX"); plot()
-    a.sb(N, 1); a.jmp("LR", cc="NZ", neg=True)
-    a.addrr(X, SX0)
-    a.subrr(E, DY0); a.jmp("LX", cc="C", neg=True)
-    a.addrr(E, DX0); a.addrr(Y, SY0); ypage(); a.jmp("LX")
-    a.label("lym")
-    a.movrr(N, DY0); a.sb(N, 0xFF); a.movrr(E, DY0); a.clc(); a.rod(E)
-    a.label("LY"); plot()
-    a.sb(N, 1); a.jmp("LR", cc="NZ", neg=True)
-    a.addrr(Y, SY0); ypage()
-    a.subrr(E, DX0); a.jmp("LY", cc="C", neg=True)
-    a.addrr(E, DY0); a.addrr(X, SX0); a.jmp("LY")
-    a.label("LR"); a.rtn()
+def line_blob():
+    return L.build(LINE, XT, (LROWS, LIM, XT, (GPAGE, GPAGE + 64), (YLO, YLO + 64)))
 
 
 def build_code(first=0, loop=True, stop=None):
     raw, ab, unit, N, black, edges, bfaces, fedges = SOL
     g = Asm(EDGE); S.emit_edge(g); g.assemble(); G = g.labels
     a = Asm(CODE)
-    PPL, PPH, FC, LPL, LPH = 0x6E, 0x2E, 0x6F, 0x6C, 0x2C
+    PPL, PPH, FC, LPL, LPH = 0x6E, 0x2E, 0x6F, 0x63, 0x2C
+    LN = line_blob()[0].labels["line"]
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     for k in range(8): a.ld(0x70 + k, 0)
     for b in range(8):                                        # clear edge flags and overlay
         a.ldw(2, (BUF + b) * 256); a.ld(0x47, 12)
         a.label(f"clr{b}"); a.stm(0x70, 0x77, ireg=2); a.sb(0x47, 1); a.jmp(f"clr{b}", cc="NZ")
-        a.ldw(2, (BUF + b) * 256 + OVL - 1); a.ld(0x47, 13)
+        a.ldw(2, (OFB >> 8) * 256 + 256 * b - 1); a.ld(0x47, 14)
         a.label(f"clo{b}"); a.stm(0x70, 0x77, ireg=2); a.sb(0x47, 1); a.jmp(f"clo{b}", cc="NZ")
     p = PLAN + 3 * first
     a.ld(PPL, p & 0xFF); a.ld0(PPH, p >> 8); a.ld(FC, NF - first)
@@ -308,9 +278,9 @@ def build_code(first=0, loop=True, stop=None):
     a.movrr(0x57, 0x17); a.sb(0x57, 0xFF); a.jmp("LD", cc="NZ", neg=True)
     a.ld0(0x38, 0); a.ld(0x78, ETA >> 8); a.ld_ro(0x58, 0x17); a.ld(0x78, ETB >> 8); a.ld_ro(0x59, 0x17)
     a.ld(0x79, VREC >> 8)
-    a.movrr0(0x39, 0x58); a.ldm(0x18, 0x1B, ireg=1, bank1=False)
-    a.movrr0(0x39, 0x59); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)
-    a.cal("line"); a.jmp("LL")
+    a.movrr0(0x39, 0x58); a.ld_io(L.XA, 1, 1); a.ld_io(L.YA, 1, 3)
+    a.movrr0(0x39, 0x59); a.ld_io(L.XB, 1, 1); a.ld_io(L.YB, 1, 3)
+    a.cal(LN); a.jmp("LL")
     a.label("LD")
     a.label("Pf")
     if stop == "Pf": a.jmp("B")
@@ -319,7 +289,7 @@ def build_code(first=0, loop=True, stop=None):
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
         for b in range(4 * half, 4 * half + 4):
             pg = (BUF + b) * 256
-            a.ldw(0, pg + 1); a.ldw(2, pg); a.ldw(1, pg + OVL)
+            a.ldw(0, pg + 1); a.ldw(2, pg); a.ldw(1, OFB + 256 * b + 8)
             a.ld0(0x30, 0); a.ld(0x47, 12)
             a.label(f"f{b}")
             a.ldm(0x48, 0x4F, ireg=0); a.xorrr(0x48, 0x30)
@@ -334,7 +304,6 @@ def build_code(first=0, loop=True, stop=None):
     a.sb(FC, 1); a.jmp("A", cc="NZ")
     a.ld(PPL, PLAN & 0xFF); a.ld0(PPH, PLAN >> 8); a.ld(FC, NF)
     a.jmp("A")
-    emit_line(a)
     return a, g
 
 
@@ -346,17 +315,23 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     rowt = bytes(BUF + (r >> 3) for r in range(256))
     for w in S.WALKERS:
         rowt += bytes(g.labels[f"{w}{r & 7}"] & 0xFF for r in range(256)) + bytes(g.labels[f"{w}{r & 7}"] >> 8 for r in range(256))
-    bitt = bytes(S.BIT[r & 7] for r in range(256))
     sint = bytes(SINB)
     eta = bytes(4 * va for va, vb, w, k in edges).ljust(256, b"\0")
     etb = bytes(4 * vb for va, vb, w, k in edges).ljust(256, b"\0")
     plan = bytes(x for vi, ang, mir in PLAN_D for x in (vi, ang, int(mir)))
-    assert PLAN + len(plan) <= VIEWS
-    recs, vlo, vhi, adr = b"", [], [], VIEWS
+    assert PLAN + len(plan) <= VIEW_FREE[2][0] and EDGE + len(gcode) <= PLAN
+    la, lcode = line_blob()
+    assert LINE + len(lcode) <= VIEW_FREE[0][0], hex(LINE + len(lcode))
+    xt, gpage, ylo, lim = L.tables(la.labels)
+    lrows = bytes((OFB >> 8) + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64))
+    blobs, vlo, vhi, reg, adr, cur = [], [], [], 0, VIEW_FREE[0][0], b""
     for comps, bits, lines in VIEWS_D:
         r = bytes(comps) + bytes(bits) + bytes(lines) + b"\xff"
-        vlo.append(adr & 0xFF); vhi.append(adr >> 8); recs += r; adr += len(r)
-    assert adr <= 0x4000, hex(adr)
+        if adr + len(r) > VIEW_FREE[reg][1]:
+            blobs.append((adr - len(cur), cur)); cur = b""; reg += 1; adr = VIEW_FREE[reg][0]
+        vlo.append(adr & 0xFF); vhi.append(adr >> 8); cur += r; adr += len(r)
+    blobs.append((adr - len(cur), cur))
+    nview = sum(len(b) for _, b in blobs)
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -364,11 +339,12 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
     extrom.place(rom1, [(CODE, code), (EDGE, gcode), (QE, qtab(32)), (QF, qtab(16)), (ROWT, rowt),
-                        (BITT, bitt), (SINT, sint), (VLO, bytes(vlo).ljust(256, b"\0")),
-                        (VHI, bytes(vhi).ljust(256, b"\0")), (ETA, eta), (ETB, etb), (PLAN, plan), (VIEWS, recs)])
+                        (SINT, sint), (VLO, bytes(vlo).ljust(256, b"\0")),
+                        (VHI, bytes(vhi).ljust(256, b"\0")), (ETA, eta), (ETB, etb), (PLAN, plan),
+                        (LINE, lcode), (XT, xt), (GPAGE, gpage), (YLO, ylo), (LROWS, lrows), (LIM, lim)] + blobs)
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return dst, a.labels, len(code) + len(gcode), adr - VIEWS
+    return dst, a.labels, len(code) + len(gcode), nview
 
 
 SOL = solid()
