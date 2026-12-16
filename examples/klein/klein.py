@@ -14,6 +14,10 @@ wall and rejoins inside; the Klein bottle spins.
 """
 import math
 import numpy as np
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "space"))
+from station import FONT
+FONT = dict(FONT, M="101111111101101", V="101101101101010", J="001001001101010")
 
 W, H = 96, 64
 NU, NV = 720, 160
@@ -89,98 +93,189 @@ def blend(A, B, t):
 
 # ---------------------------------------------------------------- the story
 
-OPEN, SNIP, REACH, JOIN, END = 24, 36, 66, 86, 130
+# ---------------------------------------------------------------- act 1: the band
+
+def band(u, gap=0.0, end_twist=0.0, even_twist=0.0):
+    """A ring band in the xz-plane, its width along the ring's axis (y); snipped open by gap; its last
+    quarter turned by end_twist half-turns, or the whole turned evenly by even_twist."""
+    C, _, th = torus(u, gap)
+    ramp = np.clip((u - 0.72) / 0.28, 0, 1); ramp = ramp * ramp * (3 - 2 * ramp)
+    al = PI / 2 + PI * (end_twist * ramp + even_twist * u)
+    return C * 1.05, np.full_like(u, 0.5), th, al
 
 
-def shape(f, u):
-    if f < OPEN: return torus(u)
-    if f < SNIP: return torus(u, gap=1.5 * smooth((f - OPEN) / (SNIP - OPEN)))
-    if f < REACH: return blend(torus(u, gap=1.5), klein(u, apart=1.0), (f - SNIP) / (REACH - SNIP))
-    if f < JOIN: return klein(u, apart=1 - smooth((f - REACH) / (JOIN - REACH)))
-    return klein(u)
+# ---------------------------------------------------------------- the story
+
+#   act 1 (the band)              act 2 (the torus)                    coda
+A_SPIN, A_SNIP, A_TWIST, A_JOIN, A_RUN, A_END = 0, 14, 24, 38, 50, 104
+B0 = A_END
+B_SNIP, B_REACH, B_JOIN, B_RUN, B_END = B0 + 22, B0 + 34, B0 + 62, B0 + 84, B0 + 150
+C_SLICE, END = B_END + 6, B_END + 50
+RUN_LAPS = 2
 
 
-def camera(f):
-    """Yaw about z: the torus spins most of a turn, then the view settles square to the bottle's profile
-    (its loop in the picture plane) and rocks gently once it has joined."""
-    if f < SNIP: yaw = 0.3 + (2 * PI - 0.75) * f / SNIP
-    else: yaw = 2 * PI - 0.45 + 0.45 * smooth((f - SNIP) / 30)
-    if f > JOIN: yaw += 0.55 * math.sin((f - JOIN) / 9) * smooth((f - JOIN) / 12)
-    return yaw, 0.22
+def stage(f):
+    """Everything that sets up frame f: the surface, the marker's run, the caption, the view."""
+    S = dict(kind="tube", cut=0.0, sep=0.0, run=None, caption="")
+    if f < A_END:
+        S["kind"] = "band"
+        if f < A_SNIP: sh = band; args = {}
+        elif f < A_TWIST: args = dict(gap=1.2 * smooth((f - A_SNIP) / (A_TWIST - A_SNIP)))
+        elif f < A_JOIN: args = dict(gap=1.2, end_twist=smooth((f - A_TWIST) / (A_JOIN - A_TWIST)))
+        else:
+            t = smooth((f - A_JOIN) / (A_RUN - A_JOIN))
+            args = dict(gap=1.2 * (1 - t), end_twist=1 - t, even_twist=t)
+        S["shape"] = band(np.linspace(0, 1, NU), **args)
+        S["caption"] = ("MOBIUS STRIP" if f < A_SNIP else "SNIP" if f < A_TWIST else "HALF TWIST" if f < A_JOIN
+                        else "JOIN" if f < A_RUN else None)
+        if f >= A_RUN: S["run"] = (f - A_RUN) / (A_END - 6 - A_RUN)
+        yaw = -PI / 2 + 0.45 + (0.05 * (f - A_RUN) if f > A_RUN else 0); pitch = 0.5; S["zoom"] = 1.3
+    else:
+        u = np.linspace(0, 1, NU)
+        if f < B_SNIP: sh = torus(u)
+        elif f < B_REACH: sh = torus(u, gap=1.5 * smooth((f - B_SNIP) / (B_REACH - B_SNIP)))
+        elif f < B_JOIN: sh = blend(torus(u, gap=1.5), klein(u, apart=1.0), (f - B_REACH) / (B_JOIN - B_REACH))
+        elif f < B_RUN: sh = klein(u, apart=1 - smooth((f - B_JOIN) / (B_RUN - B_JOIN)))
+        else: sh = klein(u)
+        S["shape"] = (*sh, None)
+        S["caption"] = ("NOW A TORUS" if f < B_SNIP else "SNIP" if f < B_REACH else "TURN AN END" if f < B_JOIN
+                        else "INSIDE OUT" if f < B_RUN else None)
+        if B_RUN <= f < B_END: S["run"] = (f - B_RUN) / (B_END - 8 - B_RUN)
+        if f >= B_RUN: S["cut"] = smooth((f - B_RUN) / 10) * (1 - smooth((f - (B_END - 4)) / 8))
+        if f < B_SNIP: yaw = 0.3 + (2 * PI - 0.75) * (f - B0) / (B_SNIP - B0)
+        else: yaw = 2 * PI - 0.45 + 0.85 * smooth((f - B_SNIP) / 30)
+        pitch = 0.22
+        if f >= B_END:                                      # coda: slice down the mirror plane, part the halves
+            S["sep"] = 1.5 * smooth((f - C_SLICE) / 20)
+            yaw += 0.55 * smooth((f - B_END) / 16); pitch = 0.22 + 0.25 * smooth((f - B_END) / 16)
+            S["zoom"] = 1 - 0.3 * smooth((f - C_SLICE) / 20)
+            S["caption"] = "KLEIN BOTTLE" if f < C_SLICE + 8 else "2 MOBIUS STRIPS"
+    S["view"] = (yaw, pitch); S.setdefault("zoom", 1.0)
+    return S
 
 
-def surface(f):
-    u = np.linspace(0, 1, NU)
-    v = np.linspace(0, 2 * PI, NV, endpoint=False)
-    C, r, th = shape(f, u)
+# the marker's line: the band's centre line; on the bottle a line down its right side. One lap later
+# the join hands it to the other side (the bottle's line comes back mirrored, v -> pi - v)
+V0 = 3 * PI / 2 + 1.15
+
+
+def surface(S):
+    C, r, th, al = S["shape"]
     e1 = np.stack([np.cos(th), np.zeros_like(th), -np.sin(th)], -1)
     ey = np.array([0.0, 1.0, 0.0])
-    cv, sv = np.cos(v), np.sin(v)
-    P = C[:, None, :] + r[:, None, None] * (cv[None, :, None] * e1[:, None, :] + sv[None, :, None] * ey)
+    if S["kind"] == "band":
+        v = np.linspace(0, PI, NV // 2)                                 # across the band: s = -cos v
+        sv = -np.cos(v)
+        d = np.cos(al)[:, None] * e1 + np.sin(al)[:, None] * ey
+        P = C[:, None, :] + (r[:, None] * sv[None, :])[..., None] * d[:, None, :]
+        P = P[..., [0, 2, 1]]                                           # lying flat: its axis up
+    else:
+        v = np.linspace(0, 2 * PI, NV, endpoint=False)
+        P = C[:, None, :] + r[:, None, None] * (np.cos(v)[None, :, None] * e1[:, None, :] + np.sin(v)[None, :, None] * ey)
+        if S["sep"]:                                                    # the halves apart along y
+            P = P + (np.where(np.sin(v) >= 0, 1.0, -1.0) * S["sep"])[None, :, None] * ey
+            if S["sep"] > 0.02:                                         # (a gap at the cut so the halves part cleanly)
+                P = np.where((np.abs(np.sin(v)) < 0.03)[None, :, None], np.nan, P)
+    u = np.linspace(0, 1, len(C))
     return u, v, P, r, th
 
 
-def project(f, P):
-    yaw, pitch = camera(f)
+def project(S, P):
+    yaw, pitch = S["view"]
     cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
-    x, y, z = P[..., 0], P[..., 1], P[..., 2] - 0.2
-    x, y = cy * x - sy * y, sy * x + cy * y                 # yaw about z
-    y, z = cp * y - sp * z, sp * y + cp * z                 # pitch about x
-    d = 6.0 + y                                             # depth (camera at y = -6)
-    f_ = 92.0 * W / 96
-    return W / 2 + f_ * x / d, H / 2 - f_ * z / d, d
+    x, y, z = P[..., 0], P[..., 1], P[..., 2] - 0.25
+    x, y = cy * x - sy * y, sy * x + cy * y
+    y, z = cp * y - sp * z, sp * y + cp * z
+    d = 6.0 + y
+    f_ = 86.0 * W / 96 * S["zoom"]
+    return W / 2 + f_ * x / d, (H - 7) / 2 - f_ * z / d, d
 
 
-def pattern(u, v, outside):
-    """Outside: a checkerboard, 18 along x 8 around. Inside: four helices, two each way."""
-    chk = ((np.floor(u * 22).astype(int) + np.floor(v / (2 * PI) * 8).astype(int)) & 1) == 0
-    w = 0.34
-    lines = np.zeros_like(chk)
-    for c, s in ((0, 1), (PI, 1), (PI / 2, -1), (3 * PI / 2, -1)):
-        a = np.mod(v - s * 2 * PI * 1.0 * u - c + PI, 2 * PI) - PI
-        lines |= np.abs(a) < w
-    # outside: checks (True = black square); inside: black with white lines
-    return np.where(outside, chk, ~lines)
-
-
-def frame(f, ss=3):
-    """One frame, 96x64 booleans (True = black), from a supersampled z-buffered point splat."""
-    u, v, P, r, th = surface(f)
-    if f > JOIN:                                         # a cutaway window in the front of the body
-        w = smooth((f - JOIN) / 14)
-        body = ((th < 0.3) & (r > 0.55))[:, None]
-        cut = body & (P[..., 1] < -0.1) & (P[..., 2] < 0.45) & (P[..., 2] > 0.45 - 1.35 * w)
-        P = np.where(cut[..., None], np.nan, P)
-    sx, sy, d = project(f, P)
-    # outward normal by differences, and which side faces the eye
-    Pu = np.roll(P, -1, 0) - np.roll(P, 1, 0); Pu[0] = P[1] - P[0]; Pu[-1] = P[-1] - P[-2]
-    Pv = np.roll(P, -1, 1) - np.roll(P, 1, 1)
-    n = np.cross(Pu, Pv)
-    yaw, pitch = camera(f)
-    cy, sy_, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
-    eye = np.array([0.0, -6.0, 0.0])                    # eye in camera space -> back to object space
-    ex, ey_, ez = eye
+def eye_obj(S):
+    yaw, pitch = S["view"]
+    cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
+    ey_, ez = -6.0, 0.0
     ey2, ez2 = cp * ey_ + sp * ez, -sp * ey_ + cp * ez
-    ex3, ey3 = cy * ex + sy_ * ey2, -sy_ * ex + cy * ey2
-    eyeo = np.array([ex3, ey3, ez2 + 0.2])
-    outside = (n * (eyeo - P)).sum(-1) < 0
-    col = pattern(u[:, None] + 0 * v[None, :], v[None, :] + 0 * u[:, None], outside)
+    return np.array([sy * ey2, cy * ey2, ez2 + 0.25])
+
+
+def pattern(S, u, v, plus):
+    """plus side (\"outside\"): a checkerboard; the other side: black with four twisted white lines."""
+    if S["kind"] == "band":
+        s = -np.cos(v)
+        chk = ((np.floor(u * 12).astype(int) + (s > 0)) & 1) == 0
+        lines = np.zeros_like(chk)
+        for c in (0, PI / 2, PI, 3 * PI / 2):
+            lines |= np.abs(s - 0.75 * np.sin(2 * PI * 1.5 * u + c)) < 0.15
+    else:
+        chk = ((np.floor(u * 22).astype(int) + np.floor(v / (2 * PI) * 8).astype(int)) & 1) == 0
+        lines = np.zeros_like(chk)
+        for c, sg in ((0, 1), (PI, 1), (PI / 2, -1), (3 * PI / 2, -1)):
+            lines |= np.abs(np.mod(v - sg * 2 * PI * u - c + PI, 2 * PI) - PI) < 0.34
+    return np.where(plus, chk, lines)
+
+
+def run_where(S, t):
+    """The marker at run time t (laps 0..RUN_LAPS): (u, v, side) on the surface's parameters."""
+    lap = min(int(t * RUN_LAPS), RUN_LAPS - 1); uu = t * RUN_LAPS - lap
+    side = 1 if lap % 2 == 0 else -1
+    if S["kind"] == "band": return uu, PI / 2, side                    # the centre line, s = 0
+    return uu, (V0 if lap % 2 == 0 else PI - V0) % (2 * PI), side
+
+
+def trail_mask(S, U, V, side_plus):
+    """Points on the trail so far: (core, rim) on the side the marker ran on."""
+    core = np.zeros(U.shape, bool); rim = np.zeros(U.shape, bool)
+    if S["run"] is None: return core, rim
+    t = min(S["run"], 1.0)
+    for lap in range(RUN_LAPS):
+        t0 = lap / RUN_LAPS
+        if t < t0: break
+        uu = min((t - t0) * RUN_LAPS, 1.0)
+        _, vl, side = run_where(S, t0 + 1e-9)
+        on = (U <= uu) & (side_plus == (side > 0))
+        if S["kind"] == "band": dv = np.abs(-np.cos(V)) / 0.5 * 0.5
+        else: dv = np.abs(np.mod(V - vl + PI, 2 * PI) - PI)
+        w0, w1 = (0.2, 0.4) if S["kind"] == "band" else (0.3, 0.55)
+        core |= on & (dv < w0); rim |= on & (dv >= w0) & (dv < w1)
+    return core, rim
+
+
+def frame(f, ss=3, S=None):
+    """One frame, 96x64 booleans (True = black), from a supersampled z-buffered point splat."""
+    S = S or stage(f)
+    u, v, P, r, th = surface(S)
+    U = np.broadcast_to(u[:, None], P.shape[:2]); V = np.broadcast_to(v[None, :], P.shape[:2])
+    if S["cut"] > 0:                                     # a window in the front left of the body
+        body = ((th < 0.3) & (r > 0.55))[:, None]
+        ang = np.mod(V - 3 * PI / 2 + PI, 2 * PI) - PI  # 0 = facing front, + = toward the right
+        cut = body & (ang > -0.95) & (ang < 0.55) & (P[..., 2] < 0.45) & (P[..., 2] > 0.45 - 1.4 * S["cut"])
+        P = np.where(cut[..., None], np.nan, P)
+    sx, sy, d = project(S, P)
+    if S["kind"] == "band": Pv = np.gradient(P, axis=1)
+    else: Pv = np.roll(P, -1, 1) - np.roll(P, 1, 1)
+    Pu = np.gradient(P, axis=0)
+    n = np.cross(Pu, Pv)
+    plus = (n * (eye_obj(S) - P)).sum(-1) < 0
+    col = pattern(S, U, V, plus)
+    core, rim = trail_mask(S, U, V, plus)
+    col = np.where(core, False, np.where(rim, True, col))
     HS, WS = H * ss, W * ss
-    xi = np.floor(np.nan_to_num(sx, nan=-9) * ss).astype(int); yi = np.floor(np.nan_to_num(sy, nan=-9) * ss).astype(int)
-    ok = np.isfinite(sx) & np.isfinite(sy) & (xi >= 0) & (xi < WS) & (yi >= 0) & (yi < HS)
+    fin = np.isfinite(sx) & np.isfinite(sy)
+    xi = np.floor(np.where(fin, sx, -9) * ss).astype(int); yi = np.floor(np.where(fin, sy, -9) * ss).astype(int)
+    ok = fin & (xi >= 0) & (xi < WS) & (yi >= 0) & (yi < HS)
     xi, yi, dd, cc = xi[ok], yi[ok], d[ok], col[ok]
     zb = np.full((HS, WS), np.inf); cb = np.zeros((HS, WS), bool)
-    o = np.argsort(-dd)                                 # far first: near ones overwrite
+    o = np.argsort(-dd)
     zb[yi[o], xi[o]] = dd[o]; cb[yi[o], xi[o]] = cc[o]
-    # fill pinholes: a background pixel with surface on both sides takes a neighbour
     for _ in range(2):
         bg = np.isinf(zb)
         for dy, dx in ((0, 1), (1, 0)):
             a = np.roll(np.roll(zb, dy, 0), dx, 1); b = np.roll(np.roll(zb, -dy, 0), -dx, 1)
-            fill = bg & ~np.isinf(a) & ~np.isinf(b) & (np.abs(a - b) < 0.3)
+            with np.errstate(invalid="ignore"):
+                fill = bg & ~np.isinf(a) & ~np.isinf(b) & (np.abs(a - b) < 0.3)
             zb[fill] = np.minimum(a, b)[fill]
             cb[fill] = np.roll(np.roll(cb, dy, 0), dx, 1)[fill]
-    # down to 96x64: majority, then a black outline where surface meets background or a depth step
     img = cb.reshape(H, ss, W, ss).mean((1, 3)) > 0.5
     surf = (~np.isinf(zb)).reshape(H, ss, W, ss).mean((1, 3)) > 0.4
     z = np.where(np.isinf(zb), 99.0, zb).reshape(H, ss, W, ss).min((1, 3))
@@ -188,7 +283,36 @@ def frame(f, ss=3):
     for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):
         nb = np.roll(np.roll(surf, dy, 0), dx, 1); nz = np.roll(np.roll(z, dy, 0), dx, 1)
         edge |= surf & (~nb | (nz - z > 0.6))
-    return np.where(surf, img | edge, False)
+    out = np.where(surf, img | edge, False)
+    # the marker: a black dot in a white ring where it can be seen, a hollow ring where it is hidden
+    cap = S["caption"]
+    if S["run"] is not None and S["run"] <= 1.0:
+        uu, vv, side = run_where(S, min(S["run"], 0.9999))
+        i = min(int(uu * (len(u) - 1)), len(u) - 1); j = int(np.argmin(np.abs(np.mod(v - vv + PI, 2 * PI) - PI)))
+        p = P[i, j]
+        if np.all(np.isfinite(p)):
+            mx, my, md = project(S, p[None])
+            mx, my, md = int(round(mx[0])), int(round(my[0])), md[0]
+            seen = 0 <= mx < W and 0 <= my < H and md <= z[min(max(my, 0), H - 1), min(max(mx, 0), W - 1)] + 0.2
+            for dy in range(-3, 4):
+                for dx in range(-3, 4):
+                    yy, xx = my + dy, mx + dx
+                    rr = dx * dx + dy * dy
+                    if 0 <= yy < H and 0 <= xx < W and rr <= 10:
+                        out[yy, xx] = (rr <= 4) if seen else (5 <= rr)
+        cap = "OUTSIDE" if side > 0 else "INSIDE"
+    if cap:
+        out[H - 7:, :] = False
+        text(out, cap, (W - 4 * len(cap) + 1) // 2, H - 6)
+    return out
+
+
+def text(fb, s, x, y):
+    for k, ch in enumerate(s):
+        g = FONT[ch]
+        for r in range(5):
+            for c in range(3):
+                if g[3 * r + c] == "1" and 0 <= y + r < H and 0 <= x + 4 * k + c < W: fb[y + r, x + 4 * k + c] = True
 
 
 def xor_cost(img):
@@ -203,11 +327,11 @@ if __name__ == "__main__":
     from PIL import Image
     frs = [frame(f) for f in range(END)]
     cost = [xor_cost(f) for f in frs]
-    print("edge bytes per frame: mean", round(sum(cost) / len(cost)), "max", max(cost), "total", sum(cost))
+    print(END, "frames; edge bytes per frame: mean", round(sum(cost) / len(cost)), "max", max(cost), "total", sum(cost))
     out = sys.argv[1] if len(sys.argv) > 1 else "klein-model.gif"
     ims = [Image.fromarray(np.where(f, 0, 255).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in frs]
     ims[0].save(out, save_all=True, append_images=ims[1:], duration=100, loop=0)
-    cols = 10; sel = frs[::max(1, len(frs) // 40)][:40]; rows = (len(sel) + cols - 1) // cols
+    cols = 10; step = max(1, len(frs) // 50); sel = frs[::step][:50]; rows = (len(sel) + cols - 1) // cols
     sheet = Image.new("L", (cols * 100, rows * 68), 128)
     for i, f in enumerate(sel):
         sheet.paste(Image.fromarray(np.where(f, 0, 255).astype(np.uint8)), ((i % cols) * 100 + 2, (i // cols) * 68 + 2))
