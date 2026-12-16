@@ -14,11 +14,13 @@ of the sphere) seen through a screen turn and maybe a mirror. Native, per frame:
   3. Vertices. Every vertex coordinate of the solid is a + b phi with small integers (1, phi,
      phi^2 = 1 + phi, phi^3 = 1 + 2 phi, 2 phi, 2 + phi), so a vertex is centre + a sum of e' and
      f' terms: unrolled 16-bit adds, no multiplies.
-  4. Black faces: 32 visibility bits from the view; a visible one's edges go through the solids
-     demo's edge walkers (one toggle per row; every edge belongs to exactly one black face).
+  4. Black faces: 32 visibility bits from the view; a visible one's edges go through the docking
+     game's solid walker (space/flight.py's sw and radj, unchanged: one toggle per row, rows top
+     first, a right-hand edge one column on; every edge belongs to exactly one black face).
   5. Outline: the view's list of silhouette edges, drawn as OR-ed Bresenham lines into an overlay
      (column c at $80 + c in each band page), so meeting lines cannot cancel.
-  6. Fill each band row by a running xor, OR the overlay in, stream to the LCD, clear behind.
+  6. Fill each band row by a running xor, swap nibbles to the LCD's row order, OR the overlay in,
+     stream to the LCD, clear behind.
 
 model() here is the bit-exact integer model; the checks compare the emulator's LCD with it.
 
@@ -36,17 +38,22 @@ from asm import Asm, CMD, DAT, _byte1_reg1, _byte1_for_reg
 import solids as S
 import rid, sym
 import lines as L
+import flight as FL
+import solid as SD
 
 PHI = rid.PHI
-CODE, EDGE = 0x8000, 0xB140
+CODE = 0x8000
 QE, QF = 0x0000, 0x0400                # quarter-square tables (lo, lo, hi, hi pages)
 ROWT = S.ROWT                          # $0800: row -> band page
 FACES = 0xA0A0                         # the black faces' unrolled edge calls (code must sit at $1000 up)
-CTAB = 0x0E00                          # fedge's cell entries by row: per set, a lo page and a hi page
+ROWHI, MODE_ = FL.ROWHI, FL.MODE_      # $B300: the walker's row pages, bits at + $C0; its mode register
+SOLO = (0xC000, 0xB400, 0x9680, 0x9B90, 0x9990, 0x9D20, 0xB6A0)   # flight's 7 solid blocks (the first, p16, unused)
+# (CPU code runs from $1800 up: below that is the NEC chip's own ROM)
+SOLX = (None, 0xB6A0, 0x9990, 0x9D20, 0x9B90, 0x9FD0, 0xB880)
 SINT, VLO, VHI, ETA, ETB = 0x0A00, 0x0B00, 0x0C00, 0x0D00, 0x0D80   # the edge ends share a page
 LINE, XT, GPAGE, YLO, LROWS, LIM = 0x1800, 0x3C00, 0x3D20, 0x3DA0, 0x3E20, 0x3F00   # space/lines.py
 PLAN = 0xB880                          # 3 bytes a frame
-VIEW_FREE = [(0x3480, 0x3C00), (0xAB50, 0xB120), (0xBB50, 0xC000), (0x9680, 0x9FD0)]   # view records go here
+VIEW_FREE = [(0x0E00, 0x1800), (0x3480, 0x3C00), (0xAB50, 0xB120), (0xBB50, 0xC000)]   # view records go here (data: below $1800 too)
 VREC = 0x5000
 OFB = 0x4800                           # outline buffer: band b at OFB + 256 b, column c at + 8 + c
 BUF = S.BUF
@@ -140,20 +147,17 @@ def model(view, ang, mir):
     raw, ab, unit, N, black, edges, bfaces, fedges = SOL
     comps, bits, lines = VIEWS_D[view]
     vn = verts(view, ang, mir)
-    buf = [[0] * 98 for _ in range(8)]
+    buf = SD.Buf()
     over = np.zeros((64, 97), np.uint8)
     for j, f in enumerate(bfaces):
         if bits[j >> 3] >> (j & 7) & 1:
-            for va, vb in fedges[f]: S.edge(buf, vn[va], vn[vb])
+            for va, vb in fedges[f]:
+                A, B = (vn[va][0] >> 8, vn[va][1] >> 8), (vn[vb][0] >> 8, vn[vb][1] >> 8)
+                if S0_.get((va, vb), 0) ^ int(mir) ^ (B[1] >= A[1]): A, B = (A[0] + 1, A[1]), (B[0] + 1, B[1])
+                SD.boundary(buf, A, B)
     for i in lines:
         va, vb, w, k = edges[i]; line(over, vn[va][0] >> 8, vn[va][1] >> 8, vn[vb][0] >> 8, vn[vb][1] >> 8)
-    img = np.zeros((64, 96), np.uint8)
-    for band in range(8):
-        acc = 0
-        for col in range(96):
-            acc ^= buf[band][col]
-            for r in range(8):
-                if acc & S.BIT[r]: img[band * 8 + r, col] = 1
+    img = buf.image()
     return img | over[:, :96]
 
 
@@ -187,96 +191,40 @@ def line_blob():
     return L.build(LINE, XT, (LROWS, LIM, XT, (GPAGE, GPAGE + 64), (YLO, YLO + 64)))
 
 
-def xr_as(a, src):                                # @AS (bank 1 $40 + AS/2) ^= src (bank 0)
-    a.raw(0x07, _byte1_reg1(src, False), 0x10)
+def side_bits():
+    """Per black face's edge: the side its face lies on (flight's radj convention) when unmirrored.
+    A mirror flips every side; the plan's frames vote."""
+    raw, ab, unit, N, black, edges, bfaces, fedges = SOL
+    s0 = {}
+    for view, ang, mir in PLAN_D:
+        comps, bits, lines = VIEWS_D[view]
+        vn = verts(view, ang, mir)
+        for j, f in enumerate(bfaces):
+            if not bits[j >> 3] >> (j & 7) & 1: continue
+            vs = {v for e in fedges[f] for v in e}
+            cx = sum(vn[v][0] for v in vs) / len(vs); cy = sum(vn[v][1] for v in vs) / len(vs)
+            for va, vb in fedges[f]:
+                (ax, ay), (bx, by) = vn[va], vn[vb]
+                cr = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+                s0[(va, vb)] = s0.get((va, vb), 0) + (1 if (cr < 0) ^ bool(mir) else -1)
+    return {e: int(v > 0) for e, v in s0.items()}      # by majority: the few dissenters are edge-on faces
 
 
-def pst_as(a, reg):                               # AS <- reg (bank 1)
-    a.raw(0xC6, _byte1_for_reg(0xC6, reg) & 0x7F)
-
-
-FSETS = [(sx, sh) for sx in (1, -1) for sh in (False, True)]
-
-
-def emit_fedge(a):
-    """A black face's edge from A ($18 x, $19 y) to B ($1A, $1B), pixels: one toggle per row from
-    the top end's row to the bottom one's (exclusive) at x_top + sx floor(i |dx| / n), as
-    solids.edge. The 16 columns from the edge's left end sit in bank 1 $40-$4F, picked by the
-    AS port (AS = 2 j), so a row is one XR @AS plus the step; the block goes back to RAM
-    when the walk leaves the band or ends. Cells are unrolled per band row k (bits in bank 0
-    $00-$07), one set per (direction, steep or shallow)."""
-    ASV, E, N, LO1, LOM1, Q, DX, TL, TH = 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x60, 0x61, 0x62
-    REM0, NB0, SQ0, SX20, ADX0, N0, K0 = 0x10, 0x11, 0x12, 0x13, 0x14, 0x17, 0x1C
-    a.label("fedge")
-    a.movrr(N, 0x1B); a.subrr(N, 0x19); a.jmp("fB", cc="C"); a.jmp("fret", cc="NZ", neg=True)
-    paths = [("A", 0x18, 0x19, 0x1A), ("B", 0x1A, 0x1B, 0x18)]
-    for p, xt, yt, xb in paths:
-        if p == "B": a.label("fB"); a.cmp(N)
-        a.movrr0(N0, N)
-        a.movrr(DX, xb); a.subrr(DX, xt); a.jmp(f"f{p}n", cc="C")
-        for sx in (1, -1):
-            if sx < 0: a.label(f"f{p}n"); a.cmp(DX)
-            q = f"f{p}{'p' if sx > 0 else 'n'}"
-            a.movrr0(ADX0, DX)
-            a.movrr(E, N0); a.cmp(E); a.movrr0(NB0, E)                     # E = -n
-            a.ld0(SX20, 2 if sx > 0 else 0xFE)
-            a.ld(ASV, 0)
-            if sx < 0: a.addrr(ASV, ADX0); a.addrr(ASV, ADX0)               # j0 = |dx|
-            col = xt if sx > 0 else xb
-            a.movrr(TL, N0); a.subrr(TL, ADX0); a.jmp(q + "sh", cc="C")    # n < |dx|: shallow
-            for sh in (False, True):
-                if sh:
-                    a.label(q + "sh")
-                    a.movrr(TL, ADX0); a.ld(Q, 0)                           # |dx| = q n + rem
-                    a.label(q + "dv"); a.subrr(TL, N0); a.jmp(q + "dd", cc="C"); a.sb(Q, 0xFF); a.jmp(q + "dv")
-                    a.label(q + "dd"); a.addrr(TL, N0); a.movrr0(REM0, TL)
-                    a.movrr0(0x15, Q); a.addrr(Q, 0x15)
-                    if sx < 0: a.cmp(Q)
-                    a.movrr0(SQ0, Q)
-                s_ = FSETS.index((sx, sh))
-                a.ld(0x7A, (CTAB >> 8) + 2 * s_); a.ld0(0x3A, 0); a.ld_ro(TL, yt, ireg=2)   # cell entry by row
-                a.sb(0x7A, 0xFF); a.ld_ro(TH, yt, ireg=2)
-                a.ld(0x78, ROWT >> 8); a.ld0(0x38, 0); a.ld_ro(DX, yt)            # band page
-                a.movrr0(0x15, DX); a.movrr(0x78, 0x15)
-                a.movrr(LO1, col); a.sb(LO1, 0xFF); a.movrr0(0x38, LO1)
-                a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4F, ireg=0)
-                pst_as(a, ASV)
-                a.movrr0(0x16, TL); a.ijmp(0x16, TH)
-    a.label("fret"); a.rtn()
-    for s_, (sx, sh) in enumerate(FSETS):
-        c = f"c{s_}"
-        for k in range(8):
-            a.label(f"{c}_{k}")
-            xr_as(a, k)
-            a.sb(N, 1); a.jmp(c + "fin", cc="NZ", neg=True)
-            if sh:
-                a.addrr(ASV, SQ0)
-                a.addrr(E, REM0); a.jmp(f"{c}n{k}", cc="C", neg=True)
-                a.addrr(ASV, SX20); a.addrr(E, NB0)
-                a.label(f"{c}n{k}"); pst_as(a, ASV)
-            else:
-                a.addrr(E, ADX0); a.jmp(f"{c}n{k}", cc="C", neg=True)
-                a.addrr(ASV, SX20); pst_as(a, ASV); a.addrr(E, NB0)
-                a.label(f"{c}n{k}")
-        a.stmd(0x4F, 0x48, ireg=0); a.stmd(0x47, 0x40, ireg=0)            # next band
-        a.sb(0x78, 0xFF)
-        a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4F, ireg=0)
-        a.jmp(f"{c}_0")
-        a.label(c + "fin"); a.stmd(0x4F, 0x48, ireg=0); a.stmd(0x47, 0x40, ireg=0); a.rtn()
-
-
-def ctab(labels):
-    """Per cell set: a page of entry low bytes by row, then a page of high bytes."""
-    out = b""
-    for s_ in range(len(FSETS)):
-        ads = [labels[f"c{s_}_{y & 7}"] for y in range(256)]
-        out += bytes(a & 0xFF for a in ads) + bytes(a >> 8 for a in ads)
-    return out
+def solid_blocks():
+    """space/flight.py's solid walker (sw, radj and their helpers), as it is, at rid's addresses."""
+    bl = [Asm(o) for o in SOLO]
+    for b in bl[1:]: b.labels = bl[0].labels
+    FL.emit_solid(*bl)
+    bl[0].labels.update({"div": 0xFFFF, "cvx": 0xFFFF})        # the near-plane cuts: never called here
+    for b, e in zip(bl, SOLX):
+        c = b.assemble()
+        if e: assert b.org + len(c) <= e, (hex(b.org), hex(b.org + len(c)))
+    return bl
 
 
 def build_code(first=0, loop=True, stop=None):
     raw, ab, unit, N, black, edges, bfaces, fedges = SOL
-    g = Asm(EDGE); emit_fedge(g); g.assemble(); G = g.labels
+    sol = solid_blocks(); G = sol[0].labels; SIDE = side_bits()
     a = Asm(CODE)
     PPL, PPH, FC, LPL, LPH = 0x6E, 0x2E, 0x6F, 0x63, 0x2C
     LN = line_blob()[0].labels["line"]
@@ -284,7 +232,7 @@ def build_code(first=0, loop=True, stop=None):
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     for k in range(8): a.ld(0x70 + k, 0)
     for b in range(8):                                        # clear edge flags and overlay
-        a.ldw(2, (BUF + b) * 256); a.ld(0x47, 12)
+        a.ldw(2, (BUF + b) * 256 + 7); a.ld(0x47, 12)
         a.label(f"clr{b}"); a.stm(0x70, 0x77, ireg=2); a.sb(0x47, 1); a.jmp(f"clr{b}", cc="NZ")
         a.ldw(2, (OFB >> 8) * 256 + 256 * b - 1); a.ld(0x47, 14)
         a.label(f"clo{b}"); a.stm(0x70, 0x77, ireg=2); a.sb(0x47, 1); a.jmp(f"clo{b}", cc="NZ")
@@ -292,20 +240,6 @@ def build_code(first=0, loop=True, stop=None):
     a.ld(PPL, p & 0xFF); a.ld0(PPH, p >> 8); a.ld(FC, NF - first)
 
     a.label("A")
-    if stop == "etest":
-        for k in range(8): a.ld0(k, S.BIT[k])
-        for (x0, y0, x1, y1) in ETEST:
-            a.ld0(0x18, x0); a.ld0(0x19, y0); a.ld0(0x1A, x1); a.ld0(0x1B, y1)
-            a.cal(G["fedge"])
-        a.jmp("B")
-    if stop == "astest":
-        for r in range(0x40, 0x50): a.ld(r, 0)
-        a.ld(0x68, 6); pst_as(a, 0x68); a.ld0(0x00, 0x55); a.ld0(0x01, 0x0F)
-        xr_as(a, 0); xr_as(a, 1)
-        a.ld(0x68, 0x22); pst_as(a, 0x68); xr_as(a, 0)
-        a.ldw(2, 0x4BFF); a.stm(0x40, 0x47, ireg=2); a.stm(0x48, 0x4F, ireg=2)
-        a.stm(0x50, 0x57, ireg=2); a.stm(0x58, 0x5F, ireg=2)
-        a.jmp("B")
     a.ld0(0x38, 0)
     a.movrr0(0x39, PPL); a.movrr(0x79, PPH)                   # I1 = plan pointer
     a.ldm(0x50, 0x52, ireg=1)                                 # view, angle, mirror (bank 1)
@@ -319,6 +253,7 @@ def build_code(first=0, loop=True, stop=None):
     a.movrr0(0x34, 0x51); a.ld(0x78, SINT >> 8); a.ld_ro(0x55, 0x34)
     a.ad(0x34, 64); a.ld_ro(0x56, 0x34)
     a.movrr0(0x32, 0x56); a.movrr0(0x33, 0x55)               # c, s (bank 0, offset binary)
+    a.movrr0(0x2F, 0x52)                                      # the mirror, for the edges' sides
     a.an(0x52, 0xFF); a.jmp("nomir", cc="NZ", neg=True)
     for k in range(3): a.cmp(0x04 + 8 * k); a.cmp(0x06 + 8 * k)
     a.label("nomir")
@@ -363,23 +298,22 @@ def build_code(first=0, loop=True, stop=None):
     if stop == "Pe": a.jmp("B")
     a.ld(0x79, VREC >> 8)
 
-    def call(va, vb, entry):
-        a.ld0(0x39, 4 * va); a.ld_io(0x18, 1, 1); a.ld_io(0x19, 1, 3)
-        a.ld0(0x39, 4 * vb); a.ld_io(0x1A, 1, 1); a.ld_io(0x1B, 1, 3)
-        a.cal(entry)
-
-    for k in range(8): a.ld0(k, S.BIT[k])                     # row bits for the cells
     main = a; a.cal(FACES); a = Asm(FACES)
-    if stop == "dbg0":
-        a.ldw(2, 0x4BFF); a.ld0(0x18, 0x77); a.stm(0x18, 0x1F, ireg=2, bank1=False); a.stm(0x60, 0x67, ireg=2); a.rtn()
-
     for j, f in enumerate(bfaces):
         a.bit_i(0x64 + (j >> 3), 1 << (j & 7)); a.jmp(f"bf{j}", cc="NZ")
-        for va, vb in fedges[f]: call(va, vb, G["fedge"])
+        for va, vb in fedges[f]:
+            a.ld(0x5D, 4 * va); a.ld(0x5E, 4 * vb); a.ld(0x59, SIDE.get((va, vb), 0)); a.cal("fe")
         a.label(f"bf{j}")
     if stop == "dbgf":
         a.ldw(2, 0x4BFF); a.stm(0x18, 0x1F, ireg=2, bank1=False); a.stm(0x60, 0x67, ireg=2)
-    a.rtn(); faces, a = a, main
+    a.rtn()
+    a.label("fe")                                             # an edge to flight's walker, as a boundary
+    a.ld(0x79, VREC >> 8)
+    a.movrr0(0x39, 0x5D); a.ld_io(0x18, 1, 1); a.ld_io(0x1A, 1, 3)
+    a.movrr0(0x39, 0x5E); a.ld_io(0x1C, 1, 1); a.ld_io(0x1E, 1, 3)
+    for r in (0x19, 0x1B, 0x1D, 0x1F): a.ld0(r, 0)
+    a.xorrr(0x59, 0x2F); a.cal(G["radj"]); a.ld(MODE_, 0); a.jmp(G["sw"])
+    faces, a = a, main
     a.label("Pl")
     if stop in ("Pl", "dbgf", "dbg0"): a.jmp("B")
     a.label("LL")
@@ -400,12 +334,12 @@ def build_code(first=0, loop=True, stop=None):
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
         for b in range(4 * half, 4 * half + 4):
             pg = (BUF + b) * 256
-            a.ldw(0, pg + 1); a.ldw(2, pg); a.ldw(1, OFB + 256 * b + 8)
+            a.ldw(0, pg + 8); a.ldw(2, pg + 7); a.ldw(1, OFB + 256 * b + 8)
             a.ld0(0x30, 0); a.ld(0x47, 12)
             a.label(f"f{b}")
             a.ldm(0x48, 0x4F, ireg=0); a.xorrr(0x48, 0x30)
             for k in range(7): a.movrr0(0x31, 0x48 + k); a.xorrr(0x49 + k, 0x31)
-            a.movrr0(0x30, 0x4F)
+            a.movrr0(0x30, 0x4F); a.swpm(0x48, 0x08, 8)              # the walker's rows top first -> the LCD's order
             a.ldm(0x00, 0x07, ireg=1, bank1=False); a.orm(0x48, 0x00, 8)
             a.stmd(0x77, 0x70, ireg=1); a.adw(1, 8)                    # clear the overlay behind
             a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
@@ -415,23 +349,25 @@ def build_code(first=0, loop=True, stop=None):
     a.sb(FC, 1); a.jmp("A", cc="NZ")
     a.ld(PPL, PLAN & 0xFF); a.ld0(PPH, PLAN >> 8); a.ld(FC, NF)
     a.jmp("A")
-    return a, g, faces
+    return a, sol, faces
 
 
 def build(first=0, loop=True, name="rom-rid", stop=None):
     raw, ab, unit, N, black, edges, bfaces, fedges = SOL
-    a, g, fc = build_code(first, loop, stop)
-    code, gcode, fcode = a.assemble(), g.assemble(), fc.assemble()
-    assert FACES + len(fcode) <= VIEW_FREE[1][0], len(fcode)
-    assert CODE + len(code) <= VIEW_FREE[3][0], len(code)
+    a, sol, fc = build_code(first, loop, stop)
+    code, fcode = a.assemble(), fc.assemble()
+    solc = [(b.org, b.assemble()) for b in sol[1:]]
+    assert FACES + len(fcode) <= 0xAB50, len(fcode)
+    assert CODE + len(code) <= 0x9680, len(code)
     rowt = bytes(BUF + (r >> 3) for r in range(256))
     sint = bytes(SINB)
     eta = bytes(4 * va for va, vb, w, k in edges).ljust(256, b"\0")
     etb = bytes(4 * vb for va, vb, w, k in edges).ljust(256, b"\0")
     plan = bytes(x for vi, ang, mir in PLAN_D for x in (vi, ang, int(mir)))
-    assert PLAN + len(plan) <= VIEW_FREE[2][0] and EDGE + len(gcode) <= PLAN
+    assert PLAN + len(plan) <= 0xBB50
+    rows = bytes(BUF + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64)) + bytes(0x80 >> (y & 7) for y in range(64))
     la, lcode = line_blob()
-    assert LINE + len(lcode) <= VIEW_FREE[0][0], hex(LINE + len(lcode))
+    assert LINE + len(lcode) <= 0x3480, hex(LINE + len(lcode))
     xt, gpage, ylo, lim = L.tables(la.labels)
     lrows = bytes((OFB >> 8) + (y >> 3) for y in range(64)) + bytes(y & 7 for y in range(64)) + bytes(8 * (y & 7) for y in range(64))
     blobs, vlo, vhi, reg, adr, cur = [], [], [], 0, VIEW_FREE[0][0], b""
@@ -448,19 +384,19 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
-    extrom.place(rom1, [(CODE, code), (EDGE, gcode), (QE, qtab(32)), (QF, qtab(16)), (ROWT, rowt), (CTAB, ctab(g.labels)), (FACES, fcode),
+    extrom.place(rom1, [(CODE, code), (ROWHI, rows), (QE, qtab(32)), (QF, qtab(16)), (ROWT, rowt), (FACES, fcode),
                         (SINT, sint), (VLO, bytes(vlo).ljust(256, b"\0")),
                         (VHI, bytes(vhi).ljust(256, b"\0")), (ETA, eta[:128]), (ETB, etb[:128]), (PLAN, plan),
-                        (LINE, lcode), (XT, xt), (GPAGE, gpage), (YLO, ylo), (LROWS, lrows), (LIM, lim)] + blobs)
+                        (LINE, lcode), *solc, (XT, xt), (GPAGE, gpage), (YLO, ylo), (LROWS, lrows), (LIM, lim)] + blobs)
     rom1[0x7138:0x713B] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return dst, a.labels, len(code) + len(gcode), nview
+    return dst, a.labels, len(code) + len(fcode) + sum(len(c) for _, c in solc), nview
 
 
-ETEST = [(10, 5, 14, 15)]
 SOL = solid()
 VIEWS_D, PLAN_D = views_data()
 NF = len(PLAN_D)
+S0_ = side_bits()
 
 if __name__ == "__main__":
     import teaplay as TP
