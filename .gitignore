@@ -20,3 +20,4 @@ __pycache__/
 /web/build/
 examples/zxrick/zxplayer_script.inc
 examples/zxrick/zxplayer_music.inc
+*.o

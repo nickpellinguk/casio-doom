@@ -20,11 +20,12 @@ from PIL import Image
 
 import c128mock as M
 
-SHOT = 7
+SHOT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 7)        # which shot (default 7)
 MIC = "mic" in sys.argv[1:]                                       # the mic as its own sprite on top
 FACE = "fit" not in sys.argv[1:]                                  # heads by face angle (default) or best fit
 NECK = "chin" not in sys.argv[1:]                                 # heads anchored at the neck (default) or chin
 SEAT = "free" not in sys.argv[1:]                                 # heads sit on the jacket (default)
+MOVING_MIC = {5}                                                   # shots where the stand drifts a little
 TAG = ("-mic" if MIC else "") + ("" if SEAT else "-free")
 CACHE = os.path.join(M.OUT, f"puppet{SHOT}.npz")
 LAB = cv2.cvtColor(M.PAL.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(float)
@@ -75,7 +76,7 @@ def mic_sprite():
     moves) inside a silhouette measured off that median (head 86-177, clip 100-162, stand 106-137 4K px across the
     crop at x 1100), then a multicolour sprite: 16x8 4K px per fat pixel, black / grey 12 / light grey 15."""
     X0, Y0 = 1100, 560
-    F = np.stack([cv2.imread(os.path.join(M.HI, f"{i}.png"))[Y0:, X0:X0 + 320] for i in M.SHOTS[SHOT]]).astype(float)
+    F = np.stack([cv2.imread(os.path.join(M.HI, f"{i}.png"))[Y0:, X0:X0 + 320] for i in M.SHOTS[7]]).astype(float)
     med = np.median(F, 0)[..., ::-1]
     mask = np.zeros(med.shape[:2], bool)
     mask[90:262, 86:177] = True; mask[262:420, 100:162] = True; mask[420:, 106:137] = True
@@ -183,6 +184,49 @@ def extend(want, i):
     return out
 
 
+def mic_found(wants):
+    """Any shot but 7: the mic and stand as the pixels that hold still across the shot round the stand (the column
+    with the longest run of grey down the lower screen), black and greys only."""
+    g = np.isin(wants, [12, 15]).all(0) if len(wants) < 3 else (np.isin(wants, [12, 15]).mean(0) > 0.5)
+    run = np.zeros(320, int)
+    for x in range(320):
+        r = m = 0
+        for v in g[60:, x]: r = r + 1 if v else 0; m = max(m, r)
+        run[x] = m
+    sx = int(run.argmax())
+    still = (wants == wants[0]).all(0) & np.isin(wants[0], [M.BLACK, 11, 12, 15])
+    still[:50] = False; still[:, :max(0, sx - 20)] = False; still[:, sx + 20:] = False
+    n, cc = cv2.connectedComponents(still.astype(np.uint8))
+    k = np.bincount(cc[100:, sx][cc[100:, sx] > 0]).argmax() if (cc[100:, sx] > 0).any() else 0
+    m = cc == k if k else np.zeros_like(still)
+    print(f"mic: stand at x {sx}, {m.sum()} pixels held still")
+    return np.where(m, wants[0], -1)
+
+
+def mic_tracked(wants, under):
+    """Shots where the stand drifts a little in the frame (5): shot 7's traced mic, found in each frame by the
+    small move (up to 12 px) that best matches it to the frame, the stand carried on down to the bottom."""
+    base = mic_sprite(); m = base >= 0
+    ys, xs = np.where(m)
+    out = []
+    for w in wants:
+        img = np.where(w >= 0, w, under); best = None
+        for dy in range(-12, 13, 2):
+            for dx in range(-12, 13, 2):
+                y2, x2 = ys + dy, xs + dx; ok = (y2 >= 0) & (y2 < 200) & (x2 >= 0) & (x2 < 320)
+                if ok.sum() < 0.6 * len(ys): continue
+                e = D[base[ys[ok], xs[ok]], img[y2[ok], x2[ok]]].mean()
+                if best is None or e < best[0]: best = (e, dy, dx)
+        _, dy, dx = best
+        mt = np.full((200, 320), -1); y2, x2 = ys + dy, xs + dx; ok = (y2 >= 0) & (y2 < 200) & (x2 >= 0) & (x2 < 320)
+        mt[y2[ok], x2[ok]] = base[ys[ok], xs[ok]]
+        last = np.where((mt >= 0).any(1))[0].max()
+        mt[last + 1:] = mt[last]                                        # the stand goes on down
+        out.append(mt)
+    print("mic moves per frame: " + " ".join(f"{np.where(o >= 0)[1].min() - xs.min():+d}" for o in out))
+    return np.stack(out)
+
+
 def unmic(a, mm):
     """Take the mic out of a picture of Rick: each covered pixel takes the nearest uncovered one in its row."""
     a = a.copy()
@@ -205,9 +249,11 @@ def main():
     print(f"shot {SHOT}: {T} frames, chin rows {chins.min()}-{chins.max()} (median {int(np.median(chins))})")
     head_rows = slice(0, int(chins.max()) + 2)
     body_rows = slice(int(chins.min()), 200)
-    mic = mic_sprite() if MIC else np.full((200, 320), -1)
-    mm = cv2.dilate((mic >= 0).astype(np.uint8), np.ones((1, 5), np.uint8)) > 0
-    clean = np.stack([unmic(w, mm) for w in wants]) if MIC else wants
+    if not MIC: mics = np.full((T, 200, 320), -1)
+    elif SHOT in MOVING_MIC: mics = mic_tracked(wants, under)
+    else: mics = np.repeat((mic_sprite() if SHOT == 7 else mic_found(wants))[None], T, 0)
+    mms = [cv2.dilate((m >= 0).astype(np.uint8), np.ones((1, 5), np.uint8)) > 0 for m in mics]
+    clean = np.stack([unmic(w, mm) for w, mm in zip(wants, mms)]) if MIC else wants
     heads = np.full_like(wants, -1); bodies = np.full_like(wants, -1)
     for t in range(T):                                                  # head sprites: from the chin line up
         heads[t, :chins[t]] = clean[t, :chins[t]]; bodies[t, chins[t]:] = clean[t, chins[t]:]
@@ -217,13 +263,13 @@ def main():
     P7 = pose(); yaw = P7[:, 0]; mid = np.stack([(P7[:, 1] + P7[:, 3]) / 2, (P7[:, 2] + P7[:, 4]) / 2], 1)   # x, y
     tall = np.stack([extend(clean[t], i) for t, i in enumerate(M.SHOTS[SHOT])])
     if MIC:                                                             # the stand goes on down
-        mm2 = np.vstack([mm, np.repeat(mm[-1:], HH - 200, 0)]); tall = np.stack([unmic(w, mm2) for w in tall])
+        tall = np.stack([unmic(w, np.vstack([mm, np.repeat(mm[-1:], HH - 200, 0)])) for w, mm in zip(tall, mms)])
     bodies = np.full_like(tall, -1)
     for t in range(T): bodies[t, chins[t]:] = tall[t, chins[t]:]
     # the pair: same side, a further round than b; four yaws a, b, -b, -a; every frame takes the nearest
     def fit(a, b): Y = np.array([yaw[a], yaw[b], -yaw[b], -yaw[a]]); return ((yaw[:, None] - Y) ** 2).min(1).sum()
-    pair = min(((a, b) for a in range(T) for b in range(T) if a != b and yaw[a] * yaw[b] > 0 and abs(yaw[a]) > abs(yaw[b])),
-               key=lambda p: fit(*p))
+    pairs = [(a, b) for a in range(T) for b in range(T) if a != b and yaw[a] * yaw[b] > 0 and abs(yaw[a]) > abs(yaw[b])]
+    pair = min(pairs or [(a, b) for a in range(T) for b in range(T) if abs(yaw[a]) > abs(yaw[b])], key=lambda p: fit(*p))
     STATES = [(pair[0], 0, "L"), (pair[1], 0, "l"), (pair[1], 1, "r"), (pair[0], 1, "R")]
     SY = np.array([yaw[pair[0]], yaw[pair[1]], -yaw[pair[1]], -yaw[pair[0]]])
     bpick = []
@@ -296,14 +342,14 @@ def main():
         h = shift(heads[k], *SH[k, t])
         if NECK: n = shift(necks[k], *SH[k, t]); b = np.where(b >= 0, b, n)    # its neck, behind the jacket
         out = np.where(h >= 0, h, b)
-        return np.where(mic >= 0, mic, out), k
+        return np.where(mics[t] >= 0, mics[t], out), k
 
     def frame_err(img, t):
         a = np.where(img >= 0, img, under); b = np.where(wants[t] >= 0, wants[t], under)
         m = (img >= 0) | (wants[t] >= 0)
         return D[a, b][m].mean()
 
-    Ks = [1, 2, 3, 4, 6, 8, 12]
+    Ks = [k for k in (1, 2, 3, 4, 6, 8, 12) if k < T] or [1]
     table, outs = [], {}
     for K in Ks:
         med = kmedoids(K)
@@ -321,7 +367,7 @@ def main():
 
     # ---- pictures
     def rgb(img): return M.PAL[np.where(img >= 0, img, under)].astype(np.uint8)
-    K0 = 4
+    K0 = 4 if T > 8 else Ks[-1]
     sheet = []
     for t in range(T):
         a, b = rgb(wants[t]), rgb(outs[K0][t])
@@ -343,6 +389,7 @@ def main():
     Image.fromarray(np.vstack([np.hstack(tiles[i:i + C]) for i in range(0, len(tiles), C)])).save(
         os.path.join(M.OUT, f"contact{SHOT}{TAG}-puppet.png"))
     # comparison: the source video grab (the 4K frame, as cropped for the C64 screen) next to the sprite Rick
+    np.save(os.path.join(M.OUT, f"seq{SHOT}{TAG}.npy"), np.array([rgb(outs[K0][t]) for t in range(T)]).astype(np.uint8))
     pairs = []
     for t, i in enumerate(M.SHOTS[SHOT]):
         src = cv2.resize(cv2.imread(os.path.join(M.HI, f"{i}.png"))[..., ::-1], (320, 200), interpolation=cv2.INTER_AREA)
@@ -356,7 +403,7 @@ def main():
     pairs += [np.zeros_like(pairs[0])] * (-T % C)
     Image.fromarray(np.vstack([np.hstack(pairs[i:i + C]) for i in range(0, len(pairs), C)])).save(
         os.path.join(M.OUT, f"compare{SHOT}{TAG}.png"))
-    for K in (2, 4, 8):
+    for K in [k for k in (2, 4, 8) if k in Ks] or [K0]:
         fr = [Image.fromarray(np.hstack([rgb(wants[t]), np.zeros((200, 8, 3), np.uint8), rgb(outs[K][t])]))
               .resize((1296, 400), Image.NEAREST) for t in range(T)]
         fr[0].save(os.path.join(M.OUT, f"puppet{SHOT}{TAG}-K{K}.gif"), save_all=True, append_images=fr[1:],
