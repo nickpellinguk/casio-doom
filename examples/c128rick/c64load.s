@@ -94,6 +94,11 @@ sx:     .res 1
 sy:     .res 1
 roff:   .res 2                      ; changed runs' offset
 ln:     .res 1
+rem:    .res 3                      ; bytes left in the file
+r0:     .res 1
+r1:     .res 1
+r2:     .res 1
+r3:     .res 1
 
         .segment "LOADADDR"
         .word $0801
@@ -123,6 +128,10 @@ nextl:  .word 0
         cli
         jmp main
 
+        .segment "STUB"
+dcode:  .incbin "drive.bin"          ; uploaded before anything uses this memory
+DLEN = * - dcode
+
         .code
 .macro  inc16 addr
         .local skip
@@ -137,14 +146,17 @@ skip:
         lda #>(val)
         sta addr+1
 .endmacro
-.macro  openf name
-        lda #.strlen(name)
-        ldx #<:+
-        ldy #>:+
+.macro  openf name, size
+        lda #<(size)
+        sta rem
+        lda #>(size)
+        sta rem+1
+        lda #^(size)
+        sta rem+2
+        ldx #<name
+        ldy #>name
         jsr openfile
-        jmp :++
-:       .byte name
-:
+        jsr init_decruncher
 .endmacro
 
 main:   lda #$36                    ; BASIC out
@@ -152,20 +164,69 @@ main:   lda #$36                    ; BASIC out
         lda #1                      ; no cursor
         sta $CC
         jsr mkrev
+        lda $D011                   ; screen off: no VIC cycles to upset the transfer
+        and #$EF
+        sta $D011
         lda #5                      ; the 1571 in double-sided mode
         ldx #<cmd
         ldy #>cmd
-        jsr SETNAM
-        lda #15
-        ldx #8
-        ldy #15
-        jsr SETLFS
-        jsr OPEN
-        lda #15
-        jsr CLOSE
+        jsr dcmd
+        jsr dclose
+        lda #0                      ; the drive code, 32 bytes a command
+        sta t2
+        sta t2+1
+up1:    lda t2
+        sta mwbuf+3
+        clc
+        lda t2+1
+        adc #$05
+        sta mwbuf+4
+        sec
+        lda #<DLEN
+        sbc t2
+        tax
+        lda #>DLEN
+        sbc t2+1
+        bne :+
+        cpx #32
+        bcc :++
+:       ldx #32
+:       stx mwbuf+5
+        clc
+        lda #<dcode
+        adc t2
+        sta t0
+        lda #>dcode
+        adc t2+1
+        sta t0+1
+        ldy #0
+:       lda (t0),y
+        sta mwbuf+6,y
+        iny
+        cpy mwbuf+5
+        bne :-
+        txa
+        clc
+        adc #6
+        ldx #<mwbuf
+        ldy #>mwbuf
+        jsr dcmd
+        jsr dclose
+        clc
+        lda t2
+        adc mwbuf+5
+        sta t2
+        bcc :+
+        inc t2+1
+:       lda t2
+        cmp #<DLEN
+        bne up1
+        lda t2+1
+        cmp #>DLEN
+        bne up1
 
         ; ---- the frame table: to RAM, and the REU's start ----
-        openf "TAB,S,R"
+        openf nTAB, SZTAB
         set16 t0, TABLE
 :       jsr get_decrunched_byte
         ldy #0
@@ -184,7 +245,7 @@ main:   lda #$36                    ; BASIC out
         jsr stash
 
         ; ---- code: T to the REU's scratch, then V beside it ----
-        openf "T,S,R"
+        openf nT, SZT
         lda #<TSCR
         ldx #>TSCR
         ldy #^TSCR
@@ -219,7 +280,7 @@ tb2:    jsr get_decrunched_byte
         bne tb1
         jsr closef
 
-        openf "V,S,R"
+        openf nV, SZV
         lda #<TSCR
         sta tpos
         lda #>TSCR
@@ -338,7 +399,7 @@ bend:   ldy #0
         set16 t0, AREA0
         ldx #$38
         jsr zero
-        openf "P,S,R"
+        openf nP, SZP
         set16 bp, BLOCKS
         lda #0
         sta g
@@ -433,7 +494,7 @@ cem:    lda #3
 :       jsr closef
 
         ; ---- colours: multicolour frames, against the frame before ----
-        openf "C,S,R"
+        openf nC, SZC
         lda #0
         sta g
         sta crv
@@ -502,7 +563,7 @@ enext:  inc g
 :       jsr closef
 
         ; ---- screens: frame g from g-1 into the buffer of g-2, listing what changed ----
-passd:  openf "S,S,R"
+passd:  openf nS, SZS
         lda #0
         sta g
         sta again
@@ -581,7 +642,53 @@ dnom:   jsr get_decrunched_byte
 dby:    lda #0
         sta cx
 dbx:    jsr mcell
-        lda mflag
+        lda mflag                   ; fast: a cell with no stream bytes, not mirrored, as two frames back
+        ora pz
+        ora rleft
+        bne dbslow
+        lda diff
+        beq dbslow
+        sec
+        lda nst
+        sbc i
+        tax
+        lda nst+1
+        sbc i+1
+        bne :+
+        cpx #8
+        bcc dbslow
+:       ldy #7
+:       lda (pp),y
+        cmp (pc),y
+        bne dbslow
+        dey
+        bpl :-
+        lda since
+        clc
+        adc #8
+        bcc :+
+        lda #$FF
+:       sta since
+        clc
+        lda pc
+        adc #8
+        sta pc
+        bcc :+
+        inc pc+1
+:       clc
+        lda pp
+        adc #8
+        sta pp
+        bcc :+
+        inc pp+1
+:       clc
+        lda i
+        adc #8
+        sta i
+        bcc dbnext
+        inc i+1
+        jmp dbnext
+dbslow: lda mflag
         beq :+
         ldx #3
 mx8:    asl md
@@ -607,13 +714,15 @@ dbr:    jsr sbytes
 :       jsr dput
         dec rr
         bne dbr
-        inc cx
+dbnext: inc cx
         lda cx
         cmp #40
-        bne dbx
-        jsr nextrow
-        bne dby
-        lda diff
+        beq :+
+        jmp dbx
+:       jsr nextrow
+        beq :+
+        jmp dby
+:       lda diff
         beq :+
         jsr dflush
 :       sec                         ; screen RAM: dest bank + (i - 8000)
@@ -685,7 +794,7 @@ dnext:  inc g
         beq :+
         jmp dfr
 :       jsr closef                  ; round again for frames 0 and 1, against 126 and 127
-        openf "S,S,R"
+        openf nS, SZS
         lda #1
         sta again
         lda #0
@@ -699,48 +808,162 @@ dag:    lda g
 
         ; ---- the player ----
 passz:
-        lda #4
-        ldx #<fplay
-        ldy #>fplay
-        jsr SETNAM
-        lda #1
-        ldx #8
-        ldy #1
-        jsr SETLFS
+        lda #<SZPLAY
+        sta rem
+        lda #>SZPLAY
+        sta rem+1
         lda #0
-        jsr LOAD
+        sta rem+2
+        ldx #<nPLAY
+        ldy #>nPLAY
+        jsr openfile
+        jsr get_crunched_byte       ; its load address
+        sta t0
+        jsr get_crunched_byte
+        sta t0+1
+:       lda rem
+        ora rem+1
+        beq :+
+        jsr get_crunched_byte
+        ldy #0
+        sta (t0),y
+        inc16 t0
+        jmp :-
+:       jsr closef
         sei
         jmp PSTART
 
 cmd:    .byte "U0>M1"
-fplay:  .byte "PLAY"
+nTAB:   .byte "TAB"
+nT:     .byte "T", $A0, $A0
+nV:     .byte "V", $A0, $A0
+nP:     .byte "P", $A0, $A0
+nS:     .byte "S", $A0, $A0
+nC:     .byte "C", $A0, $A0
+nPLAY:  .byte "PLA"
+mecmd:  .byte "M-E", $00, $05
+mwbuf:  .byte "M-W", 0, 0, 0
+        .res 32
 cblo:   .byte $00, $00, $00, $00
 cbhi:   .byte $10, $1A, $24, $2E
 hex:    .byte $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 1, 2, 3, 4, 5, 6
 bits:   .byte $80, $40, $20, $10, $08, $04, $02, $01
 
 ; ---- files ----
-openfile:
-        jsr SETNAM
-        lda #2
-        ldx #8
+openfile:                           ; name (x/y, 3 bytes) to the drive, then its code started
+        stx t0
+        sty t0+1
         ldy #2
+:       lda (t0),y
+        sta mwbuf+6,y
+        dey
+        bpl :-
+        lda #$03                    ; fname, $0503
+        sta mwbuf+3
+        lda #$05
+        sta mwbuf+4
+        lda #3
+        sta mwbuf+5
+        lda #9
+        ldx #<mwbuf
+        ldy #>mwbuf
+        jsr dcmd
+        jsr dclose
+        lda #5
+        ldx #<mecmd
+        ldy #>mecmd
+        jsr dcmd                    ; (left open: closed when the drive is back)
+        sei
+        rts
+closef: lda rem                     ; what the decruncher left
+        ora rem+1
+        ora rem+2
+        beq :+
+        jsr get_crunched_byte
+        jmp closef
+:       ldx #0                      ; the drive back to DOS
+        ldy #8
+:       dex
+        bne :-
+        dey
+        bne :-
+        jmp dclose
+dcmd:   jsr SETNAM                  ; a command to the drive (a length, x/y address)
+        lda #15
+        ldx #8
+        ldy #15
         jsr SETLFS
-        jsr OPEN
-        ldx #2
-        jsr CHKIN
-        jmp init_decruncher
-closef: jsr CLRCHN
-        lda #2
-        jmp CLOSE
-get_crunched_byte:                  ; keeps x, y and the flags
-        stx sx
-        sty sy
+        jmp OPEN
+dclose: lda #15
+        jsr CLOSE
+        sei
+        rts
+
+get_crunched_byte:                  ; the next byte of the file: keeps x, y and the flags
         php
-        jsr CHRIN
+        sei
+        lda rem
+        bne :++
+        lda rem+1
+        bne :+
+        dec rem+2
+:       dec rem+1
+:       dec rem
+        lda #$0B                    ; ATN: ask (VIC bank 0 kept)
+        sta $DD00
+:       bit $DD00                   ; the drive ready (CLK low)
+        bvs :-
+        lda #$03                    ; ATN let go: go
+        sta $DD00                   ; t = 0
+        bit $EA
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda $DD00                   ; t + 17
+        sta r0
+        bit $EA
+        nop
+        nop
+        nop
+        lda $DD00                   ; t + 33
+        sta r1
+        bit $EA
+        nop
+        nop
+        nop
+        lda $DD00                   ; t + 49
+        sta r2
+        bit $EA
+        nop
+        nop
+        nop
+        lda $DD00                   ; t + 65
+        sta r3
+:       bit $DD00                   ; both let go
+        bvc :-
+        lda r0
+        and #$C0
+        lsr
+        lsr
+        sta r0
+        lda r1
+        and #$C0
+        ora r0
+        lsr
+        lsr
+        sta r0
+        lda r2
+        and #$C0
+        ora r0
+        lsr
+        lsr
+        sta r0
+        lda r3
+        and #$C0
+        ora r0
         plp
-        ldx sx
-        ldy sy
         rts
 
 ; ---- the REU ----
