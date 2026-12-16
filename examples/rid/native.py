@@ -46,6 +46,7 @@ CODE, EDGE = 0x8000, 0xB140
 QE, QF = 0x0000, 0x0400                # quarter-square tables (lo, lo, hi, hi pages)
 ROWT = S.ROWT                          # $0800: row -> band page
 FACES = 0xA0A0                         # the black faces' unrolled edge calls (code must sit at $1000 up)
+NSH = 0xB600                           # 8 - bit length, by byte (fedge's normalising)
 CTAB = 0x0E00                          # fedge's cell entries by row: per set, a lo page and a hi page
 SINT, VLO, VHI, ETA, ETB = 0x0A00, 0x0B00, 0x0C00, 0x0D00, 0x0D80   # the edge ends share a page
 LINE, XT, GPAGE, YLO, LROWS, LIM = 0x1800, 0x3C00, 0x3D20, 0x3DA0, 0x3E20, 0x3F00   # space/lines.py
@@ -148,7 +149,8 @@ def model(view, ang, mir):
     over = np.zeros((64, 97), np.uint8)
     for j, f in enumerate(bfaces):
         if bits[j >> 3] >> (j & 7) & 1:
-            for va, vb in fedges[f]: S.edge(buf, vn[va], vn[vb])
+            for va, vb in fedges[f]:
+                for r, x in edge_model(vn[va], vn[vb]): S.toggle(buf, r, x)
     for i in lines:
         va, vb, w, k = edges[i]; line(over, vn[va][0] >> 8, vn[va][1] >> 8, vn[vb][0] >> 8, vn[vb][1] >> 8)
     img = np.zeros((64, 96), np.uint8)
@@ -159,6 +161,35 @@ def model(view, ang, mir):
             for r in range(8):
                 if acc & S.BIT[r]: img[band * 8 + r, col] = 1
     return img | over[:, :96]
+
+
+def edge_model(A, B):
+    """fedge, step for step: a black face's edge from 8.8 ends, sub-pixel with 2 fraction bits.
+    Returns its toggles [(row, column)]."""
+    if B[1] < A[1]: A, B = B, A
+    r0 = (A[1] >> 8) + (A[1] >> 7 & 1); r1 = (B[1] >> 8) + (B[1] >> 7 & 1)
+    if r1 <= r0: return []
+    DX = B[0] - A[0]; sm = 1 if DX >= 0 else -1; dx = abs(DX); dy = B[1] - A[1]
+    while (dx | dy) >= 256: dx >>= 1; dy >>= 1
+    while (dx | dy) < 128: dx <<= 1; dy <<= 1
+    dy = max(dy, 1)
+    fx, fy = (A[0] & 0xFF) >> 6, (A[1] & 0xFF) >> 6
+    T = 8 * dy
+    P = dy * (2 * fx + 4) + sm * (8 if fy & 2 else 4) * dx - sm * (2 * dx if fy & 1 else 0)
+    xo = 0
+    while P < 0: P += T; xo -= 1
+    while P >= T: P -= T; xo += 1
+    a = P >> 3
+    if sm < 0: a = dy - 1 - a
+    lo, hi = sorted((A[0] >> 8, (B[0] >> 8) + 1))
+    x = min(max((A[0] >> 8) + xo, lo), hi)
+    q, rm = divmod(dx, dy)
+    out = []
+    for r in range(r0, r1):
+        out.append((r, x)); x += sm * q; a += rm
+        if a >= dy: a -= dy; x += sm
+        if q: x = min(max(x, lo), hi)
+    return out
 
 
 # ---------------------------------------------------------------- native
@@ -203,50 +234,120 @@ FSETS = [(sx, sh) for sx in (1, -1) for sh in (False, True)]
 
 
 def emit_fedge(a):
-    """A black face's edge from A ($18 x, $19 y) to B ($1A, $1B), pixels: one toggle per row from
-    the top end's row to the bottom one's (exclusive) at x_top + sx floor(i |dx| / n), as
-    solids.edge. The 16 columns from the edge's left end sit in bank 1 $40-$4F, picked by the
-    AS port (AS = 2 j), so a row is one XR @AS plus the step; the block goes back to RAM
-    when the walk leaves the band or ends. Cells are unrolled per band row k (bits in bank 0
-    $00-$07), one set per (direction, steep or shallow)."""
+    """A black face's edge, sub-pixel (Nick's scheme, 2 fraction bits): the ends' 8.8 records at
+    VREC + bank 1 $5D, $5E. Rows: those whose centres (r + 1/2) the edge crosses (each end's y
+    rounded). Slope: dx, dy (8.8) shifted together until the larger sets bit 7, so the byte walk has
+    the true gradient. Start: the accumulator preset from both ends' fractions, x's and y's distance
+    to the first row centre (times the slope), sampling column centres; the start column is held to
+    the edge's own span (and a shallow edge's every row: a near-level edge's slope is coarse). See
+    edge_model(). Then the cells, as before: one toggle per row, the 16 columns from the left end's
+    column - 1 in bank 1 $40-$4F, picked by the AS port; cells unrolled per band row k (bits in
+    bank 0 $00-$07), a set per (direction, steep or shallow)."""
     ASV, E, N, LO1, LOM1, Q, DX, TL, TH = 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x60, 0x61, 0x62
-    REM0, NB0, SQ0, SX20, ADX0, N0, K0 = 0x10, 0x11, 0x12, 0x13, 0x14, 0x17, 0x1C
+    REM0, NB0, SQ0, SX20, ADX0, DY0, R00 = 0x10, 0x11, 0x12, 0x13, 0x14, 0x17, 0x16
+    BND0 = 0x20                                                        # a shallow edge's bound (AS units)
     a.label("fedge")
-    a.movrr(N, 0x1B); a.subrr(N, 0x19); a.jmp("fB", cc="C"); a.jmp("fret", cc="NZ", neg=True)
-    paths = [("A", 0x18, 0x19, 0x1A), ("B", 0x1A, 0x1B, 0x18)]
-    for p, xt, yt, xb in paths:
-        if p == "B": a.label("fB"); a.cmp(N)
-        a.movrr0(N0, N)
-        a.movrr(DX, xb); a.subrr(DX, xt); a.jmp(f"f{p}n", cc="C")
-        for sx in (1, -1):
-            if sx < 0: a.label(f"f{p}n"); a.cmp(DX)
-            q = f"f{p}{'p' if sx > 0 else 'n'}"
-            a.movrr0(ADX0, DX)
-            a.movrr(E, N0); a.cmp(E); a.movrr0(NB0, E)                     # E = -n
-            a.ld0(SX20, 2 if sx > 0 else 0xFE)
-            a.ld(ASV, 0)
-            if sx < 0: a.addrr(ASV, ADX0); a.addrr(ASV, ADX0)               # j0 = |dx|
-            col = xt if sx > 0 else xb
-            a.movrr(TL, N0); a.subrr(TL, ADX0); a.jmp(q + "sh", cc="C")    # n < |dx|: shallow
-            for sh in (False, True):
-                if sh:
-                    a.label(q + "sh")
-                    a.movrr(TL, ADX0); a.ld(Q, 0)                           # |dx| = q n + rem
-                    a.label(q + "dv"); a.subrr(TL, N0); a.jmp(q + "dd", cc="C"); a.sb(Q, 0xFF); a.jmp(q + "dv")
-                    a.label(q + "dd"); a.addrr(TL, N0); a.movrr0(REM0, TL)
-                    a.movrr0(0x15, Q); a.addrr(Q, 0x15)
-                    if sx < 0: a.cmp(Q)
-                    a.movrr0(SQ0, Q)
-                s_ = FSETS.index((sx, sh))
-                a.ld(0x7A, (CTAB >> 8) + 2 * s_); a.ld0(0x3A, 0); a.ld_ro(TL, yt, ireg=2)   # cell entry by row
-                a.sb(0x7A, 0xFF); a.ld_ro(TH, yt, ireg=2)
-                a.ld(0x78, ROWT >> 8); a.ld0(0x38, 0); a.ld_ro(DX, yt)            # band page
-                a.movrr0(0x15, DX); a.movrr(0x78, 0x15)
-                a.movrr(LO1, col); a.sb(LO1, 0xFF); a.movrr0(0x38, LO1)
-                a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4F, ireg=0)
-                pst_as(a, ASV)
-                a.movrr0(0x16, TL); a.ijmp(0x16, TH)
+    a.ld(0x79, VREC >> 8)
+    a.movrr0(0x39, 0x5D); a.ldm(0x18, 0x1B, ireg=1, bank1=False)      # A: x lo, hi, y lo, hi
+    a.movrr0(0x39, 0x5E); a.ldm(0x1C, 0x1F, ireg=1, bank1=False)      # B
+    a.movrr(0x42, 0x1E); a.movrr(0x43, 0x1F); a.subm(0x42, 0x1A, 2)   # DY = yb - ya
+    a.bit_i(0x43, 0x80); a.jmp("fok", cc="NZ")
+    a.movrr0(0x15, 0x5D); a.movrr0(0x26, 0x5E); a.movrr(0x5D, 0x26); a.movrr(0x5E, 0x15); a.jmp("fedge")
+    a.label("fok")
+    for rr, yh, yl in ((0x44, 0x1B, 0x1A), (0x46, 0x1F, 0x1E)):       # r0, r1: y rounded
+        a.movrr(rr, yh); a.movrr(0x45, yl); a.an(0x45, 0x80); a.jmp(f"fr{rr:x}", cc="NZ", neg=True)
+        a.sb(rr, 0xFF); a.label(f"fr{rr:x}")
+    a.movrr0(R00, 0x44); a.movrr0(0x15, 0x46); a.movrr(N, 0x15); a.subrr(N, R00)
+    a.jmp("fret", cc="NZ", neg=True)                                   # no row centre crossed
+    a.movrr(0x48, 0x1C); a.movrr(0x49, 0x1D); a.subm(0x48, 0x18, 2)   # DX, its sign in $47
+    a.ld(0x47, 0); a.bit_i(0x49, 0x80); a.jmp("fdp", cc="NZ"); a.cmpm(0x48, 0x49); a.ld(0x47, 1)
+    a.label("fdp")
+    # normalise: k = 8 - bit length of (|dx| | dy)'s high byte (or of the low ones, a byte lower),
+    # then k left shifts of both, whose high bytes are the slope's bytes
+    a.movrr0(0x15, 0x49); a.movrr(0x4C, 0x15); a.movrr0(0x15, 0x43); a.orrr(0x4C, 0x15)
+    a.jmp("fnh", cc="NZ")
+    a.movrr0(0x15, 0x48); a.movrr(0x49, 0x15); a.ld(0x48, 0)           # a byte up
+    a.movrr0(0x15, 0x42); a.movrr(0x43, 0x15); a.ld(0x42, 0)
+    a.movrr0(0x15, 0x49); a.movrr(0x4C, 0x15); a.movrr0(0x15, 0x43); a.orrr(0x4C, 0x15)
+    a.label("fnh")
+    a.movrr0(0x15, 0x4C); a.ldw(1, NSH); a.ld_ro(0x4C, 0x15, ireg=1)
+    a.an(0x4C, 0xFF); a.jmp("fnd", cc="NZ", neg=True)
+    a.label("fnl"); a.biu(0x48); a.rou(0x49); a.biu(0x42); a.rou(0x43); a.sb(0x4C, 1); a.jmp("fnl", cc="NZ")
+    a.label("fnd")
+    a.movrr0(0x15, 0x49); a.movrr(0x48, 0x15); a.movrr0(0x15, 0x43); a.movrr(0x42, 0x15)
+    a.an(0x42, 0xFF); a.jmp("fd1", cc="NZ"); a.ld(0x42, 1); a.label("fd1")
+    a.movrr0(ADX0, 0x48); a.movrr0(DY0, 0x42)
+    a.movrr(0x4D, DY0); a.cmp(0x4D); a.movrr0(NB0, 0x4D)               # -dy
+    # P = dy (2 fx + 4), fx = x's fraction (2 bits); T = 8 dy
+    a.movrr(0x50, DY0); a.ld(0x51, 0); a.shl16(0x50, 0x51, 2); a.movrr0(0x28, 0x50); a.movrr0(0x29, 0x51)
+    a.movrr(0x52, DY0); a.ld(0x53, 0); a.shl16(0x52, 0x53, 1); a.movrr0(0x20, 0x52); a.movrr0(0x21, 0x53)
+    a.movrr(0x4C, 0x18); a.an(0x4C, 0x40); a.jmp("fx1", cc="NZ", neg=True); a.addm(0x50, 0x20, 2); a.label("fx1")
+    a.movrr(0x4C, 0x18); a.an(0x4C, 0x80); a.jmp("fx2", cc="NZ", neg=True); a.addm(0x50, 0x28, 2); a.label("fx2")
+    a.movrr(0x52, 0x28); a.movrr(0x53, 0x29); a.shl16(0x52, 0x53, 1); a.movrr0(0x20, 0x52); a.movrr0(0x21, 0x53)
+    # Q = D dx, D = 2K (first row centre - y) = (y bit 7 ? 8 : 4) - (y bit 6 ? 2 : 0)
+    a.movrr(0x54, ADX0); a.ld(0x55, 0); a.shl16(0x54, 0x55, 1); a.movrr0(0x22, 0x54); a.movrr0(0x23, 0x55)   # 2 dx
+    a.movrr(0x52, ADX0); a.ld(0x53, 0); a.shl16(0x52, 0x53, 2)
+    a.movrr(0x4C, 0x1A); a.an(0x4C, 0x80); a.jmp("fy2", cc="NZ", neg=True); a.shl16(0x52, 0x53, 1); a.label("fy2")
+    a.movrr(0x4C, 0x1A); a.an(0x4C, 0x40); a.jmp("fy1", cc="NZ", neg=True); a.subm(0x52, 0x22, 2); a.label("fy1")
+    a.movrr0(0x28, 0x52); a.movrr0(0x29, 0x53); a.ld(0x54, 0)         # xo
+    a.an(0x47, 0xFF); a.jmp("fpm", cc="NZ")
+    a.addm(0x50, 0x28, 2); a.jmp("fpr")
+    a.label("fpm"); a.subm(0x50, 0x28, 2)
+    a.label("fpn"); a.bit_i(0x51, 0x80); a.jmp("fpr", cc="NZ")
+    a.addm(0x50, 0x20, 2); a.sb(0x54, 1); a.jmp("fpn")
+    a.label("fpr"); a.tsbm(0x50, 0x20, 2); a.jmp("fpd", cc="C")
+    a.subm(0x50, 0x20, 2); a.sb(0x54, 0xFF); a.jmp("fpr")
+    a.label("fpd"); a.shr16(0x50, 0x51, 3)                             # a = P / 2K
+    a.an(0x47, 0xFF); a.jmp("fpa", cc="NZ", neg=True)
+    a.movrr0(0x15, 0x50); a.movrr(0x50, DY0); a.sb(0x50, 1); a.subrr(0x50, 0x15)   # going left: dy - 1 - a
+    a.label("fpa"); a.addrr(0x50, NB0); a.movrr0(0x15, 0x50); a.movrr(E, 0x15)    # biased: a - dy
+    a.movrr0(0x15, 0x54); a.movrr(0x56, 0x19); a.addrr(0x56, 0x15)     # x0
+    a.movrr(0x58, 0x19); a.movrr(0x5A, 0x1D); a.sb(0x5A, 0xFF)         # lo, hi: x_top, x_bottom + 1, in order
+    a.movrr0(0x24, 0x5A); a.movrr(0x5B, 0x24); a.movrr0(0x25, 0x58); a.subrr(0x5B, 0x25)
+    a.jmp("fls", cc="C", neg=True); a.movrr(0x58, 0x24); a.movrr(0x5A, 0x25); a.label("fls")
+    a.movrr0(0x26, 0x58); a.tsbm(0x56, 0x26, 1); a.jmp("fc1", cc="C", neg=True); a.movrr(0x56, 0x26); a.label("fc1")
+    a.movrr0(0x26, 0x5A); a.tsbm0(0x26, 0x56, 1); a.jmp("fc2", cc="C", neg=True); a.movrr(0x56, 0x26); a.label("fc2")
+    # the block: columns from min(x_top, x_bottom) - 1; I0 at its first (column c at c + 1)
+    a.movrr(LO1, 0x19); a.an(0x47, 0xFF); a.jmp("fb0", cc="NZ", neg=True); a.movrr(LO1, 0x1D); a.label("fb0")
+    a.movrr0(0x15, LO1); a.movrr(ASV, 0x15)                            # 2 (x0 - base) = 2 (x0 - LO1 + 1)
+    a.movrr0(0x26, 0x56); a.movrr(TL, 0x26); a.subrr(TL, 0x15); a.sb(TL, 0xFF)
+    a.movrr0(0x15, TL); a.movrr(ASV, 0x15); a.addrr(ASV, 0x15)
+    for lim, lab in ((0x5A, "fbh"), (0x58, "fbl")):                    # the bound, by direction
+        if lim == 0x58: a.label("fbl0")
+        a.movrr0(0x26, lim); a.movrr(TL, 0x26); a.movrr0(0x15, LO1); a.subrr(TL, 0x15); a.sb(TL, 0xFF)
+        a.movrr0(0x15, TL); a.movrr(TL, 0x15); a.addrr(TL, 0x15); a.movrr0(BND0, TL)
+        if lim == 0x5A: a.an(0x47, 0xFF); a.jmp("fbx", cc="NZ", neg=True); a.jmp("fbl0")
+    a.label("fbx")
+    a.movrr(TL, DY0); a.subrr(TL, ADX0)                                # dy < dx: shallow
+    a.an(0x47, 0xFF); a.jmp("fAn", cc="NZ")
+    for sx in (1, -1):
+        q = f"fA{'p' if sx > 0 else 'n'}"
+        if sx < 0: a.label("fAn")
+        a.ld0(SX20, 2 if sx > 0 else 0xFE)
+        a.movrr(TL, DY0); a.subrr(TL, ADX0); a.jmp(q + "sh", cc="C")
+        for sh in (False, True):
+            if sh:
+                a.label(q + "sh")
+                a.movrr(TL, ADX0); a.ld(Q, 0)                           # dx = q dy + rem
+                a.label(q + "dv"); a.subrr(TL, DY0); a.jmp(q + "dd", cc="C"); a.sb(Q, 0xFF); a.jmp(q + "dv")
+                a.label(q + "dd"); a.addrr(TL, DY0); a.movrr0(REM0, TL)
+                a.movrr0(0x15, Q); a.addrr(Q, 0x15)
+                if sx < 0: a.cmp(Q)
+                a.movrr0(SQ0, Q)
+            s_ = FSETS.index((sx, sh))
+            a.ld(0x7A, (CTAB >> 8) + 2 * s_); a.ld0(0x3A, 0); a.ld_ro(TL, R00, ireg=2)   # cell entry by row
+            a.sb(0x7A, 0xFF); a.ld_ro(TH, R00, ireg=2)
+            a.ld(0x78, ROWT >> 8); a.ld0(0x38, 0); a.ld_ro(DX, R00)       # band page
+            a.movrr0(0x15, DX); a.movrr(0x78, 0x15); a.movrr0(0x38, LO1)   # I0 low: the block
+            a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4F, ireg=0)
+            pst_as(a, ASV)
+            a.movrr0(0x15, TL); a.ijmp(0x15, TH)
     a.label("fret"); a.rtn()
+
+
+def emit_fcells(a):
+    """fedge's cells (at EDGE; the set-up above sits after the faces' calls)."""
+    ASV, E, N, NB0, SQ0, SX20, ADX0, REM0 = 0x68, 0x69, 0x6A, 0x11, 0x12, 0x13, 0x14, 0x10
     for s_, (sx, sh) in enumerate(FSETS):
         c = f"c{s_}"
         for k in range(8):
@@ -257,7 +358,14 @@ def emit_fedge(a):
                 a.addrr(ASV, SQ0)
                 a.addrr(E, REM0); a.jmp(f"{c}n{k}", cc="C", neg=True)
                 a.addrr(ASV, SX20); a.addrr(E, NB0)
-                a.label(f"{c}n{k}"); pst_as(a, ASV)
+                a.label(f"{c}n{k}")
+                if sx > 0: a.tsbm0(0x20, ASV, 1); a.jmp(f"{c}b{k}", cc="C", neg=True)    # past the far end: hold
+                else:
+                    a.bit_i(ASV, 0x80); a.jmp(f"{c}c{k}", cc="NZ", neg=True)
+                    a.tsbm(ASV, 0x20, 1); a.jmp(f"{c}b{k}", cc="C", neg=True)
+                    a.label(f"{c}c{k}")
+                a.movrr(ASV, 0x20)
+                a.label(f"{c}b{k}"); pst_as(a, ASV)
             else:
                 a.addrr(E, ADX0); a.jmp(f"{c}n{k}", cc="C", neg=True)
                 a.addrr(ASV, SX20); pst_as(a, ASV); a.addrr(E, NB0)
@@ -280,7 +388,7 @@ def ctab(labels):
 
 def build_code(first=0, loop=True, stop=None):
     raw, ab, unit, N, black, edges, bfaces, fedges = SOL
-    g = Asm(EDGE); emit_fedge(g); g.assemble(); G = g.labels
+    g = Asm(EDGE); emit_fcells(g); g.assemble()
     a = Asm(CODE)
     FI, AOFF, LPL, LPH = 0x6F, 0x2E, 0x63, 0x2C               # frame index (bank 1), the keys' spin (bank 0)
     LN = line_blob()[0].labels["line"]
@@ -296,12 +404,6 @@ def build_code(first=0, loop=True, stop=None):
     a.ld(FI, first); a.ld0(AOFF, 0)
 
     a.label("A")
-    if stop == "etest":
-        for k in range(8): a.ld0(k, S.BIT[k])
-        for (x0, y0, x1, y1) in ETEST:
-            a.ld0(0x18, x0); a.ld0(0x19, y0); a.ld0(0x1A, x1); a.ld0(0x1B, y1)
-            a.cal(G["fedge"])
-        a.jmp("B")
     if stop == "astest":
         for r in range(0x40, 0x50): a.ld(r, 0)
         a.ld(0x68, 6); pst_as(a, 0x68); a.ld0(0x00, 0x55); a.ld0(0x01, 0x0F)
@@ -368,24 +470,29 @@ def build_code(first=0, loop=True, stop=None):
     a.ld(0x79, VREC >> 8)
 
     def call(va, vb, entry):
-        a.ld0(0x39, 4 * va); a.ld_io(0x18, 1, 1); a.ld_io(0x19, 1, 3)
-        a.ld0(0x39, 4 * vb); a.ld_io(0x1A, 1, 1); a.ld_io(0x1B, 1, 3)
-        a.cal(entry)
+        a.ld(0x5D, 4 * va); a.ld(0x5E, 4 * vb); a.cal(entry)
 
     for k in range(8): a.ld0(k, S.BIT[k])                     # row bits for the cells
     main = a; a.cal(FACES); a = Asm(FACES)
     if stop == "dbg0":
         a.ldw(2, 0x4BFF); a.ld0(0x18, 0x77); a.stm(0x18, 0x1F, ireg=2, bank1=False); a.stm(0x60, 0x67, ireg=2); a.rtn()
 
+    if stop == "e1":
+        call(*E1, "fedge")
+        a.ldw(2, 0x4BFF); a.stm(0x40, 0x47, ireg=2); a.stm(0x48, 0x4F, ireg=2); a.stm(0x50, 0x57, ireg=2)
+        a.stm(0x58, 0x5F, ireg=2); a.stm(0x68, 0x6F, ireg=2); a.stm(0x10, 0x17, ireg=2, bank1=False)
+        a.stm(0x18, 0x1F, ireg=2, bank1=False); a.stm(0x20, 0x27, ireg=2, bank1=False); a.rtn()
     for j, f in enumerate(bfaces):
         a.bit_i(0x64 + (j >> 3), 1 << (j & 7)); a.jmp(f"bf{j}", cc="NZ")
-        for va, vb in fedges[f]: call(va, vb, G["fedge"])
+        for va, vb in fedges[f]: call(va, vb, "fedge")
         a.label(f"bf{j}")
     if stop == "dbgf":
         a.ldw(2, 0x4BFF); a.stm(0x18, 0x1F, ireg=2, bank1=False); a.stm(0x60, 0x67, ireg=2)
-    a.rtn(); faces, a = a, main
+    a.rtn()
+    emit_fedge(a)
+    faces, a = a, main
     a.label("Pl")
-    if stop in ("Pl", "dbgf", "dbg0"): a.jmp("B")
+    if stop in ("Pl", "dbgf", "dbg0", "e1"): a.jmp("B")
     a.label("LL")
     a.movrr0(0x39, LPL); a.movrr(0x79, LPH)
     a.ldm(0x17, 0x17, ireg=1, bank1=False)
@@ -440,7 +547,7 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     eta = bytes(4 * va for va, vb, w, k in edges).ljust(256, b"\0")
     etb = bytes(4 * vb for va, vb, w, k in edges).ljust(256, b"\0")
     plan = bytes(vi for vi, _, _ in PLAN_D) + bytes(ang for _, ang, _ in PLAN_D) + bytes(int(m) for _, _, m in PLAN_D)
-    assert PLAN + len(plan) <= VIEW_FREE[2][0] and EDGE + len(gcode) <= PLAN
+    assert PLAN + len(plan) <= VIEW_FREE[2][0] and EDGE + len(gcode) <= NSH
     la, lcode = line_blob()
     assert LINE + len(lcode) <= VIEW_FREE[0][0], hex(LINE + len(lcode))
     xt, gpage, ylo, lim = L.tables(la.labels)
@@ -459,7 +566,7 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     for o in range(0x8000):
         if not any(k0 <= o < k1 for k0, k1 in extrom.KEEP): rom1[o] = 0xFF
-    extrom.place(rom1, [(CODE, code), (EDGE, gcode), (QE, qtab(32)), (QF, qtab(16)), (ROWT, rowt), (CTAB, ctab(g.labels)), (FACES, fcode),
+    extrom.place(rom1, [(CODE, code), (EDGE, gcode), (NSH, bytes([0] + [8 - v.bit_length() for v in range(1, 256)])), (QE, qtab(32)), (QF, qtab(16)), (ROWT, rowt), (CTAB, ctab(g.labels)), (FACES, fcode),
                         (SINT, sint), (VLO, bytes(vlo).ljust(256, b"\0")),
                         (VHI, bytes(vhi).ljust(256, b"\0")), (ETA, eta[:128]), (ETB, etb[:128]), (PLAN, plan),
                         (LINE, lcode), (XT, xt), (GPAGE, gpage), (YLO, ylo), (LROWS, lrows), (LIM, lim)] + blobs)
@@ -468,8 +575,8 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     return dst, a.labels, len(code) + len(gcode), nview
 
 
-ETEST = [(10, 5, 14, 15)]
 SOL = solid()
+E1 = (0, 1)
 VIEWS_D, PLAN_D = views_data()
 NF = len(PLAN_D)
 
