@@ -310,14 +310,18 @@ def disk():
                  S=b"".join(p["S"] for p in P), C=b"".join(p["C"] for p in P))
     sizes = {k: crunch(v, os.path.join(OUT, k)) for k, v in files.items()}
     pstart = 2061                                                    # the player's SYS, crunched or not
+    subprocess.run([EXO, "sfx", "2061", "-q", "-o", os.path.join(OUT, "play.prg"), os.path.join(C.OUT, "rick64.prg")], check=True)
+    subprocess.run(["cl65", "-t", "none", "-C", os.path.join(HERE, "c64drive.cfg"), "-o", os.path.join(OUT, "drive.bin"),
+                    os.path.join(HERE, "c64drive.s")], check=True)
     with open(os.path.join(OUT, "loader.inc"), "w") as f:
         f.write(f"NFRAMES = {len(P)}\nTABLEN = {len(table)}\nTLEN = {len(T)}\nTSCR = ${tscr:06X}\nPSTART = {pstart}\n")
         f.write("WINHI = $80\nWINLEN = ${:02X}\n".format(WINDOW >> 8))
-    subprocess.run(["cl65", "-t", "none", "-C", os.path.join(HERE, "c64load.cfg"), "--asm-include-dir", OUT,
-                    "-o", os.path.join(OUT, "rick"), "-m", os.path.join(OUT, "load.map"), "-Ln", os.path.join(OUT, "load.lbl"),
+        for k, v in sizes.items(): f.write(f"SZ{k} = {v}\n")
+        f.write(f"SZPLAY = {os.path.getsize(os.path.join(OUT, 'play.prg'))}\n")
+    subprocess.run(["cl65", "-t", "none", "-C", os.path.join(HERE, "c64load.cfg"), "--asm-include-dir", OUT, "--bin-include-dir", OUT,
+                    "-o", os.path.join(OUT, "rick"), "-g", "-Ln", os.path.join(OUT, "load.lbl"),
                     os.path.join(HERE, "c64load.s"), os.path.join(HERE, "c64gen.s"), os.path.join(HERE, "exostreamdecr1.s")], check=True)
-    for src, dst in ((os.path.join(OUT, "rick"), "rick.prg"), (os.path.join(C.OUT, "rick64.prg"), "play.prg")):   # self-extracting
-        subprocess.run([EXO, "sfx", "2061", "-q", "-o", os.path.join(OUT, dst), src], check=True)
+    subprocess.run([EXO, "sfx", "2061", "-q", "-o", os.path.join(OUT, "rick.prg"), os.path.join(OUT, "rick")], check=True)
     if os.path.exists(DISK): os.remove(DISK)
     cmd = ["c1541", "-format", "rick,64", "d71", DISK, "-write", os.path.join(OUT, "rick.prg"), "rick"]
     for k in files: cmd += ["-write", os.path.join(OUT, k), k.lower() + ",s"]
