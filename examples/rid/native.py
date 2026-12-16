@@ -20,8 +20,8 @@ of the sphere) seen through a screen turn and maybe a mirror. Native, per frame:
      (column c at $80 + c in each band page), so meeting lines cannot cancel.
   6. Fill each band row by a running xor, OR the overlay in, stream to the LCD, clear behind.
 
-Keys: left / right spin it on the screen (3/256 of a turn a frame), down tumbles it backwards,
-up tumbles it on at double speed. The plan is stored as three 240-byte columns (view, angle,
+Keys: left / right spin it on the screen (3/256 of a turn a frame), up / down tumble it forwards /
+backwards along the plan. With no key held it holds still. The plan is stored as three 240-byte columns (view, angle,
 mirror) indexed by the frame number.
 
 model() here is the bit-exact integer model; the checks compare the emulator's LCD with it.
@@ -416,15 +416,14 @@ def build_code(first=0, loop=True, stop=None):
             a.sb(0x47, 1); a.jmp(f"f{b}", cc="NZ")
     a.label("B")
     if not loop: a.jmp("B")
-    # the arrow keys: left / right spin it on the screen, down tumbles back, up tumbles on faster
+    # the arrow keys: left / right spin it on the screen, up / down tumble it on / back; no key, it holds still
     a.pst("KO", 0x44); a.gst_ki(0x59)
     for key, d in ((0x08, 3), (0x10, -3)):
         a.bit_i(0x59, key); a.jmp(f"ks{key}", cc="NZ"); a.ad(AOFF, d & 0xFF); a.label(f"ks{key}")
     a.bit_i(0x59, 0x40); a.jmp("kfw", cc="NZ")
     a.an(FI, 0xFF); a.jmp("kd0", cc="NZ", neg=True); a.sb(FI, 1); a.jmp("A")
     a.label("kd0"); a.ld(FI, NF - 1); a.jmp("A")
-    a.label("kfw"); a.sb(FI, 0xFF)
-    a.bit_i(0x59, 0x20); a.jmp("kup", cc="NZ"); a.sb(FI, 0xFF); a.label("kup")
+    a.label("kfw"); a.bit_i(0x59, 0x20); a.jmp("A", cc="NZ"); a.sb(FI, 0xFF)
     a.sb(FI, NF); a.jmp("A", cc="C", neg=True)
     a.sb(FI, -NF & 0xFF); a.jmp("A")
     return a, g, faces
