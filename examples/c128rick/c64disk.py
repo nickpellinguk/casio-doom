@@ -213,7 +213,12 @@ def frame_lists(P):
         for k, blk in enumerate(blocks[g]):
             shape = np.frombuffer(p["P"][63 * k:63 * k + 63], np.uint8).reshape(3, 21).T.reshape(-1)
             new[(blk - 16) * 64:(blk - 16) * 64 + 63] = shape; new[(blk - 16) * 64 + 63] = 0
-        rr = pieces(op_runs(new, None if g < 2 else old), cut=(0x1000 - SPR0,))
+        if g < 2: rr = pieces([(0, SPRLEN)], cut=(0x1000 - SPR0,))        # first time round: the whole area
+        else:                                                        # then each block written, on its own
+            rr = []
+            for blk in blocks[g]:
+                o = (blk - 16) * 64
+                rr += [(o + a, o + z) for a, z in pieces(op_runs(new[o:o + 64], old[o:o + 64]))]
         out[g]["X"] = oplist([(bank + SPR0 + a, bank == 0xC000 and bank + SPR0 + a >= 0xD000, new[a:z].tobytes()) for a, z in rr])
         area[g % 2] = new
     # screen pass: S -> S (against two frames back, round the loop), F for frames 0 and 1
@@ -245,27 +250,78 @@ def frame_lists(P):
 
 TABLE16 = 160 * 16                                                  # the player's table: 16 bytes a frame (room for 160)
 FIELDS = (("S", 0), ("X", 3), ("C", 6), ("F", 10), ("K", 13))
+FIELDS_OFF = dict(FIELDS)
+ORDER = "KXCFS"                                                     # the REU grouped by kind: S last, its room the loader's scratch
 
 
 def layout(L):
     """Addresses in the REU for every list (none straddling 512 KB: the REU's counter does not carry) -> table, size."""
-    table = bytearray(TABLE16); at = TABLE16
-    for g, l in enumerate(L):
-        for name, off in FIELDS:
+    table = bytearray(TABLE16); at = TABLE16; start = {}
+    for name in ORDER:
+        start[name] = at
+        for g, l in enumerate(L):
             if name not in l or not l[name] or l[name][:2] == b"\0\0": continue
             n = len(l[name])
             if at // B.HALF != (at + n - 1) // B.HALF: at += B.HALF - at % B.HALF
-            table[g * 16 + off:g * 16 + off + 3] = at.to_bytes(3, "little"); l[name + "@"] = at; at += n
-        table[g * 16 + 9] = l["first"]
-    return bytes(table), at
+            table[g * 16 + FIELDS_OFF[name]:g * 16 + FIELDS_OFF[name] + 3] = at.to_bytes(3, "little"); l[name + "@"] = at; at += n
+    for g, l in enumerate(L): table[g * 16 + 9] = l["first"]
+    return bytes(table), at, start
 
 
 def reference(P):
     """The REU image the loader makes."""
-    L = frame_lists(P); table, size = layout(L)
+    L = frame_lists(P); table, size, _ = layout(L)
     assert size <= 1 << 20, size
     reu = bytearray(1 << 20); reu[:len(table)] = table
     for l in L:
         for name, _ in FIELDS:
             if name + "@" in l: reu[l[name + "@"]:l[name + "@"] + len(l[name])] = l[name]
     return bytes(reu), size
+
+
+# ---- the disk: streams crunched for the loader's 16 KB window, the loader, the player, a 1571 image ----
+WINDOW = 16384
+DISK = os.path.join(C.OUT, "rick.d71")
+
+
+def crunch(data, path):
+    open(path + ".bin", "wb").write(data)
+    subprocess.run([EXO, "raw", "-q", "-P0", "-c", "-m", str(WINDOW), "-o", path, path + ".bin"], check=True)
+    return os.path.getsize(path)
+
+
+def disk():
+    os.makedirs(OUT, exist_ok=True)
+    fr = pickle.load(open(os.path.join(C.OUT, "frames.pkl"), "rb"))
+    P = streams(fr); L = frame_lists(P); table, size, start = layout(L)
+    reu, _ = reference(P)
+    open(os.path.join(OUT, "ref.reu"), "wb").write(reu)
+    for l in L:                                                      # the loader's buffers
+        for name, _ in FIELDS:
+            if name in l and l[name]: assert int.from_bytes(l[name][:2], "little") <= 255, (name, "ops")
+    for p in P:
+        assert int.from_bytes(p["S"][1 + 125 * (p["S"][0] > 0):][:2], "little") <= 1365
+        assert not p["C"] or int.from_bytes(p["C"][:2], "little") <= 340
+        assert len(p["T"]) <= 512
+    T = b"".join(p["T"] for p in P)
+    tscr = start["S"]
+    assert tscr // B.HALF == (tscr + len(T) + 512) // B.HALF and tscr + len(T) + 512 <= size
+    files = dict(TAB=table, T=T, V=b"".join(p["V"] for p in P), P=b"".join(p["P"] for p in P),
+                 S=b"".join(p["S"] for p in P), C=b"".join(p["C"] for p in P))
+    sizes = {k: crunch(v, os.path.join(OUT, k)) for k, v in files.items()}
+    pstart = 2061                                                    # the player's SYS, crunched or not
+    with open(os.path.join(OUT, "loader.inc"), "w") as f:
+        f.write(f"NFRAMES = {len(P)}\nTABLEN = {len(table)}\nTLEN = {len(T)}\nTSCR = ${tscr:06X}\nPSTART = {pstart}\n")
+        f.write("WINHI = $80\nWINLEN = ${:02X}\n".format(WINDOW >> 8))
+    subprocess.run(["cl65", "-t", "none", "-C", os.path.join(HERE, "c64load.cfg"), "--asm-include-dir", OUT,
+                    "-o", os.path.join(OUT, "rick"), "-m", os.path.join(OUT, "load.map"), "-Ln", os.path.join(OUT, "load.lbl"),
+                    os.path.join(HERE, "c64load.s"), os.path.join(HERE, "c64gen.s"), os.path.join(HERE, "exostreamdecr1.s")], check=True)
+    for src, dst in ((os.path.join(OUT, "rick"), "rick.prg"), (os.path.join(C.OUT, "rick64.prg"), "play.prg")):   # self-extracting
+        subprocess.run([EXO, "sfx", "2061", "-q", "-o", os.path.join(OUT, dst), src], check=True)
+    if os.path.exists(DISK): os.remove(DISK)
+    cmd = ["c1541", "-format", "rick,64", "d71", DISK, "-write", os.path.join(OUT, "rick.prg"), "rick"]
+    for k in files: cmd += ["-write", os.path.join(OUT, k), k.lower() + ",s"]
+    cmd += ["-write", os.path.join(OUT, "play.prg"), "play"]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+    print("packed:", {k: v for k, v in sizes.items()}, "total", sum(sizes.values()), "bytes")
+    print(subprocess.run(["c1541", DISK, "-dir"], capture_output=True, text=True).stdout)
