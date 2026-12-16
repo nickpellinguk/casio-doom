@@ -20,6 +20,10 @@ of the sphere) seen through a screen turn and maybe a mirror. Native, per frame:
      (column c at $80 + c in each band page), so meeting lines cannot cancel.
   6. Fill each band row by a running xor, OR the overlay in, stream to the LCD, clear behind.
 
+Keys: left / right spin it on the screen (3/256 of a turn a frame), down tumbles it backwards,
+up tumbles it on at double speed. The plan is stored as three 240-byte columns (view, angle,
+mirror) indexed by the frame number.
+
 model() here is the bit-exact integer model; the checks compare the emulator's LCD with it.
 
     python3 examples/rid/native.py         build, check frames, leave out/rom-rid looping
@@ -45,7 +49,7 @@ FACES = 0xA0A0                         # the black faces' unrolled edge calls (c
 CTAB = 0x0E00                          # fedge's cell entries by row: per set, a lo page and a hi page
 SINT, VLO, VHI, ETA, ETB = 0x0A00, 0x0B00, 0x0C00, 0x0D00, 0x0D80   # the edge ends share a page
 LINE, XT, GPAGE, YLO, LROWS, LIM = 0x1800, 0x3C00, 0x3D20, 0x3DA0, 0x3E20, 0x3F00   # space/lines.py
-PLAN = 0xB880                          # 3 bytes a frame
+PLAN = 0xB880                          # views, angles, mirrors: NF bytes each
 VIEW_FREE = [(0x3480, 0x3C00), (0xAB50, 0xB120), (0xBB50, 0xC000), (0x9680, 0x9FD0)]   # view records go here
 VREC = 0x5000
 OFB = 0x4800                           # outline buffer: band b at OFB + 256 b, column c at + 8 + c
@@ -278,7 +282,7 @@ def build_code(first=0, loop=True, stop=None):
     raw, ab, unit, N, black, edges, bfaces, fedges = SOL
     g = Asm(EDGE); emit_fedge(g); g.assemble(); G = g.labels
     a = Asm(CODE)
-    PPL, PPH, FC, LPL, LPH = 0x6E, 0x2E, 0x6F, 0x63, 0x2C
+    FI, AOFF, LPL, LPH = 0x6F, 0x2E, 0x63, 0x2C               # frame index (bank 1), the keys' spin (bank 0)
     LN = line_blob()[0].labels["line"]
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -289,7 +293,7 @@ def build_code(first=0, loop=True, stop=None):
         a.ldw(2, (OFB >> 8) * 256 + 256 * b - 1); a.ld(0x47, 14)
         a.label(f"clo{b}"); a.stm(0x70, 0x77, ireg=2); a.sb(0x47, 1); a.jmp(f"clo{b}", cc="NZ")
     p = PLAN + 3 * first
-    a.ld(PPL, p & 0xFF); a.ld0(PPH, p >> 8); a.ld(FC, NF - first)
+    a.ld(FI, first); a.ld0(AOFF, 0)
 
     a.label("A")
     if stop == "etest":
@@ -307,9 +311,9 @@ def build_code(first=0, loop=True, stop=None):
         a.stm(0x50, 0x57, ireg=2); a.stm(0x58, 0x5F, ireg=2)
         a.jmp("B")
     a.ld0(0x38, 0)
-    a.movrr0(0x39, PPL); a.movrr(0x79, PPH)                   # I1 = plan pointer
-    a.ldm(0x50, 0x52, ireg=1)                                 # view, angle, mirror (bank 1)
-    a.movrr(PPL, 0x39); a.movrr0(PPH, 0x79)
+    a.movrr0(0x34, FI)                                        # view, angle, mirror (bank 1)
+    for k in range(3): a.ldw(1, PLAN + NF * k); a.ld_ro(0x50 + k, 0x34, ireg=1)
+    a.addrr(0x51, AOFF)
     a.movrr0(0x34, 0x50)
     a.ld(0x78, VLO >> 8); a.ld_ro(0x53, 0x34); a.ld(0x78, VHI >> 8); a.ld_ro(0x54, 0x34)
     a.movrr0(0x39, 0x53); a.movrr0(0x35, 0x54); a.movrr(0x79, 0x35)
@@ -412,9 +416,17 @@ def build_code(first=0, loop=True, stop=None):
             a.sb(0x47, 1); a.jmp(f"f{b}", cc="NZ")
     a.label("B")
     if not loop: a.jmp("B")
-    a.sb(FC, 1); a.jmp("A", cc="NZ")
-    a.ld(PPL, PLAN & 0xFF); a.ld0(PPH, PLAN >> 8); a.ld(FC, NF)
-    a.jmp("A")
+    # the arrow keys: left / right spin it on the screen, down tumbles back, up tumbles on faster
+    a.pst("KO", 0x44); a.gst_ki(0x59)
+    for key, d in ((0x08, 3), (0x10, -3)):
+        a.bit_i(0x59, key); a.jmp(f"ks{key}", cc="NZ"); a.ad(AOFF, d & 0xFF); a.label(f"ks{key}")
+    a.bit_i(0x59, 0x40); a.jmp("kfw", cc="NZ")
+    a.an(FI, 0xFF); a.jmp("kd0", cc="NZ", neg=True); a.sb(FI, 1); a.jmp("A")
+    a.label("kd0"); a.ld(FI, NF - 1); a.jmp("A")
+    a.label("kfw"); a.sb(FI, 0xFF)
+    a.bit_i(0x59, 0x20); a.jmp("kup", cc="NZ"); a.sb(FI, 0xFF); a.label("kup")
+    a.sb(FI, NF); a.jmp("A", cc="C", neg=True)
+    a.sb(FI, -NF & 0xFF); a.jmp("A")
     return a, g, faces
 
 
@@ -428,7 +440,7 @@ def build(first=0, loop=True, name="rom-rid", stop=None):
     sint = bytes(SINB)
     eta = bytes(4 * va for va, vb, w, k in edges).ljust(256, b"\0")
     etb = bytes(4 * vb for va, vb, w, k in edges).ljust(256, b"\0")
-    plan = bytes(x for vi, ang, mir in PLAN_D for x in (vi, ang, int(mir)))
+    plan = bytes(vi for vi, _, _ in PLAN_D) + bytes(ang for _, ang, _ in PLAN_D) + bytes(int(m) for _, _, m in PLAN_D)
     assert PLAN + len(plan) <= VIEW_FREE[2][0] and EDGE + len(gcode) <= PLAN
     la, lcode = line_blob()
     assert LINE + len(lcode) <= VIEW_FREE[0][0], hex(LINE + len(lcode))
