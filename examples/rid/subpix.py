@@ -4,11 +4,11 @@
 The idea (Nick's): the walkers take their slope from whole-pixel ends, so an edge's gradient jumps as
 its ends cross pixel boundaries. Instead take the 8.8 deltas, shift both until the larger one sets
 bit 7 (a byte each: the true slope to better than 1%), and run the same byte Bresenham with those;
-then use the top F of the minor axis's lost fraction bits to preset the accumulator, so the
-line is phased to where the edge really starts. Rows (the major axis) stay whole-pixel, so faces
-still meet exactly.
+then preset the accumulator from both ends' fractions (F bits each): the start x, plus the y
+distance to the first row centre times the slope, so each row is sampled where the edge really is
+at that row's centre. Rows are chosen per vertex (by rounding), so faces still meet exactly.
 
-    python3 examples/rid/subpix.py      writes rid-subpix.gif: today | F = 1 | F = 2
+    python3 examples/rid/subpix.py      writes rid-subpix.gif: today | F = 1 | F = 2 | F = 3
 """
 import os, sys
 import numpy as np
@@ -27,53 +27,64 @@ def norm(a, b):
     return a, b
 
 
-def preset(frac, thr, sgn, F):
-    """The accumulator's start: the minor axis's fraction (8 bits) cut to F bits, times thr."""
-    e = (frac >> (8 - F)) * thr >> F
-    return e if sgn > 0 else thr - 1 - e
-
-
 def edge(buf, A, B, F):
-    """A black face's boundary, one toggle per row (whole-pixel rows, the slope from 8.8)."""
-    if B[1] >> 8 < A[1] >> 8: A, B = B, A
-    rt, n = A[1] >> 8, (B[1] >> 8) - (A[1] >> 8)
-    if n == 0: return
-    dxn, dyn = norm(B[0] - A[0], B[1] - A[1])
-    sx = 1 if B[0] >= A[0] else -1
-    x = A[0] >> 8
+    """A black face's boundary: one toggle per row whose centre (r + 1/2) the edge crosses, at the
+    column whose centre the edge has passed (round, not floor). Slope: the normalised bytes.
+    Start: the accumulator preset from both fractions (F bits each): x's, and y's distance to the
+    first row centre times the slope."""
+    if B[1] < A[1]: A, B = B, A
     if F is None:                                   # today: whole-pixel Bresenham
-        adx, err = abs((B[0] >> 8) - x), 0
+        if B[1] >> 8 == A[1] >> 8: return
+        rt, n = A[1] >> 8, (B[1] >> 8) - (A[1] >> 8)
+        x = A[0] >> 8; adx, err = abs((B[0] >> 8) - x), 0
+        sx = 1 if B[0] >= A[0] else -1
         for r in range(rt, rt + n):
             S.toggle(buf, r, x); err += adx
             while err >= n: err -= n; x += sx
         return
-    dyn = max(dyn, 1)                               # (a near-level edge crossing one row)
-    lo, hi = sorted((A[0] >> 8, B[0] >> 8))
-    err = preset(A[0] & 0xFF, dyn, sx, F)
-    for r in range(rt, rt + n):
-        S.toggle(buf, r, min(max(x, lo), hi)); err += dxn
-        while err >= dyn and lo <= x <= hi: err -= dyn; x += sx
+    K = 1 << F
+    q = lambda v: v >> (8 - F)                       # 8.8 -> units of 1/K pixel
+    r0 = (2 * q(A[1]) + K) // (2 * K); r1 = (2 * q(B[1]) + K) // (2 * K)
+    if r1 <= r0: return
+    dxn, dyn = norm(B[0] - A[0], B[1] - A[1]); dyn = max(dyn, 1)
+    Sx = dxn if B[0] >= A[0] else -dxn
+    T = 2 * K * dyn
+    D = (2 * r0 + 1) * K - 2 * q(A[1])              # 2K (first row centre - y0), in [0, 2K)
+    E = 2 * q(A[0]) * dyn + D * Sx + K * dyn        # 2K dyn (x at that centre + 1/2)
+    x, E = divmod(E, T)
+    lo, hi = sorted((A[0] >> 8, (B[0] >> 8) + 1))
+    for r in range(r0, r1):
+        S.toggle(buf, r, min(max(x, lo), hi)); E += 2 * K * Sx
+        while E >= T: E -= T; x += 1
+        while E < 0: E += T; x -= 1
 
 
 def line(fb, A, B, F):
-    """An outline line: one pixel per step of the major axis (whole pixels), the minor from 8.8."""
+    """An outline line: a pixel per column (row) of the major axis, the minor axis's pixel where the
+    line is at that column's (row's) centre; both fractions preset the accumulator."""
     if F is None:
         return N.line(fb, A[0] >> 8, A[1] >> 8, B[0] >> 8, B[1] >> 8)
     ax, ay = abs((B[0] >> 8) - (A[0] >> 8)), abs((B[1] >> 8) - (A[1] >> 8))
-    M = 0 if ax >= ay else 1                        # the major axis
+    M = 0 if ax >= ay else 1
     m = 1 - M
-    if B[M] >> 8 < A[M] >> 8: A, B = B, A
-    dMn, dmn = norm(B[M] - A[M], B[m] - A[m])
-    sm = 1 if B[m] >= A[m] else -1
-    p, q = A[M] >> 8, A[m] >> 8
+    if B[M] < A[M]: A, B = B, A
+    K = 1 << F
+    q = lambda v: v >> (8 - F)
+    dMn, dmn = norm(B[M] - A[M], B[m] - A[m]); dMn = max(dMn, 1)
+    Sm = dmn if B[m] >= A[m] else -dmn
+    T = 2 * K * dMn
+    p0 = A[M] >> 8
+    D = (2 * p0 + 1) * K - 2 * q(A[M])              # 2K (first major centre - start), in (-2K, 2K]
+    E = 2 * q(A[m]) * dMn + D * Sm
+    v, E = divmod(E, T)
     mlo, mhi = sorted((A[m] >> 8, B[m] >> 8))
-    err = preset(A[m] & 0xFF, max(dMn, 1), sm, F)
-    for _ in range((B[M] >> 8) - p + 1):
-        qq = min(max(q, mlo), mhi)
-        if M == 0: fb[qq, p] = 1
-        else: fb[p, qq] = 1
-        err += dmn; p += 1
-        while dMn and err >= dMn and mlo <= q <= mhi: err -= dMn; q += sm
+    for p in range(p0, (B[M] >> 8) + 1):
+        vv = min(max(v, mlo), mhi)
+        if M == 0: fb[vv, p] = 1
+        else: fb[p, vv] = 1
+        E += 2 * K * Sm
+        while E >= T: E -= T; v += 1
+        while E < 0: E += T; v -= 1
 
 
 def model(view, ang, mir, F):
@@ -99,8 +110,8 @@ def model(view, ang, mir, F):
 
 if __name__ == "__main__":
     from PIL import Image
-    assert all((model(*N.PLAN_D[k], None) == N.model(*N.PLAN_D[k])).all() for k in (0, 90, 151))
-    Fs = (None, 1, 2)
+    assert all((model(*N.PLAN_D[k], None) == N.model(*N.PLAN_D[k])).all() for k in (0, 90, 151))   # F = None is today
+    Fs = (None, 1, 2, 3)
     frames = []
     for k in range(N.NF):
         row = np.concatenate([np.pad(1 - model(*N.PLAN_D[k], F), ((2, 2), (2, 2)), constant_values=1) for F in Fs], 1)
