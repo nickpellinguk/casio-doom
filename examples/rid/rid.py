@@ -28,6 +28,7 @@ R = 29.0                                   # circumradius in pixels
 NPOS = 64                                  # stored tumble positions
 MINSKY = 1 / 32                            # roll step, radians-ish per frame
 NFRAMES = 192
+BLACKMIN = 0.0                             # a black face this nearly edge-on counts as hidden
 
 
 def even_perms(t):
@@ -90,7 +91,7 @@ def positions():
         P = V @ M.T
         xy = np.round(P[:, :2]).astype(int)              # signed bytes in ROM
         z = (N @ M.T)[:, 2]
-        vis = [zz > (0.06 if b else 0.0) for zz, b in zip(z, black)]   # edge-on black: hidden
+        vis = [zz > (BLACKMIN if b else 0.0) for zz, b in zip(z, black)]   # edge-on black: hidden
         out.append((xy, vis))
     return out, black, edges
 
@@ -103,9 +104,10 @@ def frame(pos, cs, edges):
     y = xy[:, 0] * s + xy[:, 1] * c
     vn = [(int(round((48 + px) * 256)) + 127, int(round((32 - py) * 256))) for px, py in zip(x, y)]
     buf = [[0] * 98 for _ in range(8)]
+    over = np.zeros((64, 97), np.uint8)               # rims OR-ed on top, so meeting rims can't cancel
     for va, vb, w, k in edges:
         if vis[k]: S.edge(buf, vn[va], vn[vb])
-        elif vis[w]: S.rim(buf, vn[va], vn[vb])
+        if vis[k] != vis[w]: line(over, vn[va], vn[vb])         # the silhouette, whatever the colours
     img = np.zeros((64, 96), np.uint8)
     for band in range(8):
         acc = 0
@@ -113,7 +115,21 @@ def frame(pos, cs, edges):
             acc ^= buf[band][col]
             for r in range(8):
                 if acc & S.BIT[r]: img[band * 8 + r, col] = 1
-    return img
+    return img | over[:, :96]
+
+
+def line(over, A, B):
+    """Bresenham line between two 8.8 points, pixels set."""
+    x0, y0, x1, y1 = A[0] >> 8, A[1] >> 8, B[0] >> 8, B[1] >> 8
+    dx, dy = abs(x1 - x0), -abs(y1 - y0)
+    sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
+    err = dx + dy
+    while True:
+        if 0 <= y0 < 64 and 0 <= x0 < 97: over[y0, x0] = 1
+        if x0 == x1 and y0 == y1: return
+        e2 = 2 * err
+        if e2 >= dy: err += dy; x0 += sx
+        if e2 <= dx: err += dx; y0 += sy
 
 
 def frames(n=NFRAMES):
