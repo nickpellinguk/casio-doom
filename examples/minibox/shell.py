@@ -3,8 +3,8 @@
 The screen is the ELIZA terminal's 24 x 10 grid of 3 x 5 glyphs, used as a plain scrolling terminal:
 output wraps at 24 characters, and the line being typed sits after the "$ " prompt.
 
-Commands: echo ls cat grep [-v] [-c] wc head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
-uniq [-c] yes seq true false; "a | b" pipes, "> f" writes
+Commands: echo ls cat grep [-v] [-c] [-o] wc [-l] head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
+uniq [-c] yes seq true false more less; "a | b" pipes, "> f" writes
 a file (kept in RAM until power-off). Numbers are 8-bit; any command's output stops at 255 characters. The files in ROM are a small fixed tree.
 
     python3 examples/minibox/shell.py        # play the demo session: minibox.gif, and print it
@@ -57,7 +57,7 @@ ROMFS = {
     "/home/casio/todo": "fix the teapot\nfeed the cat\nport doom\n",
 }
 DIRS = {"/", "/etc", "/proc", "/home", "/home/casio", "/tmp", "/bin"}
-BIN = sorted("cat cd clear cut echo false grep head help ls nl pwd rev seq sort tac tail tr true uname uniq wc yes".split())
+BIN = sorted("cat cd clear cut echo false grep head help less ls more nl pwd rev seq sort tac tail tr true uname uniq wc yes".split())
 
 
 def cut_list(arg):
@@ -86,6 +86,7 @@ class Shell:
     def __init__(self):
         self.ram = {}                       # path -> text
         self.cwd = "/home/casio"
+        self.page = None                    # "more" / "less" when the line's output goes to a pager
 
     # paths
     def path(self, p):
@@ -130,19 +131,24 @@ class Shell:
             self.cwd = a; return ""
         if cmd == "ls":
             return "".join(n + "\n" for d in (args or ["."]) for n in self.ls(d))
-        if cmd == "cat": return src()
+        if cmd in ("cat", "more", "less"): return src()
         if cmd == "grep":
-            fv = fc = False
-            while args[:1] in (["-v"], ["-c"]):
+            fv = fc = fo = False
+            while args[:1] in (["-v"], ["-c"], ["-o"]):
                 if args[0] == "-v": fv = True
-                else: fc = True
+                elif args[0] == "-c": fc = True
+                else: fo = True
                 args = args[1:]
             if not args: raise OSError("grep: no pattern")
             pat, args = args[0], args[1:]
             hits = [l for l in lines(src()) if (pat in l) != fv]
-            return f"{len(hits) & 255}\n" if fc else "".join(l + "\n" for l in hits)
+            if fc: return f"{len(hits) & 255}\n"
+            if fo: return "".join((pat + "\n") * l.count(pat) for l in hits if pat and not fv)
+            return "".join(l + "\n" for l in hits)
         if cmd == "wc":
-            t = src(); return f"{len(lines(t))} {len(t.split())} {len(t)}\n"
+            fl = args[:1] == ["-l"]
+            if fl: args = args[1:]
+            t = src(); return f"{len(lines(t))}\n" if fl else f"{len(lines(t))} {len(t.split())} {len(t)}\n"
         if cmd in ("head", "tail"):
             n = 5
             if args[:1] and args[0].startswith("-") and args[0][1:].isdigit(): n = int(args[0][1:]) & 255; args = args[1:]
@@ -185,7 +191,7 @@ class Shell:
 
     def line(self, text):
         """Run one typed line; returns (output text, clear screen?)."""
-        text = text.strip()
+        text = text.strip(); self.page = None
         if not text: return "", False
         if text == "clear": return "", True
         target = None
@@ -197,12 +203,15 @@ class Shell:
                 argv = stage.split()
                 if not argv: raise OSError("syntax error")
                 data = self.run(argv, data)[:255]
+                self.page = argv[0] if argv[0] in ("more", "less") else None
             if target:
+                self.page = None
                 a = self.path(target)
                 if not a.startswith("/tmp/"):
                     raise OSError(f"{target}: read-only")
                 self.ram[a] = data; data = ""
         except OSError as e:
+            self.page = None
             data = f"{e}\n"
         return data, False
 
@@ -233,6 +242,12 @@ class Term:
             self.r -= 1; self.c = COLS
         self.c -= 1; self.grid[self.r][self.c] = " "
 
+    def save(self):
+        self.saved = ([row[:] for row in self.grid], self.r, self.c)
+
+    def restore(self):
+        g, self.r, self.c = self.saved; self.grid = [row[:] for row in g]
+
     def clear(self):
         self.grid = [[" "] * COLS for _ in range(ROWS)]; self.r = self.c = 0
 
@@ -246,6 +261,73 @@ class Term:
                     for k in range(5):
                         if col >> k & 1: img[U.Y0[r] + k, 4 * c + x] = 1
         return img
+
+
+# ---------------------------------------------------------------- the console: keys in, the shell and its pagers
+
+K_DEL, K_AC, K_EXE, K_UP, K_DOWN = 8, 12, 13, 17, 18
+INMAX, PAGE = 60, 9
+
+
+class Console:
+    """The whole machine as the user sees it: run(keys) types into it until the keys run out."""
+    def __init__(self):
+        self.sh, self.t = Shell(), Term()
+        self.t.write(ROMFS["/etc/motd"])
+
+    def run(self, keys):
+        it, t = iter(keys), self.t
+        key = lambda: next(it)
+        try:
+            while True:
+                t.write("$ "); line = ""
+                while True:
+                    k = key()
+                    if k == K_EXE: break
+                    if k == K_DEL:
+                        if line: line = line[:-1]; t.bs()
+                    elif k == K_AC:
+                        while line: line = line[:-1]; t.bs()
+                    elif k >= 32 and len(line) < INMAX: line += chr(k); t.put(chr(k))
+                t.write("\n")
+                out, clr = self.sh.line(line)
+                if clr: t.clear()
+                if self.sh.page == "more": self.more(out, key)
+                elif self.sh.page == "less": self.less(out, key)
+                else: t.write(out)
+        except StopIteration:
+            return self
+
+    def more(self, out, key):
+        """9 lines, then --more--: AC or q quits, EXE or down one more line, anything else a page."""
+        t, n, lim = self.t, 0, PAGE
+        for ch in out:
+            if n == lim:
+                t.write("--more--"); k = key()
+                for _ in range(8): t.bs()
+                if k in (K_AC, ord("q")): return
+                n, lim = 0, 1 if k in (K_EXE, K_DOWN) else PAGE
+            t.put(ch)
+            if ch == "\n": n += 1
+
+    def less(self, out, key):
+        """A viewer over the screen: 9 lines (cut at 24) and : or (end). Up/down/EXE a line, space a page,
+        AC or q quits and puts the screen back."""
+        t, L, top = self.t, out.splitlines(), 0
+        t.save()
+        while True:
+            t.clear()
+            for u in range(PAGE):
+                if top + u < len(L): t.write(L[top + u][:COLS])
+                t.put("\n")
+            t.write("(end)" if top + PAGE >= len(L) else ":")
+            k = key()
+            if k in (K_AC, ord("q")): t.restore(); return
+            if k in (K_EXE, K_DOWN):
+                if top + PAGE < len(L): top += 1
+            elif k == K_UP:
+                if top: top -= 1
+            elif k == 32: top = min(top + PAGE, max(0, len(L) - PAGE))
 
 
 SESSION = [
