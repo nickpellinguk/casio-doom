@@ -36,7 +36,7 @@ def spokes(t, s_hit):
     m = np.zeros((H, W), np.uint8)
     r = np.linspace(0, 40, 4000)
     for k in range(SPOKES):
-        a = 2 * np.pi * k / SPOKES
+        a = 2 * np.pi * (k + 0.5) / SPOKES                         # half a step round: none on the centre line
         x, z = r * np.cos(a), r * np.sin(a)
         P = np.stack([x, M.wave(x, z, t), z], 1)
         rel = P - pos; dz = rel @ fwd
@@ -59,8 +59,16 @@ def frame(t):
     return img
 
 
+def frame_sym(t):
+    """The left half, mirrored: only W/2 columns need storing."""
+    img = frame(t); L = img[:, :W // 2]
+    return np.concatenate([L, L[:, ::-1]], 1)
+
+
 if __name__ == "__main__":
-    fs = [frame(t) for t in range(NF)]
+    raw = [frame(t) for t in range(NF)]
+    print("pixels unlike their mirror image before mirroring:", sum(int((f != f[:, ::-1]).sum()) for f in raw) // 2, "in", NF, "frames")
+    fs = [frame_sym(t) for t in range(NF)]
     big = [Image.fromarray(np.where(f, 215, 35).astype(np.uint8)).resize((W * 4, H * 4), Image.NEAREST) for f in fs]
     big[0].save(os.path.join(M.HERE, "waves.gif"), save_all=True, append_images=big[1:], duration=80, loop=0)
     big[0].save(os.path.join(M.HERE, "waves.png"))
