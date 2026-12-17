@@ -40,6 +40,8 @@ button[aria-pressed="true"] { background: var(--accent); color: var(--case); bor
 .keypad { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; user-select: none; -webkit-user-select: none; touch-action: none; }
 .keypad .gap { grid-column: span 6; height: 4px; }
 .k { font-family: var(--mono); font-size: .8rem; padding: 8px 2px; border-radius: 5px; background: #3b3e43; border: 1px solid #4a4e54; border-bottom-width: 3px; color: var(--ink); text-align: center; cursor: pointer; }
+.k { position: relative; }
+.k .al { position: absolute; top: 1px; right: 3px; font-size: .62rem; line-height: 1; color: #e36b6b; pointer-events: none; }
 .k.f { background: #2f3236; font-size: .72rem; }
 .k.shift { color: var(--accent); } .k.alpha { color: #e36b6b; }
 .k.ac { background: var(--red); border-color: #a54532; }
@@ -353,7 +355,9 @@ for (const row of PAD) {
     if (!k) { pad.appendChild(document.createElement("span")); continue; }
     const b = document.createElement("button");
     b.type = "button"; b.className = "k " + k[2]; b.textContent = k[0]; b.dataset.code = k[1];
-    b.setAttribute("aria-label", k[0]);
+    const al = k[1] === K.ANS ? "␣" : /[A-Z]/.test(LETTERS[k[1] - 19] || "") ? LETTERS[k[1] - 19] : "";
+    if (al) b.appendChild(Object.assign(document.createElement("span"), { className: "al", textContent: al }));
+    b.setAttribute("aria-label", al && al !== "␣" ? `${k[0]} (${al})` : k[0]);
     pad.appendChild(b);
   }
 }
