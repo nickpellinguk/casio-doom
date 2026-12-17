@@ -40,6 +40,7 @@ button[aria-pressed="true"] { background: var(--accent); color: var(--case); bor
 .keypad { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; user-select: none; -webkit-user-select: none; touch-action: none; }
 .keypad .gap { grid-column: span 6; height: 4px; }
 .k { font-family: var(--mono); font-size: .8rem; padding: 8px 2px; border-radius: 5px; background: #3b3e43; border: 1px solid #4a4e54; border-bottom-width: 3px; color: var(--ink); text-align: center; cursor: pointer; }
+#softkb { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0; }
 .k { position: relative; }
 .k .al { position: absolute; top: 1px; right: 3px; font-size: .62rem; line-height: 1; color: #e36b6b; pointer-events: none; }
 .k.f { background: #2f3236; font-size: .72rem; }
@@ -75,9 +76,11 @@ a { color: var(--accent); }
 
   <div class="bezel graph" id="graphbox" hidden><h2>Graph screen in RAM</h2><canvas id="graph" width="576" height="384" aria-label="The graph screen as the firmware keeps it in RAM, shown even while the display shows text."></canvas></div>
 
+  <input type="text" id="softkb" aria-hidden="true" tabindex="-1" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
   <div class="controls">
     <button id="reset" type="button">Restart</button>
     <button id="pause" type="button" aria-pressed="false">Pause</button>
+    <button id="kbbtn" type="button" title="Bring up the phone's keyboard: what you type goes to the calculator (letters with ALPHA, Enter as EXE, backspace as DEL)">⌨ Keyboard</button>
     <button id="graphbtn" type="button" aria-pressed="false" title="Show the graph screen the firmware keeps in RAM, which Plot draws on even while the display shows text">Graph screen</button>
     <label for="speed">Speed</label>
     <select id="speed">
@@ -336,13 +339,45 @@ function onKey(e, isDown) {
   e.preventDefault();
   if (isDown) down(src, code); else up(src);
 }
-function tapSeq(codes) {        // press and release keys in turn, 60 ms each, as fxrun does
-  let t = 0;
+let tapEnd = 0;
+function tapSeq(codes) {        // press and release keys in turn, 70 ms each, queued after any taps still going
+  let t = Math.max(0, tapEnd - performance.now());
   for (const c of codes) {
-    setTimeout(() => api.key(c, 1), t); t += 70;
-    setTimeout(() => api.key(c, 0), t); t += 70;
+    setTimeout(() => api && api.key(c, 1), t); t += 70;
+    setTimeout(() => api && api.key(c, 0), t); t += 70;
   }
+  tapEnd = performance.now() + t;
 }
+function typeChar(ch) {         // one typed character -> keys (letters and space: ALPHA, then the key)
+  const p = LETTERS.indexOf(ch.toUpperCase());
+  if (/^[a-zA-Z ]$/.test(ch) && p >= 0) tapSeq([K.ALPHA, p + 19]);
+  else if (CHARMAP[ch] != null) tapSeq([CHARMAP[ch]]);
+}
+
+// The phone's own keyboard: a button focuses an invisible text box (only a tap may do that on iOS).
+// Phone keyboards often send no usable keydown, so read what the box's text became instead: compare
+// it with the last text, press DEL for characters taken away and type the ones added. The box keeps
+// a two-character stand-in so a backspace always has something to delete.
+const softkb = $("softkb"), SENT = "··";
+let softLast = SENT;
+function softReset() { softkb.value = softLast = SENT; softkb.setSelectionRange(SENT.length, SENT.length); }
+$("kbbtn").addEventListener("click", () => {
+  softReset(); softkb.focus({ preventScroll: true });
+  lcd.scrollIntoView({ block: "start", behavior: "smooth" });
+});
+softkb.addEventListener("input", e => {
+  if (!api) { softReset(); return; }
+  const v = softkb.value;
+  let i = 0; while (i < v.length && i < softLast.length && v[i] === softLast[i]) i++;
+  for (let k = i; k < softLast.length; k++) tapSeq([K.DEL]);
+  for (const ch of v.slice(i)) typeChar(ch);
+  softLast = v;
+  if (!e.isComposing && (v.length < SENT.length || v.length > 40)) softReset();
+});
+softkb.addEventListener("compositionend", () => { if (softkb.value.length > 40) softReset(); });
+softkb.addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); if (api) tapSeq([K.EXE]); softReset(); }
+});
 lcd.addEventListener("keydown", e => onKey(e, true));
 lcd.addEventListener("keyup", e => onKey(e, false));
 lcd.addEventListener("blur", () => { for (const s of [...held.keys()]) if (s.startsWith("kb:")) up(s); });
