@@ -150,59 +150,55 @@ def emit(a, A, stop_after=None):
     a.sb(0x67, 1); a.jmp("wv", cc="NZ")
     # ---- teapot record
     a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.movrr0(0x39, 0x40); mov11(a, 0x79, 0x41)
-    a.movrr(0x6F, 0x2B); a.sb(0x6F, 0); a.jmp("hfw", cc="NZ", neg=True)
-    a.ldmd(0x61, 0x60, ireg=1); a.jmp("hdone")                       # turn records are read downwards
-    a.label("hfw"); a.ldm(0x60, 0x61, ireg=1)                        # x0, ncols
-    a.label("hdone")
+    a.ldmd(0x61, 0x60, ireg=1)                                       # x0, ncols (records are read downwards)
     mov11(a, 0x69, 0x61)                                             # columns left
     a.movrr(0x6F, 0x2B)
     a.ldw(0, A["M8"]); a.movrr0(0x18, 0x60); a.ld_ro(0x62, 0x18); a.ad(0x18, 0x80); a.ld_ro(0x63, 0x18)
     a.movrr0(0x3A, 0x62); a.sb(0x63, (-(FB >> 8)) & 0xFF); mov11(a, 0x7A, 0x63)   # IZ = FB + 8 x0
-    a.sb(0x6F, 0); a.jmp("tcol", cc="NZ")                            # a turn frame: the short loop
+    a.sb(0x6F, 0); a.jmp("rcol", cc="NZ", neg=True)                  # rise or sink
+    a.jmp("tcol")
 
-    a.label("col")
-    a.ldm(0x60, 0x60, ireg=1)                                        # ytop
-    a.movrr0(0x38, 0x6A); a.movrr(0x78, 0x2A); a.ldm(0x61, 0x61, ireg=0)   # cut
+    # rise and sink frames: the first turn frame's record, k rows lower, cut at the waterline
+    a.label("rcol")
+    a.ldmd(0x11, 0x10, ireg=1, bank1=False)                          # ybot, ytop (downwards)
+    a.bit_i(0x11, 0xFF); a.jmp("rff", cc="NZ", neg=True)
+    a.movrr0(0x38, 0x6A); a.movrr(0x78, 0x2A); a.ldm(0x65, 0x65, ireg=0)   # the cut
     a.movrr(0x6A, 0x38); a.movrr0(0x2A, 0x78)
-    mov11(a, 0x6F, 0x60); a.sb(0x6F, 0xFF); a.jmp("cnext8", cc="NZ", neg=True)   # $FF: nothing here
-    a.ldm(0x62, 0x62, ireg=1)                                        # ybot
-    # nb = (ybot >> 3) - (ytop >> 3) + 1; b0 = ytop >> 3 (bank 0 $19)
-    a.ldw(0, A["T2"]); a.movrr0(0x1B, 0x60); a.ld_ro(0x63, 0x1B); a.movrr0(0x1B, 0x62); a.ld_ro(0x64, 0x1B)
-    # $63 = b0, $64 = b1; the data (band b1 first) starts at IY: step IY over its nb bytes
-    a.movrr(0x6B, 0x39); mov11(a, 0x6C, 0x79)
-    mov11(a, 0x6D, 0x64); a.movrr0(0x19, 0x63); a.subrr(0x6D, 0x19); a.sb(0x6D, 0xFF); a.movrr0(0x1D, 0x6D)
-    mov11(a, 0x6E, 0x6C); mov11(a, 0x6D, 0x6B); a.addrr(0x6D, 0x1D); a.jmp("cy1", cc="C", neg=True); a.sb(0x6E, 0xFF)
-    a.label("cy1"); a.movrr0(0x39, 0x6D); mov11(a, 0x79, 0x6E)
-    mov11(a, 0x6F, 0x61); a.sb(0x6F, 0xFE); a.jmp("cnext8", cc="NZ", neg=True)   # $FE: hidden
-    # bands 7..0 (shifted down kb bands) into $00-$07: from data + b1 + kb - 7
-    mov11(a, 0x6D, 0x64); a.addrr(0x6D, 0x20); a.movrr0(0x1D, 0x6D)
-    a.addrr(0x6B, 0x1D); a.jmp("cy2", cc="C", neg=True); a.sb(0x6C, 0xFF)
-    a.label("cy2"); a.movrr0(0x38, 0x6B); mov11(a, 0x78, 0x6C); a.sbw(0, 7); a.ldm(0x00, 0x07, ireg=0, bank1=False)
-    a.movrr(0x67, 0x21); a.sb(0x67, 0); a.jmp("csh0", cc="NZ", neg=True)
-    a.label("csh"); a.an(0x68, 0xFF); a.rodm(0x07, 0x00); a.sb(0x67, 1); a.jmp("csh", cc="NZ")
-    a.label("csh0")
-    a.addrr(0x60, 0x23)                                              # ytop += k
-
-    def entry(idx, base, dst, bank1):
-        assert base & 0xFF == 0
-        a.ldw(0, A["T"]); a.movrr0(0x18, idx); a.ld_ro(0x6B, 0x18); a.movrr0(0x38, 0x6B); a.ld(0x78, base >> 8)
-        a.ldm(dst, dst + 7, ireg=0, bank1=bank1)
-
-    mov11(a, 0x6F, 0x61); a.sb(0x6F, 0xFF); a.jmp("cnocut", cc="NZ", neg=True)
-    entry(0x61, A["SUF"], 0x50, True); a.orm0(0x00, 0x50, 8)        # rows from the cut c dark,
-    a.adw(0, 0xF8); a.ldm(0x50, 0x57, ireg=0); a.andm0(0x00, 0x50, 8)   # from c + 1 light,
-    a.adw(0, 0xF8); a.ldm(0x50, 0x57, ireg=0); a.jmp("cmask")        # drawn down to c + 2
-    a.label("cnocut")
-    mov11(a, 0x6E, 0x62); a.addrr(0x6E, 0x23); a.sb(0x6E, 0xFF)      # end = ybot + k + 1
-    entry(0x6E, A["SUF"], 0x50, True)
-    a.label("cmask")
-    entry(0x60, A["NSUF"], 0x08, False); a.orm0(0x08, 0x50, 8)      # ~mask
-    # the column (natural, band 7 first): fb = ((fb ^ d) & ~mask) ^ d
-    a.ldm(0x58, 0x5F, ireg=2); a.xrm(0x58, 0x00, 8); a.andm(0x58, 0x08, 8); a.xrm(0x58, 0x00, 8)
-    a.sbw(2, 9); a.stm(0x58, 0x5F, ireg=2); a.adw(2, 1)
-    a.jmp("cnext")
-    a.label("cnext8"); a.adw(2, 8)
-    a.label("cnext"); a.sb(0x69, 1); a.jmp("col", cc="NZ")
+    a.ldw(0, A["T"]); a.ad(0x10, 0x48); a.ld_ro(0x62, 0x10); a.ad(0x11, 0x90); a.ld_ro(0x63, 0x11)   # 8 - b0, 7 - b1
+    a.movrr(0x64, 0x39); a.movrr0(0x38, 0x64); mov11(a, 0x78, 0x79); a.adw(0, 8)
+    mov11(a, 0x67, 0x62); a.subrr(0x67, 0x20); a.movrr0(0x1F, 0x67)
+    ldm_ro_minus(a, 0x47, 0x1F, 0x18, 0)                             # bands 7..0, kb bands lower
+    a.movrr0(0x1A, 0x63); a.subrr(0x62, 0x1A); a.movrr0(0x1A, 0x62)  # IY -= nb
+    a.subrr(0x64, 0x1A); a.jmp("r1", cc="C", neg=True); a.sb(0x79, 1)
+    a.label("r1"); a.movrr0(0x39, 0x64)
+    a.bit_i(0x65, 0xFF); a.jmp("rnc", cc="NZ", neg=True)            # $FF: no cut
+    a.bit_i(0x65, 0xFE); a.jmp("rnext", cc="NZ", neg=True)          # $FE: hidden
+    a.label("rnc")
+    a.bit_i(0x21, 4); a.jmp("rk4", cc="NZ"); a.didm(0x47, 0x40)     # kr more rows lower
+    a.label("rk4"); a.bit_i(0x21, 2); a.jmp("rk2", cc="NZ")
+    a.an(0x68, 0xFF); a.rodm(0x47, 0x40); a.an(0x68, 0xFF); a.rodm(0x47, 0x40)
+    a.label("rk2"); a.bit_i(0x21, 1); a.jmp("rk1", cc="NZ"); a.an(0x68, 0xFF); a.rodm(0x47, 0x40)
+    a.label("rk1")
+    a.movrr(0x66, 0x10); a.addrr(0x66, 0x23); a.sb(0x66, 0x48); a.movrr0(0x10, 0x66)   # ytop + k
+    a.ldw(0, A["T"])
+    a.bit_i(0x65, 0xFF); a.jmp("rnocut", cc="NZ", neg=True)
+    a.movrr0(0x1B, 0x65); a.ld_ro(0x6B, 0x1B); a.movrr0(0x38, 0x6B); a.ld(0x78, A["SUF"] >> 8)
+    a.ldm(0x08, 0x0F, ireg=0, bank1=False); a.orm(0x40, 0x08, 8)    # rows from the cut c dark,
+    a.adw(0, 0xF8); a.ldm(0x08, 0x0F, ireg=0, bank1=False); a.andm(0x40, 0x08, 8)   # from c + 1 light,
+    a.adw(0, 0xF8); a.ldm(0x08, 0x0F, ireg=0, bank1=False); a.jmp("rmask")          # drawn to c + 2
+    a.label("rnocut")
+    a.movrr(0x66, 0x11); a.addrr(0x66, 0x23); a.sb(0x66, 0x90); a.movrr0(0x1B, 0x66)   # ybot + k
+    a.ld_ro(0x6B, 0x1B); a.movrr0(0x38, 0x6B); a.ld(0x78, (A["SUF"] >> 8) + 3); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
+    a.label("rmask")
+    a.ldw(0, A["T"]); a.ld_ro(0x6B, 0x10); a.movrr0(0x38, 0x6B); a.ld(0x78, A["NSUF"] >> 8); a.ldm(0x50, 0x57, ireg=0)
+    a.orm(0x50, 0x08, 8)                                             # ~mask
+    a.ldm_io(0x10, 0x17, 2, 0); a.xrm0(0x10, 0x40, 8); a.andm0(0x10, 0x50, 8); a.xrm0(0x10, 0x40, 8)
+    a.stm_io(0x10, 0x17, 2, 0)
+    a.jmp("rnext")
+    a.label("rff"); a.adw(1, 1)
+    a.movrr0(0x38, 0x6A); a.movrr(0x78, 0x2A); a.ldm(0x65, 0x65, ireg=0)   # (its cut byte)
+    a.movrr(0x6A, 0x38); a.movrr0(0x2A, 0x78)
+    a.label("rnext"); a.adw(2, 8); a.sb(0x69, 1); a.jmp("rcol", cc="NZ")
     a.jmp("lcd")
     # turn frames (no shift, no cuts)
     a.label("tcol")
@@ -263,12 +259,11 @@ def build(name="rom-teawave", stop_after=None):
     trb = {f: turn_rec(b) for f, b in rb.items()}
     rb = {f: rev_rec(b) for f, b in rb.items()}
     wad = [al.put(b"".join(nat(w[8 * x:8 * x + 8]) for x in range(48))) for w in waves]
-    rad = {f: al.put(b) for f, b in rb.items() if f == P.M.RISE}
     tad = {f: al.put(b) + len(b) - 1 for f, b in trb.items()}
     ft = bytearray()
     for wt, inv, rf, k, cuts in shown:
         cad = al.put(cuts) if cuts else 0
-        r = rad[rf] if cuts else tad[rf]
+        r = tad[rf]
         ft += bytes([wad[wt] & 0xFF, wad[wt] >> 8, 0xFF if inv else 0, r & 0xFF, r >> 8,
                      k, k >> 3, k & 7, cad & 0xFF, cad >> 8, 0 if cuts else 1])
     A["FT"] = al.put(bytes(ft))
