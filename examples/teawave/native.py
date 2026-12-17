@@ -34,6 +34,17 @@ def rev_suf(y):
     return bytes(nat[::-1])
 
 
+def turn_rec(b):
+    """A teapot record laid out to be read downwards: columns last to first, each [data b0..b1, ytop, ybot]
+    (data band b1 first) or [$FF], then [x0, ncols] (the record's address is its last byte)."""
+    cols, i = [], 2
+    for _ in range(b[1]):
+        if b[i] == 0xFF: cols.append(b"\xff"); i += 1; continue
+        yt, yb = b[i], b[i + 1]; n = (yb >> 3) - (yt >> 3) + 1
+        cols.append(b[i + 2:i + 2 + n][::-1] + bytes([yt, yb])); i += 2 + n
+    return b"".join(cols[::-1]) + b[:2]
+
+
 def rev_rec(b):
     """A teapot record with each column's bytes stored bottom band first."""
     out = bytearray(b[:2]); i = 2
@@ -47,8 +58,12 @@ def rev_rec(b):
 
 def tables():
     t = bytearray(256)
-    for y in range(72): t[y] = 32 * (y & 7) + (y >> 3); t[0x80 + y] = y >> 3   # window offset; y >> 3
-    t = bytes(t)
+    t2 = bytearray(256)
+    for y in range(72):
+        t[y] = 32 * (y & 7) + (y >> 3)       # window offset
+        t[0x48 + y] = 8 - (y >> 3); t[0x90 + y] = (7 - (y >> 3)) & 0xFF
+        t2[y] = y >> 3
+    t = bytes(t); t2 = bytes(t2)
     suf = bytearray(256)                     # rows >= y (band 7 first) = the 8 bytes at suf + t[y]
     for r in range(8): suf[32 * r:32 * r + 16] = bytes([0xFF] * 7 + [0xFF >> r] + [0] * 8)
     suf = bytes(suf); nsuf = bytes(0xFF ^ x for x in suf)
@@ -60,8 +75,8 @@ def tables():
         return bytes(v or 0 for v in p)
     S = lambda y: suf[t[min(y, 71)]:t[min(y, 71)] + 8]
     assert win(S) == suf
-    suf = suf + win(lambda y: bytes(0xFF ^ v for v in S(y + 1))) + win(lambda y: S(y + 3))   # S, N(y+1), S(y+3)
-    tn = None
+    suf = suf + win(lambda y: bytes(0xFF ^ v for v in S(y + 1))) + win(lambda y: S(y + 3)) + win(lambda y: S(y + 1))
+    tn = t2                                  # pages: S, N(y+1), S(y+3), S(y+1)
     m8 = bytearray(256)
     for i in range(96): m8[i] = (8 * i) & 0xFF; m8[0x80 + i] = (8 * i) >> 8
     return t, tn, suf, nsuf, bytes(m8)
@@ -86,6 +101,18 @@ class Alloc:
         return sum(e - s for s, e in self.free)
 
 
+def ldm_ro_minus(a, dstl, off, offl, ireg):
+    """LDM with a minus register offset: walks the registers down, dstl <- (I - off), dstl - 1 <- the byte
+    below, ..., for the bank-0 run off down to offl (so the run's registers rise with the addresses)."""
+    from asm import reg1, rl1, reg3
+    for x1 in range(128):
+        if reg1(x1) != off: continue
+        for x2 in range(256):
+            if not x2 & 0x10 and rl1(x1, x2) == offl and reg3(x1, x2) == dstl:
+                a.buf += bytes([0xB4 | (ireg & 3), x1 | 0x80, x2]); return
+    raise ValueError("no encoding")
+
+
 def mov11(a, dst, src, tmp=0x1F):         # bank1 <- bank1
     a.movrr0(tmp, src); a.movrr(dst, tmp)
 
@@ -107,11 +134,11 @@ def emit(a, A, stop_after=None):
     for k in range(8): a.ld(Z + k, 0)
     # ---- the frame entry
     a.ldw(1, EP); a.ldm(0x60, 0x61, ireg=1); i0_from(a, 0x60, 0x61)
-    a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x49, ireg=0)              # wlo whi inv rlo rhi k kb kr clo chi
+    a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4A, ireg=0)              # wlo whi inv rlo rhi k kb kr clo chi
     a.movrr(0x60, 0x38); a.movrr0(0x1E, 0x78); a.movrr(0x61, 0x1E)
     a.ldw(2, EP - 1); a.st_inc(0x60, 2); a.st_inc(0x61, 2)
     a.movrr0(0x23, 0x45); a.movrr0(0x20, 0x46); a.movrr0(0x21, 0x47)  # k, kb, kr (bank 0)
-    mov11(a, 0x6A, 0x48); a.movrr0(0x2A, 0x49)                      # cut pointer: lo bank 1, hi bank 0
+    mov11(a, 0x6A, 0x48); a.movrr0(0x2A, 0x49); a.movrr0(0x2B, 0x4A)                      # cut pointer: lo bank 1, hi bank 0
     a.movrr0(0x24, 0x43); a.movrr0(0x25, 0x44)                       # record pointer, kept in bank 0
     # ---- waves: left half as stored, right half mirrored, both xor inv
     for k in range(8): a.movrr0(0x08 + k, 0x42)
@@ -123,10 +150,15 @@ def emit(a, A, stop_after=None):
     a.sb(0x67, 1); a.jmp("wv", cc="NZ")
     # ---- teapot record
     a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.movrr0(0x39, 0x40); mov11(a, 0x79, 0x41)
-    a.ldm(0x60, 0x61, ireg=1)                                        # x0, ncols
+    a.movrr(0x6F, 0x2B); a.sb(0x6F, 0); a.jmp("hfw", cc="NZ", neg=True)
+    a.ldmd(0x61, 0x60, ireg=1); a.jmp("hdone")                       # turn records are read downwards
+    a.label("hfw"); a.ldm(0x60, 0x61, ireg=1)                        # x0, ncols
+    a.label("hdone")
     mov11(a, 0x69, 0x61)                                             # columns left
+    a.movrr(0x6F, 0x2B)
     a.ldw(0, A["M8"]); a.movrr0(0x18, 0x60); a.ld_ro(0x62, 0x18); a.ad(0x18, 0x80); a.ld_ro(0x63, 0x18)
     a.movrr0(0x3A, 0x62); a.sb(0x63, (-(FB >> 8)) & 0xFF); mov11(a, 0x7A, 0x63)   # IZ = FB + 8 x0
+    a.sb(0x6F, 0); a.jmp("tcol", cc="NZ")                            # a turn frame: the short loop
 
     a.label("col")
     a.ldm(0x60, 0x60, ireg=1)                                        # ytop
@@ -135,7 +167,7 @@ def emit(a, A, stop_after=None):
     mov11(a, 0x6F, 0x60); a.sb(0x6F, 0xFF); a.jmp("cnext8", cc="NZ", neg=True)   # $FF: nothing here
     a.ldm(0x62, 0x62, ireg=1)                                        # ybot
     # nb = (ybot >> 3) - (ytop >> 3) + 1; b0 = ytop >> 3 (bank 0 $19)
-    a.ldw(0, A["T"] + 0x80); a.movrr0(0x1B, 0x60); a.ld_ro(0x63, 0x1B); a.movrr0(0x1B, 0x62); a.ld_ro(0x64, 0x1B)
+    a.ldw(0, A["T2"]); a.movrr0(0x1B, 0x60); a.ld_ro(0x63, 0x1B); a.movrr0(0x1B, 0x62); a.ld_ro(0x64, 0x1B)
     # $63 = b0, $64 = b1; the data (band b1 first) starts at IY: step IY over its nb bytes
     a.movrr(0x6B, 0x39); mov11(a, 0x6C, 0x79)
     mov11(a, 0x6D, 0x64); a.movrr0(0x19, 0x63); a.subrr(0x6D, 0x19); a.sb(0x6D, 0xFF); a.movrr0(0x1D, 0x6D)
@@ -171,7 +203,28 @@ def emit(a, A, stop_after=None):
     a.jmp("cnext")
     a.label("cnext8"); a.adw(2, 8)
     a.label("cnext"); a.sb(0x69, 1); a.jmp("col", cc="NZ")
+    a.jmp("lcd")
+    # turn frames (no shift, no cuts)
+    a.label("tcol")
+    a.ldmd(0x11, 0x10, ireg=1, bank1=False)                          # ybot, ytop (downwards)
+    a.bit_i(0x11, 0xFF); a.jmp("tff", cc="NZ", neg=True)
+    a.ldw(0, A["T"]); a.ld_ro(0x60, 0x10); a.ld_ro(0x61, 0x11)       # window offsets
+    a.ad(0x10, 0x48); a.ld_ro(0x62, 0x10); a.ad(0x11, 0x90); a.ld_ro(0x63, 0x11)   # 8 - b0, 7 - b1
+    a.movrr(0x64, 0x39); a.movrr0(0x38, 0x64); mov11(a, 0x78, 0x79); a.adw(0, 8)
+    a.movrr0(0x1F, 0x62); ldm_ro_minus(a, 0x47, 0x1F, 0x18, 0)      # bands 7..0 = the 8 bytes from IY + b0 - 7
+    a.movrr0(0x1A, 0x63); a.subrr(0x62, 0x1A); a.movrr0(0x1A, 0x62)  # IY -= nb
+    a.subrr(0x64, 0x1A); a.jmp("t1", cc="C", neg=True); a.sb(0x79, 1)
+    a.label("t1"); a.movrr0(0x39, 0x64)
+    a.movrr0(0x38, 0x60); a.ld(0x78, A["NSUF"] >> 8); a.ldm(0x50, 0x57, ireg=0)
+    a.movrr0(0x38, 0x61); a.ld(0x78, (A["SUF"] >> 8) + 3); a.ldm(0x08, 0x0F, ireg=0, bank1=False)
+    a.orm(0x50, 0x08, 8)                                             # ~mask
+    a.ldm_io(0x10, 0x17, 2, 0); a.xrm0(0x10, 0x40, 8); a.andm0(0x10, 0x50, 8); a.xrm0(0x10, 0x40, 8)
+    a.stm_io(0x10, 0x17, 2, 0)
+    a.jmp("tnext")
+    a.label("tff"); a.adw(1, 1)
+    a.label("tnext"); a.adw(2, 8); a.sb(0x69, 1); a.jmp("tcol", cc="NZ")
     # ---- to the LCD
+    a.label("lcd")
     for half in (0, 1):
         p1 = (0x4 << 1) | half
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
@@ -204,20 +257,22 @@ def build(name="rom-teawave", stop_after=None):
     t, tn, suf, nsuf, m8 = tables()
     al = Alloc()
     A = {}
-    A["T"] = al.put(t, 256); A["M8"] = al.put(m8, 256)
+    A["T"] = al.put(t, 256); A["T2"] = al.put(tn, 256); A["M8"] = al.put(m8, 256)
     A["SUF"] = al.put(suf, 256); A["NSUF"] = al.put(nsuf, 256)
     nat = lambda c: bytes(((v & 15) << 4) | (v >> 4) for v in c[::-1])                 # LCD -> natural, band 7 first
+    trb = {f: turn_rec(b) for f, b in rb.items()}
     rb = {f: rev_rec(b) for f, b in rb.items()}
     wad = [al.put(b"".join(nat(w[8 * x:8 * x + 8]) for x in range(48))) for w in waves]
-    rad = {f: al.put(b) for f, b in rb.items()}
-    ff = al.put(bytes([0xFF]) * 128)
+    rad = {f: al.put(b) for f, b in rb.items() if f == P.M.RISE}
+    tad = {f: al.put(b) + len(b) - 1 for f, b in trb.items()}
     ft = bytearray()
     for wt, inv, rf, k, cuts in shown:
-        cad = al.put(cuts) if cuts else ff
-        ft += bytes([wad[wt] & 0xFF, wad[wt] >> 8, 0xFF if inv else 0, rad[rf] & 0xFF, rad[rf] >> 8,
-                     k, k >> 3, k & 7, cad & 0xFF, cad >> 8])
+        cad = al.put(cuts) if cuts else 0
+        r = rad[rf] if cuts else tad[rf]
+        ft += bytes([wad[wt] & 0xFF, wad[wt] >> 8, 0xFF if inv else 0, r & 0xFF, r >> 8,
+                     k, k >> 3, k & 7, cad & 0xFF, cad >> 8, 0 if cuts else 1])
     A["FT"] = al.put(bytes(ft))
-    if stop_after is not None: A["FT"] += 10 * stop_after
+    if stop_after is not None: A["FT"] += 11 * stop_after
     a = Asm(CODE); emit(a, A, stop_after); code = a.assemble()
     assert len(code) <= CODEMAX, len(code)
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
