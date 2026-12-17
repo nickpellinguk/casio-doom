@@ -12,7 +12,7 @@ SPOKES = 16
 M.AMP = 0.45                     # taller waves, so the lines visibly ride them
 NF = 48                          # two wave periods
 M.LOOK = np.array([0.0, 0.0, 0.0])       # aim at the centre of the rings
-M.HAZE0, M.HAZE1 = 18.0, 28.0
+GATE = 20.0                              # beyond this ray distance the water is plain light: no dithering
 
 
 def hit(t):
@@ -55,9 +55,7 @@ def frame(t):
     r, th = np.hypot(x, z), np.arctan2(z, x)
     ring = np.floor(r / M.LAM - t / M.PER).astype(int) & 1
     img = ring.astype(np.uint8) ^ spokes(t, s)
-    haze = np.clip((s - M.HAZE0) / (M.HAZE1 - M.HAZE0), 0, 1)
-    b = BAYER[np.arange(H)[:, None] % 4, np.arange(W)[None] % 4]
-    img = np.where(haze > b, 1, img)                                    # far water fades to light
+    img[s > GATE] = 1
     return img
 
 
