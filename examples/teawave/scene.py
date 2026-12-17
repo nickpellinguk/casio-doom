@@ -9,6 +9,7 @@ from model import W, H, NF
 M.TEASCALE = 1.5
 M.BASEY = -1.5
 M.TURNS = 2
+M.TURNF = Wv.NF                    # one turn per wave loop
 HALO = 2                           # light pixels round the teapot's dark outline
 
 

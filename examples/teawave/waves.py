@@ -10,7 +10,8 @@ from model import W, H, BAYER
 
 SPOKES = 16
 M.AMP = 0.45                     # taller waves, so the lines visibly ride them
-NF = 48                          # two wave periods
+M.LAM, M.PER = 1.8, 18                   # rings 25% closer than model.py's, moving at the same speed
+NF = 2 * M.PER                           # two wave periods
 M.LOOK = np.array([0.0, 0.0, 0.0])       # aim at the centre of the rings
 GATE = 40.0                              # beyond this ray distance the water is plain light: no dithering
 
