@@ -11,7 +11,7 @@ from model import W, H, BAYER
 SPOKES = 16
 M.AMP = 0.45                     # taller waves, so the lines visibly ride them
 M.LAM, M.PER = 1.8, 18                   # rings 25% closer than model.py's, moving at the same speed
-NF = 2 * M.PER                           # two wave periods
+NF = 2 * M.PER                           # two wave periods; the second is the first inverted (see below)
 M.LOOK = np.array([0.0, 0.0, 0.0])       # aim at the centre of the rings
 GATE = 40.0                              # beyond this ray distance the water is plain light: no dithering
 
@@ -70,6 +70,11 @@ if __name__ == "__main__":
     raw = [frame(t) for t in range(NF)]
     print("pixels unlike their mirror image before mirroring:", sum(int((f != f[:, ::-1]).sum()) for f in raw) // 2, "in", NF, "frames")
     fs = [frame_sym(t) for t in range(NF)]
+    # one period on, the surface is back where it was but every ring has moved on one band, so each
+    # pixel's ring colour flips; the lines are unchanged and invert what is under them either way.
+    # So only M.PER frames (half width) need storing: the next M.PER are the same, inverted.
+    inv = sum(int((fs[t + M.PER] != 1 - fs[t]).sum()) for t in range(M.PER))
+    print(f"second half of the loop vs the first inverted: {inv} pixels differ; frames to store: {M.PER}")
     big = [Image.fromarray(np.where(f, 215, 35).astype(np.uint8)).resize((W * 4, H * 4), Image.NEAREST) for f in fs]
     big[0].save(os.path.join(M.HERE, "waves.gif"), save_all=True, append_images=big[1:], duration=80, loop=0)
     big[0].save(os.path.join(M.HERE, "waves.png"))
