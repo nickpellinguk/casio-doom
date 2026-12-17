@@ -20,6 +20,8 @@ DITHER = False
 HAZE0, HAZE1 = 16.0, 24.0               # distance where the water starts and ends fading to light
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16 + 1 / 32
 PARTS = EF.model()
+TEASCALE = 1.0
+BASEY = 0.0                              # height of the teapot when fully risen
 
 
 def cam():
@@ -72,12 +74,12 @@ def teapot_pose(f):
 def teapot(f, t):
     """Per pixel: distance, checker colour, part id (-1 none)."""
     dy, yaw = teapot_pose(f)
-    dy += wave(0, 0, t) * 0.7                                # bob on the centre of the waves
+    dy += BASEY + wave(0, 0, t) * 0.7                                # bob on the centre of the waves
     c, s_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
     pos, right, up, fwd = cam()
     Z = np.full((H, W), np.inf); col = np.zeros((H, W), np.uint8); pid = -np.ones((H, W), int)
     jj, ii = np.mgrid[0:H, 0:W] + 0.5
-    SC = 1.0
+    SC = TEASCALE
     for pi_, p in enumerate(PARTS):
         V = p.V * SC
         V = np.stack([V[:, 0] * c + V[:, 2] * s_, V[:, 1] + dy, -V[:, 0] * s_ + V[:, 2] * c], 1)
