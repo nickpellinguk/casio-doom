@@ -6,8 +6,8 @@ from PIL import Image
 import waves as Wv                 # sets the camera on the ring centre and the taller waves
 import model as M
 from model import W, H, NF
-M.TEASCALE = 1.2
-M.BASEY = -0.6
+M.TEASCALE = 1.5
+M.BASEY = -1.5
 HALO = 2                           # light pixels round the teapot's dark outline
 
 
