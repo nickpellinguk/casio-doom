@@ -3,8 +3,9 @@
 The screen is the ELIZA terminal's 24 x 10 grid of 3 x 5 glyphs, used as a plain scrolling terminal:
 output wraps at 24 characters, and the line being typed sits after the "$ " prompt.
 
-Commands: echo ls cat grep [-v] [-c] [-o] wc [-l] head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
-uniq [-c] yes seq true false more less; "a | b" pipes, "> f" writes
+Commands: echo ls cat grep [-v] [-c] [-o] [-q] wc [-l] head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
+uniq [-c] yes seq true false more less; "a | b" pipes, "a; b", "a && b", "a || b" run
+in turn on the exit status (0, or 1: an error, false, or grep finding nothing; echo $? shows it), "> f" writes
 a file (kept in RAM until power-off). Numbers are 8-bit; any command's output stops at 255 characters. The files in ROM are a small fixed tree.
 
     python3 examples/minibox/shell.py        # play the demo session: minibox.gif, and print it
@@ -82,11 +83,14 @@ def cut_list(arg):
     raise OSError("cut: bad list")
 
 
+NTOK = 16
+
+
 class Shell:
     def __init__(self):
         self.ram = {}                       # path -> text
         self.cwd = "/home/casio"
-        self.page = None                    # "more" / "less" when the line's output goes to a pager
+        self.status = self.rc = 0           # the last pipeline's exit status ($?); the running command's
 
     # paths
     def path(self, p):
@@ -133,15 +137,18 @@ class Shell:
             return "".join(n + "\n" for d in (args or ["."]) for n in self.ls(d))
         if cmd in ("cat", "more", "less"): return src()
         if cmd == "grep":
-            fv = fc = fo = False
-            while args[:1] in (["-v"], ["-c"], ["-o"]):
+            fv = fc = fo = fq = False
+            while args[:1] in (["-v"], ["-c"], ["-o"], ["-q"]):
                 if args[0] == "-v": fv = True
                 elif args[0] == "-c": fc = True
-                else: fo = True
+                elif args[0] == "-o": fo = True
+                else: fq = True
                 args = args[1:]
             if not args: raise OSError("grep: no pattern")
             pat, args = args[0], args[1:]
             hits = [l for l in lines(src()) if (pat in l) != fv]
+            self.rc = 0 if hits else 1
+            if fq: return ""
             if fc: return f"{len(hits) & 255}\n"
             if fo: return "".join((pat + "\n") * l.count(pat) for l in hits if pat and not fv)
             return "".join(l + "\n" for l in hits)
@@ -186,34 +193,82 @@ class Shell:
             v = [int(a) & 255 for a in args]
             lo, hi = (1, v[0]) if len(v) == 1 else v
             return "".join(f"{k}\n" for k in range(lo, hi + 1))
-        if cmd in ("true", "false"): return ""
+        if cmd in ("true", "false"): self.rc = int(cmd == "false"); return ""
         raise OSError(f"{cmd}: not found")
 
+    # a line: pipelines joined by ; && ||. A pipeline: commands joined by |, then maybe > file.
+    def tokens(self, text):
+        """Words, and | || & && ; > (at most NTOK tokens, as the VM keeps)."""
+        toks, i = [], 0
+        while i < len(text) and len(toks) < NTOK:
+            ch = text[i]
+            if ch == " ": i += 1
+            elif ch in "|&" and text[i + 1:i + 2] == ch: toks.append(ch * 2); i += 2
+            elif ch in "|>;&": toks.append(ch); i += 1
+            else:
+                j = i
+                while j < len(text) and text[j] not in " |>;&": j += 1
+                toks.append(text[i:j]); i = j
+        return toks
+
+    @staticmethod
+    def syntax_ok(toks):
+        st = 0                                  # 0 want a command, 1 in one, 2 want the > file, 3 after it
+        for t in toks:
+            if t in (";", "&&", "||"):
+                if st not in (1, 3): return False
+                st = 0
+            elif t == "|":
+                if st != 1: return False
+                st = 0
+            elif t == ">":
+                if st != 1: return False
+                st = 2
+            elif t == "&": return False
+            elif st == 3: return False
+            else: st = 1 if st in (0, 1) else 3
+        return st in (1, 3)
+
     def line(self, text):
-        """Run one typed line; returns (output text, clear screen?)."""
-        text = text.strip(); self.page = None
-        if not text: return "", False
-        if text == "clear": return "", True
+        """Run one typed line: yields (output, clear the screen?, pager) for each pipeline as it runs."""
+        toks = self.tokens(text)
+        if not toks: return
+        if not self.syntax_ok(toks):
+            self.status = 1; yield "syntax error\n", False, None; return
+        sep, k = ";", 0
+        while k < len(toks):
+            j = k
+            while j < len(toks) and toks[j] not in (";", "&&", "||"): j += 1
+            if sep == ";" or (sep == "&&") == (self.status == 0): yield self.pipeline(toks[k:j])
+            if j < len(toks): sep = toks[j]
+            k = j + 1
+
+    def pipeline(self, toks):
+        toks = [str(self.status) if t == "$?" else t for t in toks]
         target = None
-        if ">" in text:
-            text, target = text.split(">", 1); target = target.strip()
-        data = ""
+        if ">" in toks: target = toks[toks.index(">") + 1]; toks = toks[:toks.index(">")]
+        stages = [[]]
+        for t in toks:
+            if t == "|": stages.append([])
+            else: stages[-1].append(t)
+        if stages == [["clear"]] and target is None:
+            self.status = 0; return "", True, None
+        data, page = "", None
         try:
-            for stage in text.split("|"):
-                argv = stage.split()
-                if not argv: raise OSError("syntax error")
+            for argv in stages:
+                self.rc = 0
                 data = self.run(argv, data)[:255]
-                self.page = argv[0] if argv[0] in ("more", "less") else None
+                page = argv[0] if argv[0] in ("more", "less") else None
             if target:
-                self.page = None
+                page = None
                 a = self.path(target)
                 if not a.startswith("/tmp/"):
                     raise OSError(f"{target}: read-only")
                 self.ram[a] = data; data = ""
+            self.status = self.rc
         except OSError as e:
-            self.page = None
-            data = f"{e}\n"
-        return data, False
+            self.status = 1; return f"{e}\n", False, None
+        return data, False, page
 
 
 # ---------------------------------------------------------------- the terminal
@@ -290,11 +345,11 @@ class Console:
                         while line: line = line[:-1]; t.bs()
                     elif k >= 32 and len(line) < INMAX: line += chr(k); t.put(chr(k))
                 t.write("\n")
-                out, clr = self.sh.line(line)
-                if clr: t.clear()
-                if self.sh.page == "more": self.more(out, key)
-                elif self.sh.page == "less": self.less(out, key)
-                else: t.write(out)
+                for out, clr, page in self.sh.line(line):
+                    if clr: t.clear()
+                    if page == "more": self.more(out, key)
+                    elif page == "less": self.less(out, key)
+                    else: t.write(out)
         except StopIteration:
             return self
 
@@ -346,9 +401,9 @@ def play(session=SESSION):
             t.write(ch); yield t.image(), 90
         yield t.image(), 300
         t.write("\n")
-        out, clr = sh.line(cmd)
-        if clr: t.clear()
-        t.write(out)
+        for out, clr, _ in sh.line(cmd):
+            if clr: t.clear()
+            t.write(out)
         yield t.image(), 1500
     t.write("$ "); yield t.image(), 2000
 
@@ -366,5 +421,5 @@ def save_gif(path, frames, scale=3):
 if __name__ == "__main__":
     sh = Shell()
     for cmd in SESSION:
-        out, _ = sh.line(cmd); print("$ " + cmd); print(out, end="")
+        print("$ " + cmd); print("".join(out for out, _, _ in sh.line(cmd)), end="")
     save_gif(os.path.join(HERE, "minibox.gif"), play())
