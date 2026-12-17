@@ -64,12 +64,19 @@ def water(t):
     return s, shade
 
 
+RISE, TURNF, SINK = 24, 48, 24            # frames: rising, one turn, sinking (TURNS turns in between)
+
+
+def loop_frames():
+    return RISE + TURNS * TURNF + SINK
+
+
 def teapot_pose(f):
-    """Height offset and yaw (deg) for frame f: rise, spin, sink."""
-    a, b = NF // 4, 3 * NF // 4
-    if f < a: k = f / a; return -3.6 * (1 - (1 - k) ** 2) ** 0 * (1 - k) ** 1.5 * 1 + 0, 0.0
-    if f < b: return 0.0, 360.0 * TURNS * (f - a) / (b - a)
-    k = (f - b) / (NF - b); return -3.6 * k ** 1.5, 0.0
+    """Height offset and yaw (deg) for frame f: rise, TURNS turns of TURNF frames each, sink."""
+    b = RISE + TURNS * TURNF
+    if f < RISE: k = f / RISE; return -3.6 * (1 - k) ** 1.5, 0.0
+    if f < b: return 0.0, 360.0 * ((f - RISE) % TURNF) / TURNF
+    k = (f - b) / SINK; return -3.6 * k ** 1.5, 0.0
 
 
 def teapot(f, t):

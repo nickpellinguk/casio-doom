@@ -36,7 +36,11 @@ def frame(f):
 
 
 if __name__ == "__main__":
-    fs = [frame(f) for f in range(NF)]
+    n = M.loop_frames()
+    assert M.TURNF == Wv.NF, "one turn must last exactly one wave loop"
+    fs = [frame(f) for f in range(n)]
+    same = all((fs[M.RISE + k] == fs[M.RISE + M.TURNF + k]).all() for k in range(M.TURNF))
+    print(f"{n} frames shown; second turn identical to the first: {same}; frames to store: {n - (M.TURNS - 1) * M.TURNF}")
     big = [Image.fromarray(np.where(f, 215, 35).astype(np.uint8)).resize((W * 4, H * 4), Image.NEAREST) for f in fs]
     big[0].save(os.path.join(M.HERE, "scene.gif"), save_all=True, append_images=big[1:], duration=80, loop=0)
     sheet = Image.new("L", (W * 4 * 2 + 4, H * 4 * 2 + 4), 128)
