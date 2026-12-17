@@ -8,7 +8,7 @@ uniq [-c] yes seq true false more less; "a | b" pipes, "a; b", "a && b", "a || b
 in turn on the exit status (0, or 1: an error, false, or grep finding nothing; echo $? shows it), "> f" writes
 a file (kept in RAM until power-off). Numbers are 8-bit; any command's output stops at 255 characters. The files in ROM are a small fixed tree.
 
-    python3 examples/minibox/shell.py        # play the demo session: minibox.gif, and print it
+    python3 examples/minibox/shell.py        # play the demo session: minibox.gif and minibox-demos.gif, and print it
 """
 import os, sys
 import numpy as np
@@ -472,6 +472,12 @@ SESSION = [
     "echo hello casio > /tmp/hi", "cat /tmp/hi | rev", "cd /proc", "head -2 cpuinfo", "pwd", "help",
 ]
 
+DEMOS = [
+    "echo strawberry | grep -o r | wc -l", "echo banana | tr a o", "seq 100 | grep -c 7", "seq 5 | tac",
+    "echo kiwi > /tmp/f", "echo apple >> /tmp/f", "echo fig >> /tmp/f", "sort /tmp/f",
+    "grep -q root /etc/passwd && echo yes || echo no", "cat /proc/*", "echo \"rm -rf /\"",
+]
+
 
 def play(session=SESSION):
     """The demo: each line typed a character a frame, run, then a pause. Yields (image, ms)."""
@@ -505,3 +511,4 @@ if __name__ == "__main__":
     for cmd in SESSION:
         print("$ " + cmd); print("".join(out for out, _, _ in sh.line(cmd)), end="")
     save_gif(os.path.join(HERE, "minibox.gif"), play())
+    save_gif(os.path.join(HERE, "minibox-demos.gif"), play(DEMOS))
