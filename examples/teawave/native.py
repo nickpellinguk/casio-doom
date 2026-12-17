@@ -52,6 +52,15 @@ def tables():
     suf = bytearray(256)                     # rows >= y (band 7 first) = the 8 bytes at suf + t[y]
     for r in range(8): suf[32 * r:32 * r + 16] = bytes([0xFF] * 7 + [0xFF >> r] + [0] * 8)
     suf = bytes(suf); nsuf = bytes(0xFF ^ x for x in suf)
+    def win(fn):                             # a page with fn(y) (8 bytes) at t[y], for every y < 72
+        p = [None] * 256
+        for y in range(72):
+            for i, v in enumerate(fn(y)):
+                assert p[t[y] + i] in (None, v); p[t[y] + i] = v
+        return bytes(v or 0 for v in p)
+    S = lambda y: suf[t[min(y, 71)]:t[min(y, 71)] + 8]
+    assert win(S) == suf
+    suf = suf + win(lambda y: bytes(0xFF ^ v for v in S(y + 1))) + win(lambda y: S(y + 3))   # S, N(y+1), S(y+3)
     tn = None
     m8 = bytearray(256)
     for i in range(96): m8[i] = (8 * i) & 0xFF; m8[0x80 + i] = (8 * i) >> 8
@@ -148,14 +157,14 @@ def emit(a, A, stop_after=None):
         a.ldm(dst, dst + 7, ireg=0, bank1=bank1)
 
     mov11(a, 0x6F, 0x61); a.sb(0x6F, 0xFF); a.jmp("cnocut", cc="NZ", neg=True)
-    entry(0x61, A["SUF"], 0x50, True); a.orm0(0x00, 0x50, 8)        # rows from the cut dark,
-    mov11(a, 0x6E, 0x61); a.sb(0x6E, 0xFF)                           # then from cut + 1 light
-    entry(0x6E, A["NSUF"], 0x50, True); a.andm0(0x00, 0x50, 8)
-    a.sb(0x6E, 0xFE); a.jmp("cmask")                                 # end = cut + 3
+    entry(0x61, A["SUF"], 0x50, True); a.orm0(0x00, 0x50, 8)        # rows from the cut c dark,
+    a.adw(0, 0xF8); a.ldm(0x50, 0x57, ireg=0); a.andm0(0x00, 0x50, 8)   # from c + 1 light,
+    a.adw(0, 0xF8); a.ldm(0x50, 0x57, ireg=0); a.jmp("cmask")        # drawn down to c + 2
     a.label("cnocut")
     mov11(a, 0x6E, 0x62); a.addrr(0x6E, 0x23); a.sb(0x6E, 0xFF)      # end = ybot + k + 1
+    entry(0x6E, A["SUF"], 0x50, True)
     a.label("cmask")
-    entry(0x60, A["NSUF"], 0x08, False); entry(0x6E, A["SUF"], 0x50, True); a.orm0(0x08, 0x50, 8)   # ~mask
+    entry(0x60, A["NSUF"], 0x08, False); a.orm0(0x08, 0x50, 8)      # ~mask
     # the column (natural, band 7 first): fb = ((fb ^ d) & ~mask) ^ d
     a.ldm(0x58, 0x5F, ireg=2); a.xrm(0x58, 0x00, 8); a.andm(0x58, 0x08, 8); a.xrm(0x58, 0x00, 8)
     a.sbw(2, 9); a.stm(0x58, 0x5F, ireg=2); a.adw(2, 1)
