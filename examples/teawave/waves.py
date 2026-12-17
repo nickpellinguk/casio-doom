@@ -1,6 +1,6 @@
-"""The waves on their own: alternating black / white rings moving outwards, crossed by 16 curved
-lines radiating from the centre (each a sine wave in angle against radius); crossing a line inverts
-the colour. Drawn on the rippling surface in three-quarters perspective, far water hazed out.
+"""The waves on their own: alternating black / white rings moving outwards on a rippling surface,
+in three-quarters perspective, with 16 single-pixel lines running straight out from the centre along
+the surface, so they rise and fall with the waves. A line inverts the colour under it.
 """
 import math, os
 import numpy as np
@@ -9,7 +9,7 @@ import model as M
 from model import W, H, BAYER
 
 SPOKES = 16
-WIG, WIGLAM = 0.16, 3.0          # the lines' sideways swing (radians) and their wavelength along the radius
+M.AMP = 0.45                     # taller waves, so the lines visibly ride them
 NF = 48                          # two wave periods
 M.LOOK = np.array([0.0, 0.0, 0.0])       # aim at the centre of the rings
 M.HAZE0, M.HAZE1 = 18.0, 28.0
@@ -22,20 +22,39 @@ def hit(t):
     d = fwd[None, None] * M.FOC + right[None, None] * (ii - W / 2)[..., None] - up[None, None] * (jj - H / 2)[..., None]
     d /= np.linalg.norm(d, axis=2, keepdims=True)
     s = (0 - pos[1]) / d[..., 1]
-    for _ in range(6):
+    for _ in range(12):
         p = pos + d * s[..., None]
         s = s + (M.wave(p[..., 0], p[..., 2], t) - p[..., 1]) / d[..., 1] * 0.8
     p = pos + d * s[..., None]
     return p[..., 0], p[..., 2], s
 
 
+def spokes(t, s_hit):
+    """1 where a spoke covers the pixel: each spoke sampled finely along the surface and projected;
+    a sample hidden behind a nearer crest (farther than the water the ray meets) is left out."""
+    pos, right, up, fwd = M.cam()
+    m = np.zeros((H, W), np.uint8)
+    r = np.linspace(0, 40, 4000)
+    for k in range(SPOKES):
+        a = 2 * np.pi * k / SPOKES
+        x, z = r * np.cos(a), r * np.sin(a)
+        P = np.stack([x, M.wave(x, z, t), z], 1)
+        rel = P - pos; dz = rel @ fwd
+        px = W / 2 + M.FOC * (rel @ right) / dz; py = H / 2 - M.FOC * (rel @ up) / dz
+        dist = np.linalg.norm(rel, axis=1)
+        ix, iy = np.floor(px).astype(int), np.floor(py).astype(int)
+        ok = (ix >= 0) & (ix < W) & (iy >= 0) & (iy < H)
+        ix, iy, dist = ix[ok], iy[ok], dist[ok]
+        vis = dist <= s_hit[iy, ix] + 0.3
+        m[iy[vis], ix[vis]] = 1
+    return m
+
+
 def frame(t):
     x, z, s = hit(t)
     r, th = np.hypot(x, z), np.arctan2(z, x)
     ring = np.floor(r / M.LAM - t / M.PER).astype(int) & 1
-    wig = th + WIG * np.sin(2 * np.pi * (r / WIGLAM - t / M.PER))      # the lines wriggle outwards with the waves
-    sector = np.floor(wig * SPOKES / (2 * np.pi)).astype(int) & 1
-    img = (ring ^ sector).astype(np.uint8)
+    img = ring.astype(np.uint8) ^ spokes(t, s)
     haze = np.clip((s - M.HAZE0) / (M.HAZE1 - M.HAZE0), 0, 1)
     b = BAYER[np.arange(H)[:, None] % 4, np.arange(W)[None] % 4]
     img = np.where(haze > b, 1, img)                                    # far water fades to light
