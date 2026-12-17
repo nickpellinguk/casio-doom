@@ -28,7 +28,9 @@ The interpreter keeps the VM's pc in IY and its variables at `$4000` through IZ,
 
 Letters need no ALPHA (the same layout as ELIZA: A is on x⁻¹, Z on 0). Ans types a space, and `.` and `:` type themselves, EXP types `,`. DEL and AC edit the line, and EXE runs it.
 
-SHIFT, then a key, types a symbol:
+SHIFT, then a key, types a symbol. On the emulator page you can just type symbols and digits on your own keyboard: the ROM's `keys.json` tells the page to send SHIFT first.
+
+On the calculator:
 
 | Key | Types | Key | Types |
 |---|---|---|---|
