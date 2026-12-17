@@ -58,7 +58,7 @@ ROMFS = {
     "/home/casio/todo": "fix the teapot\nfeed the cat\nport doom\n",
 }
 DIRS = {"/", "/etc", "/proc", "/home", "/home/casio", "/tmp", "/bin"}
-BIN = sorted("cat cd clear cut echo false grep head help less ls more nl pwd rev seq sort tac tail tr true uname uniq wc yes".split())
+BIN = sorted("cat cd clear cut echo false grep head help less ls more nl pwd rev rm seq sort tac tail tr true uname uniq wc yes".split())
 
 
 def cut_list(arg):
@@ -83,7 +83,8 @@ def cut_list(arg):
     raise OSError("cut: bad list")
 
 
-NTOK = 16
+NTOK, NSLOT, HOME = 16, 6, "/home/casio"
+SEPS = (";", "&&", "||")
 
 
 class Shell:
@@ -117,9 +118,7 @@ class Shell:
         a = self.path(d)
         if a not in DIRS:
             self.read(d); return [d]
-        pre = a.rstrip("/") + "/"
-        names = {k[len(pre):].split("/")[0] for k in list(self.files()) + list(DIRS) if k.startswith(pre) and k != a}
-        return sorted(names)
+        return self.names(a)
 
     # commands: (args, stdin text) -> stdout text
     def run(self, argv, inp):
@@ -165,7 +164,7 @@ class Shell:
         if cmd == "tac": return "".join(l + "\n" for l in reversed(lines(src())))
         if cmd == "nl": return "".join(f"{k} {l}\n" for k, l in enumerate(lines(src()), 1))
         if cmd == "tr":
-            if len(args) < 2: raise OSError("tr: missing operand")
+            if len(args) < 2 or not args[1]: raise OSError("tr: missing operand")
             a, b = args[0], args[1]
             return "".join(b[min(a.index(ch), len(b) - 1)] if ch in a else ch for ch in inp)
         if cmd == "cut":
@@ -193,64 +192,127 @@ class Shell:
             v = [int(a) & 255 for a in args]
             lo, hi = (1, v[0]) if len(v) == 1 else v
             return "".join(f"{k}\n" for k in range(lo, hi + 1))
+        if cmd == "rm":
+            if not args: raise OSError("rm: missing operand")
+            for a_ in args:
+                p_ = self.path(a_)
+                if p_ in self.ram: del self.ram[p_]; continue
+                if p_ in self.files(): raise OSError(f"{a_}: read-only")
+                raise OSError(f"{a_}: is a dir" if p_ in DIRS else f"{a_}: no such file")
+            return ""
         if cmd in ("true", "false"): self.rc = int(cmd == "false"); return ""
         raise OSError(f"{cmd}: not found")
 
-    # a line: pipelines joined by ; && ||. A pipeline: commands joined by |, then maybe > file.
+    # a line: pipelines joined by ; && ||. A pipeline: commands joined by |, then maybe > or >> file.
     def tokens(self, text):
-        """Words, and | || & && ; > (at most NTOK tokens, as the VM keeps)."""
-        toks, i = [], 0
-        while i < len(text) and len(toks) < NTOK:
+        """(kind, text, flag) tokens as the VM's parser makes them: kinds w | > ; && || &. Words are
+        decoded into a 255-byte buffer (self.tb used): quotes removed, a leading ~ made the home dir;
+        flag 1 marks a word with an unquoted * or ? and no quotes. A > token's flag is 2 for >>."""
+        toks, i, n = [], 0, len(text)
+        self.tb = 0
+        while i < n and len(toks) < NTOK:
             ch = text[i]
             if ch == " ": i += 1
-            elif ch in "|&" and text[i + 1:i + 2] == ch: toks.append(ch * 2); i += 2
-            elif ch in "|>;&": toks.append(ch); i += 1
+            elif ch in "|&":
+                d = text[i + 1:i + 2] == ch
+                toks.append((ch * (1 + d), "", 0)); i += 1 + d
+            elif ch == ">":
+                d = text[i + 1:i + 2] == ">"
+                toks.append((">", "", 2 * d)); i += 1 + d
+            elif ch == ";": toks.append((";", "", 0)); i += 1
             else:
-                j = i
-                while j < len(text) and text[j] not in " |>;&": j += 1
-                toks.append(text[i:j]); i = j
+                w, q, quoted, glob = [], None, False, False
+                def put(c):
+                    if self.tb < 255: w.append(c); self.tb += 1
+                if ch == "~" and (i + 1 == n or text[i + 1] in " |>;&/"):
+                    for c in HOME: put(c)
+                    i += 1
+                while i < n:
+                    c = text[i]
+                    if q:
+                        if c == q: q = None
+                        else: put(c)
+                    elif c in " |>;&": break
+                    elif c in "\"'": q = c; quoted = True
+                    else:
+                        if c in "*?": glob = True
+                        put(c)
+                    i += 1
+                toks.append(("w", "".join(w), int(glob and not quoted)))
         return toks
 
     @staticmethod
     def syntax_ok(toks):
         st = 0                                  # 0 want a command, 1 in one, 2 want the > file, 3 after it
-        for t in toks:
-            if t in (";", "&&", "||"):
+        for kd, _, _ in toks:
+            if kd in SEPS:
                 if st not in (1, 3): return False
                 st = 0
-            elif t == "|":
+            elif kd == "|":
                 if st != 1: return False
                 st = 0
-            elif t == ">":
+            elif kd == ">":
                 if st != 1: return False
                 st = 2
-            elif t == "&": return False
+            elif kd == "&": return False
             elif st == 3: return False
             else: st = 1 if st in (0, 1) else 3
         return st in (1, 3)
 
     def line(self, text):
         """Run one typed line: yields (output, clear the screen?, pager) for each pipeline as it runs."""
-        toks = self.tokens(text)
+        self.toks = toks = self.tokens(text)
         if not toks: return
         if not self.syntax_ok(toks):
             self.status = 1; yield "syntax error\n", False, None; return
         sep, k = ";", 0
         while k < len(toks):
+            if sep == ";" or (sep == "&&") == (self.status == 0): yield self.pipeline(k)
             j = k
-            while j < len(toks) and toks[j] not in (";", "&&", "||"): j += 1
-            if sep == ";" or (sep == "&&") == (self.status == 0): yield self.pipeline(toks[k:j])
-            if j < len(toks): sep = toks[j]
+            while j < len(toks) and toks[j][0] not in SEPS: j += 1
+            if j < len(toks): sep = toks[j][0]
             k = j + 1
 
-    def pipeline(self, toks):
-        toks = [str(self.status) if t == "$?" else t for t in toks]
-        target = None
-        if ">" in toks: target = toks[toks.index(">") + 1]; toks = toks[:toks.index(">")]
+    def names(self, a):
+        pre = a.rstrip("/") + "/"
+        return sorted({k[len(pre):].split("/")[0] for k in list(self.files()) + list(DIRS) if k.startswith(pre) and k != a})
+
+    def glob(self, w):
+        d = w.rfind("/") + 1
+        dirpart, pat = w[:d], w[d:]
+        if any(c in "*?" for c in dirpart): return []
+        a = self.path("." if d == 0 else "/" if d == 1 else dirpart[:-1])
+        if a not in DIRS: return []
+        return [dirpart + nm for nm in self.names(a) if gmatch(pat, nm)]
+
+    def expand(self, k):
+        """Wildcards in the pipeline at k, in place: the matches (sorted), while tokens and buffer last."""
+        toks, p = self.toks, k
+        while p < len(toks) and toks[p][0] not in SEPS:
+            kd, w, fl = toks[p]
+            if kd == "w" and fl == 1:
+                new = []
+                for m in self.glob(w):
+                    if new and len(toks) + len(new) - 1 >= NTOK: break
+                    if self.tb + len(m) > 255: break
+                    new.append(m); self.tb += len(m)
+                toks[p:p + 1] = [("w", m, 0) for m in new] or [("w", w, 0)]
+                p += max(len(new), 1) - 1
+            p += 1
+
+    def pipeline(self, k):
+        self.expand(k)
+        j = k
+        while j < len(self.toks) and self.toks[j][0] not in SEPS: j += 1
+        pl = [(kd, str(self.status) if (kd, w) == ("w", "$?") else w, fl) for kd, w, fl in self.toks[k:j]]
+        target = append = None
+        kinds = [kd for kd, _, _ in pl]
+        if ">" in kinds:
+            r = kinds.index(">"); target, append = pl[r + 1][1], pl[r][2] == 2; pl = pl[:r]
         stages = [[]]
-        for t in toks:
-            if t == "|": stages.append([])
-            else: stages[-1].append(t)
+        for kd, w, _ in pl:
+            if kd == "|": stages.append([])
+            else: stages[-1].append(w)
         if stages == [["clear"]] and target is None:
             self.status = 0; return "", True, None
         data, page = "", None
@@ -259,16 +321,29 @@ class Shell:
                 self.rc = 0
                 data = self.run(argv, data)[:255]
                 page = argv[0] if argv[0] in ("more", "less") else None
-            if target:
+            if target is not None:
                 page = None
                 a = self.path(target)
                 if not a.startswith("/tmp/"):
                     raise OSError(f"{target}: read-only")
-                self.ram[a] = data; data = ""
+                if a not in self.ram and len(self.ram) >= NSLOT: raise OSError(f"{target}: no space")
+                self.ram[a] = ((self.ram.get(a, "") if append else "") + data)[:255]; data = ""
             self.status = self.rc
         except OSError as e:
             self.status = 1; return f"{e}\n", False, None
         return data, False, page
+
+
+def gmatch(pat, s):
+    """* and ? wildcards (one-star backtracking, as the VM does it)."""
+    p = i = 0; star, mk = -1, 0
+    while i < len(s):
+        if p < len(pat) and pat[p] == "*": star, mk = p, i; p += 1; continue
+        if p < len(pat) and (pat[p] == "?" or pat[p] == s[i]): p += 1; i += 1; continue
+        if star < 0: return False
+        p = star + 1; mk += 1; i = mk
+    while p < len(pat) and pat[p] == "*": p += 1
+    return p == len(pat)
 
 
 # ---------------------------------------------------------------- the terminal
@@ -321,30 +396,37 @@ class Term:
 # ---------------------------------------------------------------- the console: keys in, the shell and its pagers
 
 K_DEL, K_AC, K_EXE, K_UP, K_DOWN = 8, 12, 13, 17, 18
-INMAX, PAGE = 60, 9
+INMAX, PAGE, HIST = 60, 9, 4
 
 
 class Console:
     """The whole machine as the user sees it: run(keys) types into it until the keys run out."""
     def __init__(self):
-        self.sh, self.t = Shell(), Term()
+        self.sh, self.t, self.hist = Shell(), Term(), []
         self.t.write(ROMFS["/etc/motd"])
 
     def run(self, keys):
-        it, t = iter(keys), self.t
+        it, t, hist = iter(keys), self.t, self.hist
         key = lambda: next(it)
         try:
             while True:
-                t.write("$ "); line = ""
+                t.write("$ "); line = ""; hp = 0
                 while True:
                     k = key()
                     if k == K_EXE: break
+                    if k in (K_UP, K_DOWN):                  # history: the last HIST lines
+                        if (hp < len(hist)) if k == K_UP else hp > 0:
+                            hp += 1 if k == K_UP else -1
+                            for _ in line: t.bs()
+                            line = hist[-hp] if hp else ""; t.write(line)
+                        continue
                     if k == K_DEL:
                         if line: line = line[:-1]; t.bs()
                     elif k == K_AC:
                         while line: line = line[:-1]; t.bs()
                     elif k >= 32 and len(line) < INMAX: line += chr(k); t.put(chr(k))
                 t.write("\n")
+                if line: hist.append(line); del hist[:-HIST]
                 for out, clr, page in self.sh.line(line):
                     if clr: t.clear()
                     if page == "more": self.more(out, key)

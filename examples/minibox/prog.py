@@ -13,15 +13,16 @@ VARS, STACK, LINE, BUF0, BUF1, PATH, CWD, TOKS = 0x4000, 0x4080, 0x4100, 0x4200,
 SORTS, SORTL = 0x5200, 0x5300                           # sort: line starts, lengths
 TMPN, TMPL, TMPD, NSLOT = 0x4700, 0x4800, 0x4900, 6         # /tmp: slot names [n, path], lengths, data pages
 INMAX, NTOK, PAGE = 60, 16, 9
+HISTB, TB = 0x5500, 0x5600                                  # 4 history lines (64 bytes each); token texts
 QM = LINE + 200                                          # the "$?" text: the last status
 CODE = 0x8010                                             # the program (in ROM)
 
 CMDS = ["echo", "pwd", "cd", "ls", "cat", "grep", "wc", "head", "rev", "sort", "uniq", "uname", "help", "clear",
-        "tail", "tac", "nl", "tr", "cut", "yes", "seq", "true", "false", "more", "less"]
+        "tail", "tac", "nl", "tr", "cut", "yes", "seq", "true", "false", "more", "less", "rm"]
 MSG = {"nofile": ": no such file", "isdir": ": is a dir", "nodir": ": no dir", "notfound": ": not found",
        "syntax": "syntax error", "nopat": "grep: no pattern", "ro": ": read-only", "nospace": ": no space",
        "cd": "cd: ", "uname": "minibox", "unamea": "minibox 0.1 fx7000g", "home": "/home/casio",
-       "tr": "tr: missing operand", "cut": "cut: bad list", "seq": "seq: bad number",
+       "tr": "tr: missing operand", "rm": "rm: missing operand", "cut": "cut: bad list", "seq": "seq: bad number",
        "help": "".join(" ".join(SH.BIN[i:i + 5]) + "\n" for i in range(0, len(SH.BIN), 5)), "tmp": "/tmp/"}
 
 
@@ -52,6 +53,10 @@ def build(base=CODE):
     SA, SB, GV, GC = V("SA", 2), V("SB", 2), V("GV"), V("GC")
     MOD, TOP, GO = V("MOD"), V("TOP"), V("GO")
     ST, CST, SEP, PS, GQ = V("ST"), V("CST"), V("SEP"), V("PS"), V("GQ")
+    TBN, TBP, QC, QD, GG, GF = V("TBN"), V("TBP", 2), V("QC"), V("QD"), V("GG"), V("GF")
+    HH, HN, HP, H = V("HH"), V("HN"), V("HP"), V("H", 2)
+    D0, DP, PT, PTN, GT, INS, MC, RK, AP = V("D0"), V("DP", 2), V("PT", 2), V("PTN"), V("GT"), V("INS"), V("MC"), V("RK"), V("AP")
+    gp, gs, gst, gmk = V("gp"), V("gs"), V("gst"), V("gmk")
     lab = iter(range(10 ** 6))
     L = lambda: f"_{next(lab)}"
 
@@ -59,7 +64,7 @@ def build(base=CODE):
     def call(x): p.CALL(x)
 
     # ------------------------------------------------ start
-    p.LDI(Z0, 0); p.LDI(ONE, 1); p.LDI(NL, 10); p.LDI(SP, 32); p.LDI(ST, 0)
+    p.LDI(Z0, 0); p.LDI(ONE, 1); p.LDI(NL, 10); p.LDI(SP, 32); p.LDI(ST, 0); ldp(TBP, TB); p.LDI(HH, 0); p.LDI(HN, 0)
     ldp(LN, LINE); ldp(TK, TOKS); ldp(TN, TMPN); ldp(TL, TMPL); ldp(CW, CWD); ldp(PP, PATH); ldp(SA, SORTS); ldp(SB, SORTL)
     p.LDI(i, 0); p.LDI(t, 0)
     p.label("clrs"); p.STB(t, TL, i); p.ADDI(i, 1); p.CMPI(i, NSLOT); p.JNZ("clrs")
@@ -73,10 +78,18 @@ def build(base=CODE):
     # ------------------------------------------------ the shell loop
     p.label("loop")
     p.LDI(c, ord("$")); p.PUTC(c); p.PUTC(SP)
-    p.LDI(n, 0)
+    p.LDI(n, 0); p.LDI(HP, 0)
     p.label("rl")
     p.KEY(c)
     p.CMPI(c, K_EXE); p.JZ("rlx")
+    p.CMPI(c, K_UP); p.JNZ("rlh1"); p.CMP(HP, HN); p.JZ("rl"); p.ADDI(HP, 1); p.JMP("rlh")
+    p.label("rlh1"); p.CMPI(c, K_DOWN); p.JNZ("rlh9"); p.CMPI(HP, 0); p.JZ("rl"); p.ADDI(HP, 0xFF)
+    p.label("rlh"); p.CMPI(n, 0); p.JZ("rlh2"); p.ADDI(n, 0xFF); p.BS(); p.JMP("rlh")        # erase the line,
+    p.label("rlh2"); p.CMPI(HP, 0); p.JZ("rl")                                                # then history HP
+    p.MOV(t, HH); p.ADDI(t, 4); p.SUB(t, HP); p.CMPI(t, 4); p.JC("rlh3"); p.ADDI(t, 0xFC)
+    p.label("rlh3"); call("hptr"); p.LDI(i, 0); p.LDB(n, H, i); p.ADDP(H, ONE)
+    p.label("rlh4"); p.CMP(i, n); p.JZ("rl"); p.LDB(c, H, i); p.STB(c, LN, i); p.PUTC(c); p.ADDI(i, 1); p.JMP("rlh4")
+    p.label("rlh9")
     p.CMPI(c, K_DEL); p.JNZ("rl1")
     p.CMPI(n, 0); p.JZ("rl"); p.ADDI(n, 0xFF); p.BS(); p.JMP("rl")
     p.label("rl1"); p.CMPI(c, K_AC); p.JNZ("rl2")
@@ -84,6 +97,11 @@ def build(base=CODE):
     p.label("rl2"); p.CMPI(c, 32); p.JC("rl"); p.CMPI(n, INMAX); p.JNC("rl")
     p.STB(c, LN, n); p.ADDI(n, 1); p.PUTC(c); p.JMP("rl")
     p.label("rlx"); p.PUTC(NL)
+    p.CMPI(n, 0); p.JZ("rlx2"); p.MOV(t, HH); call("hptr"); p.LDI(i, 0); p.STB(n, H, i); p.ADDP(H, ONE)   # keep it
+    p.label("rlx1b"); p.CMP(i, n); p.JZ("rlx1c"); p.LDB(c, LN, i); p.STB(c, H, i); p.ADDI(i, 1); p.JMP("rlx1b")
+    p.label("rlx1c"); p.ADDI(HH, 1); p.CMPI(HH, 4); p.JNZ("rlx1d"); p.LDI(HH, 0)
+    p.label("rlx1d"); p.CMPI(HN, 4); p.JZ("rlx2"); p.ADDI(HN, 1)
+    p.label("rlx2")
     call("parse")
     p.CMPI(NT, 0); p.JZ("loop")
     call("synck"); p.CMPI(r, 1); p.JZ("ml0")
@@ -157,30 +175,54 @@ def build(base=CODE):
     p.label("pu2"); p.RET()
 
     # parse: LINE[0:n] -> tokens (start, len, kind 0 word / 1 '|' / 2 '>'), NT
-    p.label("parse"); p.LDI(NT, 0); p.LDI(i, 0)
+    p.label("parse"); p.LDI(NT, 0); p.LDI(i, 0); p.LDI(TBN, 0)
     p.label("pa1"); p.CMP(i, n); p.JZ("pa9")
     p.LDB(c, LN, i)
     p.CMPI(c, 32); p.JNZ("pa2"); p.ADDI(i, 1); p.JMP("pa1")
     p.label("pa2"); p.CMPI(NT, NTOK); p.JZ("pa9")
-    p.STB(i, TK, NT); p.LDI(k, 0)
-    p.MOV(u, c)                                                       # kinds: 1 | 2 > 3 ; 4 && 5 || 6 &
+    p.STB(TBN, TK, NT); p.LDI(k, 0); p.LDI(GF, 0)
+    p.MOV(u, c)                                                       # kinds: 1 | 2 > (>> flag 2) 3 ; 4 && 5 || 6 &
     p.CMPI(c, ord("|")); p.JNZ("pa3"); p.LDI(k, 1); p.LDI(t, 5); p.JMP("pad")
     p.label("pa3"); p.CMPI(c, ord("&")); p.JNZ("pa3b"); p.LDI(k, 6); p.LDI(t, 4); p.JMP("pad")
-    p.label("pa3b"); p.CMPI(c, ord(">")); p.JNZ("pa3c"); p.LDI(k, 2); p.JMP("pa4")
+    p.label("pa3b"); p.CMPI(c, ord(">")); p.JNZ("pa3c"); p.LDI(k, 2); p.LDI(j, 1); p.ADDI(i, 1)
+    p.CMP(i, n); p.JZ("pa8"); p.LDB(c, LN, i); p.CMPI(c, ord(">")); p.JNZ("pa8"); p.LDI(GF, 2); p.ADDI(i, 1); p.JMP("pa8")
     p.label("pa3c"); p.CMPI(c, ord(";")); p.JNZ("pa5"); p.LDI(k, 3)
     p.label("pa4"); p.LDI(j, 1); p.ADDI(i, 1); p.JMP("pa8")
     p.label("pad"); p.LDI(j, 1); p.ADDI(i, 1); p.CMP(i, n); p.JZ("pa8"); p.LDB(c, LN, i); p.CMP(c, u); p.JNZ("pa8")
     p.MOV(k, t); p.LDI(j, 2); p.ADDI(i, 1); p.JMP("pa8")                # || or &&
-    p.label("pa5"); p.LDI(j, 0)                                       # a word: to space, | > ; & or the end
-    p.label("pa6"); p.CMP(i, n); p.JZ("pa8"); p.LDB(c, LN, i)
-    for ch in " |>;&": p.CMPI(c, ord(ch)); p.JZ("pa8")
-    p.ADDI(i, 1); p.ADDI(j, 1); p.JMP("pa6")
+    p.label("pa5"); p.LDI(j, 0); p.LDI(QC, 0); p.LDI(QD, 0); p.LDI(GG, 0)   # a word, decoded into TB
+    p.CMPI(c, ord("~")); p.JNZ("pa6"); p.MOV(t, i); p.ADDI(t, 1); p.CMP(t, n); p.JZ("pat")
+    p.LDB(c, LN, t)
+    for ch in " |>;&/": p.CMPI(c, ord(ch)); p.JZ("pat")
+    p.JMP("pa6")
+    p.label("pat"); ldp(F, "m_home"); p.LDI(t, 0); p.LDB(FN, F, t); p.ADDP(F, ONE)            # ~: the home dir
+    p.label("pat1"); p.LDB(c, F, t); call("tbput"); p.ADDI(t, 1); p.CMP(t, FN); p.JNZ("pat1"); p.ADDI(i, 1)
+    p.label("pa6"); p.CMP(i, n); p.JZ("pa7"); p.LDB(c, LN, i)
+    p.CMPI(QC, 0); p.JZ("pa6n")
+    p.CMP(c, QC); p.JNZ("pa6p"); p.LDI(QC, 0); p.JMP("pa6x")               # in quotes: all but the quote
+    p.label("pa6n")
+    for ch in " |>;&": p.CMPI(c, ord(ch)); p.JZ("pa7")
+    p.CMPI(c, ord('"')); p.JZ("pa6q"); p.CMPI(c, ord("'")); p.JNZ("pa6g")
+    p.label("pa6q"); p.MOV(QC, c); p.LDI(QD, 1); p.JMP("pa6x")
+    p.label("pa6g"); p.CMPI(c, ord("*")); p.JZ("pa6s"); p.CMPI(c, ord("?")); p.JNZ("pa6p")
+    p.label("pa6s"); p.LDI(GG, 1)
+    p.label("pa6p"); call("tbput")
+    p.label("pa6x"); p.ADDI(i, 1); p.JMP("pa6")
+    p.label("pa7"); p.CMPI(QD, 0); p.JNZ("pa8"); p.MOV(GF, GG)                # wildcards only without quotes
     p.label("pa8"); p.MOV(t, NT); p.ADDI(t, NTOK); p.STB(j, TK, t); p.ADDI(t, NTOK); p.STB(k, TK, t)
+    p.ADDI(t, NTOK); p.STB(GF, TK, t)
     p.ADDI(NT, 1); p.JMP("pa1")
     p.label("pa9"); p.RET()
 
+    # hptr: H = history slot t (64 bytes each)
+    p.label("hptr"); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t)
+    ldp(H, HISTB); p.ADDP(H, t); p.RET()
+    # tbput: c to the token texts (TB, at most 255), j += 1
+    p.label("tbput"); p.CMPI(TBN, 255); p.JZ("tbp9"); p.STB(c, TBP, TBN); p.ADDI(TBN, 1); p.ADDI(j, 1)
+    p.label("tbp9"); p.RET()
+
     # tok: token TI -> X, XN; kind in k
-    p.label("tok"); p.LDB(t, TK, TI); ldp(X, LINE); p.ADDP(X, t)
+    p.label("tok"); p.LDB(t, TK, TI); ldp(X, TB); p.ADDP(X, t)
     p.MOV(t, TI); p.ADDI(t, NTOK); p.LDB(XN, TK, t); p.ADDI(t, NTOK); p.LDB(k, TK, t)
     p.CMPI(XN, 2); p.JNZ("tk9"); p.LDI(t, 0); p.LDB(t, X, t); p.CMPI(t, ord("$")); p.JNZ("tk9")       # $?: the status
     p.LDI(t, 1); p.LDB(t, X, t); p.CMPI(t, ord("?")); p.JNZ("tk9"); ldp(X, QM); p.LDI(XN, 1)
@@ -209,7 +251,7 @@ def build(base=CODE):
 
     # path: X, XN -> PATH, PN (absolute, normalized; root is empty)
     p.label("path"); p.LDI(PN, 0); p.LDI(i, 0)
-    p.CMPI(XN, 0); p.JZ("pt1"); p.LDB(c, X, i); p.CMPI(c, ord("/")); p.JZ("pt1")
+    p.CMPI(XN, 0); p.JZ("pt0"); p.LDB(c, X, i); p.CMPI(c, ord("/")); p.JZ("pt1")
     p.label("pt0"); p.CMP(i, CWN); p.JZ("pt1"); p.LDB(c, CW, i); p.STB(c, PP, i); p.ADDI(i, 1); p.JMP("pt0")
     p.label("pt1"); p.MOV(PN, i); p.LDI(i, 0)                         # then each component of X
     p.label("pt2"); p.CMP(i, XN); p.JZ("pt9"); p.LDB(c, X, i); p.CMPI(c, ord("/")); p.JNZ("pt3"); p.ADDI(i, 1); p.JMP("pt2")
@@ -255,7 +297,7 @@ def build(base=CODE):
     p.label("sl8"); p.LDI(r, 0); p.RET()
 
     # ------------------------------------------------ exec: the tokens, as a pipeline
-    p.label("exec"); p.LDI(ERR, 0); p.MOV(PS, TI)                       # the pipeline at TI
+    p.label("exec"); p.LDI(ERR, 0); p.MOV(PS, TI); call("glob")         # the pipeline at TI
     ldp(IN, BUF0); ldp(OUT, BUF1); p.LDI(INN, 0)
     p.label("ex1"); p.MOV(A0, TI); p.LDI(MOD, 0); p.LDI(CST, 0)
     p.label("ex2"); p.CMP(TI, NT); p.JZ("ex3"); call("tok"); p.CMPI(k, 0); p.JNZ("ex3"); p.ADDI(TI, 1); p.JMP("ex2")
@@ -266,23 +308,75 @@ def build(base=CODE):
     p.CMPI(k, 1); p.JNZ("ex5")
     p.MOV(t, IN); p.MOV(u, IN + 1); p.MOV(IN, OUT); p.MOV(IN + 1, OUT + 1); p.MOV(OUT, t); p.MOV(OUT + 1, u)
     p.MOV(INN, OUTN); p.JMP("ex1")
-    p.label("ex5"); p.LDI(MOD, 0); p.CMP(TI, NT); p.JZ("ex9"); call("tok")                # > target
+    p.label("ex5"); p.LDI(MOD, 0); p.MOV(u, TI); p.ADDI(u, 3 * NTOK - 1); p.LDB(RK, TK, u)    # 2: >>
+    p.CMP(TI, NT); p.JZ("ex9"); call("tok")                # > target
     p.MOV(W, X); p.MOV(W + 1, X + 1); p.MOV(WN, XN)
     call("path"); ldp(Y, "m_tmp"); p.ADDP(Y, ONE); p.LDI(YN, 5)
     p.MOV(X, PP); p.MOV(X + 1, PP + 1); p.MOV(XN, YN)
     p.CMP(PN, YN); p.JC("ex6"); p.JZ("ex6")
     call("eq"); p.CMPI(r, 1); p.JNZ("ex6")
-    call("slot"); p.CMPI(k, NSLOT); p.JNZ("ex7")
+    call("slot"); p.MOV(AP, r); p.CMPI(k, NSLOT); p.JNZ("ex7")
     p.MOV(X, W); p.MOV(X + 1, W + 1); p.MOV(XN, WN); ldp(F, "m_nospace"); call("err"); p.RET()
     p.label("ex6"); p.MOV(X, W); p.MOV(X + 1, W + 1); p.MOV(XN, WN); ldp(F, "m_ro"); call("err"); p.RET()
     p.label("ex7")                                                      # slot k = PATH, OUT
     p.MOV(t, k); p.ADD(t, k); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t)
     p.MOV(Y, TN); p.MOV(Y + 1, TN + 1); p.ADDP(Y, t); p.LDI(i, 0); p.STB(PN, Y, i); p.ADDP(Y, ONE)
     p.label("ex8"); p.CMP(i, PN); p.JZ("ex8b"); p.LDB(c, PP, i); p.STB(c, Y, i); p.ADDI(i, 1); p.JMP("ex8")
-    p.label("ex8b"); p.STB(OUTN, TL, k); ldp(F, TMPD); p.MOV(t, k); p.ADD(F + 1, t); p.LDI(i, 0)
-    p.label("ex8c"); p.CMP(i, OUTN); p.JZ("ex8d"); p.LDB(c, OUT, i); p.STB(c, F, i); p.ADDI(i, 1); p.JMP("ex8c")
-    p.label("ex8d"); p.LDI(OUTN, 0)
+    p.label("ex8b"); p.LDI(u, 0); p.CMPI(RK, 2); p.JNZ("ex8x"); p.CMPI(AP, 1); p.JNZ("ex8x"); p.LDB(u, TL, k)   # >>
+    p.label("ex8x"); ldp(F, TMPD); p.MOV(t, k); p.ADD(F + 1, t); p.LDI(i, 0)
+    p.label("ex8c"); p.CMP(i, OUTN); p.JZ("ex8d"); p.CMPI(u, 255); p.JZ("ex8d")
+    p.LDB(c, OUT, i); p.STB(c, F, u); p.ADDI(i, 1); p.ADDI(u, 1); p.JMP("ex8c")
+    p.label("ex8d"); p.STB(u, TL, k); p.LDI(OUTN, 0)
     p.label("ex9"); p.RET()
+
+    # glob: expand the words flagged for wildcards in the pipeline at PS
+    p.label("glob"); p.MOV(GT, PS)
+    p.label("gl1"); p.CMP(GT, NT); p.JZ("gl9"); p.MOV(TI, GT); call("tok"); p.CMPI(k, 3); p.JNC("gl9")
+    p.MOV(u, GT); p.ADDI(u, 3 * NTOK); p.LDB(t, TK, u); p.CMPI(t, 1); p.JNZ("gl8")
+    p.LDI(t, 0); p.STB(t, TK, u); call("gexp")
+    p.label("gl8"); p.ADDI(GT, 1); p.JMP("gl1")
+    p.label("gl9"); p.MOV(TI, PS); p.RET()
+    # gexp: token GT (X, XN): dir part D0 chars (DP), pattern PT; the matching names, sorted, replace it
+    p.label("gexp"); p.LDI(i, 0); p.LDI(D0, 0)
+    p.label("gx1"); p.CMP(i, XN); p.JZ("gx2"); p.LDB(c, X, i); p.ADDI(i, 1); p.CMPI(c, ord("/")); p.JNZ("gx1"); p.MOV(D0, i); p.JMP("gx1")
+    p.label("gx2"); p.LDI(i, 0)
+    p.label("gx3"); p.CMP(i, D0); p.JZ("gx4"); p.LDB(c, X, i); p.CMPI(c, ord("*")); p.JZ("gx9"); p.CMPI(c, ord("?")); p.JZ("gx9")
+    p.ADDI(i, 1); p.JMP("gx3")
+    p.label("gx4"); p.MOV(DP, X); p.MOV(DP + 1, X + 1); p.MOV(PT, X); p.MOV(PT + 1, X + 1); p.ADDP(PT, D0)
+    p.MOV(PTN, XN); p.SUB(PTN, D0)
+    p.CMPI(D0, 0); p.JNZ("gx5"); ldp(X, "m_dot"); p.LDI(XN, 1); p.JMP("gx6")
+    p.label("gx5"); p.MOV(XN, D0); p.CMPI(XN, 1); p.JZ("gx6"); p.ADDI(XN, 0xFF)
+    p.label("gx6"); call("path"); call("isdir"); p.CMPI(r, 1); p.JNZ("gx9")
+    ldp(IN, BUF0); ldp(OUT, BUF1); p.LDI(OUTN, 0); call("names")
+    p.MOV(IN, OUT); p.MOV(IN + 1, OUT + 1); p.MOV(INN, OUTN); p.LDI(i, 0); p.LDI(MC, 0); p.MOV(INS, GT)
+    p.label("gq1"); call("nextl"); p.CMPI(r, 0); p.JZ("gq9"); call("gm"); p.CMPI(r, 1); p.JNZ("gq1")
+    p.CMPI(MC, 0); p.JZ("gq2"); p.CMPI(NT, NTOK); p.JZ("gq9")
+    p.label("gq2"); p.MOV(t, TBN); p.ADD(t, D0); p.JC("gq9"); p.ADD(t, XN); p.JC("gq9")
+    p.CMPI(MC, 0); p.JZ("gq4"); p.ADDI(INS, 1); p.MOV(u, NT)                  # make room at INS
+    p.label("gq3"); p.CMP(u, INS); p.JZ("gq3b"); p.ADDI(u, 0xFF)
+    for o in range(4):
+        p.MOV(t, u); p.ADDI(t, o * NTOK); p.LDB(c, TK, t); p.ADDI(t, 1); p.STB(c, TK, t)
+    p.JMP("gq3")
+    p.label("gq3b"); p.ADDI(NT, 1)
+    p.label("gq4"); p.STB(TBN, TK, INS); p.LDI(j, 0); p.LDI(u, 0)              # the text: dir part, name
+    p.label("gq5"); p.CMP(u, D0); p.JZ("gq6"); p.LDB(c, DP, u); call("tbput"); p.ADDI(u, 1); p.JMP("gq5")
+    p.label("gq6"); p.LDI(u, 0)
+    p.label("gq7"); p.CMP(u, XN); p.JZ("gq8"); p.LDB(c, X, u); call("tbput"); p.ADDI(u, 1); p.JMP("gq7")
+    p.label("gq8"); p.MOV(t, INS); p.ADDI(t, NTOK); p.STB(j, TK, t); p.ADDI(t, NTOK); p.STB(Z0, TK, t)
+    p.ADDI(t, NTOK); p.STB(Z0, TK, t); p.ADDI(MC, 1); p.JMP("gq1")
+    p.label("gq9"); p.MOV(GT, INS)
+    p.label("gx9"); p.RET()
+    # gm: does X, XN match the pattern PT, PTN (* and ?)? -> r
+    p.label("gm"); p.LDI(gp, 0); p.LDI(gs, 0); p.LDI(gst, 255)
+    p.label("gm1"); p.CMP(gs, XN); p.JZ("gm6"); p.CMP(gp, PTN); p.JZ("gm4")
+    p.LDB(c, PT, gp); p.CMPI(c, ord("*")); p.JZ("gm3"); p.CMPI(c, ord("?")); p.JZ("gm2")
+    p.LDB(t, X, gs); p.CMP(c, t); p.JNZ("gm4")
+    p.label("gm2"); p.ADDI(gp, 1); p.ADDI(gs, 1); p.JMP("gm1")
+    p.label("gm3"); p.MOV(gst, gp); p.MOV(gmk, gs); p.ADDI(gp, 1); p.JMP("gm1")
+    p.label("gm4"); p.CMPI(gst, 255); p.JZ("gm8"); p.MOV(gp, gst); p.ADDI(gp, 1); p.ADDI(gmk, 1); p.MOV(gs, gmk); p.JMP("gm1")
+    p.label("gm6"); p.CMP(gp, PTN); p.JZ("gm7"); p.LDB(c, PT, gp); p.CMPI(c, ord("*")); p.JNZ("gm8"); p.ADDI(gp, 1); p.JMP("gm6")
+    p.label("gm7"); p.LDI(r, 1); p.RET()
+    p.label("gm8"); p.LDI(r, 0); p.RET()
 
     # src: the command's text input -> OUT? no: into IN (args' files concatenated) unless no args; ERR on a bad file
     # (files are copied into the IN buffer so every command reads IN, INN)
@@ -364,7 +458,7 @@ def build(base=CODE):
     p.CMPI(r, 1); p.JZ("gr4"); p.ADDI(u, 1); p.JMP("gr3")
     p.label("gr4"); p.CMPI(GV, 0); p.JNZ("gr2")                                    # a match
     p.CMPI(GO, 0); p.JZ("grh"); p.CMPI(GC, 0); p.JNZ("grh"); p.CMPI(GQ, 0); p.JNZ("grh")
-    p.CMPI(GN, 0); p.JZ("gr2"); p.ADDI(LCT, 1)
+    p.CMPI(GN, 0); p.JZ("grh"); p.ADDI(LCT, 1)
     p.MOV(X, G); p.MOV(X + 1, G + 1); p.MOV(XN, GN); call("outl")                               # -o: the match,
     p.ADD(u, GN); p.JMP("gr3")                                                                   # then on past it
     p.label("grn"); p.CMPI(GV, 0); p.JZ("gr2")                                     # no match
@@ -475,9 +569,10 @@ def build(base=CODE):
     p.label("nb1"); call("nextl"); p.CMPI(r, 0); p.JZ("ca9"); p.ADDI(BI, 1); p.MOV(t, BI); call("num")
     p.MOV(c, SP); call("out"); call("outl"); p.JMP("nb1")
     # tr SET1 SET2 (standard input)
-    p.label("c_tr"); p.CMPI(AC, 3); p.JNC("tr0"); ldp(F, "m_tr"); call("errm"); p.RET()
+    p.label("c_tr"); p.CMPI(AC, 3); p.JNC("tr0")
+    p.label("trm"); ldp(F, "m_tr"); call("errm"); p.RET()
     p.label("tr0"); p.MOV(TI, A0); p.ADDI(TI, 1); call("tok"); p.MOV(G, X); p.MOV(G + 1, X + 1); p.MOV(GN, XN)
-    p.ADDI(TI, 1); call("tok"); p.MOV(W, X); p.MOV(W + 1, X + 1); p.MOV(WN, XN); p.LDI(i, 0)
+    p.ADDI(TI, 1); call("tok"); p.MOV(W, X); p.MOV(W + 1, X + 1); p.MOV(WN, XN); p.CMPI(WN, 0); p.JZ("trm"); p.LDI(i, 0)
     p.label("tr1"); p.CMP(i, INN); p.JZ("ca9"); p.LDB(c, IN, i); p.ADDI(i, 1); p.LDI(u, 0)
     p.label("tr2"); p.CMP(u, GN); p.JZ("tr4"); p.LDB(t, G, u); p.CMP(t, c); p.JZ("tr3"); p.ADDI(u, 1); p.JMP("tr2")
     p.label("tr3"); p.CMP(u, WN); p.JC("tr3b"); p.MOV(u, WN); p.ADDI(u, 0xFF)
@@ -512,6 +607,16 @@ def build(base=CODE):
     # true, false
     p.label("c_false"); p.LDI(CST, 1)
     p.label("c_true"); p.JMP("ca9")
+    # rm: files in /tmp
+    p.label("c_rm"); p.CMPI(AC, 1); p.JNZ("rm0"); ldp(F, "m_rm"); call("errm"); p.RET()
+    p.label("rm0"); p.MOV(S1, A0); p.ADDI(S1, 1)
+    p.label("rm1"); p.CMP(S1, S2); p.JZ("ca9"); p.MOV(TI, S1); call("tok"); p.MOV(W, X); p.MOV(W + 1, X + 1); p.MOV(WN, XN)
+    call("path"); call("slot"); p.CMPI(r, 1); p.JNZ("rm3")
+    p.MOV(t, k); p.ADD(t, k); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t); p.ADD(t, t)
+    p.MOV(Y, TN); p.MOV(Y + 1, TN + 1); p.ADDP(Y, t); p.LDI(i, 0); p.STB(Z0, Y, i); p.ADDI(S1, 1); p.JMP("rm1")
+    p.label("rm3"); call("find"); p.MOV(X, W); p.MOV(X + 1, W + 1); p.MOV(XN, WN); ldp(F, "m_ro"); p.CMPI(r, 1); p.JZ("rm5")
+    call("isdir"); p.MOV(X, W); p.MOV(X + 1, W + 1); p.MOV(XN, WN); ldp(F, "m_nofile"); p.CMPI(r, 0); p.JZ("rm5"); ldp(F, "m_isdir")
+    p.label("rm5"); call("err"); p.RET()
     # more, less: cat, and the pager if they are the last command (MOD)
     p.label("c_more"); call("c_cat"); p.LDI(MOD, 1); p.RET()
     p.label("c_less"); call("c_cat"); p.LDI(MOD, 2); p.RET()
@@ -542,7 +647,8 @@ def build(base=CODE):
     p.label("lsb"); p.MOV(W, X); p.MOV(W + 1, X + 1); p.MOV(WN, XN); call("path"); call("isdir"); p.CMPI(r, 1); p.JZ("lsd")
     p.MOV(X, W); p.MOV(X + 1, W + 1); p.MOV(XN, WN); call("rdx"); p.CMPI(ERR, 0); p.JNZ("ca9")
     p.MOV(X, W); p.MOV(X + 1, W + 1); p.MOV(XN, WN); call("outl"); p.JMP("lsn")
-    p.label("lsd")                                                       # names under PATH + "/" into IN, sorted out
+    p.label("lsd"); call("names"); p.JMP("lsn")
+    p.label("names")                                                     # names under PATH + "/" into IN, sorted out
     p.LDI(c, ord("/")); p.STB(c, PP, PN); p.ADDI(PN, 1); p.LDI(INN, 0)
     p.MOV(X, PP); p.MOV(X + 1, PP + 1); p.MOV(XN, PN)
     ldp(D, "files"); p.LDI(u, 1); call("lsl"); ldp(D, "dirs"); p.LDI(u, 0); call("lsl")
@@ -552,7 +658,7 @@ def build(base=CODE):
     p.MOV(Y, TN); p.MOV(Y + 1, TN + 1); p.ADDP(Y, t); p.LDI(i, 0); p.LDB(YN, Y, i); p.ADDP(Y, ONE)
     p.CMPI(YN, 0); p.JZ("lst2"); p.MOV(k, u); call("lsname"); p.MOV(u, k)
     p.label("lst2"); p.ADDI(u, 1); p.JMP("lst")
-    p.label("lss"); p.MOV(G, A0); call("sortin"); p.MOV(A0, G)
+    p.label("lss"); p.MOV(G, A0); call("sortin"); p.MOV(A0, G); p.RET()
     p.label("lsn"); p.CMPI(S1, 0xFF); p.JZ("ca9"); p.ADDI(S1, 1); p.JMP("lsa")
     # lsl: each entry of the table at D (u = 1: files, with contents to skip)
     p.label("lsl"); p.LDI(i, 0); p.LDB(YN, D, i); p.CMPI(YN, 0); p.JZ("ll9")
@@ -630,6 +736,16 @@ TESTS = SH.SESSION + [
     "frob || echo $?", "grep -o r todo > /tmp/r && wc -l /tmp/r", "grep -q i fruit | wc && echo yes",
     "clear; echo top", "echo x; clear", "ls | clear", "clear > /tmp/c", "seq 12 | more; echo done", [32],
     "seq 3 | less && echo after", [ord("q")], "grep -v $? todo", "echo $?$?",
+    'echo "a  b | c"', "echo 'x;y' z", 'grep "port doom" ~/todo', 'echo "unclosed', "echo \"it's\" 'say \"hi\"'",
+    'echo ""', 'cd ""; pwd', "cd", 'tr a ""', 'echo "$?"',
+    "ls /etc/p*", "cat ~/f*", "ls ~/*o*", "cd ~; ls ?????", "echo *.txt", 'echo "*"', "echo /proc/*", "echo ../*",
+    "ls /*/c*", "echo * | wc", "wc -l /etc/*", "grep -c a /etc/*", "echo ~ ~/x a~", "cd ~/..; pwd", "echo f* *t",
+    "echo hi > /tmp/a; echo more >> /tmp/a; cat /tmp/a", "seq 3 >> /tmp/new; cat /tmp/new", "rm /tmp/a; ls /tmp",
+    "rm /etc/motd", "rm /tmp/zz", "rm", "rm /tmp", "rm /tmp/new /etc/passwd; ls /tmp", "rm /tmp/*; ls /tmp | wc -l",
+    "echo 1 > /tmp/a", "echo 2 > /tmp/b", "echo 3 > /tmp/c", "echo 4 > /tmp/d", "echo 5 > /tmp/e", "echo 6 > /tmp/f",
+    "echo 7 > /tmp/g", "rm /tmp/c; echo 7 > /tmp/g; cat /tmp/*", "rm /tmp/*",
+    "echo one", "echo two", [K_UP, K_EXE], [K_UP, K_UP, K_UP, K_DOWN, K_EXE], [K_UP, K_UP, K_UP, K_UP, K_UP, K_EXE],
+    [ord("x"), K_UP, K_DOWN, K_DOWN, ord("p"), ord("w"), ord("d"), K_EXE], [K_UP, K_DEL, K_DEL, ord("s"), K_EXE],
 ]
 
 
