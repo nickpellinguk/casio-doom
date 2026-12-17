@@ -173,19 +173,24 @@ class Term:
     def write(self, s):
         for ch in s: self.put(ch)
 
+    def bs(self):
+        if self.c == 0:
+            if self.r == 0: return
+            self.r -= 1; self.c = COLS
+        self.c -= 1; self.grid[self.r][self.c] = " "
+
     def clear(self):
         self.grid = [[" "] * COLS for _ in range(ROWS)]; self.r = self.c = 0
 
     def image(self, cursor=True):
+        g = [row[:] for row in self.grid]
+        if cursor and self.c < COLS: g[self.r][self.c] = "_"          # the cursor: a "_" in its cell
         img = np.zeros((64, 96), np.uint8)
         for r in range(ROWS):
             for c in range(COLS):
-                for x, col in enumerate(glyph_cols(self.grid[r][c])):
+                for x, col in enumerate(glyph_cols(g[r][c])):
                     for k in range(5):
                         if col >> k & 1: img[U.Y0[r] + k, 4 * c + x] = 1
-        if cursor:
-            r, c = (self.r, self.c) if self.c < COLS else (min(self.r + 1, ROWS - 1), 0)
-            img[U.Y0[r] + 5, 4 * c:4 * c + 3] = 1
         return img
 
 
