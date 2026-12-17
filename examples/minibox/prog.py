@@ -13,6 +13,7 @@ VARS, STACK, LINE, BUF0, BUF1, PATH, CWD, TOKS = 0x4000, 0x4080, 0x4100, 0x4200,
 SORTS, SORTL = 0x5200, 0x5300                           # sort: line starts, lengths
 TMPN, TMPL, TMPD, NSLOT = 0x4700, 0x4800, 0x4900, 6         # /tmp: slot names [n, path], lengths, data pages
 INMAX, NTOK, PAGE = 60, 16, 9
+QM = LINE + 200                                          # the "$?" text: the last status
 CODE = 0x8010                                             # the program (in ROM)
 
 CMDS = ["echo", "pwd", "cd", "ls", "cat", "grep", "wc", "head", "rev", "sort", "uniq", "uname", "help", "clear",
@@ -50,6 +51,7 @@ def build(base=CODE):
     BQ, BN, BI, BF, S1X = V("BQ", 2), V("BN"), V("BI"), V("BF"), V("S1X")
     SA, SB, GV, GC = V("SA", 2), V("SB", 2), V("GV"), V("GC")
     MOD, TOP, GO = V("MOD"), V("TOP"), V("GO")
+    ST, CST, SEP, PS, GQ = V("ST"), V("CST"), V("SEP"), V("PS"), V("GQ")
     lab = iter(range(10 ** 6))
     L = lambda: f"_{next(lab)}"
 
@@ -57,7 +59,7 @@ def build(base=CODE):
     def call(x): p.CALL(x)
 
     # ------------------------------------------------ start
-    p.LDI(Z0, 0); p.LDI(ONE, 1); p.LDI(NL, 10); p.LDI(SP, 32)
+    p.LDI(Z0, 0); p.LDI(ONE, 1); p.LDI(NL, 10); p.LDI(SP, 32); p.LDI(ST, 0)
     ldp(LN, LINE); ldp(TK, TOKS); ldp(TN, TMPN); ldp(TL, TMPL); ldp(CW, CWD); ldp(PP, PATH); ldp(SA, SORTS); ldp(SB, SORTL)
     p.LDI(i, 0); p.LDI(t, 0)
     p.label("clrs"); p.STB(t, TL, i); p.ADDI(i, 1); p.CMPI(i, NSLOT); p.JNZ("clrs")
@@ -84,20 +86,43 @@ def build(base=CODE):
     p.label("rlx"); p.PUTC(NL)
     call("parse")
     p.CMPI(NT, 0); p.JZ("loop")
+    call("synck"); p.CMPI(r, 1); p.JZ("ml0")
+    ldp(F, "m_syntax"); p.LDI(i, 0); p.LDB(FN, F, i); p.ADDP(F, ONE); call("puts"); p.PUTC(NL); p.LDI(ST, 1); p.JMP("loop")
+    p.label("ml0"); p.LDI(TI, 0); p.LDI(SEP, 3)                       # pipelines, each after ; && or ||
+    p.label("pl"); p.CMPI(SEP, 4); p.JNZ("pl1"); p.CMPI(ST, 0); p.JNZ("nextpl"); p.JMP("run")
+    p.label("pl1"); p.CMPI(SEP, 5); p.JNZ("run"); p.CMPI(ST, 0); p.JZ("nextpl")
+    p.label("run"); p.MOV(c, ST); p.ADDI(c, ord("0")); p.LDI(t, QM - LINE); p.STB(c, LN, t)   # $?
     call("exec")
-    p.CMPI(ERR, 2); p.JNZ("lpr"); p.CLS(); p.JMP("loop")              # clear
+    p.LDI(ST, 1); p.CMPI(ERR, 1); p.JZ("run2"); p.LDI(ST, 0); p.CMPI(ERR, 2); p.JZ("run2"); p.MOV(ST, CST)
+    p.label("run2"); p.CMPI(ERR, 2); p.JNZ("lpr"); p.CLS(); p.JMP("nextpl")              # clear
     p.label("lpr"); p.MOV(F, OUT); p.MOV(F + 1, OUT + 1); p.MOV(FN, OUTN)
     p.CMPI(ERR, 0); p.JNZ("lpp"); p.CMPI(MOD, 1); p.JZ("more"); p.CMPI(MOD, 2); p.JZ("less")
-    p.label("lpp"); call("puts"); p.JMP("loop")
+    p.label("lpp"); call("puts")
+    p.label("nextpl"); p.CMP(TI, NT); p.JZ("loop"); call("tok"); p.ADDI(TI, 1); p.CMPI(k, 3); p.JC("nextpl")
+    p.MOV(SEP, k); p.JMP("pl")
+
+    # synck: r = 1 if the tokens make a line: [cmd {| cmd} [> word]] joined by ; && ||, no lone &
+    p.label("synck"); p.LDI(t, 0); p.LDI(TI, 0)              # t: 0 want a command, 1 in one, 2 want the file, 3 after
+    p.label("sy1"); p.CMP(TI, NT); p.JZ("sy8"); p.MOV(u, TI); p.ADDI(u, 2 * NTOK); p.LDB(k, TK, u); p.ADDI(TI, 1)
+    p.CMPI(k, 6); p.JZ("syb"); p.CMPI(k, 3); p.JC("sy2")
+    p.CMPI(t, 1); p.JZ("sy0"); p.CMPI(t, 3); p.JNZ("syb")
+    p.label("sy0"); p.LDI(t, 0); p.JMP("sy1")
+    p.label("sy2"); p.CMPI(k, 0); p.JZ("sy4"); p.CMPI(t, 1); p.JNZ("syb"); p.LDI(t, 0)
+    p.CMPI(k, 1); p.JZ("sy1"); p.LDI(t, 2); p.JMP("sy1")
+    p.label("sy4"); p.CMPI(t, 3); p.JZ("syb"); p.CMPI(t, 2); p.JNZ("sy5"); p.LDI(t, 3); p.JMP("sy1")
+    p.label("sy5"); p.LDI(t, 1); p.JMP("sy1")
+    p.label("sy8"); p.LDI(r, 1); p.CMPI(t, 1); p.JZ("sy9"); p.CMPI(t, 3); p.JZ("sy9")
+    p.label("syb"); p.LDI(r, 0)
+    p.label("sy9"); p.RET()
 
     # more: OUT with a --more-- prompt after every LCT lines (BN: lines allowed)
     p.label("more"); p.LDI(LCT, 0); p.LDI(BN, PAGE); p.LDI(i, 0)
-    p.label("mo1"); p.CMP(i, FN); p.JZ("loop"); p.CMP(LCT, BN); p.JNZ("mo3")
+    p.label("mo1"); p.CMP(i, FN); p.JZ("nextpl"); p.CMP(LCT, BN); p.JNZ("mo3")
     ldp(G, "m_more"); p.LDI(j, 0)
     p.label("mo2"); p.LDB(c, G, j); p.PUTC(c); p.ADDI(j, 1); p.CMPI(j, 8); p.JNZ("mo2")
     p.KEY(c)
     p.label("mo2b"); p.BS(); p.ADDI(j, 0xFF); p.JNZ("mo2b")
-    p.CMPI(c, K_AC); p.JZ("loop"); p.CMPI(c, ord("q")); p.JZ("loop")
+    p.CMPI(c, K_AC); p.JZ("nextpl"); p.CMPI(c, ord("q")); p.JZ("nextpl")
     p.LDI(LCT, 0); p.LDI(BN, PAGE); p.CMPI(c, K_EXE); p.JZ("mo2c"); p.CMPI(c, K_DOWN); p.JNZ("mo3")
     p.label("mo2c"); p.LDI(BN, 1)
     p.label("mo3"); p.LDB(c, F, i); p.PUTC(c); p.ADDI(i, 1); p.CMPI(c, 10); p.JNZ("mo1"); p.ADDI(LCT, 1); p.JMP("mo1")
@@ -124,7 +149,7 @@ def build(base=CODE):
     p.CMP(k, u); p.JC("le7b"); p.MOV(TOP, u); p.JMP("le1")
     p.label("le7b"); p.MOV(TOP, k); p.JMP("le1")
     p.label("le7z"); p.LDI(TOP, 0); p.JMP("le1")
-    p.label("le9"); p.LOAD(); p.JMP("loop")
+    p.label("le9"); p.LOAD(); p.JMP("nextpl")
 
     # puts: F, FN to the terminal
     p.label("puts"); p.LDI(i, 0)
@@ -138,12 +163,17 @@ def build(base=CODE):
     p.CMPI(c, 32); p.JNZ("pa2"); p.ADDI(i, 1); p.JMP("pa1")
     p.label("pa2"); p.CMPI(NT, NTOK); p.JZ("pa9")
     p.STB(i, TK, NT); p.LDI(k, 0)
-    p.CMPI(c, ord("|")); p.JNZ("pa3"); p.LDI(k, 1); p.JMP("pa4")
-    p.label("pa3"); p.CMPI(c, ord(">")); p.JNZ("pa5"); p.LDI(k, 2)
+    p.MOV(u, c)                                                       # kinds: 1 | 2 > 3 ; 4 && 5 || 6 &
+    p.CMPI(c, ord("|")); p.JNZ("pa3"); p.LDI(k, 1); p.LDI(t, 5); p.JMP("pad")
+    p.label("pa3"); p.CMPI(c, ord("&")); p.JNZ("pa3b"); p.LDI(k, 6); p.LDI(t, 4); p.JMP("pad")
+    p.label("pa3b"); p.CMPI(c, ord(">")); p.JNZ("pa3c"); p.LDI(k, 2); p.JMP("pa4")
+    p.label("pa3c"); p.CMPI(c, ord(";")); p.JNZ("pa5"); p.LDI(k, 3)
     p.label("pa4"); p.LDI(j, 1); p.ADDI(i, 1); p.JMP("pa8")
-    p.label("pa5"); p.LDI(j, 0)                                       # a word: to space, |, > or the end
+    p.label("pad"); p.LDI(j, 1); p.ADDI(i, 1); p.CMP(i, n); p.JZ("pa8"); p.LDB(c, LN, i); p.CMP(c, u); p.JNZ("pa8")
+    p.MOV(k, t); p.LDI(j, 2); p.ADDI(i, 1); p.JMP("pa8")                # || or &&
+    p.label("pa5"); p.LDI(j, 0)                                       # a word: to space, | > ; & or the end
     p.label("pa6"); p.CMP(i, n); p.JZ("pa8"); p.LDB(c, LN, i)
-    for ch in " |>": p.CMPI(c, ord(ch)); p.JZ("pa8")
+    for ch in " |>;&": p.CMPI(c, ord(ch)); p.JZ("pa8")
     p.ADDI(i, 1); p.ADDI(j, 1); p.JMP("pa6")
     p.label("pa8"); p.MOV(t, NT); p.ADDI(t, NTOK); p.STB(j, TK, t); p.ADDI(t, NTOK); p.STB(k, TK, t)
     p.ADDI(NT, 1); p.JMP("pa1")
@@ -151,7 +181,10 @@ def build(base=CODE):
 
     # tok: token TI -> X, XN; kind in k
     p.label("tok"); p.LDB(t, TK, TI); ldp(X, LINE); p.ADDP(X, t)
-    p.MOV(t, TI); p.ADDI(t, NTOK); p.LDB(XN, TK, t); p.ADDI(t, NTOK); p.LDB(k, TK, t); p.RET()
+    p.MOV(t, TI); p.ADDI(t, NTOK); p.LDB(XN, TK, t); p.ADDI(t, NTOK); p.LDB(k, TK, t)
+    p.CMPI(XN, 2); p.JNZ("tk9"); p.LDI(t, 0); p.LDB(t, X, t); p.CMPI(t, ord("$")); p.JNZ("tk9")       # $?: the status
+    p.LDI(t, 1); p.LDB(t, X, t); p.CMPI(t, ord("?")); p.JNZ("tk9"); ldp(X, QM); p.LDI(XN, 1)
+    p.label("tk9"); p.RET()
 
     # out: c to OUT (at most 255 bytes); outx: X, XN; outm: the message at F (n, chars)
     p.label("out"); p.CMPI(OUTN, 255); p.JZ("out1"); p.STB(c, OUT, OUTN); p.ADDI(OUTN, 1)
@@ -222,14 +255,14 @@ def build(base=CODE):
     p.label("sl8"); p.LDI(r, 0); p.RET()
 
     # ------------------------------------------------ exec: the tokens, as a pipeline
-    p.label("exec"); p.LDI(ERR, 0); p.LDI(TI, 0)
+    p.label("exec"); p.LDI(ERR, 0); p.MOV(PS, TI)                       # the pipeline at TI
     ldp(IN, BUF0); ldp(OUT, BUF1); p.LDI(INN, 0)
-    p.label("ex1"); p.MOV(A0, TI); p.LDI(MOD, 0)
+    p.label("ex1"); p.MOV(A0, TI); p.LDI(MOD, 0); p.LDI(CST, 0)
     p.label("ex2"); p.CMP(TI, NT); p.JZ("ex3"); call("tok"); p.CMPI(k, 0); p.JNZ("ex3"); p.ADDI(TI, 1); p.JMP("ex2")
     p.label("ex3"); p.MOV(AC, TI); p.SUB(AC, A0); p.LDI(OUTN, 0)
     p.CMPI(AC, 0); p.JNZ("ex4"); ldp(F, "m_syntax"); call("errm"); p.RET()
     p.label("ex4"); call("cmd"); p.CMPI(ERR, 0); p.JNZ("ex9")
-    p.CMP(TI, NT); p.JZ("ex9"); call("tok"); p.ADDI(TI, 1)
+    p.CMP(TI, NT); p.JZ("ex9"); call("tok"); p.CMPI(k, 3); p.JNC("ex9"); p.ADDI(TI, 1)
     p.CMPI(k, 1); p.JNZ("ex5")
     p.MOV(t, IN); p.MOV(u, IN + 1); p.MOV(IN, OUT); p.MOV(IN + 1, OUT + 1); p.MOV(OUT, t); p.MOV(OUT + 1, u)
     p.MOV(INN, OUTN); p.JMP("ex1")
@@ -315,10 +348,11 @@ def build(base=CODE):
     p.label("ca1"); p.CMP(i, INN); p.JZ("ca9"); p.LDB(c, IN, i); call("out"); p.ADDI(i, 1); p.JMP("ca1")
     p.label("ca9"); p.MOV(TI, S2); p.RET()
     # grep
-    p.label("c_grep"); p.LDI(GV, 0); p.LDI(GC, 0); p.LDI(GO, 0)
+    p.label("c_grep"); p.LDI(GV, 0); p.LDI(GC, 0); p.LDI(GO, 0); p.LDI(GQ, 0)
     p.label("gf"); ldp(Y, "m_dv"); call("flag"); p.CMPI(r, 1); p.JNZ("gf2"); p.LDI(GV, 1); p.JMP("gf")
     p.label("gf2"); ldp(Y, "m_dc"); call("flag"); p.CMPI(r, 1); p.JNZ("gf2o"); p.LDI(GC, 1); p.JMP("gf")
-    p.label("gf2o"); ldp(Y, "m_do"); call("flag"); p.CMPI(r, 1); p.JNZ("gf3"); p.LDI(GO, 1); p.JMP("gf")
+    p.label("gf2o"); ldp(Y, "m_do"); call("flag"); p.CMPI(r, 1); p.JNZ("gf2q"); p.LDI(GO, 1); p.JMP("gf")
+    p.label("gf2q"); ldp(Y, "m_dq"); call("flag"); p.CMPI(r, 1); p.JNZ("gf3"); p.LDI(GQ, 1); p.JMP("gf")
     p.label("gf3"); p.CMPI(AC, 1); p.JNZ("gr1"); ldp(F, "m_nopat"); call("errm"); p.RET()
     p.label("gr1"); p.MOV(TI, A0); p.ADDI(TI, 1); call("tok"); p.MOV(G, X); p.MOV(G + 1, X + 1); p.MOV(GN, XN)
     p.ADDI(A0, 1); call("src"); p.ADDI(A0, 0xFF); p.CMPI(ERR, 0); p.JNZ("ca9"); p.LDI(i, 0); p.LDI(LCT, 0)
@@ -329,13 +363,16 @@ def build(base=CODE):
     p.MOV(k, i); call("pre"); p.MOV(i, k)
     p.CMPI(r, 1); p.JZ("gr4"); p.ADDI(u, 1); p.JMP("gr3")
     p.label("gr4"); p.CMPI(GV, 0); p.JNZ("gr2")                                    # a match
-    p.CMPI(GC, 0); p.JNZ("grh"); p.CMPI(GO, 0); p.JZ("grh")
-    p.CMPI(GN, 0); p.JZ("gr2"); p.MOV(X, G); p.MOV(X + 1, G + 1); p.MOV(XN, GN); call("outl")     # -o: the match,
+    p.CMPI(GO, 0); p.JZ("grh"); p.CMPI(GC, 0); p.JNZ("grh"); p.CMPI(GQ, 0); p.JNZ("grh")
+    p.CMPI(GN, 0); p.JZ("gr2"); p.ADDI(LCT, 1)
+    p.MOV(X, G); p.MOV(X + 1, G + 1); p.MOV(XN, GN); call("outl")                               # -o: the match,
     p.ADD(u, GN); p.JMP("gr3")                                                                   # then on past it
     p.label("grn"); p.CMPI(GV, 0); p.JZ("gr2")                                     # no match
-    p.label("grh"); p.CMPI(GC, 0); p.JZ("grp"); p.ADDI(LCT, 1); p.JMP("gr2")
-    p.label("grp"); p.CMPI(GO, 0); p.JNZ("gr2"); p.MOV(X, Q); p.MOV(X + 1, Q + 1); p.MOV(XN, BN); call("outl"); p.JMP("gr2")
-    p.label("gre"); p.CMPI(GC, 0); p.JZ("ca9"); p.MOV(t, LCT); call("num"); p.MOV(c, NL); call("out"); p.JMP("ca9")
+    p.label("grh"); p.ADDI(LCT, 1); p.CMPI(GC, 0); p.JNZ("gr2"); p.CMPI(GQ, 0); p.JNZ("gr2")    # a line to show
+    p.CMPI(GO, 0); p.JNZ("gr2"); p.MOV(X, Q); p.MOV(X + 1, Q + 1); p.MOV(XN, BN); call("outl"); p.JMP("gr2")
+    p.label("gre"); p.CMPI(LCT, 0); p.JNZ("ge1"); p.LDI(CST, 1)                      # nothing found: status 1
+    p.label("ge1"); p.CMPI(GQ, 0); p.JNZ("ca9"); p.CMPI(GC, 0); p.JZ("ca9")
+    p.MOV(t, LCT); call("num"); p.MOV(c, NL); call("out"); p.JMP("ca9")
     # flag: is the first argument the 2-character option at Y? Then r = 1, and it is dropped from argv
     p.label("flag"); p.LDI(r, 0); p.CMPI(AC, 1); p.JZ("fg9"); p.MOV(TI, A0); p.ADDI(TI, 1); call("tok")
     p.LDI(YN, 2); call("eq"); p.CMPI(r, 1); p.JNZ("fg9"); p.ADDI(A0, 1); p.ADDI(AC, 0xFF)
@@ -473,7 +510,8 @@ def build(base=CODE):
     p.label("sq4"); p.MOV(t, BI); call("num"); p.MOV(c, NL); call("out"); p.CMP(BI, BN); p.JZ("ca9"); p.ADDI(BI, 1); p.JMP("sq4")
     p.label("sqb"); ldp(F, "m_seq"); call("errm"); p.RET()
     # true, false
-    p.label("c_true"); p.label("c_false"); p.JMP("ca9")
+    p.label("c_false"); p.LDI(CST, 1)
+    p.label("c_true"); p.JMP("ca9")
     # more, less: cat, and the pager if they are the last command (MOD)
     p.label("c_more"); call("c_cat"); p.LDI(MOD, 1); p.RET()
     p.label("c_less"); call("c_cat"); p.LDI(MOD, 2); p.RET()
@@ -494,7 +532,9 @@ def build(base=CODE):
     # help
     p.label("c_help"); ldp(F, "m_help"); call("outm"); p.MOV(TI, S2); p.RET()
     # clear: only as the whole line
-    p.label("c_clear"); p.CMPI(NT, 1); p.JNZ("cmnf"); p.LDI(ERR, 2); p.RET()
+    p.label("c_clear"); p.CMP(A0, PS); p.JNZ("cmnf"); p.CMPI(AC, 1); p.JNZ("cmnf")      # the whole pipeline
+    p.CMP(S2, NT); p.JZ("clr1"); p.MOV(TI, S2); call("tok"); p.CMPI(k, 3); p.JC("cmnf")
+    p.label("clr1"); p.LDI(ERR, 2); p.MOV(TI, S2); p.RET()
     # ls
     p.label("c_ls"); p.MOV(S1, A0); p.ADDI(S1, 1); p.CMP(S1, S2); p.JNZ("lsa")
     p.LDI(XN, 1); ldp(X, "m_dot"); p.LDI(S1, 0xFF); p.JMP("lsb")
@@ -533,7 +573,7 @@ def build(base=CODE):
     p.data("files", files_blob()); p.data("dirs", dirs_blob())
     p.data("cmds", b"".join(bytes([len(x)]) + x.encode() for x in CMDS))
     for k_, s in MSG.items(): p.data("m_" + k_, bytes([len(s)]) + s.encode())
-    p.data("m_dasha", b"-a"); p.data("m_dv", b"-v"); p.data("m_dc", b"-c"); p.data("m_dr", b"-r"); p.data("m_do", b"-o"); p.data("m_dl", b"-l"); p.data("m_more", b"--more--"); p.data("m_end", b"(end)"); p.data("m_colon", b":"); p.data("m_dot", b".")
+    p.data("m_dasha", b"-a"); p.data("m_dv", b"-v"); p.data("m_dc", b"-c"); p.data("m_dr", b"-r"); p.data("m_do", b"-o"); p.data("m_dq", b"-q"); p.data("m_dl", b"-l"); p.data("m_more", b"--more--"); p.data("m_end", b"(end)"); p.data("m_colon", b":"); p.data("m_dot", b".")
     motd = SH.ROMFS["/etc/motd"]; p.data("motd", bytes([len(motd)]) + motd.encode())
     return p
 
@@ -583,6 +623,13 @@ TESTS = SH.SESSION + [
     "echo strawberry | grep -o r | wc -l", "echo strawberry | grep -o r", "grep -o ap fruit", "grep -o p fruit | wc",
     "echo aaaa | grep -o aa", "grep -o -c p fruit", "grep -v -o p fruit", "wc -l fruit todo", "cat todo | wc -l",
     "wc -l", "grep -o",
+    "grep -q kiwi fruit && echo yum", "cat nothing || echo missing", "false; echo $?", "true; echo $?",
+    "grep -q x fruit; echo $?", "echo a &&", "echo a & b", "false && echo no; echo $?",
+    "false || false && echo no || echo yes", "cd /tmp; pwd; cd", "grep -c x fruit; echo $?", "echo $? $?",
+    "echo a;echo b&&echo c||echo d", "; ls", "echo a ;; echo b", "echo a > /tmp/q x", "echo hi > ; ls",
+    "frob || echo $?", "grep -o r todo > /tmp/r && wc -l /tmp/r", "grep -q i fruit | wc && echo yes",
+    "clear; echo top", "echo x; clear", "ls | clear", "clear > /tmp/c", "seq 12 | more; echo done", [32],
+    "seq 3 | less && echo after", [ord("q")], "grep -v $? todo", "echo $?$?",
 ]
 
 
