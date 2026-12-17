@@ -34,11 +34,25 @@ def rev_suf(y):
     return bytes(nat[::-1])
 
 
+def rev_rec(b):
+    """A teapot record with each column's bytes stored bottom band first."""
+    out = bytearray(b[:2]); i = 2
+    for _ in range(b[1]):
+        if b[i] == 0xFF: out.append(0xFF); i += 1; continue
+        yt, yb = b[i], b[i + 1]; n = (yb >> 3) - (yt >> 3) + 1
+        out += bytes([yt, yb]) + b[i + 2:i + 2 + n][::-1]; i += 2 + n
+    assert i == len(b)
+    return bytes(out)
+
+
 def tables():
-    t = bytes(sum(P.BIT[i] for i in range(8) if v & (0x80 >> i)) for v in range(256))   # natural -> LCD
-    tn = bytes(0xFF ^ x for x in t)                                                       # natural mask -> ~LCD
-    suf = b"".join(rev_suf(y) for y in range(72))
-    nsuf = bytes(0xFF ^ x for x in suf)
+    t = bytearray(256)
+    for y in range(72): t[y] = 32 * (y & 7) + (y >> 3); t[0x80 + y] = y >> 3   # window offset; y >> 3
+    t = bytes(t)
+    suf = bytearray(256)                     # rows >= y (band 7 first) = the 8 bytes at suf + t[y]
+    for r in range(8): suf[32 * r:32 * r + 16] = bytes([0xFF] * 7 + [0xFF >> r] + [0] * 8)
+    suf = bytes(suf); nsuf = bytes(0xFF ^ x for x in suf)
+    tn = None
     m8 = bytearray(256)
     for i in range(96): m8[i] = (8 * i) & 0xFF; m8[0x80 + i] = (8 * i) >> 8
     return t, tn, suf, nsuf, bytes(m8)
@@ -112,47 +126,40 @@ def emit(a, A, stop_after=None):
     mov11(a, 0x6F, 0x60); a.sb(0x6F, 0xFF); a.jmp("cnext8", cc="NZ", neg=True)   # $FF: nothing here
     a.ldm(0x62, 0x62, ireg=1)                                        # ybot
     # nb = (ybot >> 3) - (ytop >> 3) + 1; b0 = ytop >> 3 (bank 0 $19)
-    for src, dst in ((0x60, 0x63), (0x62, 0x64)):
-        mov11(a, dst, src)
-        for _ in range(3): a.an(dst, 0xFF); a.rodm(dst, dst)
-    a.movrr0(0x19, 0x63); a.subrr(0x64, 0x19); a.sb(0x64, 0xFF)
-    mov11(a, 0x6F, 0x61); a.sb(0x6F, 0xFE); a.jmp("chide", cc="NZ", neg=True)
-    # the column's bytes into CB (band j at CB + 7 - j), then into $00-$07
-    a.ldw(0, CB - 9); a.stm(Z, Z + 7, ireg=0); a.stm(Z, Z + 7, ireg=0)
-    a.ld(0x65, (CB + 8) & 0xFF); a.subrr(0x65, 0x19); a.subrr(0x65, 0x20)
-    a.movrr0(0x38, 0x65); a.ld(0x78, CB >> 8)
-    a.label("ccp"); a.ldm(0x66, 0x66, ireg=1); a.stmd(0x66, 0x66, ireg=0); a.sb(0x64, 1); a.jmp("ccp", cc="NZ")
-    a.ldw(0, CB); a.ldm(0x00, 0x07, ireg=0, bank1=False)
+    a.ldw(0, A["T"] + 0x80); a.movrr0(0x1B, 0x60); a.ld_ro(0x63, 0x1B); a.movrr0(0x1B, 0x62); a.ld_ro(0x64, 0x1B)
+    # $63 = b0, $64 = b1; the data (band b1 first) starts at IY: step IY over its nb bytes
+    a.movrr(0x6B, 0x39); mov11(a, 0x6C, 0x79)
+    mov11(a, 0x6D, 0x64); a.movrr0(0x19, 0x63); a.subrr(0x6D, 0x19); a.sb(0x6D, 0xFF); a.movrr0(0x1D, 0x6D)
+    mov11(a, 0x6E, 0x6C); mov11(a, 0x6D, 0x6B); a.addrr(0x6D, 0x1D); a.jmp("cy1", cc="C", neg=True); a.sb(0x6E, 0xFF)
+    a.label("cy1"); a.movrr0(0x39, 0x6D); mov11(a, 0x79, 0x6E)
+    mov11(a, 0x6F, 0x61); a.sb(0x6F, 0xFE); a.jmp("cnext8", cc="NZ", neg=True)   # $FE: hidden
+    # bands 7..0 (shifted down kb bands) into $00-$07: from data + b1 + kb - 7
+    mov11(a, 0x6D, 0x64); a.addrr(0x6D, 0x20); a.movrr0(0x1D, 0x6D)
+    a.addrr(0x6B, 0x1D); a.jmp("cy2", cc="C", neg=True); a.sb(0x6C, 0xFF)
+    a.label("cy2"); a.movrr0(0x38, 0x6B); mov11(a, 0x78, 0x6C); a.sbw(0, 7); a.ldm(0x00, 0x07, ireg=0, bank1=False)
     a.movrr(0x67, 0x21); a.sb(0x67, 0); a.jmp("csh0", cc="NZ", neg=True)
     a.label("csh"); a.an(0x68, 0xFF); a.rodm(0x07, 0x00); a.sb(0x67, 1); a.jmp("csh", cc="NZ")
     a.label("csh0")
     a.addrr(0x60, 0x23)                                              # ytop += k
 
     def entry(idx, base, dst, bank1):
-        a.ldw(0, A["M8"]); a.movrr0(0x18, idx); a.ld_ro(0x6B, 0x18); a.ad(0x18, 0x80); a.ld_ro(0x6C, 0x18)
         assert base & 0xFF == 0
-        a.movrr0(0x38, 0x6B); a.sb(0x6C, (-(base >> 8)) & 0xFF); mov11(a, 0x78, 0x6C)
+        a.ldw(0, A["T"]); a.movrr0(0x18, idx); a.ld_ro(0x6B, 0x18); a.movrr0(0x38, 0x6B); a.ld(0x78, base >> 8)
         a.ldm(dst, dst + 7, ireg=0, bank1=bank1)
 
     mov11(a, 0x6F, 0x61); a.sb(0x6F, 0xFF); a.jmp("cnocut", cc="NZ", neg=True)
-    entry(0x61, A["NSUF"], 0x50, True); a.andm0(0x00, 0x50, 8)      # keep rows above the cut
-    entry(0x61, A["SUF"], 0x50, True)
-    mov11(a, 0x6E, 0x61); a.sb(0x6E, 0xFF)                           # cut + 1
-    entry(0x6E, A["NSUF"], 0x08, False); a.andm(0x50, 0x08, 8); a.orm0(0x00, 0x50, 8)   # the cut row dark
+    entry(0x61, A["SUF"], 0x50, True); a.orm0(0x00, 0x50, 8)        # rows from the cut dark,
+    mov11(a, 0x6E, 0x61); a.sb(0x6E, 0xFF)                           # then from cut + 1 light
+    entry(0x6E, A["NSUF"], 0x50, True); a.andm0(0x00, 0x50, 8)
     a.sb(0x6E, 0xFE); a.jmp("cmask")                                 # end = cut + 3
     a.label("cnocut")
     mov11(a, 0x6E, 0x62); a.addrr(0x6E, 0x23); a.sb(0x6E, 0xFF)      # end = ybot + k + 1
     a.label("cmask")
-    entry(0x60, A["SUF"], 0x08, False); entry(0x6E, A["NSUF"], 0x50, True); a.andm0(0x08, 0x50, 8)
-    a.ldw(0, A["T"])
-    for j in range(8): a.ld_ro(0x48 + j, 0x07 - j)
-    a.ldw(0, A["TN"])
-    for j in range(8): a.ld_ro(0x58 + j, 0x0F - j)
-    a.ldm(0x10, 0x17, ireg=2, bank1=False); a.andm0(0x10, 0x58, 8); a.orm0(0x10, 0x48, 8)
-    a.sbw(2, 9); a.stm(0x10, 0x17, ireg=2, bank1=False); a.adw(2, 1)
+    entry(0x60, A["NSUF"], 0x08, False); entry(0x6E, A["SUF"], 0x50, True); a.orm0(0x08, 0x50, 8)   # ~mask
+    # the column (natural, band 7 first): fb = ((fb ^ d) & ~mask) ^ d
+    a.ldm(0x58, 0x5F, ireg=2); a.xrm(0x58, 0x00, 8); a.andm(0x58, 0x08, 8); a.xrm(0x58, 0x00, 8)
+    a.sbw(2, 9); a.stm(0x58, 0x5F, ireg=2); a.adw(2, 1)
     a.jmp("cnext")
-    a.label("chide")                                                 # skip its bytes
-    a.label("chl"); a.ldm(0x66, 0x66, ireg=1); a.sb(0x64, 1); a.jmp("chl", cc="NZ")
     a.label("cnext8"); a.adw(2, 8)
     a.label("cnext"); a.sb(0x69, 1); a.jmp("col", cc="NZ")
     # ---- to the LCD
@@ -161,10 +168,11 @@ def emit(a, A, stop_after=None):
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
         a.ld0(0x19, 4 * half)                                        # the band
         a.label(f"lb{half}")
-        a.ldw(0, FB); a.movrr(0x6F, 0x19); a.movrr0(0x18, 0x6F); a.ld(0x66, 3)
+        a.ldw(0, FB); a.ld(0x6F, 7); a.subrr(0x6F, 0x19); a.movrr0(0x18, 0x6F); a.ld(0x66, 3)
         a.label(f"lc{half}"); a.ld(0x67, 4)
         a.label(f"lg{half}")
         for i in range(8): a.ld_ro(0x48 + i, 0x18); a.ad(0x18, 8)
+        for i in range(8): a.swp(0x48 + i)
         a.stlem(0x48, 0x4F, DAT); a.sb(0x67, 1); a.jmp(f"lg{half}", cc="NZ")
         a.sb(0x78, 0xFF); a.sb(0x66, 1); a.jmp(f"lc{half}", cc="NZ")     # the next 32 columns: a page on
         a.ad(0x19, 1); a.movrr(0x6F, 0x19); a.sb(0x6F, 4 * half + 4); a.jmp(f"lb{half}", cc="NZ")
@@ -187,9 +195,11 @@ def build(name="rom-teawave", stop_after=None):
     t, tn, suf, nsuf, m8 = tables()
     al = Alloc()
     A = {}
-    A["T"] = al.put(t, 256); A["TN"] = al.put(tn, 256); A["M8"] = al.put(m8, 256)
+    A["T"] = al.put(t, 256); A["M8"] = al.put(m8, 256)
     A["SUF"] = al.put(suf, 256); A["NSUF"] = al.put(nsuf, 256)
-    wad = [al.put(w) for w in waves]
+    nat = lambda c: bytes(((v & 15) << 4) | (v >> 4) for v in c[::-1])                 # LCD -> natural, band 7 first
+    rb = {f: rev_rec(b) for f, b in rb.items()}
+    wad = [al.put(b"".join(nat(w[8 * x:8 * x + 8]) for x in range(48))) for w in waves]
     rad = {f: al.put(b) for f, b in rb.items()}
     ff = al.put(bytes([0xFF]) * 128)
     ft = bytearray()
