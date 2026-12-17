@@ -23,7 +23,9 @@ FB = 0x5000                              # 96 columns x 8 LCD bytes (band 0 firs
 CB = 0x5310                              # column scratch: CB-8 .. CB+7
 EP = 0x5330                              # the frame table pointer
 NSHOW = None                             # set by build
-DELAY = int(os.environ.get("DELAY", "0"))
+TARGET = 113750                          # cycles a frame: 8 fps at 910k cycles/s
+DINNER = 24                              # the delay loop's inner count
+DELAYS = os.path.join(HERE, "delays.bin")  # per shown frame, from measure()
 CODEMAX = 0xA00                          # room kept for the code at $8000
 
 
@@ -134,11 +136,11 @@ def emit(a, A, stop_after=None):
     for k in range(8): a.ld(Z + k, 0)
     # ---- the frame entry
     a.ldw(1, EP); a.ldm(0x60, 0x61, ireg=1); i0_from(a, 0x60, 0x61)
-    a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4A, ireg=0)              # wlo whi inv rlo rhi k kb kr clo chi
+    a.ldm(0x40, 0x47, ireg=0); a.ldm(0x48, 0x4B, ireg=0)              # wlo whi inv rlo rhi k kb kr clo chi mode delay
     a.movrr(0x60, 0x38); a.movrr0(0x1E, 0x78); a.movrr(0x61, 0x1E)
     a.ldw(2, EP - 1); a.st_inc(0x60, 2); a.st_inc(0x61, 2)
     a.movrr0(0x23, 0x45); a.movrr0(0x20, 0x46); a.movrr0(0x21, 0x47)  # k, kb, kr (bank 0)
-    mov11(a, 0x6A, 0x48); a.movrr0(0x2A, 0x49); a.movrr0(0x2B, 0x4A)                      # cut pointer: lo bank 1, hi bank 0
+    mov11(a, 0x6A, 0x48); a.movrr0(0x2A, 0x49); a.movrr0(0x2B, 0x4A); a.movrr0(0x2D, 0x4B)                      # cut pointer: lo bank 1, hi bank 0
     a.movrr0(0x24, 0x43); a.movrr0(0x25, 0x44)                       # record pointer, kept in bank 0
     # ---- waves: left half as stored, right half mirrored, both xor inv
     for k in range(8): a.movrr0(0x08 + k, 0x42)
@@ -239,16 +241,23 @@ def emit(a, A, stop_after=None):
         a.ldw(1, EP + 2); a.ldm(0x42, 0x42, ireg=1); a.sb(0x42, 1); a.ldw(2, EP + 1); a.st_inc(0x42, 2)
         a.jmp("A", cc="NZ")
         a.label("halt"); a.jmp("halt")
-    if DELAY:
-        a.ld(0x66, DELAY >> 8 or 1); a.label("dl1"); a.ld(0x67, DELAY & 0xFF or 1)
-        a.label("dl2"); a.sb(0x67, 1); a.jmp("dl2", cc="NZ"); a.sb(0x66, 1); a.jmp("dl1", cc="NZ")
+    # pace the frame: its delay byte (from measuring it) x DUNIT cycles
+    a.movrr(0x66, 0x2D); a.sb(0x66, 0); a.jmp("dl0", cc="NZ", neg=True)
+    a.label("dl1"); a.ld(0x67, DINNER)
+    a.label("dl2"); a.sb(0x67, 1); a.jmp("dl2", cc="NZ"); a.sb(0x66, 1); a.jmp("dl1", cc="NZ")
+    a.label("dl0")
     a.ldw(1, EP + 2); a.ldm(0x42, 0x42, ireg=1); a.sb(0x42, 1); a.ldw(2, EP + 1); a.st_inc(0x42, 2)
     a.jmp("A", cc="NZ"); a.jmp("restart")
 
 
-def build(name="rom-teawave", stop_after=None):
+ENT = 12                                 # frame table entry
+
+
+def build(name="rom-teawave", stop_after=None, delays=None):
     global NSHOW
     waves, rb, recs, shown = P.build()
+    if delays is None:
+        delays = open(DELAYS, "rb").read() if os.path.exists(DELAYS) and stop_after is None else bytes(len(shown))
     NSHOW = 1 if stop_after is not None else len(shown)
     t, tn, suf, nsuf, m8 = tables()
     al = Alloc()
@@ -265,9 +274,9 @@ def build(name="rom-teawave", stop_after=None):
         cad = al.put(cuts) if cuts else 0
         r = tad[rf]
         ft += bytes([wad[wt] & 0xFF, wad[wt] >> 8, 0xFF if inv else 0, r & 0xFF, r >> 8,
-                     k, k >> 3, k & 7, cad & 0xFF, cad >> 8, 0 if cuts else 1])
+                     k, k >> 3, k & 7, cad & 0xFF, cad >> 8, 0 if cuts else 1, delays[len(ft) // ENT]])
     A["FT"] = al.put(bytes(ft))
-    if stop_after is not None: A["FT"] += 11 * stop_after
+    if stop_after is not None: A["FT"] += ENT * stop_after
     a = Asm(CODE); emit(a, A, stop_after); code = a.assemble()
     assert len(code) <= CODEMAX, len(code)
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
@@ -295,7 +304,53 @@ def shoot(n):
     return img, P.draw(waves, recs, shown[n]), cyc, ncode, left
 
 
-if __name__ == "__main__":
+def periods(delays):
+    """Build the looping ROM with these delays and measure each shown frame's period (cycles)."""
+    dst, labels, ncode, left, shown, *_ = build("rom-teawave-test", delays=delays)
+    sc = os.path.join(ROOT, "out", "teawave.txt"); open(sc, "w").write("wait 2500\npress AC\nwait 20000\n")
+    err = subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True, text=True,
+                         env=dict(os.environ, BENCH_A="8000", BENCH_B="8000", BENCH_M=f"{labels['A']:04X}")).stderr
+    m = [int(l.split()[1]) for l in err.splitlines() if l.startswith("MARK")]
+    d = [b - a for a, b in zip(m, m[1:])]
+    assert len(d) > len(shown)
+    return d[:len(shown)]
+
+
+def measure():
+    """Pace every frame to TARGET cycles where it can be: writes delays.bin."""
+    n = len(P.build()[3])
+    cost = periods(bytes(n)); unit = (periods(bytes([100] * n))[0] - cost[0]) / 100
+    delays = bytes(max(0, min(255, round((TARGET - c) / unit))) for c in cost)
+    got = periods(delays)
+    open(DELAYS, "wb").write(delays)
+    print(f"delay unit {unit:.1f} cycles; work per frame {min(cost)}..{max(cost)}; paced {min(got)}..{max(got)}; "
+          f"{sum(g <= TARGET * 1.01 for g in got)} of {n} frames at 8 fps, slowest {910000 / max(got):.1f} fps")
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["measure"]:
+    measure()
+elif __name__ == "__main__":
     for n in (int(v) for v in (sys.argv[1:] or ["30", "0", "10", "100"])):
         got, want, cyc, ncode, left = shoot(n)
         print(f"frame {n}: {int((got != want).sum())} pixels unlike the model, {cyc} cycles; code {ncode} B, ROM left {left} B")
+
+
+def record_gif(path, ms=125):
+    """Run the looping ROM in fxbench and keep one capture of each shown frame (in order)."""
+    from PIL import Image
+    dst, labels, ncode, left, shown, waves, recs = build("rom-teawave")
+    rec = os.path.join(ROOT, "out", "teawave-rec"); os.makedirs(rec, exist_ok=True)
+    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
+    sc = os.path.join(ROOT, "out", "teawave-rec.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nscale 3\nwait 300\nhold 40000\nrecord {rec} 10\npress UP\nrecord off\n")
+    subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True,
+                   env=dict(os.environ, BENCH_A="8000", BENCH_B="8000"))
+    want = [P.draw(waves, recs, s).astype(np.uint8).tobytes() for s in shown]
+    cap = {}
+    for f in sorted(os.listdir(rec)):
+        im = Image.open(os.path.join(rec, f)).convert("L")
+        b = (np.array(im)[1::3, 1::3][:64, :96] >= 128).astype(np.uint8).tobytes()
+        if b in want: cap.setdefault(b, im)
+    fr = [cap[w] for w in want if w in cap]
+    fr[0].save(path, save_all=True, append_images=fr[1:], duration=ms, loop=0)
+    return len(fr), len(want)
