@@ -38,11 +38,15 @@ Commands:
 
 Numbers are 8-bit, and any command's output stops at 255 characters. `more` and `less` page only as the last command of a line (`seq 30 | less`); elsewhere they are `cat`. `a | b` pipes; `> file` writes a file and `>> file` adds to one, but only under `/tmp`, which lives in RAM until power-off (6 files). The rest of the tree is in ROM: `/etc`, `/proc`, `/home/casio` and `/bin`.
 
+Some lines to try, as in this recording from the Python model:
+
+![demo lines](minibox-demos.gif)
+
 ## How it is built
 
 | File | What it is |
 |---|---|
-| `shell.py` | The Python reference: the shell, the file tree, the terminal and the font. It also makes `minibox.gif`. |
+| `shell.py` | The Python reference: the shell, the file tree, the terminal and the font. It also makes `minibox.gif` and `minibox-demos.gif`. |
 | `vm.py` | A small bytecode VM with 24 opcodes and 128 byte variables, its assembler, and the Python VM. |
 | `prog.py` | The shell written as VM code, 7.7 KB. In the Python VM it matches `shell.py`'s console (the shell, its line editing and the pagers, driven by keys) on 223 test steps. |
 | `native.py` | The NM-320 side, 2.4 KB. It holds the VM interpreter and the terminal (put, backspace, clear, scroll, the `_` cursor, and ELIZA's band renderer with a 64-glyph font). It also handles keys. It builds `out/rom-minibox`, types the 223 steps in, and compares every screen with the model; all 223 match, and so does a DEL/AC editing test. |
