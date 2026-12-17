@@ -11,14 +11,15 @@ Flags Z and C (C = carry from ADD, borrow from SUB/CMP).
     LDP p,a    p = a                 ADDP p,w  p += w
     PUTC v     the terminal          KEY v     wait for a key: a character, or K_DEL / K_AC / K_EXE
     CLS        clear the terminal    BS        back over one character
+    SAVE       keep the screen       LOAD      put the kept screen back
 """
 OPS = ["LDI", "MOV", "ADD", "SUB", "ADDI", "CMP", "CMPI", "JMP", "JZ", "JNZ", "JC", "JNC", "CALL", "RET",
-       "LDB", "STB", "LDP", "ADDP", "PUTC", "KEY", "CLS", "BS"]
+       "LDB", "STB", "LDP", "ADDP", "PUTC", "KEY", "CLS", "BS", "SAVE", "LOAD"]
 SHAPE = {"LDI": "vi", "MOV": "vv", "ADD": "vv", "SUB": "vv", "ADDI": "vi", "CMP": "vv", "CMPI": "vi",
          "JMP": "a", "JZ": "a", "JNZ": "a", "JC": "a", "JNC": "a", "CALL": "a", "RET": "",
-         "LDB": "vvv", "STB": "vvv", "LDP": "va", "ADDP": "vv", "PUTC": "v", "KEY": "v", "CLS": "", "BS": ""}
+         "LDB": "vvv", "STB": "vvv", "LDP": "va", "ADDP": "vv", "PUTC": "v", "KEY": "v", "CLS": "", "BS": "", "SAVE": "", "LOAD": ""}
 OPC = {o: k + 1 for k, o in enumerate(OPS)}
-K_DEL, K_AC, K_EXE = 8, 12, 13
+K_DEL, K_AC, K_EXE, K_UP, K_DOWN = 8, 12, 13, 17, 18
 
 
 class Prog:
@@ -111,4 +112,6 @@ class VM:
                 self.setv(args[0], k)
             elif o == "CLS": self.t.clear()
             elif o == "BS": self.t.bs()
+            elif o == "SAVE": self.t.save()
+            elif o == "LOAD": self.t.restore()
         return "steps"

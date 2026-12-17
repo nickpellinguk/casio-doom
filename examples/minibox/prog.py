@@ -6,17 +6,17 @@ import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE]
 import shell as SH
-from vm import Prog, VM, K_DEL, K_AC, K_EXE
+from vm import Prog, VM, K_DEL, K_AC, K_EXE, K_UP, K_DOWN
 
 # RAM
 VARS, STACK, LINE, BUF0, BUF1, PATH, CWD, TOKS = 0x4000, 0x4080, 0x4100, 0x4200, 0x4300, 0x4400, 0x4500, 0x4600
 SORTS, SORTL = 0x5200, 0x5300                           # sort: line starts, lengths
 TMPN, TMPL, TMPD, NSLOT = 0x4700, 0x4800, 0x4900, 6         # /tmp: slot names [n, path], lengths, data pages
-INMAX, NTOK = 60, 16
-CODE = 0x8900                                             # the program (in ROM)
+INMAX, NTOK, PAGE = 60, 16, 9
+CODE = 0x8010                                             # the program (in ROM)
 
 CMDS = ["echo", "pwd", "cd", "ls", "cat", "grep", "wc", "head", "rev", "sort", "uniq", "uname", "help", "clear",
-        "tail", "tac", "nl", "tr", "cut", "yes", "seq", "true", "false"]
+        "tail", "tac", "nl", "tr", "cut", "yes", "seq", "true", "false", "more", "less"]
 MSG = {"nofile": ": no such file", "isdir": ": is a dir", "nodir": ": no dir", "notfound": ": not found",
        "syntax": "syntax error", "nopat": "grep: no pattern", "ro": ": read-only", "nospace": ": no space",
        "cd": "cd: ", "uname": "minibox", "unamea": "minibox 0.1 fx7000g", "home": "/home/casio",
@@ -49,6 +49,7 @@ def build(base=CODE):
     TN, TL, TD, LS, Q = V("TN", 2), V("TL", 2), V("TD", 2), V("LS", 2), V("Q", 2)
     BQ, BN, BI, BF, S1X = V("BQ", 2), V("BN"), V("BI"), V("BF"), V("S1X")
     SA, SB, GV, GC = V("SA", 2), V("SB", 2), V("GV"), V("GC")
+    MOD, TOP = V("MOD"), V("TOP")
     lab = iter(range(10 ** 6))
     L = lambda: f"_{next(lab)}"
 
@@ -78,14 +79,52 @@ def build(base=CODE):
     p.CMPI(n, 0); p.JZ("rl"); p.ADDI(n, 0xFF); p.BS(); p.JMP("rl")
     p.label("rl1"); p.CMPI(c, K_AC); p.JNZ("rl2")
     p.label("rlac"); p.CMPI(n, 0); p.JZ("rl"); p.ADDI(n, 0xFF); p.BS(); p.JMP("rlac")
-    p.label("rl2"); p.CMPI(n, INMAX); p.JNC("rl")
+    p.label("rl2"); p.CMPI(c, 32); p.JC("rl"); p.CMPI(n, INMAX); p.JNC("rl")
     p.STB(c, LN, n); p.ADDI(n, 1); p.PUTC(c); p.JMP("rl")
     p.label("rlx"); p.PUTC(NL)
     call("parse")
     p.CMPI(NT, 0); p.JZ("loop")
     call("exec")
     p.CMPI(ERR, 2); p.JNZ("lpr"); p.CLS(); p.JMP("loop")              # clear
-    p.label("lpr"); p.MOV(F, OUT); p.MOV(F + 1, OUT + 1); p.MOV(FN, OUTN); call("puts"); p.JMP("loop")
+    p.label("lpr"); p.MOV(F, OUT); p.MOV(F + 1, OUT + 1); p.MOV(FN, OUTN)
+    p.CMPI(ERR, 0); p.JNZ("lpp"); p.CMPI(MOD, 1); p.JZ("more"); p.CMPI(MOD, 2); p.JZ("less")
+    p.label("lpp"); call("puts"); p.JMP("loop")
+
+    # more: OUT with a --more-- prompt after every LCT lines (BN: lines allowed)
+    p.label("more"); p.LDI(LCT, 0); p.LDI(BN, PAGE); p.LDI(i, 0)
+    p.label("mo1"); p.CMP(i, FN); p.JZ("loop"); p.CMP(LCT, BN); p.JNZ("mo3")
+    ldp(G, "m_more"); p.LDI(j, 0)
+    p.label("mo2"); p.LDB(c, G, j); p.PUTC(c); p.ADDI(j, 1); p.CMPI(j, 8); p.JNZ("mo2")
+    p.KEY(c)
+    p.label("mo2b"); p.BS(); p.ADDI(j, 0xFF); p.JNZ("mo2b")
+    p.CMPI(c, K_AC); p.JZ("loop"); p.CMPI(c, ord("q")); p.JZ("loop")
+    p.LDI(LCT, 0); p.LDI(BN, PAGE); p.CMPI(c, K_EXE); p.JZ("mo2c"); p.CMPI(c, K_DOWN); p.JNZ("mo3")
+    p.label("mo2c"); p.LDI(BN, 1)
+    p.label("mo3"); p.LDB(c, F, i); p.PUTC(c); p.ADDI(i, 1); p.CMPI(c, 10); p.JNZ("mo1"); p.ADDI(LCT, 1); p.JMP("mo1")
+
+    # less: a viewer over a saved screen; the lines of OUT in SORTS / SORTL, TOP the first shown
+    p.label("less"); p.MOV(IN, OUT); p.MOV(IN + 1, OUT + 1); p.MOV(INN, OUTN); call("lntab"); p.LDI(TOP, 0); p.SAVE()
+    p.label("le1"); p.CLS(); p.LDI(BI, 0)
+    p.label("le2"); p.MOV(k, TOP); p.ADD(k, BI); p.CMP(k, WCT); p.JNC("le4")
+    p.LDB(u, SA, k); p.MOV(X, IN); p.MOV(X + 1, IN + 1); p.ADDP(X, u); p.LDB(XN, SB, k)
+    p.CMPI(XN, 24); p.JC("le3"); p.LDI(XN, 24)
+    p.label("le3"); p.LDI(j, 0)
+    p.label("le3b"); p.CMP(j, XN); p.JZ("le4"); p.LDB(c, X, j); p.PUTC(c); p.ADDI(j, 1); p.JMP("le3b")
+    p.label("le4"); p.PUTC(NL); p.ADDI(BI, 1); p.CMPI(BI, PAGE); p.JNZ("le2")
+    ldp(G, "m_end"); p.LDI(GN, 5); p.MOV(k, TOP); p.ADDI(k, PAGE); p.CMP(k, WCT); p.JNC("le5")
+    ldp(G, "m_colon"); p.LDI(GN, 1)
+    p.label("le5"); p.LDI(j, 0)
+    p.label("le5b"); p.LDB(c, G, j); p.PUTC(c); p.ADDI(j, 1); p.CMP(j, GN); p.JNZ("le5b")
+    p.KEY(c)
+    p.CMPI(c, K_AC); p.JZ("le9"); p.CMPI(c, ord("q")); p.JZ("le9")
+    p.CMPI(c, K_UP); p.JNZ("le6"); p.CMPI(TOP, 0); p.JZ("le1"); p.ADDI(TOP, 0xFF); p.JMP("le1")
+    p.label("le6"); p.CMPI(c, 32); p.JZ("le7"); p.CMPI(c, K_EXE); p.JZ("le6b"); p.CMPI(c, K_DOWN); p.JNZ("le1")
+    p.label("le6b"); p.CMP(k, WCT); p.JNC("le1"); p.ADDI(TOP, 1); p.JMP("le1")        # k = TOP + 9
+    p.label("le7"); p.MOV(u, WCT); p.ADDI(u, 256 - PAGE); p.JNC("le7z")                 # u = WCT - 9, or 0
+    p.CMP(k, u); p.JC("le7b"); p.MOV(TOP, u); p.JMP("le1")
+    p.label("le7b"); p.MOV(TOP, k); p.JMP("le1")
+    p.label("le7z"); p.LDI(TOP, 0); p.JMP("le1")
+    p.label("le9"); p.LOAD(); p.JMP("loop")
 
     # puts: F, FN to the terminal
     p.label("puts"); p.LDI(i, 0)
@@ -185,7 +224,7 @@ def build(base=CODE):
     # ------------------------------------------------ exec: the tokens, as a pipeline
     p.label("exec"); p.LDI(ERR, 0); p.LDI(TI, 0)
     ldp(IN, BUF0); ldp(OUT, BUF1); p.LDI(INN, 0)
-    p.label("ex1"); p.MOV(A0, TI)
+    p.label("ex1"); p.MOV(A0, TI); p.LDI(MOD, 0)
     p.label("ex2"); p.CMP(TI, NT); p.JZ("ex3"); call("tok"); p.CMPI(k, 0); p.JNZ("ex3"); p.ADDI(TI, 1); p.JMP("ex2")
     p.label("ex3"); p.MOV(AC, TI); p.SUB(AC, A0); p.LDI(OUTN, 0)
     p.CMPI(AC, 0); p.JNZ("ex4"); ldp(F, "m_syntax"); call("errm"); p.RET()
@@ -194,7 +233,7 @@ def build(base=CODE):
     p.CMPI(k, 1); p.JNZ("ex5")
     p.MOV(t, IN); p.MOV(u, IN + 1); p.MOV(IN, OUT); p.MOV(IN + 1, OUT + 1); p.MOV(OUT, t); p.MOV(OUT + 1, u)
     p.MOV(INN, OUTN); p.JMP("ex1")
-    p.label("ex5"); p.CMP(TI, NT); p.JZ("ex9"); call("tok")                # > target
+    p.label("ex5"); p.LDI(MOD, 0); p.CMP(TI, NT); p.JZ("ex9"); call("tok")                # > target
     p.MOV(W, X); p.MOV(W + 1, X + 1); p.MOV(WN, XN)
     call("path"); ldp(Y, "m_tmp"); p.ADDP(Y, ONE); p.LDI(YN, 5)
     p.MOV(X, PP); p.MOV(X + 1, PP + 1); p.MOV(XN, YN)
@@ -358,10 +397,11 @@ def build(base=CODE):
     call("src"); p.CMPI(ERR, 0); p.JNZ("ca9"); call("sortin"); p.CMPI(GV, 0); p.JZ("ca9")
     p.MOV(t, IN); p.MOV(u, IN + 1); p.MOV(IN, OUT); p.MOV(IN + 1, OUT + 1); p.MOV(OUT, t); p.MOV(OUT + 1, u)
     p.MOV(INN, OUTN); p.LDI(OUTN, 0); call("tacin"); p.JMP("ca9")
-    p.label("sortin"); p.LDI(WCT, 0); p.LDI(i, 0)
-    p.label("so0"); p.MOV(u, i); call("nextl"); p.CMPI(r, 0); p.JZ("so1")
+    p.label("lntab"); p.LDI(WCT, 0); p.LDI(i, 0)                       # IN's lines -> SORTS, SORTL, WCT
+    p.label("so0"); p.MOV(u, i); call("nextl"); p.CMPI(r, 0); p.JZ("so0r")
     p.STB(u, SA, WCT); p.STB(XN, SB, WCT); p.ADDI(WCT, 1); p.JMP("so0")
-    p.label("so1"); p.LDI(BI, 1)
+    p.label("so0r"); p.RET()
+    p.label("sortin"); call("lntab"); p.LDI(BI, 1)
     p.label("so2"); p.CMP(BI, WCT); p.JNC("so8")
     p.LDB(BQ, SA, BI); p.LDB(BN, SB, BI); p.MOV(S1X, BI)
     p.label("so3"); p.CMPI(S1X, 0); p.JZ("so5")
@@ -429,6 +469,9 @@ def build(base=CODE):
     p.label("sqb"); ldp(F, "m_seq"); call("errm"); p.RET()
     # true, false
     p.label("c_true"); p.label("c_false"); p.JMP("ca9")
+    # more, less: cat, and the pager if they are the last command (MOD)
+    p.label("c_more"); call("c_cat"); p.LDI(MOD, 1); p.RET()
+    p.label("c_less"); call("c_cat"); p.LDI(MOD, 2); p.RET()
     # cmpxy: compare X, XN with Y, YN -> t
     p.label("cmpxy"); p.LDI(j, 0)
     p.label("cx1"); p.CMP(j, XN); p.JZ("cx5"); p.CMP(j, YN); p.JZ("cx6")
@@ -485,7 +528,7 @@ def build(base=CODE):
     p.data("files", files_blob()); p.data("dirs", dirs_blob())
     p.data("cmds", b"".join(bytes([len(x)]) + x.encode() for x in CMDS))
     for k_, s in MSG.items(): p.data("m_" + k_, bytes([len(s)]) + s.encode())
-    p.data("m_dasha", b"-a"); p.data("m_dv", b"-v"); p.data("m_dc", b"-c"); p.data("m_dr", b"-r"); p.data("m_dot", b".")
+    p.data("m_dasha", b"-a"); p.data("m_dv", b"-v"); p.data("m_dc", b"-c"); p.data("m_dr", b"-r"); p.data("m_more", b"--more--"); p.data("m_end", b"(end)"); p.data("m_colon", b":"); p.data("m_dot", b".")
     motd = SH.ROMFS["/etc/motd"]; p.data("motd", bytes([len(motd)]) + motd.encode())
     return p
 
@@ -502,20 +545,14 @@ def machine(keys):
 
 
 def keys_of(lines):
+    """A test line is typed and run with EXE; a list is raw keys (a pager's)."""
     out = []
-    for q in lines: out += [ord(ch) for ch in q] + [K_EXE]
+    for q in lines: out += list(q) if isinstance(q, list) else [ord(ch) for ch in q] + [K_EXE]
     return out
 
 
 def model_term(lines):
-    sh, t = SH.Shell(), SH.Term()
-    t.write(SH.ROMFS["/etc/motd"])
-    for q in lines:
-        t.write("$ " + q + "\n"); out, clr = sh.line(q)
-        if clr: t.clear()
-        t.write(out)
-    t.write("$ ")
-    return t
+    return SH.Console().run(keys_of(lines)).t
 
 
 TESTS = SH.SESSION + [
@@ -532,6 +569,12 @@ TESTS = SH.SESSION + [
     "grep -v -c apple fruit", "grep -v", "sort -r fruit", "uniq -c fruit", "sort fruit | uniq -c", "sort -r fruit | uniq -c",
     "yes | head -3", "yes hi there | wc", "yes no | tail -1", "seq 4", "seq 8 11", "seq 5 2", "seq x", "seq 1 2 3",
     "seq 120 130 | tac | head -2", "true", "false | wc", "ls /bin | tail -4", "help",
+    "seq 20 | more", [K_EXE], [K_DOWN], [32], [32], "seq 12 | more", [K_AC], "seq 30 | more", [ord("q")],
+    "more /etc/motd", "seq 3 | more | wc", "more nothing", "more /home/casio/todo > /tmp/m", "cat /tmp/m",
+    "seq 30 | less", [K_DOWN], [K_DOWN], [K_UP], [K_EXE], [32], [32], [32], [K_UP], [K_AC],
+    "ls /bin | less", [32], [K_DOWN], [ord("x")], [ord("q")], "echo short | less", [K_UP], [32], [K_AC],
+    "echo abcdefghijklmnopqrstuvwxyz0123 | less", [K_AC], "less /etc", "true | less", [K_DOWN], [K_AC],
+    "echo after", [K_UP, ord("a"), K_DOWN, K_DEL, ord("b"), K_EXE],
 ]
 
 

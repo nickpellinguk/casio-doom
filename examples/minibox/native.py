@@ -24,12 +24,14 @@ _spec = importlib.util.spec_from_file_location("eliza_native", os.path.join(HERE
 EN = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(EN)
 _make_rom = EN.make_rom
 
-NCODE = 0x8000                       # the interpreter; the VM program is at P.CODE ($8900)
+NCODE = 0xA220                       # the interpreter (between the jump tables and kept firmware at $B120);
+BOOT = 0x8000                        # the boot hook lands here: a jump to it. The VM program is at P.CODE ($8010)
 JLO, JHI = 0xA100, 0xA200            # opcode -> handler (rom1 keeps firmware at $9FD0, $A070, $B120)
 GT = 0xB200                          # glyph tables by depth, then GLY
 DEPTHS = U.DS + [8]
 GLY = GT + 0x100 * len(DEPTHS)
 GRID, KP = 0x5000, 0x5100            # 24 x 10 glyph offsets; keys down at the last scan
+SAVEG = 0x5400                       # the screen kept by SAVE (less); its cursor in bank 0 $26, $27
 VC, SHF = 0x61, 0x63                 # bank 1: VM carry, shift pending
 VR, VSP = 0x24, 0x25                 # bank 0: the last ALU result (VM Z), VM stack pointer (low byte)
 RB, CC = 0x22, 0x21                  # bank 0: the cursor's row base (24 r) and column
@@ -44,7 +46,7 @@ KEYCH = {**{n: c for c, n in zip("abcdefghijklmno", ["RECIP", "DMS", "HYP", "SIN
 SHIFTED = {**{d: d for d in "0123456789"}, "*": "*", "/": "/", "+": "+", "-": "-", ".": ";", "EXP": "?",
            "ANS": "_", ":": "'", "RECIP": "|", "DMS": ">", "HYP": "~", "SIN": "<", "COS": "=", "TAN": "$",
            "NEG": "#", "STO": "\"", "(": "(", ")": ")", "POW": "@", "XROOT": "&"}
-CTRL = {"DEL": P.K_DEL, "AC": P.K_AC, "EXE": P.K_EXE}
+CTRL = {"DEL": P.K_DEL, "AC": P.K_AC, "EXE": P.K_EXE, "UP": P.K_UP, "DOWN": P.K_DOWN}
 NAMES = ['SHIFT', 'ALPHA', 'PROG', 'LEFT', 'RIGHT', 'MODE', 'MDISP', 'GRAPH', 'RANGE', 'UP', 'DOWN', 'GT', ':',
          'ENG', 'SQRT', 'X2', 'LOG', 'LN', 'RECIP', 'DMS', 'HYP', 'SIN', 'COS', 'TAN', 'NEG', 'STO', '(', ')',
          'POW', 'XROOT', '7', '8', '9', 'DEL', 'AC', '4', '5', '6', '*', '/', '1', '2', '3', '+', '-', '0', '.',
@@ -163,6 +165,12 @@ def emit_vm(a):
     a.cal("t_key"); a.ldw(2, P.VARS); wv(a, 0x40, 0x17); nxt(a)
     op("CLS"); a.cal("t_cls"); a.ldw(2, P.VARS); nxt(a)
     op("BS"); a.cal("t_bs"); a.ldw(2, P.VARS); nxt(a)
+    for name, src, dst in (("SAVE", GRID, SAVEG), ("LOAD", SAVEG, GRID)):
+        op(name); a.ldw(0, src); a.ldw(2, dst - 1); a.ld(0x47, 30)
+        a.label(f"{name}_1"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp(f"{name}_1", cc="NZ")
+        pairs = ((RB, 0x26), (CC, 0x27)) if name == "SAVE" else ((0x26, RB), (0x27, CC))
+        for f, t in pairs: a.movrr(0x44, f); a.movrr0(t, 0x44)
+        a.ldw(2, P.VARS); nxt(a)
     assert h == set(OPS)
 
 
@@ -256,13 +264,13 @@ def build(name="rom-minibox"):
     a.jmp("next")
     emit_vm(a); emit_term(a)
     code = a.assemble()
-    assert NCODE + len(code) <= P.CODE, hex(len(code))
+    assert NCODE + len(code) <= 0xB120, hex(len(code))
     prog = P.build().assemble()
     jlo = bytes(a.labels.get("op_" + OPS[k - 1], 0) & 0xFF if k else 0 for k in range(len(OPS) + 1))
     jhi = bytes(a.labels.get("op_" + OPS[k - 1], 0) >> 8 if k else 0 for k in range(len(OPS) + 1))
     gt = b"".join(gt_table(d) for d in DEPTHS)
-    assert P.CODE + len(prog) <= 0x9FD0
-    dst = _make_rom(name, [(NCODE, code), (P.CODE, prog), (JLO, jlo), (JHI, jhi), (GT, gt), (GLY, gly())])
+    assert P.CODE + len(prog) <= 0x9FD0, hex(len(prog))
+    dst = _make_rom(name, [(BOOT, bytes([0x70, NCODE >> 8, NCODE & 0xFF])), (NCODE, code), (P.CODE, prog), (JLO, jlo), (JHI, jhi), (GT, gt), (GLY, gly())])
     with open(os.path.join(dst, "keys.json"), "w") as f:      # the emulator page: typed symbols -> SHIFT, key
         json.dump(keys_json(), f, sort_keys=True)
     return dst, a.labels, len(code), len(prog)
@@ -278,7 +286,13 @@ def keys_json():
 
 # ---------------------------------------------------------------- typing, checking, recording
 
+RAWKEY = {P.K_EXE: "EXE", P.K_AC: "AC", P.K_DEL: "DEL", P.K_UP: "UP", P.K_DOWN: "DOWN"}
+
+
 def keys_for(line):
+    if isinstance(line, list):          # raw keys
+        return "".join(f"press {RAWKEY[k]}\n" if k in RAWKEY else keys_for(chr(k))[:-len("press EXE\n")]
+                       for k in line)
     out = ""
     for ch in line:
         k = next((n for n, c in KEYCH.items() if c == ch), None)
