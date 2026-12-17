@@ -24,7 +24,7 @@ _spec = importlib.util.spec_from_file_location("eliza_native", os.path.join(HERE
 EN = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(EN)
 _make_rom = EN.make_rom
 
-NCODE = 0x8000                       # the interpreter; the VM program is at P.CODE ($8C00)
+NCODE = 0x8000                       # the interpreter; the VM program is at P.CODE ($8900)
 JLO, JHI = 0xA100, 0xA200            # opcode -> handler (rom1 keeps firmware at $9FD0, $A070, $B120)
 GT = 0xB200                          # glyph tables by depth, then GLY
 DEPTHS = U.DS + [8]
