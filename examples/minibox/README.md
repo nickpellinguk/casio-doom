@@ -11,7 +11,23 @@ $ echo hello casio > /tmp/hi
 $ cat /tmp/hi | rev
 ```
 
-Commands: `echo ls cat grep wc head pwd cd uname clear help rev sort uniq`. `a | b` pipes; `> file` writes a file, but only under `/tmp`, which lives in RAM until power-off (6 files). The rest of the tree is in ROM: `/etc`, `/proc`, `/home/casio` and `/bin`.
+Commands:
+
+| Command | Does |
+|---|---|
+| `echo`, `yes [words]` | print the words (`yes`: again and again, until the output is full) |
+| `ls`, `cd`, `pwd` | the file tree |
+| `cat`, `tac`, `nl`, `rev` | files or input as they are, last line first, numbered, each line backwards |
+| `head [-N]`, `tail [-N]` | the first or last N lines (5) |
+| `grep [-v] [-c] PAT` | lines containing PAT; `-v` the others, `-c` just count them |
+| `sort [-r]`, `uniq [-c]` | sort (reversed); drop repeated lines (counting them) |
+| `wc` | lines, words, characters |
+| `tr ABC XYZ` | swap characters in the input |
+| `cut -cA-B` | characters A to B of each line (also `-cN`, `-cA-`, `-c-B`) |
+| `seq N`, `seq A B` | count |
+| `uname [-a]`, `help`, `clear`, `true`, `false` | |
+
+Numbers are 8-bit, and any command's output stops at 255 characters. `a | b` pipes; `> file` writes a file, but only under `/tmp`, which lives in RAM until power-off (6 files). The rest of the tree is in ROM: `/etc`, `/proc`, `/home/casio` and `/bin`.
 
 ## How it is built
 
@@ -19,10 +35,10 @@ Commands: `echo ls cat grep wc head pwd cd uname clear help rev sort uniq`. `a |
 |---|---|
 | `shell.py` | The Python reference: the shell, the file tree, the terminal and the font. It also makes `minibox.gif`. |
 | `vm.py` | A small bytecode VM with 22 opcodes and 128 byte variables, its assembler, and the Python VM. |
-| `prog.py` | The shell written as VM code, 4.3 KB. In the Python VM it matches `shell.py` on 53 test lines. |
-| `native.py` | The NM-320 side, 2.3 KB. It holds the VM interpreter and the terminal (put, backspace, clear, scroll, the `_` cursor, and ELIZA's band renderer with a 64-glyph font). It also handles keys. It builds `out/rom-minibox`, types the 53 lines in, and compares every screen with the model; all 53 match, and so does a DEL/AC editing test. |
+| `prog.py` | The shell written as VM code, 5.5 KB. In the Python VM it matches `shell.py` on 91 test lines. |
+| `native.py` | The NM-320 side, 2.3 KB. It holds the VM interpreter and the terminal (put, backspace, clear, scroll, the `_` cursor, and ELIZA's band renderer with a 64-glyph font). It also handles keys. It builds `out/rom-minibox`, types the 91 lines in, and compares every screen with the model; all 91 match, and so does a DEL/AC editing test. |
 
-The interpreter keeps the VM's pc in IY and its variables at `$4000` through IZ, so each variable access is a single register-offset load or store. Opcodes dispatch through two page tables. Most commands finish in under a second. Sorting is slowest: `cat fruit | sort` takes about 1.5 s and `ls /bin` about 4.5 s.
+The interpreter keeps the VM's pc in IY and its variables at `$4000` through IZ, so each variable access is a single register-offset load or store. Opcodes dispatch through two page tables. Most commands finish in under a second, and none of the tests takes more than 3 s. `sort` is an insertion sort of the lines' starts and lengths; `ls /bin` sorts 23 names in under 2 s.
 
 ## Keys
 

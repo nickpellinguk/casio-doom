@@ -3,8 +3,9 @@
 The screen is the ELIZA terminal's 24 x 10 grid of 3 x 5 glyphs, used as a plain scrolling terminal:
 output wraps at 24 characters, and the line being typed sits after the "$ " prompt.
 
-Commands: echo ls cat grep wc head pwd cd uname clear help rev sort uniq; "a | b" pipes, "> f" writes
-a file (kept in RAM until power-off). The files in ROM are a small fixed tree.
+Commands: echo ls cat grep [-v] [-c] wc head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
+uniq [-c] yes seq true false; "a | b" pipes, "> f" writes
+a file (kept in RAM until power-off). Numbers are 8-bit; any command's output stops at 255 characters. The files in ROM are a small fixed tree.
 
     python3 examples/minibox/shell.py        # play the demo session: minibox.gif, and print it
 """
@@ -56,7 +57,29 @@ ROMFS = {
     "/home/casio/todo": "fix the teapot\nfeed the cat\nport doom\n",
 }
 DIRS = {"/", "/etc", "/proc", "/home", "/home/casio", "/tmp", "/bin"}
-BIN = "cat cd clear echo grep head help ls pwd rev sort uname uniq wc".split()
+BIN = sorted("cat cd clear cut echo false grep head help ls nl pwd rev seq sort tac tail tr true uname uniq wc yes".split())
+
+
+def cut_list(arg):
+    """cut's -c list: N, A-B, A- or -B (1-based) -> (A, B); else an error."""
+    if not arg.startswith("-c") or len(arg) < 3: raise OSError("cut: bad list")
+    s = arg[2:]
+    num = lambda d: int(d) & 255
+    if s[0] == "-":
+        r = s[1:]
+        if not r: return 1, 255
+        if r.isdigit(): return 1, num(r)
+        raise OSError("cut: bad list")
+    d = s[:len(s) - len(s.lstrip("0123456789"))]
+    if not d: raise OSError("cut: bad list")
+    lo, r = num(d), s[len(d):]
+    if lo == 0: raise OSError("cut: bad list")
+    if not r: return lo, lo
+    if r[0] != "-": raise OSError("cut: bad list")
+    r = r[1:]
+    if not r: return lo, 255
+    if r.isdigit(): return lo, num(r)
+    raise OSError("cut: bad list")
 
 
 class Shell:
@@ -98,7 +121,7 @@ class Shell:
         cmd, args = argv[0], argv[1:]
         lines = lambda t: t.splitlines()
         def src():
-            return "".join(self.read(a) for a in args) if args else inp
+            return ("".join(self.read(a) for a in args) if args else inp)[:255]
         if cmd == "echo": return " ".join(args) + "\n"
         if cmd == "pwd": return self.cwd + "\n"
         if cmd == "cd":
@@ -109,24 +132,55 @@ class Shell:
             return "".join(n + "\n" for d in (args or ["."]) for n in self.ls(d))
         if cmd == "cat": return src()
         if cmd == "grep":
+            fv = fc = False
+            while args[:1] in (["-v"], ["-c"]):
+                if args[0] == "-v": fv = True
+                else: fc = True
+                args = args[1:]
             if not args: raise OSError("grep: no pattern")
             pat, args = args[0], args[1:]
-            return "".join(l + "\n" for l in lines(src()) if pat in l)
+            hits = [l for l in lines(src()) if (pat in l) != fv]
+            return f"{len(hits) & 255}\n" if fc else "".join(l + "\n" for l in hits)
         if cmd == "wc":
             t = src(); return f"{len(lines(t))} {len(t.split())} {len(t)}\n"
-        if cmd == "head":
+        if cmd in ("head", "tail"):
             n = 5
-            if args[:1] and args[0].startswith("-") and args[0][1:].isdigit(): n = int(args[0][1:]); args = args[1:]
-            return "".join(l + "\n" for l in lines(src())[:n])
+            if args[:1] and args[0].startswith("-") and args[0][1:].isdigit(): n = int(args[0][1:]) & 255; args = args[1:]
+            ls = lines(src())
+            ls = ls[:n] if cmd == "head" else ls[len(ls) - min(n, len(ls)):]
+            return "".join(l + "\n" for l in ls)
+        if cmd == "tac": return "".join(l + "\n" for l in reversed(lines(src())))
+        if cmd == "nl": return "".join(f"{k} {l}\n" for k, l in enumerate(lines(src()), 1))
+        if cmd == "tr":
+            if len(args) < 2: raise OSError("tr: missing operand")
+            a, b = args[0], args[1]
+            return "".join(b[min(a.index(ch), len(b) - 1)] if ch in a else ch for ch in inp)
+        if cmd == "cut":
+            lo, hi = cut_list(args[0] if args else "")
+            args = args[1:]
+            return "".join(l[lo - 1:hi] + "\n" for l in lines(src()))
         if cmd == "rev": return "".join(l[::-1] + "\n" for l in lines(src()))
-        if cmd == "sort": return "".join(l + "\n" for l in sorted(lines(src())))
+        if cmd == "sort":
+            r = args[:1] == ["-r"]
+            if r: args = args[1:]
+            return "".join(l + "\n" for l in sorted(lines(src()), reverse=r))
         if cmd == "uniq":
+            c = args[:1] == ["-c"]
+            if c: args = args[1:]
             out = []
             for l in lines(src()):
-                if not out or out[-1] != l: out.append(l)
-            return "".join(l + "\n" for l in out)
+                if out and out[-1][1] == l: out[-1][0] += 1
+                else: out.append([1, l])
+            return "".join((f"{n} " if c else "") + l + "\n" for n, l in out)
         if cmd == "uname": return ("minibox 0.1 fx7000g\n" if args[:1] == ["-a"] else "minibox\n")
         if cmd == "help": return "".join(" ".join(BIN[i:i + 5]) + "\n" for i in range(0, len(BIN), 5))
+        if cmd == "yes": return ((" ".join(args) if args else "y") + "\n") * 256
+        if cmd == "seq":
+            if len(args) not in (1, 2) or not all(a.isdigit() for a in args): raise OSError("seq: bad number")
+            v = [int(a) & 255 for a in args]
+            lo, hi = (1, v[0]) if len(v) == 1 else v
+            return "".join(f"{k}\n" for k in range(lo, hi + 1))
+        if cmd in ("true", "false"): return ""
         raise OSError(f"{cmd}: not found")
 
     def line(self, text):
@@ -142,7 +196,7 @@ class Shell:
             for stage in text.split("|"):
                 argv = stage.split()
                 if not argv: raise OSError("syntax error")
-                data = self.run(argv, data)
+                data = self.run(argv, data)[:255]
             if target:
                 a = self.path(target)
                 if not a.startswith("/tmp/"):
