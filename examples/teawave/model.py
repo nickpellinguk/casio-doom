@@ -64,7 +64,8 @@ def water(t):
     return s, shade
 
 
-RISE, TURNF, SINK = 24, 48, 24            # frames: rising, one turn, sinking (TURNS turns in between)
+RISE, TURNF, SINK = 18, 48, 18            # frames: rising, one turn, sinking (TURNS turns in between)
+DEPTH = 5.0                              # how far under the teapot starts and ends
 
 
 def loop_frames():
@@ -74,9 +75,9 @@ def loop_frames():
 def teapot_pose(f):
     """Height offset and yaw (deg) for frame f: rise, TURNS turns of TURNF frames each, sink."""
     b = RISE + TURNS * TURNF
-    if f < RISE: k = f / RISE; return -3.6 * (1 - k) ** 1.5, 0.0
+    if f < RISE: k = f / RISE; return -DEPTH * (1 - k) ** 1.5, 0.0
     if f < b: return 0.0, 360.0 * ((f - RISE) % TURNF) / TURNF
-    k = (f - b) / SINK; return -3.6 * k ** 1.5, 0.0
+    k = (f - b) / SINK; return -DEPTH * k ** 1.5, 0.0
 
 
 def teapot(f, t):

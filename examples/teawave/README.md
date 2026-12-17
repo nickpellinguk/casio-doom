@@ -12,6 +12,9 @@ seen in three-quarters view: black and white rings with 16 one-pixel spokes that
   `python3 native.py measure` paces the loop and writes `delays.bin`. `native.gif` is recorded from
   the running ROM in fxbench.
 
+The loop is 108 frames, three wave cycles, so it wraps without a jump. The rise and sink take 18
+frames each, and the teapot starts and ends fully under the water.
+
 Each frame has a delay byte that pads it to 113,750 cycles, which is 8 fps. The turn frames all fit
-in that budget. The slowest rise and sink frames take up to about 142,000 cycles (6.4 fps), so 90 of
-the 120 frames run at 8 fps.
+in that budget. The slowest rise and sink frames take up to about 149,000 cycles (6.1 fps), so 86 of
+the 108 frames run at 8 fps.
