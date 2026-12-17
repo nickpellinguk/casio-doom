@@ -9,7 +9,7 @@ SHIFT, then a key, types the symbol in SHIFTED below (digits, operators, | > and
 
     python3 examples/minibox/native.py       # build out/rom-minibox, type the test lines, compare screens
 """
-import os, subprocess, sys
+import json, os, subprocess, sys
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, os.pardir, os.pardir)
@@ -263,7 +263,17 @@ def build(name="rom-minibox"):
     gt = b"".join(gt_table(d) for d in DEPTHS)
     assert P.CODE + len(prog) <= 0x9FD0
     dst = _make_rom(name, [(NCODE, code), (P.CODE, prog), (JLO, jlo), (JHI, jhi), (GT, gt), (GLY, gly())])
+    with open(os.path.join(dst, "keys.json"), "w") as f:      # the emulator page: typed symbols -> SHIFT, key
+        json.dump(keys_json(), f, sort_keys=True)
     return dst, a.labels, len(code), len(prog)
+
+
+def keys_json():
+    """Every character minibox types with SHIFT, as the emulator's key codes (keyboard.pas order)."""
+    code = lambda n: NAMES.index(n) + 1
+    out = {c: [code("SHIFT"), code(n)] for n, c in SHIFTED.items() if c not in KEYCH.values()}
+    out.update({c: [code(n)] for n, c in KEYCH.items() if not c.isalpha()})
+    return out
 
 
 # ---------------------------------------------------------------- typing, checking, recording

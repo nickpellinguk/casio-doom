@@ -230,6 +230,8 @@ async function loadAll() {
     fetchBin("ram.bin", false), fetchBin("register.bin", false)]);
   if (rom0.length < 0x4800) throw new Error(`rom0.bin is ${rom0.length} bytes, expected ${0x4800}`);
   files = { rom0, rom1, charset, ram, regs };
+  // keys.json, if the ROM has one: typed characters -> the key codes to tap, for ROMs with their own layout
+  try { ROMKEYS = JSON.parse(await fetchText("keys.json") || "{}"); } catch (e) { ROMKEYS = {}; }
   if (params.has("script")) scriptText = params.get("script").replace(/;/g, "\n");
   else scriptText = await fetchText(params.get("run") || "autorun.txt");
   if (scriptText == null) {
@@ -328,6 +330,10 @@ function up(src) { const c = held.get(src); if (c == null) return; held.delete(s
 const lcd = $("lcd");
 function onKey(e, isDown) {
   if (!api || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (ROMKEYS[e.key] && !KEYMAP[e.code]) {                       // the ROM's own key sequence for this character
+    if (isDown && !e.repeat) tapSeq(ROMKEYS[e.key]);
+    e.preventDefault(); return;
+  }
   let code = KEYMAP[e.code] ?? CHARMAP[e.key];
   const src = "kb:" + e.code;
   if (code == null && isDown && /^[a-zA-Z ]$/.test(e.key)) {     // letters: ALPHA, then the key
@@ -337,9 +343,10 @@ function onKey(e, isDown) {
   }
   if (code == null) return;
   e.preventDefault();
+  if (isDown && tapEnd > performance.now()) { if (!e.repeat) tapSeq([code]); return; }   // after the queued taps
   if (isDown) down(src, code); else up(src);
 }
-let tapEnd = 0;
+let tapEnd = 0, ROMKEYS = {};
 function tapSeq(codes) {        // press and release keys in turn, 70 ms each, queued after any taps still going
   let t = Math.max(0, tapEnd - performance.now());
   for (const c of codes) {
@@ -350,7 +357,8 @@ function tapSeq(codes) {        // press and release keys in turn, 70 ms each, q
 }
 function typeChar(ch) {         // one typed character -> keys (letters and space: ALPHA, then the key)
   const p = LETTERS.indexOf(ch.toUpperCase());
-  if (/^[a-zA-Z ]$/.test(ch) && p >= 0) tapSeq([K.ALPHA, p + 19]);
+  if (ROMKEYS[ch]) tapSeq(ROMKEYS[ch]);
+  else if (/^[a-zA-Z ]$/.test(ch) && p >= 0) tapSeq([K.ALPHA, p + 19]);
   else if (CHARMAP[ch] != null) tapSeq([CHARMAP[ch]]);
 }
 
