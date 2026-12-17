@@ -12,7 +12,7 @@ SPOKES = 16
 M.AMP = 0.45                     # taller waves, so the lines visibly ride them
 NF = 48                          # two wave periods
 M.LOOK = np.array([0.0, 0.0, 0.0])       # aim at the centre of the rings
-GATE = 28.0                              # beyond this ray distance the water is plain light: no dithering
+GATE = 40.0                              # beyond this ray distance the water is plain light: no dithering
 
 
 def hit(t):
