@@ -21,6 +21,7 @@ HAZE0, HAZE1 = 16.0, 24.0               # distance where the water starts and en
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16 + 1 / 32
 PARTS = EF.model()
 TEASCALE = 1.0
+TURNS = 1                                # full turns between rising and sinking
 BASEY = 0.0                              # height of the teapot when fully risen
 
 
@@ -67,7 +68,7 @@ def teapot_pose(f):
     """Height offset and yaw (deg) for frame f: rise, spin, sink."""
     a, b = NF // 4, 3 * NF // 4
     if f < a: k = f / a; return -3.6 * (1 - (1 - k) ** 2) ** 0 * (1 - k) ** 1.5 * 1 + 0, 0.0
-    if f < b: return 0.0, 360.0 * (f - a) / (b - a)
+    if f < b: return 0.0, 360.0 * TURNS * (f - a) / (b - a)
     k = (f - b) / (NF - b); return -3.6 * k ** 1.5, 0.0
 
 

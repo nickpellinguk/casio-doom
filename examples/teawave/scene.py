@@ -8,6 +8,7 @@ import model as M
 from model import W, H, NF
 M.TEASCALE = 1.5
 M.BASEY = -1.5
+M.TURNS = 2
 HALO = 2                           # light pixels round the teapot's dark outline
 
 
