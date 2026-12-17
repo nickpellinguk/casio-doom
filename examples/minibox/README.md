@@ -1,0 +1,49 @@
+# minibox
+
+A tiny Busybox-like shell on the fx-7000G, running in a fake terminal of 24 × 10 characters.
+
+![minibox on the calculator](minibox-native.gif)
+
+```
+$ cat fruit | sort | uniq
+$ grep apple fruit | wc
+$ echo hello casio > /tmp/hi
+$ cat /tmp/hi | rev
+```
+
+Commands: `echo ls cat grep wc head pwd cd uname clear help rev sort uniq`. `a | b` pipes; `> file` writes a file, but only under `/tmp`, which lives in RAM until power-off (6 files). The rest of the tree is in ROM: `/etc`, `/proc`, `/home/casio` and `/bin`.
+
+## How it is built
+
+| File | What it is |
+|---|---|
+| `shell.py` | The Python reference: the shell, the file tree, the terminal and the font. It also makes `minibox.gif`. |
+| `vm.py` | A small bytecode VM with 22 opcodes and 128 byte variables, its assembler, and the Python VM. |
+| `prog.py` | The shell written as VM code, 4.3 KB. In the Python VM it matches `shell.py` on 53 test lines. |
+| `native.py` | The NM-320 side, 2.3 KB. It holds the VM interpreter and the terminal (put, backspace, clear, scroll, the `_` cursor, and ELIZA's band renderer with a 64-glyph font). It also handles keys. It builds `out/rom-minibox`, types the 53 lines in, and compares every screen with the model; all 53 match, and so does a DEL/AC editing test. |
+
+The interpreter keeps the VM's pc in IY and its variables at `$4000` through IZ, so each variable access is a single register-offset load or store. Opcodes dispatch through two page tables. Most commands finish in under a second. Sorting is slowest: `cat fruit | sort` takes about 1.5 s and `ls /bin` about 4.5 s.
+
+## Keys
+
+Letters need no ALPHA (the same layout as ELIZA: A is on x⁻¹, Z on 0). Ans types a space, and `.` and `:` type themselves, EXP types `,`. DEL and AC edit the line, and EXE runs it.
+
+SHIFT, then a key, types a symbol:
+
+| Key | Types | Key | Types |
+|---|---|---|---|
+| digits | the digit | × ÷ + − | `* / + -` |
+| x⁻¹ | `\|` | °′″ | `>` |
+| hyp | `~` | sin | `<` |
+| cos | `=` | tan | `$` |
+| (−) | `#` | → | `"` |
+| ( ) | `( )` | xʸ | `@` |
+| ˣ√ | `&` | . | `;` |
+| EXP | `?` | Ans | `_` |
+| : | `'` | | |
+
+[Run it in the emulator](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-minibox&title=minibox)
+
+```bash
+python3 examples/minibox/native.py
+```
