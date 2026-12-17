@@ -12,7 +12,7 @@ from vm import Prog, VM, K_DEL, K_AC, K_EXE
 VARS, STACK, LINE, BUF0, BUF1, PATH, CWD, TOKS = 0x4000, 0x4080, 0x4100, 0x4200, 0x4300, 0x4400, 0x4500, 0x4600
 TMPN, TMPL, TMPD, NSLOT = 0x4700, 0x4800, 0x4900, 6         # /tmp: slot names [n, path], lengths, data pages
 INMAX, NTOK = 60, 16
-CODE = 0x9000                                             # the program (in ROM)
+CODE = 0x8C00                                             # the program (in ROM)
 
 CMDS = ["echo", "pwd", "cd", "ls", "cat", "grep", "wc", "head", "rev", "sort", "uniq", "uname", "help", "clear"]
 MSG = {"nofile": ": no such file", "isdir": ": is a dir", "nodir": ": no dir", "notfound": ": not found",
