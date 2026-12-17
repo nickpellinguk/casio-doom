@@ -3,7 +3,7 @@
 The screen is the ELIZA terminal's 24 x 10 grid of 3 x 5 glyphs, used as a plain scrolling terminal:
 output wraps at 24 characters, and the line being typed sits after the "$ " prompt.
 
-Commands: echo ls cat grep [-v] [-c] wc head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
+Commands: echo ls cat grep [-v] [-c] [-o] wc [-l] head tail tac nl tr cut -cA-B pwd cd uname clear help rev sort [-r]
 uniq [-c] yes seq true false more less; "a | b" pipes, "> f" writes
 a file (kept in RAM until power-off). Numbers are 8-bit; any command's output stops at 255 characters. The files in ROM are a small fixed tree.
 
@@ -133,17 +133,22 @@ class Shell:
             return "".join(n + "\n" for d in (args or ["."]) for n in self.ls(d))
         if cmd in ("cat", "more", "less"): return src()
         if cmd == "grep":
-            fv = fc = False
-            while args[:1] in (["-v"], ["-c"]):
+            fv = fc = fo = False
+            while args[:1] in (["-v"], ["-c"], ["-o"]):
                 if args[0] == "-v": fv = True
-                else: fc = True
+                elif args[0] == "-c": fc = True
+                else: fo = True
                 args = args[1:]
             if not args: raise OSError("grep: no pattern")
             pat, args = args[0], args[1:]
             hits = [l for l in lines(src()) if (pat in l) != fv]
-            return f"{len(hits) & 255}\n" if fc else "".join(l + "\n" for l in hits)
+            if fc: return f"{len(hits) & 255}\n"
+            if fo: return "".join((pat + "\n") * l.count(pat) for l in hits if pat and not fv)
+            return "".join(l + "\n" for l in hits)
         if cmd == "wc":
-            t = src(); return f"{len(lines(t))} {len(t.split())} {len(t)}\n"
+            fl = args[:1] == ["-l"]
+            if fl: args = args[1:]
+            t = src(); return f"{len(lines(t))}\n" if fl else f"{len(lines(t))} {len(t.split())} {len(t)}\n"
         if cmd in ("head", "tail"):
             n = 5
             if args[:1] and args[0].startswith("-") and args[0][1:].isdigit(): n = int(args[0][1:]) & 255; args = args[1:]

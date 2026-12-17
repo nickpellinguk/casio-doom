@@ -49,7 +49,7 @@ def build(base=CODE):
     TN, TL, TD, LS, Q = V("TN", 2), V("TL", 2), V("TD", 2), V("LS", 2), V("Q", 2)
     BQ, BN, BI, BF, S1X = V("BQ", 2), V("BN"), V("BI"), V("BF"), V("S1X")
     SA, SB, GV, GC = V("SA", 2), V("SB", 2), V("GV"), V("GC")
-    MOD, TOP = V("MOD"), V("TOP")
+    MOD, TOP, GO = V("MOD"), V("TOP"), V("GO")
     lab = iter(range(10 ** 6))
     L = lambda: f"_{next(lab)}"
 
@@ -315,9 +315,10 @@ def build(base=CODE):
     p.label("ca1"); p.CMP(i, INN); p.JZ("ca9"); p.LDB(c, IN, i); call("out"); p.ADDI(i, 1); p.JMP("ca1")
     p.label("ca9"); p.MOV(TI, S2); p.RET()
     # grep
-    p.label("c_grep"); p.LDI(GV, 0); p.LDI(GC, 0)
+    p.label("c_grep"); p.LDI(GV, 0); p.LDI(GC, 0); p.LDI(GO, 0)
     p.label("gf"); ldp(Y, "m_dv"); call("flag"); p.CMPI(r, 1); p.JNZ("gf2"); p.LDI(GV, 1); p.JMP("gf")
-    p.label("gf2"); ldp(Y, "m_dc"); call("flag"); p.CMPI(r, 1); p.JNZ("gf3"); p.LDI(GC, 1); p.JMP("gf")
+    p.label("gf2"); ldp(Y, "m_dc"); call("flag"); p.CMPI(r, 1); p.JNZ("gf2o"); p.LDI(GC, 1); p.JMP("gf")
+    p.label("gf2o"); ldp(Y, "m_do"); call("flag"); p.CMPI(r, 1); p.JNZ("gf3"); p.LDI(GO, 1); p.JMP("gf")
     p.label("gf3"); p.CMPI(AC, 1); p.JNZ("gr1"); ldp(F, "m_nopat"); call("errm"); p.RET()
     p.label("gr1"); p.MOV(TI, A0); p.ADDI(TI, 1); call("tok"); p.MOV(G, X); p.MOV(G + 1, X + 1); p.MOV(GN, XN)
     p.ADDI(A0, 1); call("src"); p.ADDI(A0, 0xFF); p.CMPI(ERR, 0); p.JNZ("ca9"); p.LDI(i, 0); p.LDI(LCT, 0)
@@ -327,10 +328,13 @@ def build(base=CODE):
     p.MOV(Y, Q); p.MOV(Y + 1, Q + 1); p.ADDP(Y, u); p.MOV(X, G); p.MOV(X + 1, G + 1); p.MOV(XN, GN)
     p.MOV(k, i); call("pre"); p.MOV(i, k)
     p.CMPI(r, 1); p.JZ("gr4"); p.ADDI(u, 1); p.JMP("gr3")
-    p.label("gr4"); p.CMPI(GV, 0); p.JNZ("gr2"); p.JMP("grh")                      # a match
+    p.label("gr4"); p.CMPI(GV, 0); p.JNZ("gr2")                                    # a match
+    p.CMPI(GC, 0); p.JNZ("grh"); p.CMPI(GO, 0); p.JZ("grh")
+    p.CMPI(GN, 0); p.JZ("gr2"); p.MOV(X, G); p.MOV(X + 1, G + 1); p.MOV(XN, GN); call("outl")     # -o: the match,
+    p.ADD(u, GN); p.JMP("gr3")                                                                   # then on past it
     p.label("grn"); p.CMPI(GV, 0); p.JZ("gr2")                                     # no match
     p.label("grh"); p.CMPI(GC, 0); p.JZ("grp"); p.ADDI(LCT, 1); p.JMP("gr2")
-    p.label("grp"); p.MOV(X, Q); p.MOV(X + 1, Q + 1); p.MOV(XN, BN); call("outl"); p.JMP("gr2")
+    p.label("grp"); p.CMPI(GO, 0); p.JNZ("gr2"); p.MOV(X, Q); p.MOV(X + 1, Q + 1); p.MOV(XN, BN); call("outl"); p.JMP("gr2")
     p.label("gre"); p.CMPI(GC, 0); p.JZ("ca9"); p.MOV(t, LCT); call("num"); p.MOV(c, NL); call("out"); p.JMP("ca9")
     # flag: is the first argument the 2-character option at Y? Then r = 1, and it is dropped from argv
     p.label("flag"); p.LDI(r, 0); p.CMPI(AC, 1); p.JZ("fg9"); p.MOV(TI, A0); p.ADDI(TI, 1); call("tok")
@@ -346,7 +350,7 @@ def build(base=CODE):
     p.label("cl1"); call("nextl"); p.CMPI(r, 0); p.JZ("cl9"); p.ADDI(WCT, 1); p.JMP("cl1")
     p.label("cl9"); p.RET()
     # wc
-    p.label("c_wc"); call("src"); p.CMPI(ERR, 0); p.JNZ("ca9")
+    p.label("c_wc"); ldp(Y, "m_dl"); call("flag"); p.MOV(BF, r); call("src"); p.CMPI(ERR, 0); p.JNZ("ca9")
     p.LDI(LCT, 0); p.LDI(WCT, 0); p.LDI(u, 0); p.LDI(i, 0)               # u: in a word
     p.label("wc1"); p.CMP(i, INN); p.JZ("wc5"); p.LDB(c, IN, i); p.ADDI(i, 1)
     p.CMPI(c, 10); p.JNZ("wc2"); p.ADDI(LCT, 1)
@@ -355,8 +359,9 @@ def build(base=CODE):
     p.label("wc3"); p.LDI(u, 0); p.JMP("wc1")
     p.label("wc5"); p.CMPI(INN, 0); p.JZ("wc6"); p.MOV(t, INN); p.ADDI(t, 0xFF); p.LDB(c, IN, t)   # a last line
     p.CMPI(c, 10); p.JZ("wc6"); p.ADDI(LCT, 1)                                                   # without \n
-    p.label("wc6"); p.MOV(t, LCT); call("num"); p.MOV(c, SP); call("out"); p.MOV(t, WCT); call("num")
-    p.MOV(c, SP); call("out"); p.MOV(t, INN); call("num"); p.MOV(c, NL); call("out"); p.JMP("ca9")
+    p.label("wc6"); p.MOV(t, LCT); call("num"); p.CMPI(BF, 0); p.JNZ("wc7"); p.MOV(c, SP); call("out"); p.MOV(t, WCT); call("num")
+    p.MOV(c, SP); call("out"); p.MOV(t, INN); call("num")
+    p.label("wc7"); p.MOV(c, NL); call("out"); p.JMP("ca9")
     # num: t in decimal
     p.label("num"); p.LDI(u, 0)
     for d in (100, 10):
@@ -528,7 +533,7 @@ def build(base=CODE):
     p.data("files", files_blob()); p.data("dirs", dirs_blob())
     p.data("cmds", b"".join(bytes([len(x)]) + x.encode() for x in CMDS))
     for k_, s in MSG.items(): p.data("m_" + k_, bytes([len(s)]) + s.encode())
-    p.data("m_dasha", b"-a"); p.data("m_dv", b"-v"); p.data("m_dc", b"-c"); p.data("m_dr", b"-r"); p.data("m_more", b"--more--"); p.data("m_end", b"(end)"); p.data("m_colon", b":"); p.data("m_dot", b".")
+    p.data("m_dasha", b"-a"); p.data("m_dv", b"-v"); p.data("m_dc", b"-c"); p.data("m_dr", b"-r"); p.data("m_do", b"-o"); p.data("m_dl", b"-l"); p.data("m_more", b"--more--"); p.data("m_end", b"(end)"); p.data("m_colon", b":"); p.data("m_dot", b".")
     motd = SH.ROMFS["/etc/motd"]; p.data("motd", bytes([len(motd)]) + motd.encode())
     return p
 
@@ -575,6 +580,9 @@ TESTS = SH.SESSION + [
     "ls /bin | less", [32], [K_DOWN], [ord("x")], [ord("q")], "echo short | less", [K_UP], [32], [K_AC],
     "echo abcdefghijklmnopqrstuvwxyz0123 | less", [K_AC], "less /etc", "true | less", [K_DOWN], [K_AC],
     "echo after", [K_UP, ord("a"), K_DOWN, K_DEL, ord("b"), K_EXE],
+    "echo strawberry | grep -o r | wc -l", "echo strawberry | grep -o r", "grep -o ap fruit", "grep -o p fruit | wc",
+    "echo aaaa | grep -o aa", "grep -o -c p fruit", "grep -v -o p fruit", "wc -l fruit todo", "cat todo | wc -l",
+    "wc -l", "grep -o",
 ]
 
 
