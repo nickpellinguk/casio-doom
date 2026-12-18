@@ -3,8 +3,8 @@
 Same camera as the teawave demo (30 degrees up, looking at the centre). The surface is flat far out and
 dips into a funnel, y = -DEPTH * R^2 / (r^2 + R^2), so the far inner wall faces the camera and the near
 wall is hidden behind the rim. On it is a checkerboard laid along a spiral (NU squares around,
-smaller toward the throat) that turns and draws inward; the throat itself is black, and the water far away fades to plain light.
-Each frame moves every square one NF-th of a square round and inward, so NF frames loop seamlessly.
+smaller toward the throat) whose squares slide down their spiral lanes, so each turns and sinks together; the throat itself is black, and the water far away fades to plain light.
+Each frame moves every square 2/NF of a square along its lane, so NF frames loop seamlessly.
 
     python3 examples/whirlpool/model.py      # writes whirlpool.gif
 """
@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ELEV, DIST, FOC = 32.0, 15.0, 95.0
 LOOK = np.array([0.0, -1.2, 0.0])
 DEPTH, R = 4.5, 1.6                    # funnel depth and width
-NU, NV, SWIRL, NF = 16, 1.1, 1.0, 16   # squares around, squares per unit of radius^0.75, spiral lean, frames
+NU, NV, SWIRL, NF = 16, 1.1, 2.2, 16   # squares around, squares per unit of radius^0.75, spiral lean, frames
 THROAT = 3.6                           # deeper than this is the black throat
 FAR = 24.0                             # beyond this ray distance the water is plain light
 
@@ -56,14 +56,14 @@ def hit():
 X, Y, Z, S = hit()
 RR = np.hypot(X, Z); TH = np.arctan2(Z, X)
 LR = (RR + 0.5) ** 0.75                     # gentler than log: outer squares stay small
-U = NU * TH / (2 * np.pi) + SWIRL * LR     # around, leaning along the spiral
-V = NV * LR                                # inward
+U = NU * TH / (2 * np.pi) + SWIRL * LR     # which spiral lane: constant along a flow line, fixed in time
+V = NV * LR                                # how far along the lane
 
 
 def frame(t):
     """Frame t of NF: 0/1 array, 1 = light."""
-    f = t / NF                     # each square moves one square round and one inward per loop
-    img = ((np.floor(U + f).astype(int) + np.floor(V + f).astype(int)) & 1).astype(np.uint8)
+    f = 2 * t / NF                 # squares slide down their lanes, two squares per loop
+    img = ((np.floor(U).astype(int) + np.floor(V + f).astype(int)) & 1).astype(np.uint8)
     img[Y < -THROAT] = 0
     img[S > FAR] = 1
     return img
