@@ -1,46 +1,77 @@
-"""Whirlpool: an animated swirling background for the fx-7000G's 96 x 64 screen, as a Python model.
+"""Whirlpool: a three-quarters view of water spiralling down a funnel, for the fx-7000G's 96 x 64 screen.
 
-Every pixel has a fixed phase from its angle and log-radius (logarithmic spiral arms). Adding a phase
-offset each frame turns the arms, and a turning log spiral looks like water drawn inward. The arms twist
-harder near the centre. Shade comes from a cosine of the phase, darker toward the middle (the
-throat), dithered with a 4 x 4 Bayer matrix. The offset moves one full arm spacing over NF frames, so the
-loop is seamless.
+Same camera as the teawave demo (30 degrees up, looking at the centre). The surface is flat far out and
+dips into a funnel, y = -DEPTH * R^2 / (r^2 + R^2), so the far inner wall faces the camera and the near
+wall is hidden behind the rim. On it, ARMS black and white spiral bands (log spirals, tighter toward the
+throat) turn and draw inward; the throat itself is black, and the water far away fades to plain light.
+Each frame turns the bands one NF-th of an arm spacing, so NF frames loop seamlessly.
 
     python3 examples/whirlpool/model.py      # writes whirlpool.gif
 """
-import os
+import math, os
 import numpy as np
 
 W, H = 96, 64
-CX, CY = 47.5, 31.5
-ARMS, TWIST, NF = 3, 5.0, 16
 HERE = os.path.dirname(os.path.abspath(__file__))
-BAYER = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) + 0.5) / 16
+ELEV, DIST, FOC = 32.0, 15.0, 95.0
+LOOK = np.array([0.0, -1.2, 0.0])
+DEPTH, R = 4.5, 1.6                    # funnel depth and width
+ARMS, TWIST, NF = 4, 5.0, 16
+THROAT = 3.6                           # deeper than this is the black throat
+FAR = 32.0                             # beyond this ray distance the water is plain light
 
-y, x = np.mgrid[0:H, 0:W]
-dx, dy = x - CX, (y - CY) * 1.15
-r = np.hypot(dx, dy) + 1e-6
-ang = np.arctan2(dy, dx)
-# phase in 0..1: arms around, plus a log spiral; extra twist close in
-PHASE = (ARMS * ang / (2 * np.pi) + TWIST * np.log(r / 40) / (2 * np.pi) + 6 / (r + 6)) % 1
-DEPTH = np.clip((r - 3) / 26, 0, 1) ** 0.7          # 0 at the throat, 1 outside
-THR = np.tile(BAYER, (H // 4, W // 4))
+
+def cam():
+    e = math.radians(ELEV)
+    fwd = -np.array([0, math.sin(e), math.cos(e)])
+    right = np.array([1.0, 0, 0]); up = np.cross(right, fwd)
+    return LOOK - fwd * DIST, right, up, fwd
+
+
+def surf(x, z):
+    return -DEPTH * R * R / (x * x + z * z + R * R)
+
+
+def hit():
+    """Per pixel: the surface point the ray first meets, and the ray distance (march, then bisect)."""
+    pos, right, up, fwd = cam()
+    jj, ii = np.mgrid[0:H, 0:W] + 0.5
+    d = fwd * FOC + right * (ii - W / 2)[..., None] - up * (jj - H / 2)[..., None]
+    d /= np.linalg.norm(d, axis=2, keepdims=True)
+    lo = np.zeros((H, W)); hi = np.full((H, W), np.inf)
+    for s in np.arange(0.05, 60, 0.05):
+        p = pos + d * s
+        below = (p[..., 1] < surf(p[..., 0], p[..., 2])) & np.isinf(hi)
+        hi[below] = s
+        lo[np.isinf(hi)] = s
+    hi[np.isinf(hi)] = 60
+    for _ in range(12):
+        m = (lo + hi) / 2; p = pos + d * m[..., None]
+        b = p[..., 1] < surf(p[..., 0], p[..., 2])
+        hi = np.where(b, m, hi); lo = np.where(b, lo, m)
+    p = pos + d * hi[..., None]
+    return p[..., 0], p[..., 1], p[..., 2], hi
+
+
+X, Y, Z, S = hit()
+RR = np.hypot(X, Z); TH = np.arctan2(Z, X)
+PHASE = ARMS * TH / (2 * np.pi) + TWIST * np.log(RR + 0.4)
 
 
 def frame(t):
-    """Frame t of NF: 0/1 array, 1 = black."""
-    p = (PHASE + t / NF) % 1
-    light = (0.5 + 0.45 * np.cos(2 * np.pi * p)) * DEPTH + 0.04
-    return (light < THR).astype(np.uint8)
+    """Frame t of NF: 0/1 array, 1 = light."""
+    img = (np.floor(PHASE + t / NF).astype(int) & 1).astype(np.uint8)
+    img[Y < -THROAT] = 0
+    img[S > FAR] = 1
+    return img
 
 
-def save_gif(path, scale=3, ms=125):
+def save_gif(path, scale=4, ms=125):
     from PIL import Image
-    ims = []
-    for t in range(NF):
-        a = np.where(frame(t), 40, 200).astype(np.uint8)
-        ims.append(Image.fromarray(np.pad(a, 2, constant_values=200).repeat(scale, 0).repeat(scale, 1)))
+    ims = [Image.fromarray(np.where(frame(t), 215, 35).astype(np.uint8)).resize((W * scale, H * scale), Image.NEAREST)
+           for t in range(NF)]
     ims[0].save(path, save_all=True, append_images=ims[1:], duration=ms, loop=0)
+    ims[0].save(os.path.join(HERE, "whirlpool.png"))
 
 
 if __name__ == "__main__":
