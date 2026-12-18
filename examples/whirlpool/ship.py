@@ -5,8 +5,8 @@ bowsprit), rasterised with a depth test against the water, so the rim and the wa
 sails in from off-screen, circles about 1.25 turns down a log spiral in the water's direction of turn,
 faster as it falls, sitting on the funnel surface, tilted to it and pointing along its path. Near the
 throat it pitches bow-down and plunges out of sight. The yards are braced round so the sails show their faces. Hull and masts are dark with a light
-gun-deck stripe, sails light with a dark outline, and a two-pixel
-light halo keeps the shape clear of the checks.
+gun-deck stripe, sails light; the whole silhouette has a dark
+outline, and a two-pixel light halo outside it keeps the shape clear of the checks.
 
 The background loops every M.NF frames; the ship's trip is NS frames (a multiple of M.NF), so the whole
 scene loops seamlessly every NS frames.
@@ -19,7 +19,7 @@ import model as M
 
 W, H = M.W, M.H
 NS = 64                                   # frames in the whole loop
-SIZE = 4.2                                # ship length, world units
+SIZE = 5.6                                # ship length, world units
 TRIP = 52                                 # frames from sailing in to gone
 R0, R1, TH0, TURNS = 11.0, 0.95, -0.15, 1.25   # its spiral: from radius R0 (off-screen right) to R1, 1.25 turns
 SINK0, SINK1 = 2.1, 1.0                   # radii where it starts to sink and where it is gone
@@ -150,7 +150,7 @@ def ship_layer(f):
     a = math.radians(65) * sink ** 1.3                              # plunges bow first
     fwd, up = fwd * math.cos(a) - up * math.sin(a), up * math.cos(a) + fwd * math.sin(a)
     r = math.hypot(pos[0], pos[2])
-    s = SIZE * min(1.0, 0.55 + r / 12) * (1 - 0.3 * sink)            # shrinks as it is drawn in, to fit the funnel
+    s = SIZE * min(1.0, 0.75 + r / 20) * (1 - 0.2 * sink)            # shrinks as it is drawn in, to fit the funnel
     base = pos - up * (0.45 * sink * s) - fwd * 0.0                             # sinks into the water
     R = np.stack([fwd, up, side], 0)                                # local (x, y, z) -> world rows
     w = lambda pts: base + (np.asarray(pts) * s) @ R
@@ -168,8 +168,12 @@ def ship_layer(f):
     for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
         nb |= np.roll(np.roll(~sail, dy, 0), dx, 1)
     idb[sail & nb] = 1
-    # halo: background pixels next to the ship
+    # a dark outline round the whole silhouette, then the light halo outside it
     any_ = idb > 0
+    out = np.zeros_like(any_)
+    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+        out |= np.roll(np.roll(~any_, dy, 0), dx, 1)
+    idb[any_ & out] = 1
     halo = np.zeros_like(any_)
     for dy in range(-2, 3):
         for dx in range(-2, 3):
