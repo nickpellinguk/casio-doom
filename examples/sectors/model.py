@@ -1,17 +1,21 @@
-"""Sectors: a Doom-spirited view with steps, tunnels and doors that open upward, as a Python model.
+"""Sectors: a claustrophobic, geometric Doom-spirited view with steps, tunnels and doors that open
+upward, as a Python model. Pure black and white: no dithering.
 
-The map is a grid. Every open cell is a little sector with its own floor height, ceiling height and
-light level; '#' and '%' cells are solid. Per screen column a ray steps through the grid front to back
-(DDA), keeping an open window [yt, yb) of rows not yet drawn, as Doom's renderer does:
+The map is a grid of narrow corridors. Every open cell is a little sector with its own floor and
+ceiling height, and may be dark; '#' cells are solid. Per screen column a ray steps through the grid
+front to back (DDA), keeping an open window [yt, yb) of rows not yet drawn, as Doom's renderer does:
   - at each cell boundary the current cell's floor and ceiling are drawn up to that edge;
-  - a higher floor beyond draws a step riser (lower wall) and raises the bottom of the window;
-    a lower ceiling beyond draws a lintel (upper wall) and lowers the top;
+  - a higher floor beyond draws a step riser and raises the bottom of the window; a lower ceiling
+    beyond draws a lintel and lowers the top;
   - a solid cell draws a wall and closes the column.
-A door is a cell whose ceiling sits on its floor when shut; it renders as a lintel with a door texture,
-and opening it raises its ceiling, so it slides up. The eye follows the floor, so you rise up stairs.
-Shading: textures are bold (white walls with black mortar, dark floors with light grout, black
-ceilings with white lamps), multiplied by the sector's light and a distance fade, rounded to five
-levels and dithered (4 x 4 Bayer), so dim areas step down in regular patterns rather than noise.
+A door is a cell whose ceiling sits on its floor when shut; opening raises its ceiling, so it slides
+up. The eye follows the floor, so you rise up stairs.
+
+Look: every pixel records which surface it shows (a cell's floor or ceiling, or one wall, riser,
+lintel or door face). Floors and ceilings are black, walls, risers and lintels white, doors white with
+black bars. Where two surfaces meet, the pixel takes the opposite of its colour, so the geometry is
+drawn in one-pixel lines: a white grid on floors and ceilings, black seams between wall blocks (a cell wide, half a cell high), and an
+outline round every step. A dark sector inverts its walls to black, which leaves white line-work.
 
     python3 examples/sectors/model.py      # writes walk.gif (the scripted walk) and sheet.png
 """
@@ -24,43 +28,37 @@ HOR = H / 2
 FOV = math.radians(72)
 F = (W / 2) / math.tan(FOV / 2)
 EYE = 0.55                                # eye above the floor (a cell is 1 x 1)
-BAYER = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) + 0.5) / 16
 
-# sector types: floor, ceiling, light, ceiling lamps
+# sector types: floor, ceiling, dark
 SECT = {
-    "a": (0.0, 1.6, 1.00, True),          # the start room
-    "1": (0.125, 1.6, 1.0, False),       # stairs up
-    "2": (0.25, 1.75, 1.0, False),
-    "3": (0.375, 1.9, 1.0, False),
-    "b": (0.5, 2.1, 0.9, True),          # the raised hall
-    "t": (0.5, 1.4, 0.62, False),         # the low tunnel
-    "D": (0.5, 0.5, 0.62, False),         # the door (shut: ceiling on the floor)
-    "c": (0.5, 1.8, 0.55, True),           # the dim room
-    "p": (0.0, 1.8, 0.4, False),         # its sunken pit
+    "a": (0.0, 1.3, False),               # the start corridor
+    "1": (0.125, 1.45, False),            # stairs up, the ceiling stepping up with them
+    "2": (0.25, 1.6, False),
+    "3": (0.375, 1.75, False),
+    "4": (0.5, 1.9, False),               # the landing
+    "t": (0.5, 1.35, True),               # the low dark crawl
+    "u": (0.25, 1.1, True),               # ... a step down inside it
+    "D": (0.25, 0.25, False),             # the door (shut: ceiling on the floor)
+    "c": (0.25, 1.4, False),              # the cramped chamber
+    "p": (-0.25, 1.4, False),             # its sunken pit
 }
-DOOR_OPEN = 1.4                           # the door's ceiling when fully open
+COURSE = 0.5                              # wall blocks: one cell wide, half a cell high
+DOOR_TOP = 1.1                            # the door's ceiling when fully open
 MAP = [
-    "##########",
-    "#%cccccc%#",
-    "#cccppccc#",
-    "#cccppccc#",
-    "#%cccccc%#",
-    "####DD####",
-    "####tt####",
-    "####tt####",
-    "####tt####",
-    "#bbbbbbbb#",
-    "#b#bbbb#b#",
-    "#bbbbbbbb#",
-    "###3333###",
-    "###2222###",
-    "###1111###",
-    "#aaaaaaaa#",
-    "#aaaaaaaa#",
-    "#aaaaaaaa#",
-    "##########",
+    "##############",
+    "##############",
+    "##########ccc#",
+    "#4tttuuuuDcpc#",
+    "#3########ccc#",
+    "#2############",
+    "#1############",
+    "#a############",
+    "#a############",
+    "#a############",
+    "##############",
 ]
 MH, MW = len(MAP), len(MAP[0])
+FLOOR, CEIL, WALL, RISER, LINTEL, DOOR = range(6)
 
 
 class World:
@@ -68,65 +66,16 @@ class World:
         self.door = 0.0                   # 0 shut .. 1 open
 
     def cell(self, x, y):
-        if not (0 <= x < MW and 0 <= y < MH): return None
+        if not (0 <= x < MW and 0 <= y < MH) or MAP[y][x] == "#": return None
         c = MAP[y][x]
-        if c in "#%": return None
-        f, ce, light, lamps = SECT[c]
-        if c == "D": ce = f + (DOOR_OPEN - f) * self.door
-        return f, ce, light, lamps, c
-
-    def solid_char(self, x, y):
-        return MAP[y][x] if 0 <= x < MW and 0 <= y < MH else "#"
+        f, ce, dark = SECT[c]
+        if c == "D": ce = f + (DOOR_TOP - f) * self.door
+        return f, ce, dark, c
 
 
-# ---------------------------------------------------------------- textures (grey 0..1)
-def tex_brick(u, v):
-    row = np.floor(v / 0.25)
-    uu = u + 0.25 * (row % 2)
-    mortar = ((v % 0.25) < 0.045) | ((uu % 0.5) < 0.05)
-    return np.where(mortar, 0.0, 1.0)
-
-
-def tex_tech(u, v):
-    du, dv = u % 1.0, v % 0.8
-    frame = (du < 0.08) | (du > 0.92) | (dv < 0.06)
-    light = (np.abs(du - 0.5) < 0.08) & (dv > 0.3) & (dv < 0.5)
-    return np.where(light, 1.0, np.where(frame, 0.0, 0.62))
-
-
-def tex_door(u, v):
-    du = u % 1.0
-    edge = (du < 0.06) | (du > 0.94)
-    band = (np.abs((v % 0.3) - 0.15) < 0.03)
-    stripe = (np.abs(du - 0.5) < 0.04)
-    return np.where(edge | stripe, 0.0, np.where(band, 0.5, 1.0))
-
-
-def tex_step(u, v):
-    nose = (v % 0.125) > 0.095           # a light lip at the top of each riser
-    return np.where(nose, 1.0, 0.45)
-
-
-def tex_floor(wx, wy):
-    gx, gy = wx % 0.5, wy % 0.5
-    grout = (gx < 0.04) | (gy < 0.04)
-    return np.where(grout, 0.8, 0.22)
-
-
-def tex_ceil(wx, wy, lamps):
-    fx, fy = wx % 1.0, wy % 1.0
-    lamp = lamps & (np.abs(fx - 0.5) < 0.18) & (np.abs(fy - 0.5) < 0.18)
-    return np.where(lamp, 1.0, 0.0)
-
-
-def fade(d):
-    return np.clip(1.3 - d / 9.0, 0.4, 1.0)
-
-
-# ---------------------------------------------------------------- the renderer
 def render(world, px, py, ang, eye_z):
-    """Grey image (H x W) of the view from (px, py) facing ang, eye at height eye_z."""
-    g = np.zeros((H, W))
+    """Per pixel: surface id (unique per face) and colour (1 = white), before the edges."""
+    sid = np.zeros((H, W), np.int64); col = np.zeros((H, W), np.uint8)
     dx, dy = math.cos(ang), math.sin(ang)
     plx, ply = -dy * (W / 2) / F, dx * (W / 2) / F
     rows = np.arange(H) + 0.5
@@ -137,82 +86,89 @@ def render(world, px, py, ang, eye_z):
         ddx = abs(1 / rx) if rx else 1e30; ddy = abs(1 / ry) if ry else 1e30
         sx, sdx = (-1, (px - mx) * ddx) if rx < 0 else (1, (mx + 1 - px) * ddx)
         sy, sdy = (-1, (py - my) * ddy) if ry < 0 else (1, (my + 1 - py) * ddy)
+        cx, cy = mx, my
         cur = world.cell(mx, my)
         yt, yb = 0, H
         proj = lambda h, d: HOR - (h - eye_z) * F / d
+        row_at = lambda y: int(math.ceil(y - 0.5))
 
-        def flats(c, ya, yb_, kind):
-            """Floor (kind 0) or ceiling (1) of cell c on rows ya..yb_-1, textured in world space."""
+        def put(ya, yb_, kind, key, white, tex=None, d=None, courses=False):
             if yb_ <= ya: return
-            r = rows[ya:yb_]
-            h = c[0] if kind == 0 else c[1]
-            dd = (eye_z - h) * F / (r - HOR)
-            wx, wy = px + rx * dd, py + ry * dd
-            t = tex_floor(wx, wy) if kind == 0 else tex_ceil(wx, wy, c[3])
-            g[ya:yb_, x] = t * c[2] * fade(dd)
-
-        def wall(ya, yb_, d, u, tex, light):
-            if yb_ <= ya: return
-            v = eye_z - (rows[ya:yb_] - HOR) * d / F
-            g[ya:yb_, x] = tex(u, v) * light * fade(d)
+            sid[ya:yb_, x] = hash((kind,) + key) & 0x7FFFFFFFFFFF
+            if courses:                                               # blocks: a seam every COURSE of height
+                v = eye_z - (rows[ya:yb_] - HOR) * d / F
+                sid[ya:yb_, x] += np.floor(v / COURSE).astype(np.int64)
+            if tex is None: col[ya:yb_, x] = white
+            else:
+                v = eye_z - (rows[ya:yb_] - HOR) * d / F
+                col[ya:yb_, x] = np.where(tex(v), 1 - white, white)
 
         for _ in range(64):
             if sdx < sdy: d = sdx; sdx += ddx; mx += sx; side = 0
             else: d = sdy; sdy += ddy; my += sy; side = 1
             d = max(d, 1e-3)
-            hx, hy = px + rx * d, py + ry * d
-            u = hy if side == 0 else hx
-            # this cell's floor and ceiling up to this edge
-            yf = proj(cur[0], d); yc = proj(cur[1], d)
-            a = max(int(math.ceil(yf - 0.5)), yt)
-            flats(cur, a, yb, 0); yb = min(yb, a)
-            b = min(int(math.ceil(yc - 0.5)), yb)
-            flats(cur, yt, b, 1); yt = max(yt, b)
+            a = max(row_at(proj(cur[0], d)), yt); put(a, yb, FLOOR, (cx, cy), 0); yb = min(yb, a)
+            b = min(row_at(proj(cur[1], d)), yb); put(yt, b, CEIL, (cx, cy), 0); yt = max(yt, b)
             if yt >= yb: break
+            face = (mx, my, side, sx if side == 0 else sy)
             nxt = world.cell(mx, my)
+            wall_white = 0 if cur[2] else 1
             if nxt is None:
-                tex = tex_tech if world.solid_char(mx, my) == "%" else tex_brick
-                wall(yt, yb, d, u, tex, cur[2] * (0.85 if side else 1.0))
-                break
-            if nxt[0] > cur[0]:                                     # step riser
-                a = max(int(math.ceil(proj(nxt[0], d) - 0.5)), yt)
-                wall(a, yb, d, u, tex_step, nxt[2] * (0.85 if side else 1.0)); yb = min(yb, a)
-            if nxt[1] < cur[1]:                                     # lintel, or a door
-                b = min(int(math.ceil(proj(nxt[1], d) - 0.5)), yb)
-                tex = tex_door if nxt[4] == "D" else tex_brick
-                wall(yt, b, d, u if nxt[4] != "D" else u, tex, nxt[2] * (0.85 if side else 1.0)); yt = max(yt, b)
+                put(yt, yb, WALL, face, wall_white, d=d, courses=True); break
+            if nxt[0] > cur[0]:
+                a = max(row_at(proj(nxt[0], d)), yt); put(a, yb, RISER, face, wall_white); yb = min(yb, a)
+            if nxt[1] < cur[1]:
+                b = min(row_at(proj(nxt[1], d)), yb)
+                if nxt[3] == "D":
+                    base = nxt[0] + (DOOR_TOP - nxt[0]) * world.door      # the door's bottom edge, moving up
+                    bars = lambda v, base=base: ((v - base) % 0.2) < 0.035
+                    put(yt, b, DOOR, face, 1, bars, d)
+                else:
+                    put(yt, b, LINTEL, face, wall_white, d=d, courses=True)
+                yt = max(yt, b)
             if yt >= yb: break
-            cur = nxt
-    return g
+            cur, cx, cy = nxt, mx, my
+    return sid, col
 
 
-def dither(g):
-    g = np.round(g * 4) / 4                                          # a few clean levels: white, 3/4, checker, 1/4, black
-    return (g > np.tile(BAYER, (H // 4, W // 4))).astype(np.uint8)      # 1 = light
+def image(sid, col):
+    """Edges: where a pixel's surface differs from the one right of it or below it, it takes the
+    opposite colour, which draws every edge as a one-pixel line."""
+    e = np.zeros_like(col, bool)
+    e[:, :-1] |= sid[:, :-1] != sid[:, 1:]
+    e[:-1, :] |= sid[:-1, :] != sid[1:, :]
+    return np.where(e, 1 - col, col).astype(np.uint8)
 
 
 # ---------------------------------------------------------------- the scripted walk
+N, E_, S_, W_ = -math.pi / 2, 0.0, math.pi / 2, math.pi
+
+
 def tour():
-    """Frames of (x, y, angle, door open): up the stairs, through the hall and tunnel, the door
-    opens, into the dim room, a look round the pit."""
+    """(x, y, angle) per frame: up the stairs, a turn into the dark crawl, the door rises, into the
+    chamber, a look round the pit."""
     out = []
-    x, y, a = 5.0, 16.6, -math.pi / 2
-    def walk(ty, step=0.16):
-        nonlocal y
-        while abs(ty - y) > 1e-6:
-            y += max(-step, min(step, ty - y)); out.append((x, y, a))
+    st = [1.5, 9.5, N]
+
+    def walk(tx, ty, step=0.14):
+        while True:
+            ex, ey = tx - st[0], ty - st[1]; d = math.hypot(ex, ey)
+            if d < 1e-6: break
+            k = min(1, step / d); st[0] += ex * k; st[1] += ey * k; out.append(tuple(st))
+
     def turn(ta, n):
-        nonlocal a
-        a0 = a
+        a0 = st[2]
         for i in range(1, n + 1):
-            a = a0 + (ta - a0) * (1 - math.cos(math.pi * i / n)) / 2; out.append((x, y, a))
-    turn(-math.pi / 2 - 0.5, 8); turn(-math.pi / 2, 8)
-    walk(10.5)
-    turn(-math.pi / 2 + 0.7, 10); turn(-math.pi / 2 - 0.7, 14); turn(-math.pi / 2, 8)
-    walk(6.6)
-    for _ in range(14): out.append((x, y, a))                     # wait while the door rises
-    walk(4.6)
-    turn(-math.pi / 2 - 1.2, 14); turn(-math.pi / 2 + 1.2, 20); turn(-math.pi / 2, 10)
+            st[2] = a0 + (ta - a0) * (1 - math.cos(math.pi * i / n)) / 2; out.append(tuple(st))
+
+    def wait(n):
+        out.extend([tuple(st)] * n)
+
+    wait(4); walk(1.5, 3.6); turn(E_, 12)
+    walk(8.0, 3.5)
+    wait(16)
+    walk(10.6, 3.5)
+    turn(E_ - 0.9, 12); turn(E_ + 0.9, 18); turn(E_, 10)
     return out
 
 
@@ -220,10 +176,10 @@ def frames():
     w = World()
     eye = None
     for x, y, a in tour():
-        if y < 7.4: w.door = min(1.0, w.door + 0.08)               # opens once you are near
+        if x > 6.5: w.door = min(1.0, w.door + 0.07)               # opens once you are near
         f = w.cell(int(x), int(y))[0]
         eye = f + EYE if eye is None else eye + (f + EYE - eye) * 0.45
-        yield dither(render(w, x, y, a, eye))
+        yield image(*render(w, x, y, a, eye))
 
 
 if __name__ == "__main__":
