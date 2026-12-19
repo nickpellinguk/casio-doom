@@ -20,11 +20,11 @@ import vm as VMOD
 from vm import VM, OPS
 
 EXTRA = {"BELOW": "vv", "DRAWMAP": "vv", "HLINE": "vvvv", "COPYROW": "vvv",     # native instructions for CalcHack
-         "ROOMOF": "vvv", "MAPGET": "vvv", "MAPSET": "vvv", "LSN": "vv"}
+         "ROOMOF": "vvv", "MAPGET": "vvv", "MAPSET": "vvv", "LSN": "vv", "SHOW": ""}
 for _k, _o in enumerate(EXTRA): VMOD.OPC[_o] = len(OPS) + 1 + _k; VMOD.SHAPE[_o] = EXTRA[_o]
 EXTRA = list(EXTRA)
 NATIVES = {"below": ("BELOW", True), "drawmap": ("DRAWMAP", False), "hline": ("HLINE", False), "copyrow": ("COPYROW", False),
-           "roomof": ("ROOMOF", True), "lsn": ("LSN", False)}
+           "roomof": ("ROOMOF", True), "lsn": ("LSN", False), "show": ("SHOW", False)}
 
 CODE = 0x0010                        # the VM program, then its tables
 SEED = 0x2B67
@@ -81,7 +81,7 @@ def tables():
              "S_FAINT": "you faint from hunger.", "S_HUNGERC": "hunger", "S_THE": "the ", "S_HITS": " hits!",
              "S_MISSES": " misses.", "S_MORE": "--more--", "S_HUN": " hun", "S_WHAT": "what do you want to use?",
              "S_INUSE": " (in use)", "S_PICK": "1-8, or another key", "S_SP3": "   ", "S_GOLDXP": " gold, xp level ",
-             "S_WELCOME": "welcome to calchack!", "S_SEED": "  seed: "}
+             "S_WELCOME": "welcome to calchack!", "S_SEED": "  seed: ", "S_BUILD": "   building level..."}
     for k, v in named.items(): consts[k] = S(v)
     rom = {}
     def tab(name, vals, n=None):
@@ -174,7 +174,7 @@ class RVM(VM):
                 continue
             self.steps += 1
             name = EXTRA[o - len(OPS) - 1]; n = len(VMOD.SHAPE[name])
-            a, b, c3, d = (list(m[self.pc + 1:self.pc + 1 + n]) + [0, 0])[:4]; self.pc += 1 + n
+            a, b, c3, d = (list(m[self.pc + 1:self.pc + 1 + n]) + [0, 0, 0, 0])[:4]; self.pc += 1 + n
             g = self.addr["GLY"]
             if name == "HLINE":
                 y, x, k, ch = self.v(a), self.v(b), self.v(c3), self.v(d)
@@ -186,6 +186,7 @@ class RVM(VM):
                     rx, ry, rw, rh = (m[RAM[k] + i] for k in ("RX", "RY", "RW", "RH"))
                     if x + 1 >= rx and x <= rx + rw and y + 1 >= ry and y <= ry + rh: r = i; break
                 self.setv(a, r); continue
+            if name == "SHOW": continue                  # the LCD shows the screen now; nothing to model
             if name == "MAPGET": self.setv(a, m[MAPA + 40 * self.v(b) + self.v(c3)]); continue
             if name == "MAPSET": m[MAPA + 40 * self.v(a) + self.v(b)] = self.v(c3); continue
             if name == "LSN":
@@ -314,6 +315,9 @@ def emit_extra(a, MN, addr, rs):
     a.sb(0x46, 0); a.jmp("x_h2", cc="NZ", neg=True)
     a.label("x_h1"); a.st_inc(0x47, 0); a.sb(0x46, 1); a.jmp("x_h1", cc="NZ")
     a.label("x_h2"); nxt(a)
+
+    a.label("op_SHOW")                            # SHOW: the screen onto the LCD now, without waiting for a key
+    a.cal("t_render"); a.ldw(2, VARS); nxt(a)
 
     a.label("op_COPYROW")                         # COPYROW r, off, n: TEXTP + off, n characters then blanks, onto row r
     a.ldm(0x10, 0x12, ireg=1, bank1=False); rv(a, 0x44, 0x10); rv(a, 0x45, 0x11); rv(a, 0x46, 0x12)
