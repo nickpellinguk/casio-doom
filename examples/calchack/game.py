@@ -195,6 +195,11 @@ def ninv():
 
 # ---------------------------------------------------------------- levels
 def new_level():
+    cls()
+    ll = 0
+    ls(S_BUILD)
+    row(4)
+    show()
     seenroom = 255
     for y in range(0, 16):
         hline(y, 0, 40, 32)
