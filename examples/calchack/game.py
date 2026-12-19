@@ -896,6 +896,7 @@ def blank_rows(a, b):
 def text_screen(first):
     """Strings first .. first + 9 as the ten rows (0: a blank row)."""
     cls()
+    ll = 0
     for i in range(0, 24):
         putc(32)
     for r in range(1, 10):
@@ -1030,7 +1031,54 @@ def game():
             act(k)
 
 
-def main():
-    rs = SEED
+def draw_seed(nd):
+    text_screen(20)
+    ls(S_SEED)
+    for i in range(0, nd):
+        lc(SD[i] + 48)
+    lc(95)
+    row(5)
+
+
+def seed_screen():
+    """Digits (up to five), AC clears, EXE takes 1-65535 as the seed; anything else starts again."""
+    nd = 0
     while 1:
+        draw_seed(nd)
+        k = key()
+        if k >= 48 and k <= 57:
+            if nd < 5:
+                SD[nd] = k - 48
+                nd += 1
+        elif k == 12:
+            nd = 0
+        elif k == 13 and nd > 0:
+            ok = 1
+            if nd == 5:
+                for i in range(0, 5):
+                    if SD[i] < LIM[i]:
+                        break
+                    if SD[i] > LIM[i]:
+                        ok = 0
+                        break
+            if ok:
+                acc = 0
+                for i in range(0, nd):
+                    wc = 0
+                    wc += acc
+                    acc += acc
+                    acc += acc
+                    acc += wc
+                    acc += acc
+                    acc += SD[i]
+                if acc != 0:
+                    rs = 0
+                    rs += acc
+                    return
+            nd = 0
+
+
+def main():
+    while 1:
+        seed_screen()
         game()

@@ -249,6 +249,9 @@ class Compiler:
                     p.ADDI(v, c & 0xFF); p.JNC(k); p.ADDI(v + 1, 1); p.label(k)
                     if c >> 8: p.ADDI(v + 1, c >> 8)
                     return
+                if isinstance(s.value, ast.Name) and s.value.id in self.words:     # word += word
+                    assert add; w = self.var(s.value.id)
+                    p.ADD(v + 1, w + 1); p.ADD(v, w); p.JNC(k); p.ADDI(v + 1, 1); p.label(k); return
                 tr, _ = self.simple(s.value, set())
                 if add: p.ADD(v, tr); p.JNC(k); p.ADDI(v + 1, 1)
                 else: p.SUB(v, tr); p.JNC(k); p.ADDI(v + 1, 0xFF)

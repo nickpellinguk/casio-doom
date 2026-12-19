@@ -10,7 +10,8 @@ Levels are six rooms on a 3 x 2 grid joined by a random spanning tree of corrido
 so every room and both staircases can always be reached. Five levels; the orb of ages waits on the
 last, with a troll. Potions and scrolls start unidentified, you get hungry, and you die.
 
-Keys: 1-9 move (the numeric keypad's directions), 5 rests, EXE goes down stairs, AC opens the pack
+The game opens on a seed screen: type 1-65535 (AC clears) and EXE; the same seed always makes the
+same dungeon. Keys in the game: 1-9 move (the numeric keypad's directions), 5 rests, EXE goes down stairs, AC opens the pack
 (then 1-8 uses an item), and any key clears --more--.
 
     python3 examples/calchack/model.py      # a bot plays a game; writes calchack-model.gif
@@ -48,7 +49,7 @@ K_EXE, K_AC = "E", "A"
 
 
 class Rng:
-    def __init__(self, s=0x2B67): self.s = s
+    def __init__(self, s): self.s = s
     def byte(self):
         self.s = (self.s * 5 + 0x3619) & 0xFFFF
         return self.s >> 8
@@ -67,7 +68,7 @@ class Game:
     """One game. step(key) -> the screens shown until the next key is wanted (each a list of 10 strings)."""
 
     def __init__(self, rng=None):
-        self.r = r = rng or Rng()
+        self.r = r = rng or Rng(11111)
         self.pcol, self.slab = [0, 1, 2, 3], [0, 1, 2, 3]
         for i in range(3, 0, -1):
             j = r.below(i + 1); self.pcol[i], self.pcol[j] = self.pcol[j], self.pcol[i]
@@ -427,20 +428,36 @@ WIN = ["", "", "   you escape the", "   dungeon with the", "   orb of ages!", ""
 
 class Session:
     """Keys in, screens out, over game after game: the whole program, as the calculator runs it.
-    Each screen is where the program waits for a key; press(k) returns the next one."""
+    It opens on the seed screen; each screen is where the program waits for a key, and press(k)
+    returns the next one. After a game ends it goes back to the seed screen."""
 
     def __init__(self):
-        self.rng = Rng(); self.g = Game(self.rng); self.pending = []; self.state = "play"
-        more, last = self.g.flush(); self.pending = more + [last]; self.screen = self.pending.pop(0)
+        self.state = "seed"; self.digits = ""; self.pending = []; self.g = None
+        self.screen = self.seed_screen()
+
+    def seed_screen(self):
+        rows = list(SEEDROWS); rows[5] = "  seed: " + self.digits + "_"
+        return [r.ljust(COLS)[:COLS] for r in rows]
 
     def press(self, k):
         g = self.g
         if self.pending:                       # a --more-- screen: any key
             self.screen = self.pending.pop(0); return self.screen
+        if self.state == "seed":
+            if k in "0123456789" and len(self.digits) < 5: self.digits += k
+            elif k == K_AC: self.digits = ""
+            elif k == K_EXE and self.digits:
+                v = int(self.digits)
+                if 1 <= v <= 65535:
+                    self.g = g = Game(Rng(v)); self.state = "play"
+                    more, last = g.flush(); self.pending = more + [last]
+                    self.screen = self.pending.pop(0); return self.screen
+                self.digits = ""
+            self.screen = self.seed_screen(); return self.screen
         if self.state == "after":              # the last message is up; the tombstone or victory follows
             self.state = "end"; self.screen = g.tomb() if g.dead else g.victory(); return self.screen
         if self.state == "end":
-            self.g = g = Game(self.rng); self.state = "play"
+            self.state = "seed"; self.digits = ""; self.screen = self.seed_screen(); return self.screen
         elif self.state == "pack":
             self.state = "play"
             if k in "12345678" and g.inv[int(k) - 1] is not None: g.use(int(k) - 1)
@@ -451,6 +468,9 @@ class Session:
         if g.dead or g.won: self.state = "after"
         self.pending = more + [last]
         self.screen = self.pending.pop(0); return self.screen
+
+
+SEEDROWS = ["", "        calchack", "", " enter a seed, 1-65535", "", "", "", " exe starts, ac clears", "", ""]
 
 
 # ---------------------------------------------------------------- a bot, for the demo
@@ -502,7 +522,11 @@ def bot_keys(nkeys=4000, games=1):
     """Keys for the bot over the session, and the screens after each."""
     s = Session(); keys, screens = [], [s.screen]; played = 0
     while len(keys) < nkeys:
-        if s.pending or s.state in ("after", "end"):
+        if s.state == "seed":                  # game n gets seed 11111 + 1000 n, with a slip of the finger first
+            ks = list(str(11111 + 1000 * played))
+            if played % 2: ks = ["9", "9", "9", "9", "9", K_EXE, "7", K_AC] + ks    # 99999 is refused
+            ks.append(K_EXE)
+        elif s.pending or s.state in ("after", "end"):
             if s.state == "end": played += 1
             if played == games: break
             ks = [K_EXE]

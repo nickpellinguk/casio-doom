@@ -38,13 +38,13 @@ for name, n in [("MK", 8), ("MX", 8), ("MY", 8), ("MH", 8), ("ME", 8), ("MA", 8)
                 ("IC", 16), ("IS", 16), ("IX", 16), ("IY", 16), ("IN", 16),
                 ("VC", 8), ("VS", 8), ("VN", 8), ("VU", 8), ("RX", 6), ("RY", 6), ("RW", 6), ("RH", 6),
                 ("EA", 7), ("EB", 7), ("COMP", 6), ("ORD", 6), ("PCOL", 4), ("SLAB", 4), ("KNOWNP", 4), ("KNOWNS", 4),
-                ("LB", 24), ("MSGQ", 96)]:
+                ("SD", 5), ("LB", 24), ("MSGQ", 96)]:
     RAM[name] = _at; _at += n
 RAMTOP = _at
 assert RAMTOP <= 0x4600, hex(RAMTOP)
 RAM["GRID"] = GRID
 
-WORDS = ["rs", "gold", "nut", "wt"]
+WORDS = ["rs", "gold", "nut", "wt", "acc", "wc"]
 GLOBALS = "hp maxhp xl xp ac dlvl wb regen px py dead won nm ll sx sy seenroom".split()
 TEXTP = 0x4500                       # LB and MSGQ share this page: COPYROW's source is TEXTP + an offset
 assert RAM["LB"] >> 8 == RAM["MSGQ"] >> 8 == (RAM["MSGQ"] + 95) >> 8 == TEXTP >> 8
@@ -81,7 +81,7 @@ def tables():
              "S_FAINT": "you faint from hunger.", "S_HUNGERC": "hunger", "S_THE": "the ", "S_HITS": " hits!",
              "S_MISSES": " misses.", "S_MORE": "--more--", "S_HUN": " hun", "S_WHAT": "what do you want to use?",
              "S_INUSE": " (in use)", "S_PICK": "1-8, or another key", "S_SP3": "   ", "S_GOLDXP": " gold, xp level ",
-             "S_WELCOME": "welcome to calchack!"}
+             "S_WELCOME": "welcome to calchack!", "S_SEED": "  seed: "}
     for k, v in named.items(): consts[k] = S(v)
     rom = {}
     def tab(name, vals, n=None):
@@ -103,7 +103,8 @@ def tables():
     tab("WDIE", [w[1] for w in M.WEAPONS]); tab("ADEF", [10 - a[1] for a in M.ARMOURS])
     tab("XPNEED", [0] + M.XPNEED + [255])
     tab("REGEN", [0] + [20 - min(10, x) for x in range(1, 9)])
-    tab("SCREENS", [S(r) if r else 0 for r in M.TOMB] + [S(r) if r else 0 for r in M.WIN])
+    tab("SCREENS", [S(r) if r else 0 for r in M.TOMB + M.WIN + M.SEEDROWS])
+    tab("LIM", [6, 5, 5, 3, 5])
     tab("ROWLO", [(MAPA + 40 * y) & 0xFF for y in range(16)]); tab("ROWHI", [(MAPA + 40 * y) >> 8 for y in range(16)])
     rom["GLY"] = gly()
     return S, consts, rom
@@ -260,7 +261,7 @@ def native_module():
         term(a); emit_extra(a, MN, addr, rs)
         MN.OPS = base_ops + EXTRA                 # so the jump tables cover the new opcodes
     MN.emit_term = emit_term
-    MN.KEYCH = {d: d for d in "123456789"}
+    MN.KEYCH = {d: d for d in "0123456789"}
     MN.SHIFTED = {}
     MN.CTRL = {"EXE": 13, "AC": 12}
     return MN
