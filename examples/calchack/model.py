@@ -1,4 +1,4 @@
-"""Delve: a small roguelike in the spirit of NetHack, for the fx-7000G (the reference model).
+"""CalcHack: a small roguelike in the spirit of NetHack, for the fx-7000G (the reference model).
 
 Everything here is written the way the calculator will do it, so the native version can be checked
 against it screen for screen: byte-sized numbers, fixed slots for monsters, items and the pack,
@@ -13,7 +13,7 @@ last, with a troll. Potions and scrolls start unidentified, you get hungry, and 
 Keys: 1-9 move (the numeric keypad's directions), 5 rests, EXE goes down stairs, AC opens the pack
 (then 1-8 uses an item), and any key clears --more--.
 
-    python3 examples/rogue/model.py      # a bot plays a game; writes delve-model.gif
+    python3 examples/calchack/model.py      # a bot plays a game; writes calchack-model.gif
 """
 import os, sys
 import numpy as np
@@ -79,7 +79,7 @@ class Game:
         self.dead = None; self.won = False; self.mode = "play"
         self.msgs = []
         self.new_level()
-        self.say("welcome to delve!")
+        self.say("welcome to calchack!")
 
     # ------------------------------------------------------------ levels
     def m(self, x, y): return self.map[y * MW + x] & 0x7F
@@ -527,4 +527,4 @@ if __name__ == "__main__":
     keys, screens = bot_keys(6000)
     print(len(keys), "keys")
     for s in screens[-12:]: print("\n".join(s)); print()
-    save_gif(screens, os.path.join(HERE, "delve-model.gif"))
+    save_gif(screens, os.path.join(HERE, "calchack-model.gif"))

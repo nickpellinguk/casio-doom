@@ -1,4 +1,4 @@
-# Delve, in bcc.py's subset of Python: compiled to minibox VM code by native.py. Not run as Python.
+# CalcHack, in bcc.py's subset of Python: compiled to minibox VM code by native.py. Not run as Python.
 # It follows model.py line for line, so the random numbers are drawn in the same order.
 # Names in CAPITALS are RAM arrays, ROM tables or constants (native.py); MAP[y][x] and STR[id][i] are 2D.
 

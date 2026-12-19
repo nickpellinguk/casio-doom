@@ -1,10 +1,10 @@
-# Delve
+# CalcHack
 
 A small roguelike in the spirit of NetHack, running natively on the fx-7000G in its 2 KB of RAM.
 
-![Delve on the calculator](delve-native.gif)
+![CalcHack on the calculator](calchack-native.gif)
 
-[Play it in the emulator](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-delve&title=Delve)
+[Play it in the emulator](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-calchack&title=CalcHack)
 
 Five levels of rooms and corridors, generated fresh each game, with the orb of ages (and a troll) at the
 bottom. Letters are monsters: `r` rat, `:` newt, `j` jackal, `b` bat, `k` kobold, `g` goblin, `s` snake,
@@ -27,7 +27,7 @@ try them), `)` weapons, `[` armour, `%` food. You get hungry, you level up, and 
   bytecode of minibox's VM (functions, byte and word variables, arrays, `if` / `while` / `for`).
 - `native.py` adds eight native instructions to minibox's interpreter for the hot spots (drawing the map
   window, rows of text, map reads and writes, the random generator, the room under a square), builds
-  `out/rom-delve`, and checks the Python VM and then the calculator itself against the model, screen for
+  `out/rom-calchack`, and checks the Python VM and then the calculator itself against the model, screen for
   screen, over thousands of keys and several whole games.
 
 Everything lives in $4000-$45DA, with the CPU stack above it at the top of the 2 KB. `fxbench` checks that
@@ -35,5 +35,5 @@ the real chip's mirroring doesn't bite (`BENCH_RAM2K=1` makes the 8 KB aperture 
 times). A turn takes about 0.3 s on the calculator, and a new level about 1.6 s.
 
 ```
-python3 examples/rogue/native.py      # compile, check, build the ROM, record delve-native.gif
+python3 examples/calchack/native.py      # compile, check, build the ROM, record calchack-native.gif
 ```

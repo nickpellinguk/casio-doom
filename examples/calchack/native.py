@@ -1,12 +1,12 @@
-"""Delve on the fx-7000G: game.py compiled by bcc.py to minibox VM code, run by minibox's native VM.
+"""CalcHack on the fx-7000G: game.py compiled by bcc.py to minibox VM code, run by minibox's native VM.
 
 RAM is the real machine's 2 KB ($4000-$47FF; the 8 KB aperture holds four copies of it): the VM's
 variables and stack, the screen grid, the 40 x 16 map (bit 7: seen), monsters, items, the pack,
 rooms and the message queue all fit below $4600, leaving the top for the CPU stack. The program and
 its tables live in ROM at $0000-$3FFF; minibox's interpreter and font sit at $A220 and $B200.
 
-    python3 examples/rogue/native.py          # compile, check the Python VM against the model, build the ROM,
-                                              # check the calculator's screens, and record delve-native.gif
+    python3 examples/calchack/native.py          # compile, check the Python VM against the model, build the ROM,
+                                              # check the calculator's screens, and record calchack-native.gif
 """
 import os, subprocess, sys
 import numpy as np
@@ -19,7 +19,7 @@ import bcc
 import vm as VMOD
 from vm import VM, OPS
 
-EXTRA = {"BELOW": "vv", "DRAWMAP": "vv", "HLINE": "vvvv", "COPYROW": "vvv",     # native instructions for Delve
+EXTRA = {"BELOW": "vv", "DRAWMAP": "vv", "HLINE": "vvvv", "COPYROW": "vvv",     # native instructions for CalcHack
          "ROOMOF": "vvv", "MAPGET": "vvv", "MAPSET": "vvv", "LSN": "vv"}
 for _k, _o in enumerate(EXTRA): VMOD.OPC[_o] = len(OPS) + 1 + _k; VMOD.SHAPE[_o] = EXTRA[_o]
 EXTRA = list(EXTRA)
@@ -81,7 +81,7 @@ def tables():
              "S_FAINT": "you faint from hunger.", "S_HUNGERC": "hunger", "S_THE": "the ", "S_HITS": " hits!",
              "S_MISSES": " misses.", "S_MORE": "--more--", "S_HUN": " hun", "S_WHAT": "what do you want to use?",
              "S_INUSE": " (in use)", "S_PICK": "1-8, or another key", "S_SP3": "   ", "S_GOLDXP": " gold, xp level ",
-             "S_WELCOME": "welcome to delve!"}
+             "S_WELCOME": "welcome to calchack!"}
     for k, v in named.items(): consts[k] = S(v)
     rom = {}
     def tab(name, vals, n=None):
@@ -159,7 +159,7 @@ class MemTerm:
 
 
 class RVM(VM):
-    """vm.py's VM plus Delve's native instructions."""
+    """vm.py's VM plus CalcHack's native instructions."""
     def __init__(self, *a, rs=0, addr=None, **k):
         super().__init__(*a, **k); self.rs = rs; self.addr = addr
 
@@ -369,7 +369,7 @@ def emit_extra(a, MN, addr, rs):
     a.label("x_l2"); wv(a, 0x45, 0x11); a.movrr0(0x39, 0x46); a.movrr(0x79, 0x16); nxt(a)
 
 
-def build_rom(name="rom-delve"):
+def build_rom(name="rom-calchack"):
     MN = native_module()
     dst, labels, n, m = MN.build(name)
     return dst, labels, n, m
@@ -380,10 +380,10 @@ KEYNAME = {M.K_EXE: "EXE", M.K_AC: "AC"}
 
 def native_screens(dst, keys, wait=3000, tag="check", extra_env=None, first=8000):
     from PIL import Image
-    shot = os.path.join(ROOT, "out", "delve.pgm")
+    shot = os.path.join(ROOT, "out", "calchack.pgm")
     sc = f"wait {first}\nscale 1\nshot {shot}.0\n"
     for i, k in enumerate(keys, 1): sc += f"press {KEYNAME.get(k, k)}\nwait {wait}\nshot {shot}.{i}\n"
-    p = os.path.join(ROOT, "out", f"delve-{tag}.txt"); open(p, "w").write(sc)
+    p = os.path.join(ROOT, "out", f"calchack-{tag}.txt"); open(p, "w").write(sc)
     env = dict(os.environ, BENCH_A="0000", BENCH_B="0000", BENCH_RAM2K="1", **(extra_env or {}))
     err = subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, p], capture_output=True, text=True, env=env).stderr
     imgs = [(np.array(Image.open(f"{shot}.{i}")) < 128).astype(np.uint8)[:64, :96] for i in range(len(keys) + 1)]
@@ -418,4 +418,4 @@ if __name__ == "__main__":
     print(f"program {n} bytes of VM code, {len(image)} with tables and strings; {c.nvars} of 128 variables; RAM to ${RAMTOP:04X}")
     check_vm(int(sys.argv[1]) if len(sys.argv) > 1 else 3000)
     check_native(int(sys.argv[2]) if len(sys.argv) > 2 else 3000)
-    print(record(os.path.join(HERE, "delve-native.gif")), "keys in delve-native.gif")
+    print(record(os.path.join(HERE, "calchack-native.gif")), "keys in calchack-native.gif")
