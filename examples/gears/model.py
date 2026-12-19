@@ -109,7 +109,26 @@ def save_gif(frames, path, ms=60):
     ims[0].save(path, save_all=True, append_images=ims[1:], duration=ms, loop=0)
 
 
+NVIEWS, NFRAMES = 11, 6                    # views 7 degrees apart around the classic one; a loop of frames each
+YAW0, DYAW = -5, 7                          # view v turns the scene by YAW0 + DYAW * v degrees about the y axis
+
+
+def frame(v, f):
+    """View v, frame f of its loop: the big gear turns 18 / NFRAMES degrees a frame, so the loop repeats."""
+    return mono(*render(f * 18 / NFRAMES, (20, YAW0 + DYAW * v, 0)))
+
+
+def play(keys, v=5):
+    """The demo: one frame per tick; '<' and '>' step the view (keys holds one entry per tick, '' for none)."""
+    out = []
+    for t, k in enumerate(keys):
+        if k == "<": v = max(0, v - 1)
+        if k == ">": v = min(NVIEWS - 1, v + 1)
+        out.append(frame(v, t % NFRAMES))
+    return out
+
+
 if __name__ == "__main__":
-    frames = [mono(*render(a)) for a in np.arange(0, 18, 2.0)]
-    save_gif(frames, "gears-model.gif")
-    print(len(frames), "frames")
+    keys = [""] * 12 + ["<", "", ""] * 5 + [""] * 6 + [">", "", ""] * 10 + [""] * 6 + ["<", "", ""] * 5 + [""] * 6
+    save_gif(play(keys), "gears-model.gif", ms=80)
+    print(len(keys), "frames")
