@@ -12,7 +12,7 @@ bottom. Letters are monsters: `r` rat, `:` newt, `j` jackal, `b` bat, `k` kobold
 try them), `)` weapons, `[` armour, `%` food. You get hungry, you level up, and you die.
 
 It starts on a seed screen: type a seed from 1 to 65535 with the digit keys (AC clears) and press EXE.
-The same seed always gives the same dungeon, so you can replay or share a level. After a game ends
+The seed screen also lists the keys. The same seed always gives the same dungeon, so you can replay or share a level. After a game ends
 you're back at the seed screen.
 
 | key | does |

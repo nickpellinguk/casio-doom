@@ -470,7 +470,8 @@ class Session:
         self.screen = self.pending.pop(0); return self.screen
 
 
-SEEDROWS = ["", "        calchack", "", " enter a seed, 1-65535", "", "", "", " exe starts, ac clears", "", ""]
+SEEDROWS = ["", "        calchack", "", " enter a seed, 1-65535", " exe starts, ac clears", "", "",
+            " 1-9  walk, fight", " 5    rest   exe  stairs", " ac   pack, 1-8 use"]
 
 
 # ---------------------------------------------------------------- a bot, for the demo
