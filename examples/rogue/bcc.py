@@ -13,7 +13,9 @@ from vm import Prog
 
 
 class Compiler:
-    def __init__(self, src, base, consts, arrays, words=(), globals_=(), rom=None, map2d=None, ntemps=6):
+    def __init__(self, src, base, consts, arrays, words=(), globals_=(), rom=None, map2d=None, ntemps=6, natives=None, mapops=None):
+        self.mapops = mapops or {}         # 2D name -> (get op, set op): native MAP access
+        self.natives = natives or {}       # name -> (opcode name, returns a value): VM instructions taking variables
         self.tree = ast.parse(src)
         self.p = Prog(base); self.consts = dict(consts); self.arrays = dict(arrays)
         self.words = set(words); self.rom = rom or {}; self.map2d = map2d
@@ -103,6 +105,7 @@ class Compiler:
         if isinstance(e, ast.Subscript):
             if isinstance(e.value, ast.Subscript):                   # MAP[y][x]
                 ty, used = self.simple(e.value.slice, used); tx, used = self.simple(e.slice, used)
+                if e.value.value.id in self.mapops: p.op(self.mapops[e.value.value.id][0], dst, ty, tx); return
                 lo, hi = self.map2d[e.value.value.id]
                 p.LDP(self.PTR, lo); p.LDB(self.MP, self.PTR, ty); p.LDP(self.PTR, hi); p.LDB(self.MP + 1, self.PTR, ty)
                 p.LDB(dst, self.MP, tx); return
@@ -194,6 +197,10 @@ class Compiler:
         p = self.p; name = e.func.id
         if name == "putc": t, _ = self.simple(e.args[0], set()); p.PUTC(t); return
         if name == "cls": p.CLS(); return
+        if name in self.natives:
+            op, _ = self.natives[name]; vs, used = [], set()
+            for a in e.args: v, used = self.simple(a, used); vs.append(v)
+            p.op(op, *vs); return
         f = self.funcs[name]
         assert len(e.args) == len(f.args.args), name
         for a, prm in zip(e.args, f.args.args):
@@ -204,6 +211,10 @@ class Compiler:
         p = self.p
         if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "key":
             assert isinstance(target, ast.Name); p.KEY(self.var(target.id)); return
+        if isinstance(e, ast.Call) and e.func.id in self.natives:
+            op, _ = self.natives[e.func.id]; vs, used = [], set()
+            for a in e.args: v, used = self.simple(a, used); vs.append(v)
+            p.op(op, self.var(target.id), *vs); return
         if isinstance(e, ast.Call):
             self.call(e); src = ast.Name("@rv")
             self.vars["@rv"] = self.RV; e = src
@@ -214,6 +225,7 @@ class Compiler:
         if isinstance(target.value, ast.Subscript):          # MAP[y][x] = e
             tv, used = self.simple(e, set())
             ty, used = self.simple(target.value.slice, used); tx, used = self.simple(target.slice, used)
+            if target.value.value.id in self.mapops: p.op(self.mapops[target.value.value.id][1], ty, tx, tv); return
             lo, hi = self.map2d[target.value.value.id]
             p.LDP(self.PTR, lo); p.LDB(self.MP, self.PTR, ty); p.LDP(self.PTR, hi); p.LDB(self.MP + 1, self.PTR, ty)
             p.STB(tv, self.MP, tx); return

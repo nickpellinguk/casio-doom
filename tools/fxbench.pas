@@ -539,6 +539,7 @@ begin
   benchA := StrToInt('$'+GetEnvironmentVariable('BENCH_A'));
   benchB := StrToInt('$'+GetEnvironmentVariable('BENCH_B'));
   profon := GetEnvironmentVariable('PROF') <> '';
+  if GetEnvironmentVariable('BENCH_RAM2K') <> '' then ramMask := $07FF;
   marklog := GetEnvironmentVariable('BENCH_M') <> '';
   if marklog then benchM := StrToInt('$'+GetEnvironmentVariable('BENCH_M'));
   FillChar (prof, SizeOf(prof), 0);

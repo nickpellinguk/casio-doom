@@ -4,22 +4,7 @@
 
 
 # ---------------------------------------------------------------- random numbers: s = 5 s + $3619
-def rnd():
-    t = rs_lo
-    u = rs_hi
-    rs = 0
-    for i in range(0, 5):
-        rs += t
-        rs_hi += u
-    rs += 0x3619
-    return rs_hi
-
-
-def below(n):
-    r = rnd()
-    while r >= n:
-        r -= n
-    return r
+# below(n) is a native instruction: s = 5 s + $3619, then the high byte, less n until it is below n.
 
 
 def dice(n, k):
@@ -45,13 +30,7 @@ def lc(c):
 
 
 def ls(id):
-    i = 0
-    while 1:
-        c = STR[id][i]
-        if c == 0:
-            break
-        lc(c)
-        i += 1
+    lsn(id, ll)
 
 
 def ln(v):
@@ -121,14 +100,8 @@ def say():
 
 
 def row(r):
-    """LB, padded, onto screen row r."""
-    o = MUL24[r]
-    for i in range(0, 24):
-        c = 32
-        if i < ll:
-            c = LB[i]
-        GRID[o] = GLY[c]
-        o += 1
+    """LB, padded, onto screen row r (copyrow is native)."""
+    copyrow(r, LBOFF, ll)
     ll = 0
 
 
@@ -147,10 +120,9 @@ def setm(x, y, c):
 
 
 def room_of(x, y):
-    for i in range(0, 6):
-        if x + 1 >= RX[i] and x <= RX[i] + RW[i] and y + 1 >= RY[i] and y <= RY[i] + RH[i]:
-            return i
-    return 255
+    """The first room whose walls enclose (x, y), else 255 (roomof is native)."""
+    r = roomof(x, y)
+    return r
 
 
 def visible(x, y):
@@ -168,9 +140,10 @@ def visible(x, y):
 
 def see():
     i = room_of(px, py)
-    if i != 255:
+    if i != 255 and i != seenroom:
         c = m(px, py)
         if c != 43:
+            seenroom = i
             for y in range(RY[i] - 1, RY[i] + RH[i] + 1):
                 for x in range(RX[i] - 1, RX[i] + RW[i] + 1):
                     MAP[y][x] = MAP[y][x] | 128
@@ -222,9 +195,9 @@ def ninv():
 
 # ---------------------------------------------------------------- levels
 def new_level():
+    seenroom = 255
     for y in range(0, 16):
-        for x in range(0, 40):
-            MAP[y][x] = 32
+        hline(y, 0, 40, 32)
     g = 0
     for gy in range(0, 2):
         for gx in range(0, 3):
@@ -241,14 +214,12 @@ def new_level():
             RW[g] = w
             RH[g] = h
             g += 1
-            for y in range(y0 - 1, y0 + h + 1):
-                for x in range(x0 - 1, x0 + w + 1):
-                    c = 46
-                    if x + 1 == x0 or x == x0 + w:
-                        c = 124
-                    if y + 1 == y0 or y == y0 + h:
-                        c = 45
-                    MAP[y][x] = c
+            hline(y0 - 1, x0 - 1, w + 2, 45)
+            hline(y0 + h, x0 - 1, w + 2, 45)
+            for y in range(y0, y0 + h):
+                hline(y, x0, w, 46)
+                MAP[y][x0 - 1] = 124
+                MAP[y][x0 + w] = 124
     for i in range(0, 7):
         EA[i] = EDGEA[i]
         EB[i] = EDGEB[i]
@@ -843,14 +814,11 @@ def mon_move(i):
 # ---------------------------------------------------------------- screens
 def view(q, more):
     """Message q of the queue on row 0 (put through putc, so the cursor ends off-screen)."""
-    cls()
-    o = MUL24[q]
-    for i in range(0, 24):
-        c = 32
-        if q < nm:
-            c = MSGQ[o]
-        putc(c)
-        o += 1
+    if q < nm:
+        o = MUL24[q]
+        copyrow(0, o + MSGOFF, 24)
+    else:
+        copyrow(0, 0, 0)
     ox = 0
     if px >= 12:
         ox = px - 12
@@ -861,17 +829,7 @@ def view(q, more):
         oy = py - 4
     if oy > 8:
         oy = 8
-    o = 24
-    for vy in range(0, 8):
-        y = oy + vy
-        for vx in range(0, 24):
-            c = MAP[y][ox + vx]
-            if c >= 128:
-                c -= 128
-            else:
-                c = 32
-            GRID[o] = GLY[c]
-            o += 1
+    drawmap(ox, oy)
     for i in range(0, 16):
         if IC[i] != 0:
             x = IX[i]
