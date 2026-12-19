@@ -7,8 +7,10 @@ the top, down the flank, the gap), a point is solid when h(t) >= (rho - r1) / (r
 gear adds to t: any amount, so the spin can be as fine as we like.
 
 Each gear's front face maps to the screen by an affine map fitted per view (the camera is far away);
-the back face is the front moved by a whole-pixel offset. Paint, far to near: back black, front white,
-front bore black, back bore white (the see-through), then the front outline.
+the back face is the front moved by a whole-pixel offset, and the gear is solid between: its dark
+body is everything the front face sweeps through on the way back (a copy at each whole-pixel step).
+Paint, far to near: the swept body black, front face white, front bore black, the see-through (front
+and back bores) white, then the front outline.
 
 Two renderers:
   exact     every pixel tested by the rule (the ground truth for this geometry)
@@ -114,6 +116,23 @@ def solid_columns(g, A, c, off, n, phase, X, Y, stats):
     return face, bore
 
 
+def sweep(m, bo):
+    """Everything m covers moving to its back-face position bo (whole pixels), a copy each pixel step."""
+    k = int(max(abs(bo[0]), abs(bo[1]))); out = np.zeros_like(m)
+    for i in range(1, k + 1):
+        out |= np.roll(np.roll(m, int(round(bo[1] * i / k)), 0), int(round(bo[0] * i / k)), 1)
+    return out
+
+
+def shift(m, bo): return np.roll(np.roll(m, int(bo[1]), 0), int(bo[0]), 1)
+
+
+def paint(img, face, bore, bo):
+    """One gear over img: the swept body black, the front face white, the bore black, the see-through white, the outline."""
+    img |= sweep(face | bore, bo); img &= ~(face | bore); img |= bore; img &= ~(bore & shift(bore, bo))
+    img |= face & ~(np.roll(face, 1, 0) & np.roll(face, -1, 0) & np.roll(face, 1, 1) & np.roll(face, -1, 1))
+
+
 def frame(yaw, phase0, method="columns", stats=None):
     """The picture at a view (yaw, degrees) and spin (tooth units of the big gear)."""
     gears, order = view(yaw)
@@ -125,11 +144,7 @@ def frame(yaw, phase0, method="columns", stats=None):
         phase = phase0 if g == 0 else -2 * phase0                  # the small gears turn twice as fast, the other way
         if method == "exact": face, bore = solid_exact(g, A, c, off, n, phase, X, Y)
         else: face, bore = solid_columns(g, A, c, off, n, phase, X, Y, st)
-        sh = lambda m: np.roll(np.roll(m, bo[1], 0), bo[0], 1)
-        back, bback = sh(face | bore), sh(bore)
-        img |= back; img &= ~(face | bore); img |= bore; img &= ~(bore & bback)
-        e = face & ~(np.roll(face, 1, 0) & np.roll(face, -1, 0) & np.roll(face, 1, 1) & np.roll(face, -1, 1))
-        img |= e
+        paint(img, face, bore, bo)
     return img
 
 
@@ -148,6 +163,8 @@ if __name__ == "__main__":
         diffs.append(int((f != frame(yaw, ph, "exact")).sum()))
         cost.append(70 * st["cols"] + 8 * st["pwm_px"]); rims.append(st.get("rim", 0) / max(1, st["cols"]))
     T.save_gif(frames, "gears-pwm.gif", ms=80)
+    true = [int((frame(M.YAW0 + M.DYAW * k, 0, "exact") != M.frame(k, 0)).sum()) for k in range(T.NK)]
+    print("exact rule vs the true polygon render, pixels differing per key view:", true)
     d, c = np.array(diffs), np.array(cost)
     print(f"{len(frames)} frames; column renderer vs exact rule: mean {d.mean():.0f}, max {d.max()} pixels differ")
     print(f"rim columns: {100 * np.mean(rims):.0f}% of gear columns")

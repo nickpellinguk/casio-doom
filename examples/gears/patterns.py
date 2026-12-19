@@ -7,8 +7,8 @@ any pixel is in one of Q = 8 states. Per gear column, the pixels split into:
   segments runs of tooth-band pixels (r1 < radius <= r2): each a pulse pattern, one byte per state
 Two segments whose patterns are rotations of each other share one table entry, with an offset.
 The column is the static bytes ORed with each segment's pattern byte for (state + offset), placed at
-its row. Back rim, bores and outline then go in as before (pwm.frame), so the picture equals the
-exact rule.
+its row. The swept body (a copy of the face at each pixel step back to the back face), bores and outline
+then go in as pwm.paint does, so the picture equals the exact rule.
 """
 import numpy as np
 import model as M, tween as T, pwm as P
@@ -67,11 +67,8 @@ def frame(yaw, step, tables=None, stats=None):
                 byte = cp[(q - k) % Q]
                 for i in range(ln):
                     if byte >> i & 1: face[row + i, x] = True
-        sh = lambda m: np.roll(np.roll(m, bo[1], 0), bo[0], 1)
-        back, bback = sh(face | bore), sh(bore)
-        img |= back; img &= ~(face | bore); img |= bore; img &= ~(bore & bback)
-        e = face & ~(np.roll(face, 1, 0) & np.roll(face, -1, 0) & np.roll(face, 1, 1) & np.roll(face, -1, 1))
-        img |= e
+        P.paint(img, face, bore, bo)
+        if stats is not None: stats["sweep"] += max(abs(bo[0]), abs(bo[1])) * len(segs)
     return img
 
 
@@ -79,15 +76,16 @@ def frame(yaw, step, tables=None, stats=None):
 C_SEG = 6 * 18 + 2 * 33 + 4 * 18            # state + offset, read the pattern, place it at its row (2 bytes)
 C_COL = 50 + 4 * 18 + 2 * 50 + 4 * (3 * 50 + 3 * 18) + 10 * 50     # static in, back shift, 4 layer merges, outline
 C_LCD = 10000
+C_SWEEP = 3 * 50 + 2 * 18                   # per column, per pixel step of the sweep: shift, OR (8-byte ops)
 
 
 if __name__ == "__main__":
     tables, frames, diffs, cyc = set(), [], [], []
     for t, (yaw, _) in enumerate(P.demo()):
-        st = {"cols": 0, "segs": 0}
+        st = {"cols": 0, "segs": 0, "sweep": 0}
         f = frame(yaw, t, tables, st); frames.append(f)
         diffs.append(int((f != P.frame(yaw, 0.5 * t, "exact")).sum()))
-        cyc.append(st["cols"] * C_COL + st["segs"] * C_SEG + C_LCD)
+        cyc.append(st["cols"] * C_COL + st["segs"] * C_SEG + st["sweep"] * C_SWEEP + C_LCD)
     T.save_gif(frames, "gears-patterns.gif", ms=80)
     allv = set()
     for s in range(T.SUB * (T.NK - 1) + 1):
@@ -99,4 +97,4 @@ if __name__ == "__main__":
     print(f"{len(frames)} frames; pixels unlike the exact rule: max {max(diffs)}")
     print(f"unique patterns over all 81 views: {len(allv)} ({len(allv) * Q} bytes of ROM)")
     print(f"per frame: {np.mean([0])}" if False else
-          f"cycles a frame: mean {cy.mean():.0f} (~{910000 / cy.mean():.1f} fps); per column {C_COL}, per segment {C_SEG}")
+          f"cycles a frame: mean {cy.mean():.0f} (~{910000 / cy.mean():.1f} fps); per column {C_COL}, per segment {C_SEG}, per column sweep step {C_SWEEP}")
