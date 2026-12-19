@@ -20,6 +20,9 @@ unzip -q -o downloads/fx8000el.zip -d downloads/fx8000el
 for f in def cpu decode exec lcd keyboard fa80; do
   cp downloads/fx8000el/$f.pas src/
 done
+# the real RAM is 2 KB seen four times in the 8 KB aperture: fxbench can model that (BENCH_RAM2K=1)
+sed -i -e 's/@ram\[address and \$1FFF\]/@ram[address and ramMask]/' \
+  -e 's/^\(    ram: array\[0\.\.RAMSIZE-1\] of byte;\)/\1\n    ramMask: word = RAMSIZE-1;/' src/def.pas
 for f in rom0 rom1 charset ram register; do
   cp downloads/fx8000el/$f.bin rom/
 done
