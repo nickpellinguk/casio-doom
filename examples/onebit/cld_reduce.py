@@ -45,18 +45,27 @@ if __name__ == "__main__":
 
 COVER = 0.30
 
-DARK = 55.0
+DARK, TEXTURE = 65.0, 0.075
 
-def dark_mass(g, dark=DARK):
-    """Areas that are perceptually just dark: |rgb| grey (0..255) averaged over each Casio pixel and its neighbours
-    below `dark`. They become solid black, swallowing CLD's lines inside them. Masses only, no specks."""
+def texture(g):
+    """Fine-scale texture: |grey - blur(sigma 1)|, pooled (sigma 3, median 5 to ignore isolated edges),
+    as Weber contrast against the local mean. On Lena: dark band ~0.04-0.055, hair ~0.10-0.12."""
+    m = cv2.GaussianBlur(g, (0, 0), 5)
+    f = np.abs(g - cv2.GaussianBlur(g, (0, 0), 1.0))
+    f = cv2.medianBlur(cv2.GaussianBlur(f, (0, 0), 3).astype(np.float32), 5) / (m + 10)
+    return cv2.resize(f, (W, H), interpolation=cv2.INTER_AREA)
+
+def dark_mass(g, dark=DARK, tex=TEXTURE):
+    """Areas that are perceptually just dark: dark (|rgb| grey 0..255 averaged per Casio pixel below `dark`) AND
+    untextured (texture below `tex`). These become solid black, swallowing CLD's lines; dark textured areas such
+    as hair keep their lines. Masses only, no specks."""
     s = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
-    d = cv2.GaussianBlur(s, (0, 0), 1.0) < dark
+    d = (cv2.GaussianBlur(s, (0, 0), 1.0) < dark) & (cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex)
     d = cv2.morphologyEx(d.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(d, connectivity=4)
     return np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 12])
 
-def convert(rgb, cover=COVER, dark=DARK):
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
-    return cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark)
+    return cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark, tex)
