@@ -15,6 +15,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, os.pardir, "minibox"), os.path.join(HERE, os.pardir, "eliza")]
 import shell as SH
+import heads as Hd
 
 W, H = 96, 64
 FLOOR = 61                                  # feet rest on this row
@@ -120,15 +121,22 @@ def boot(mask, ax, ay, f):
     box(mask, ax - 3 * f, ay + 1, ax + 5 * f, ay + BOOT)
 
 
-def hip_height(a):
-    return max(THIGH * cos(radians(a[0])) + SHIN * cos(radians(a[1])),
-               THIGH * cos(radians(a[2])) + SHIN * cos(radians(a[3]))) + BOOT
+def hip_height(a, th=None, sh=None):
+    th, sh = th or THIGH, sh or SHIN
+    return max(th * cos(radians(a[0])) + sh * cos(radians(a[1])),
+               th * cos(radians(a[2])) + sh * cos(radians(a[3]))) + BOOT
 
 
-def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False):
-    """Draw a fighter with hips at screen column sx, facing f (+1 right, -1 left)."""
+SMALL = (5, 5, 8, 5, 5)                       # the bobble-headed opponents' little bodies
+
+
+def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=None, bob=(0, 0)):
+    """Draw a fighter with hips at screen column sx, facing f (+1 right, -1 left). dims: (thigh, shin,
+    torso, upper arm, forearm) lengths; bob: the head's wobble offset (x, y)."""
+    THIGH, SHIN, TORSO, UPPER, FORE = dims or (globals()["THIGH"], globals()["SHIN"], globals()["TORSO"],
+                                              globals()["UPPER"], globals()["FORE"])
     lean, hip, *a = POSES[pose]
-    if pose != "down": hip = hip_height(POSES["stand"][2:]) if pose in ("high", "low") else hip_height(a)
+    if pose != "down": hip = hip_height(POSES["stand"][2:] if pose in ("high", "low") else a, THIGH, SHIN)
     mask = np.zeros((H, W), bool)
     hx, hy = sx, FLOOR - hip
     tx = hx + f * sin(radians(lean)) * TORSO; ty = hy - cos(radians(lean)) * TORSO
@@ -157,6 +165,7 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False):
     hw, hh = len(hb[0]), len(hb)
     x0 = int(round(tx)) - hw // 2 + f; y0 = int(round(ty)) - hh + 1
     if pose == "down": x0 -= f * 3; y0 += 5
+    x0 += bob[0]; y0 += bob[1]
     solid = np.zeros((H, W), bool); ink = np.zeros((H, W), bool)
     for r, row in enumerate(hb):
         for c, ch in enumerate(row):
@@ -269,7 +278,9 @@ def run():
             baron.hp -= 30; baron.stun = 6; events.append((baron, "-30"))
         if baron.hp <= 0: baron.pose = "down"; baron.stun = 99
         fighter(img, int(count.x - cam), count.pose, 1, BIN, cape=True, armour=True)
-        fighter(img, int(baron.x - cam), baron.pose, -1, BARON, shirt=True)
+        wob = (0, (t // 2) % 2) if baron.pose.startswith("walk") else \
+            ((1 if t % 2 else -1), 0) if baron.pose == "hit" else (0, 0)          # the bobble head wobbles
+        fighter(img, int(baron.x - cam), baron.pose, -1, Hd.BARON, shirt=True, dims=SMALL, bob=wob)
         for who, s in events: pops.append([who, s, 8])
         for p in pops:
             if p[2] > 0:
