@@ -201,11 +201,14 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=
         yy, xx = np.mgrid[0:H, 0:W]
         inside = belly.copy()
         for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)): inside &= np.roll(np.roll(belly, dy, 0), dx, 1)
-        img[inside & (xx % 3 == 0)] = False                       # white pinstripes
+        cxs = int(round(bx - f * 2))                              # a plain City suit: a strip of white
+        for y in range(int(by - ry), int(by + ry) + 1):            # shirt down the belly, buttons on it
+            for x in (cxs - 1, cxs, cxs + 1):
+                if 0 <= x < W and 0 <= y < H and inside[y, x]: img[y, x] = not (x == cxs and y % 4 == 0)
         if pose != "down":
             for k in range(-5, 6):                                # the gold watch chain, sagging across
                 x = int(round(bx + k)); y = int(round(by + 1 + (25 - k * k) / 8))
-                if 0 <= x < W and 0 <= y < H and k % 2 == 0: img[y, x] = False
+                if 0 <= x < W and 0 <= y < H and k % 2 == 0 and abs(x - cxs) > 1: img[y, x] = False
             cx, cy = int(round(tx)) + f, int(round(ty)) + 1      # shirt front and a bow tie
             for r in range(5):
                 for c in range(-2, 3):
