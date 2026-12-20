@@ -43,6 +43,17 @@ REPLY_KINDS = [G.COUNTERS[k] for k in KINDS]
 
 T_TITLE, T_FIGHT, T_SB, T_KO, T_WALK, T_END = range(6)
 
+# the victory speech, a page every PAGE ticks; the last waits for EXE
+PAGE = 40
+ENDING = [
+    ["  THE ESTABLISHMENT", "    HAS BEEN BINNED.", ""],
+    ["COUNT BINFACE:", "well. that went rather", "well, didn't it?"],
+    ["the establishment has", "been collected, sorted", "and left at the kerb."],
+    ["i shall be gracious in", "victory. and modest.", "chiefly modest."],
+    ["thank you, listeners.", "and now, the shipping", "forecast.     EXE"],
+]
+assert all(len(l) <= 23 for p in ENDING for l in p)
+
 
 # ---------------------------------------------------------------- the random generator
 class RNG:
@@ -209,8 +220,9 @@ class Game:
             if s.end == 24: s.round += 1; s.start_fight()
             return
         if s.mode == T_END:
-            s.end += 1; s.c.pose = SPIN if s.end % 10 < 5 else ST
-            if s.end == 40: s.mode = T_TITLE
+            if s.end < 255: s.end += 1
+            s.c.pose = SPIN if s.end % 10 < 5 else ST
+            if s.end >= PAGE * (len(ENDING) - 1) + 10 and k & K_EXE: s.mode = T_TITLE
             return
 
 
@@ -414,7 +426,7 @@ def render(g, data):
     elif g.mode == T_KO and g.end > 6:
         band(fb, ["", " BIN THERE, DONE THAT." if not g.f.hp else "  THE COUNT IS BINNED."])
     elif g.mode == T_END:
-        band(fb, ["  THE ESTABLISHMENT", "    HAS BEEN BINNED.", ""])
+        band(fb, ENDING[min(g.end // PAGE, len(ENDING) - 1)])
     elif g.mode == T_FIGHT and g.t < 8:
         band(fb, ["", f"   ROUND {g.round + 1}: {o['name']}"])
     elif g.mode != T_WALK:
@@ -445,6 +457,7 @@ class Bot:
     def keys(s, g):
         r = s.r()
         if g.mode == T_TITLE: return K_EXE if g.title_ticks > 5 else 0
+        if g.mode == T_END: return K_EXE if g.end > 200 else 0
         if g.mode == T_SB:
             if g.sk == SHOW + 8: return (K_1, K_2, K_3)[g.right if r < 190 else mod3(g.right + 1)]
             return 0
