@@ -1,6 +1,6 @@
 """Binface Karate: the reference model of one fight, with a soundbite battle.
 
-Count Binface against Baron Spin on a scrolling street. The opponents are bobble heads on the
+Count Binface against Tory Boy on a scrolling street. The opponents are bobble heads on the
 Establishment body (black City suit, vast belly, stubby legs); the end boss, Nigel, is a slug in a
 tweed jacket and shooting cap (slug.py). Fighters are skeletons posed by joint
 angles and drawn as black silhouettes with a white rim; heads are small bitmaps. Moves have a
@@ -86,18 +86,6 @@ BIN = ["      ###      ",                 # the Count's metal bin: handle, lid, 
        "  #.#.....#.#  ",
        "  #.........#  ",
        "  ###########  "]
-BARON = ["  #######  ",                       # Baron Spin: slick hair, specs, big grin
-         " ######### ",
-         "###########",
-         "##........#",
-         "#.###.###..",
-         "#.#.#.#.#..",
-         "#.###.###..",
-         "#..........",
-         "#..######..",
-         " #..####..#",
-         "  ######## "]
-
 
 def limb(mask, x0, y0, ang, ln, f, w=3):
     x1 = x0 + f * sin(radians(ang)) * ln; y1 = y0 + cos(radians(ang)) * ln
@@ -220,7 +208,7 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=
                 if 0 <= cx + c < W and abs(c) == 2 and 0 <= cy + 1 < H: img[cy + 1, cx + c] = True
             if 0 <= cx < W: img[cy, cx] = True
     img[solid] = ink[solid]
-    if shirt and not fat and pose != "down":              # the Baron's shirt front and tie
+    if shirt and not fat and pose != "down":              # Tory Boy's shirt front and tie
         cx, cy = int(round(tx)), int(round(ty)) + 1
         for r in range(6):
             for c in range(-2, 3):
@@ -254,7 +242,7 @@ MOVES = {          # start-up ticks, active tick, recovery ticks, reach (px), da
     "low":   (2, 1, 2, 26, 10, "low"),
 }
 
-SOUNDBITE = ("BARON SPIN:", "potholes fixed by 2040.", "probably.")
+SOUNDBITE = ("TORY BOY:", "potholes fixed by 2040.", "probably.")
 REPLIES = ["my lid stays shut.", "costed? on a napkin?", "nice tie."]
 RIGHT = 1
 
@@ -284,7 +272,7 @@ class F:
 
 def run():
     count = F("COUNT", 10, 1, BIN, cape=True)
-    baron = F("BARON", 150, -1, BARON, shirt=True)
+    foe = F("TORY BOY", 150, -1, Hd.TORYBOY)
     # the scripts: tick -> action
     cs = {44: "punch", 75: "low", 140: "high"}
     bs = {52: "high", 66: "low"}
@@ -295,35 +283,35 @@ def run():
         events = []
         # walking in
         if t < 40:
-            if count.x < baron.x - 26: count.x += 2; count.pose = "walk1" if t % 4 < 2 else "walk2"
-            if t > 10 and baron.x - count.x > 26: baron.x -= 1.5; baron.pose = "walk2" if t % 4 < 2 else "walk1"
+            if count.x < foe.x - 26: count.x += 2; count.pose = "walk1" if t % 4 < 2 else "walk2"
+            if t > 10 and foe.x - count.x > 26: foe.x -= 1.5; foe.pose = "walk2" if t % 4 < 2 else "walk1"
         else:
             count.block = 60 <= t < 66
             if t in cs and not count.stun: count.start(cs[t])
-            if t in bs and not baron.stun: baron.start(bs[t])
+            if t in bs and not foe.stun: foe.start(bs[t])
             if not (sb_at <= t < sb_at + 50):
-                count.tick(baron, events); baron.tick(count, events)
-        cam = int(max(0, min(count.x - 30, (count.x + baron.x) / 2 - 48)))
+                count.tick(foe, events); foe.tick(count, events)
+        cam = int(max(0, min(count.x - 30, (count.x + foe.x) / 2 - 48)))
         street(img, cam)
-        # soundbite: the Baron strikes a pose; replies on a timer; the right one staggers him
+        # soundbite: Tory Boy strikes a pose; replies on a timer; the right one staggers him
         if sb_at <= t < sb_at + 50:
-            baron.pose = "spin"; count.pose = "stand"
+            foe.pose = "spin"; count.pose = "stand"
         if t == sb_at + 50:
-            baron.hp -= 30; baron.stun = 6; events.append((baron, "-30"))
-        if baron.hp <= 0: baron.pose = "down"; baron.stun = 99
+            foe.hp -= 30; foe.stun = 6; events.append((foe, "-30"))
+        if foe.hp <= 0: foe.pose = "down"; foe.stun = 99
         fighter(img, int(count.x - cam), count.pose, 1, BIN, cape=True, armour=True)
-        wob = (0, (t // 2) % 2) if baron.pose.startswith("walk") else \
-            ((1 if t % 2 else -1), 0) if baron.pose == "hit" else (0, 0)          # the bobble head wobbles
-        fighter(img, int(baron.x - cam), baron.pose, -1, Hd.BARON, dims=FAT, bob=wob, fat=True)
+        wob = (0, (t // 2) % 2) if foe.pose.startswith("walk") else \
+            ((1 if t % 2 else -1), 0) if foe.pose == "hit" else (0, 0)          # the bobble head wobbles
+        fighter(img, int(foe.x - cam), foe.pose, -1, Hd.TORYBOY, dims=FAT, bob=wob, fat=True)
         for who, s in events: pops.append([who, s, 8])
         for p in pops:
             if p[2] > 0:
                 text(img, p[1], int(p[0].x - cam) - 4, 8 - (8 - p[2]) // 2); p[2] -= 1
         # health bars
         img[0:6, :] = False
-        text(img, "COUNT", 1, 0); text(img, "SPIN", 79, 0)
+        text(img, "COUNT", 1, 0); text(img, "TORY", 79, 0)
         for x in range(21):
-            img[2, 22 + x] = x < count.hp * 21 // 100; img[2, 76 - x] = x < baron.hp * 21 // 100
+            img[2, 22 + x] = x < count.hp * 21 // 100; img[2, 76 - x] = x < foe.hp * 21 // 100
         img[1, 22:43] = img[3, 22:43] = True; img[1, 56:77] = img[3, 56:77] = True
         if 40 <= t < 46: text(img, "FIGHT!", 36, 9)
         k = t - sb_at                       # the soundbite battle uses the strip above the heads (rows 0-16)
@@ -334,10 +322,10 @@ def run():
             band(img, [f"{i + 1} {ln}" for i, ln in enumerate(REPLIES)], hi=choose, timer=(36 - k) / 18)
         elif 36 <= k < 50:
             band(img, ["COUNT BINFACE:", REPLIES[RIGHT]])
-        if t >= 150 and baron.hp <= 0:
+        if t >= 150 and foe.hp <= 0:
             band(img, ["", " BIN THERE, DONE THAT."])
         frames.append(img)
-        if t == 140: baron.hp = min(baron.hp, 15)   # the finishing kick lands for the last of it
+        if t == 140: foe.hp = min(foe.hp, 15)   # the finishing kick lands for the last of it
     return frames
 
 

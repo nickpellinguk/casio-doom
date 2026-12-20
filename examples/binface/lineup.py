@@ -14,7 +14,7 @@ def shot(cast):
 
 
 if __name__ == "__main__":
-    shots = [shot([(12, "BARON SPIN", 1), (36, "BORIS", 1), (60, "ANDY", 1), (84, "NIGEL", -1)]),
+    shots = [shot([(12, "TORY BOY", 1), (36, "BORIS", 1), (60, "ANDY", 1), (84, "NIGEL", -1)]),
              shot([(30, "COUNT", 1), (64, "BORIS", -1)]),
              shot([(26, "COUNT", 1), (66, "NIGEL", -1)]),
              shot([(30, "COUNT", 1), (64, "ANDY", -1)])]
