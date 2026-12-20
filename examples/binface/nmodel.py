@@ -218,8 +218,8 @@ def lcd_byte(col8):
 
 
 def sprite_data():
-    """Per (cast, pose): header dx, groups of 4 columns, first band, band count; then per band
-    4*groups mask bytes (1 = keep) and 4*groups ink bytes."""
+    """Per (cast, pose): header dx, groups of 4 columns, first band, band count; then per band, per
+    group: 4 mask bytes (1 = keep the background) and 4 ink bytes."""
     out = {}
     for who in CAST:
         for pose in POSES:
@@ -229,12 +229,13 @@ def sprite_data():
             g = -(-(x1 - x0 + 1) // 4)
             d = bytearray([(x0 - SP.X0) & 0xFF, g, b0, b1 - b0 + 1])
             for b in range(b0, b1 + 1):
-                mk = bytearray(); ik = bytearray()
-                for x in range(x0, x0 + 4 * g):
-                    cv = cover[8 * b:8 * b + 8, x] if x < W else np.zeros(8, bool)
-                    iv = ink[8 * b:8 * b + 8, x] if x < W else np.zeros(8, bool)
-                    mk.append(~lcd_byte(cv) & 0xFF); ik.append(lcd_byte(iv))
-                d += mk + ik
+                for gi in range(g):                  # each group of 4 columns: 4 mask bytes, then 4 ink
+                    mk = bytearray(); ik = bytearray()
+                    for x in range(x0 + 4 * gi, x0 + 4 * gi + 4):
+                        cv = cover[8 * b:8 * b + 8, x] if x < W else np.zeros(8, bool)
+                        iv = ink[8 * b:8 * b + 8, x] if x < W else np.zeros(8, bool)
+                        mk.append(~lcd_byte(cv) & 0xFF); ik.append(lcd_byte(iv))
+                    d += mk + ik
             out[who, pose] = bytes(d)
     return out
 
@@ -253,19 +254,21 @@ GLYPHS = [chr(c) for c in range(32, 127)]
 
 
 def font():
-    """For each glyph: 3 columns x 3 line positions (rows 0, 6, 12) x 2 bytes (the line's first band and the next)."""
+    """For each glyph, for each line position (rows 0, 6, 12): its 3 columns' bytes in the line's first
+    band, then its 3 columns' bytes in the next band (6 bytes; 18 a glyph)."""
     out = bytearray()
     for ch in GLYPHS:
         cols = SH.glyph_cols(ch) if ch in SH.FONT else SH.glyph_cols("?")
         for y0 in (0, 6, 12):
-            for c in cols:
-                b = y0 // 8; lo = hi = 0
+            lo, hi = [0, 0, 0], [0, 0, 0]
+            for i, c in enumerate(cols):
+                b = y0 // 8
                 for r in range(5):
                     if c >> r & 1:
                         y = y0 + r
-                        if y // 8 == b: lo |= BIT[y % 8]
-                        else: hi |= BIT[y % 8]
-                out += bytes([lo, hi])
+                        if y // 8 == b: lo[i] |= BIT[y % 8]
+                        else: hi[i] |= BIT[y % 8]
+            out += bytes(lo + hi)
     return bytes(out)
 
 
@@ -309,11 +312,12 @@ def fb_new(): return [bytearray(STRIDE) for _ in range(8)]
 def blit(fb, data, x):
     dx = data[0] - 256 if data[0] > 127 else data[0]
     g, b0, nb = data[1], data[2], data[3]
-    p = 4; n = 4 * g
+    p = 4
     for k in range(nb):
-        mk, ik = data[p:p + n], data[p + n:p + 2 * n]; p += 2 * n
         row = fb[b0 + k]; c0 = XOFF + x + dx
-        for i in range(n): row[c0 + i] = (row[c0 + i] & mk[i]) | ik[i]
+        for gi in range(g):
+            mk, ik = data[p:p + 4], data[p + 4:p + 8]; p += 8
+            for i in range(4): row[c0 + 4 * gi + i] = (row[c0 + 4 * gi + i] & mk[i]) | ik[i]
 
 
 FONT = None
@@ -325,7 +329,7 @@ def text(fb, s, line, x=1, mode="black"):
         gi = GLYPHS.index(ch) if ch in GLYPHS else GLYPHS.index("?")
         base = gi * 18 + line * 6
         for c in range(3):
-            lo, hi = FONT[base + 2 * c], FONT[base + 2 * c + 1]
+            lo, hi = FONT[base + c], FONT[base + 3 + c]
             col = XOFF + x + 4 * i + c
             b = (0, 0, 1)[line]
             if mode == "black": fb[b][col] |= lo; fb[b + 1][col] |= hi
