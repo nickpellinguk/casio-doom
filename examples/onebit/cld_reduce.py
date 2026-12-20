@@ -42,3 +42,21 @@ if __name__ == "__main__":
     lab = [cv2.putText(cv2.copyMakeBorder(t, 20, 4, 4, 4, cv2.BORDER_CONSTANT, value=(255, 255, 255)), n, (4, 14),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA) for t, n in tiles]
     cv2.imwrite(sys.argv[2], np.vstack([np.hstack(lab[:3]), np.hstack(lab[3:])]))
+
+COVER = 0.30
+
+DARK = 55.0
+
+def dark_mass(g, dark=DARK):
+    """Areas that are perceptually just dark: |rgb| grey (0..255) averaged over each Casio pixel and its neighbours
+    below `dark`. They become solid black, swallowing CLD's lines inside them. Masses only, no specks."""
+    s = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
+    d = cv2.GaussianBlur(s, (0, 0), 1.0) < dark
+    d = cv2.morphologyEx(d.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(d, connectivity=4)
+    return np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 12])
+
+def convert(rgb, cover=COVER, dark=DARK):
+    c = C.crop_aspect(rgb).astype(np.float32) / 255
+    g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
+    return cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark)
