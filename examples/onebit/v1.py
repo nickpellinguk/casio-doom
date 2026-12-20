@@ -69,7 +69,7 @@ if __name__ == "__main__":
     print(f"{'method':26s} total   V1   retina(coarse)")
     for (t, dv, dr, _), n, _ in res: print(f"{n:26s} {t:6.1f} {dv:6.1f} {dr:6.1f}")
     if len(sys.argv) > 2:
-        names = [res[0][1], "threshold L** at mean", "hand target"]
+        names = ["|rgb| linear", "threshold L** at mean", "luma 601"]
         tiles = []
         for n in dict.fromkeys(names):
             (t, dv, dr, dm), _, b = [r for r in res if r[1] == n][0]
