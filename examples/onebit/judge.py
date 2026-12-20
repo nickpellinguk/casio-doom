@@ -6,7 +6,9 @@ Measures (all deterministic, on the XDoG result unless said):
     fine      share of the photo's edge energy finer than the 95x63 grid can hold (measured at 4x)
     unstable  pixels that change when the photo shifts by a quarter pixel   detail sitting on the grid's limit
     parts     separate ink blobs per 1,000 pixels           fragmentation
-A photo is kept when every measure is inside its limit; the verdict names the measures that fail.
+    wspk      white specks (1-3 pixel holes in the ink) per 1,000 pixels: how texture noise shows up in XDoG
+A photo is kept when every measure is inside its limit; the verdict names the measures that fail. The limits were
+fitted to 80 Open Images photos labelled by eye (fine and wspk separate them best; the rest are wide guards).
 
     python3 examples/onebit/judge.py            -> onebit-judged.png (test photos, sorted best first)
 """
@@ -17,7 +19,7 @@ import convert as C
 import variants as V
 
 W, H, UP = C.W, C.H, C.UP
-LIMITS = dict(ink=(0.04, 0.80), speckle=(0, 0.06), fine=(0, 0.86), unstable=(0, 0.13), parts=(0, 8))
+LIMITS = dict(ink=(0.02, 0.97), speckle=(0, 0.06), fine=(0, 0.837), unstable=(0, 0.25), parts=(0, 12), wspk=(0, 8.5))
 
 
 def xdog_image(big):
@@ -35,6 +37,8 @@ def measure(rgb):
     areas = st[1:, cv2.CC_STAT_AREA]
     m["speckle"] = areas[areas <= 3].sum() / max(areas.sum(), 1)
     m["parts"] = len(areas) / (W * H) * 1000
+    n, _, st, _ = cv2.connectedComponentsWithStats((~b).astype(np.uint8), connectivity=4)
+    m["wspk"] = (st[1:, cv2.CC_STAT_AREA] <= 3).sum() / (W * H) * 1000
     # fine: gradient energy of the 4x luma that a blur to the 95x63 grid removes
     y = C.luma(big).astype(np.float32)
     gx, gy = cv2.Sobel(y, cv2.CV_32F, 1, 0), cv2.Sobel(y, cv2.CV_32F, 0, 1)
@@ -74,3 +78,32 @@ if __name__ == "__main__":
                 f"unst {m['unstable']:.2f} parts {m['parts']:.0f}", fill=0)
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "onebit-judged.png")
     sheet.save(path); print(path)
+
+
+def batch(src, out):
+    """Judge every image in src: out/metrics.csv, and contact sheets of kept / rejected (photo | 1-bit)."""
+    import csv, glob
+    from PIL import Image, ImageDraw
+    files = sorted(glob.glob(os.path.join(src, "*.jpg")))
+    os.makedirs(out, exist_ok=True); res = []
+    with open(os.path.join(out, "metrics.csv"), "w") as f:
+        w = csv.writer(f); w.writerow(["file", "verdict"] + list(LIMITS))
+        for p in files:
+            rgb = cv2.cvtColor(cv2.imread(p), cv2.COLOR_BGR2RGB)
+            b, m, fails = measure(rgb)
+            res.append((p, rgb, b, m, fails))
+            w.writerow([os.path.basename(p), "keep" if not fails else "reject:" + "+".join(fails)] + [f"{m[k]:.3f}" for k in LIMITS])
+    return res
+
+
+def sheet(items, path, cols=4, S=2):
+    from PIL import Image, ImageDraw
+    cw, ch = W * S * 2 + 10, H * S + 16
+    im = Image.new("L", (cw * cols, ch * ((len(items) + cols - 1) // cols)), 255); dr = ImageDraw.Draw(im)
+    for i, (p, rgb, b, m, fails) in enumerate(items):
+        x0, y0 = (i % cols) * cw, (i // cols) * ch
+        g = cv2.resize(cv2.cvtColor(C.crop_aspect(rgb), cv2.COLOR_RGB2GRAY), (W * S, H * S), interpolation=cv2.INTER_AREA)
+        im.paste(Image.fromarray(g), (x0 + 2, y0 + 2))
+        im.paste(Image.fromarray(np.repeat(np.repeat(np.where(b, 0, 255).astype(np.uint8), S, 0), S, 1)), (x0 + W * S + 4, y0 + 2))
+        dr.text((x0 + 2, y0 + H * S + 3), f"{i:02d} " + ("keep" if not fails else ",".join(fails)) + f"  u{m['unstable']:.2f} p{m['parts']:.0f} i{m['ink']:.2f}", fill=0)
+    im.save(path)
