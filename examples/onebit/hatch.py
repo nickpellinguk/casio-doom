@@ -30,20 +30,27 @@ def hatch(rgb, w=0.04, centre_q=0.5, want=False, budget=BUDGET):
     c = np.quantile(tone, centre_q)
     s = 1 / (1 + np.exp(-(tone - c) / w))                              # stretched lightness 0..1
     level = np.where(s < 0.5, 4, 0)                                    # nearest solid: black or white
-    # chequer goes to the regions nearest mid-grey first, until the pixel budget is spent
-    cand = sorted(((abs(s[seg == r][0] - 0.5), r) for r in np.unique(seg)))
-    used = 0
-    for dist, r in cand:
-        m = seg == r; n = int(m.sum())
-        if dist > 0.3 or used + n > budget * W * H: continue
-        level[m] = 2; used += n
     yy, xx = np.mgrid[0:H, 0:W]; out = np.zeros((H, W), bool)
     for lv in range(5): m = level == lv; out[m] = pattern(lv, xx[m], yy[m])
     detail = run(cv2.bilateralFilter((grey * 255).astype(np.uint8), 9, 25, 5).astype(np.float32) / 255)
     light = level == 0; dark = level == 4
     out[smooth & light & detail] = True
     out[smooth & dark & ~detail] = False
-    hatched = ((level > 0) & (level < 4)).mean()
+    # chequer goes where it buys the most: per region, the drop in decoder loss (synth.py) from
+    # solid -> chequer, per pixel spent; greedy until the pixel budget is used
+    import synth as SY
+    target = SY.decode(cv2.resize(grey, (W, H), interpolation=cv2.INTER_AREA).astype(np.float32))
+    base = SY.loss(out, target); chq = (xx + yy) % 2 == 0; gains = []
+    for r in np.unique(seg):
+        m = seg == r; n = int(m.sum())
+        if n < 4 or abs(s[m][0] - 0.5) > 0.35: continue
+        trial = out.copy(); trial[m] = chq[m]
+        gains.append(((base - SY.loss(trial, target)) / n, r, n))
+    used = 0
+    for g, r, n in sorted(gains, reverse=True):
+        if g <= 0 or used + n > budget * W * H: continue
+        m = seg == r; out[m] = chq[m]; level[m] = 2; used += n
+    hatched = (level == 2).mean()
     return (out, hatched) if want else out
 
 if __name__ == "__main__":
