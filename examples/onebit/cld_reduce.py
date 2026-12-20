@@ -1,0 +1,44 @@
+"""Reduce a full-resolution CLD drawing to 95x63.
+  coverage  - fraction of each Casio cell covered by line ink, thresholded (the naive way).
+  centre    - thin the CLD lines to centre lines at full resolution, mark a Casio pixel if enough centre-line
+              samples fall in it, then thin again so strokes are 1 px.
+  coarse    - rerun CLD with filter sizes scaled to Casio pixels (sigma_c, sigma_m x ~2.5), so only strokes that
+              matter at 95x63 survive, then reduce by centre lines."""
+import sys, cv2, numpy as np
+from skimage.morphology import skeletonize
+sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import convert as C, greys as G, cld as CL
+W, H = 95, 63
+
+def cells(mask, frac):
+    h, w = mask.shape
+    ys = (np.arange(h) * H // h); xs = (np.arange(w) * W // w)
+    acc = np.zeros((H, W)); cnt = np.zeros((H, W))
+    np.add.at(acc, (ys[:, None].repeat(w, 1), xs[None, :].repeat(h, 0)), mask)
+    np.add.at(cnt, (ys[:, None].repeat(w, 1), xs[None, :].repeat(h, 0)), 1)
+    return acc / cnt >= frac
+
+def centre(line, k):
+    sk = skeletonize(line)
+    h, w = sk.shape; ys, xs = np.nonzero(sk)
+    hits = np.zeros((H, W), int); np.add.at(hits, (ys * H // h, xs * W // w), 1)
+    out = skeletonize(hits >= k)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(out.astype(np.uint8), connectivity=8)
+    return np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 3])
+
+if __name__ == "__main__":
+    rgb = cv2.cvtColor(cv2.imread(sys.argv[1]), cv2.COLOR_BGR2RGB)
+    c = C.crop_aspect(rgb).astype(np.float32) / 255
+    g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
+    fine = CL.cld(g, iters=3)
+    coarse = CL.cld(g, iters=3, sc=2.5, sm=7.0)
+    S = 4
+    src = cv2.resize(cv2.resize(cv2.cvtColor(C.crop_aspect(rgb), cv2.COLOR_RGB2BGR), (W, H), interpolation=cv2.INTER_AREA), (W * S, H * S), interpolation=cv2.INTER_NEAREST)
+    bw = lambda b: cv2.cvtColor(cv2.resize(np.where(b, 0, 255).astype(np.uint8), (W * S, H * S), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+    big = lambda b: cv2.cvtColor(cv2.resize(np.where(b, 0, 255).astype(np.uint8), (W * S, H * S), interpolation=cv2.INTER_AREA), cv2.COLOR_GRAY2BGR)
+    tiles = [(src, "colour 95x63"), (big(fine), "CLD full res (fine)"), (big(coarse), "CLD full res (Casio-scaled filters)"),
+             (bw(cells(fine, 0.30)), "coverage >= 30%"), (bw(centre(fine, 3)), "fine, centre lines"),
+             (bw(centre(coarse, 3)), "Casio-scaled, centre lines")]
+    lab = [cv2.putText(cv2.copyMakeBorder(t, 20, 4, 4, 4, cv2.BORDER_CONSTANT, value=(255, 255, 255)), n, (4, 14),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA) for t, n in tiles]
+    cv2.imwrite(sys.argv[2], np.vstack([np.hstack(lab[:3]), np.hstack(lab[3:])]))
