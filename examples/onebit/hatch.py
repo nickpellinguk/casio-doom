@@ -19,7 +19,9 @@ def pattern(level, x, y):
     if level == 3: return (x + 2 * y) % 5 != 0
     return np.ones_like(x, bool)
 
-def hatch(rgb, w=0.08, centre_q=0.5, want=False):
+BUDGET = 0.05            # automatic conversion: at most 5% of pixels may be 50% chequer, no knight's
+
+def hatch(rgb, w=0.04, centre_q=0.5, want=False, budget=BUDGET):
     _, seg, smooth = RA.abstract(rgb, want=True)
     up = cv2.resize(C.crop_aspect(rgb), (W * 4, H * 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
     grey = G.norm(G.mag_lin(up)); g = cv2.resize(grey, (W, H), interpolation=cv2.INTER_AREA)
@@ -27,7 +29,14 @@ def hatch(rgb, w=0.08, centre_q=0.5, want=False):
     for r in np.unique(seg): m = seg == r; tone[m] = g[m].mean()
     c = np.quantile(tone, centre_q)
     s = 1 / (1 + np.exp(-(tone - c) / w))                              # stretched lightness 0..1
-    level = np.clip(np.round((1 - s) * 4), 0, 4).astype(int)          # 0 white .. 4 black
+    level = np.where(s < 0.5, 4, 0)                                    # nearest solid: black or white
+    # chequer goes to the regions nearest mid-grey first, until the pixel budget is spent
+    cand = sorted(((abs(s[seg == r][0] - 0.5), r) for r in np.unique(seg)))
+    used = 0
+    for dist, r in cand:
+        m = seg == r; n = int(m.sum())
+        if dist > 0.3 or used + n > budget * W * H: continue
+        level[m] = 2; used += n
     yy, xx = np.mgrid[0:H, 0:W]; out = np.zeros((H, W), bool)
     for lv in range(5): m = level == lv; out[m] = pattern(lv, xx[m], yy[m])
     detail = run(cv2.bilateralFilter((grey * 255).astype(np.uint8), 9, 25, 5).astype(np.float32) / 255)
@@ -42,10 +51,10 @@ if __name__ == "__main__":
     S = 3
     src = cv2.resize(cv2.resize(cv2.cvtColor(C.crop_aspect(rgb), cv2.COLOR_RGB2BGR), (W, H), interpolation=cv2.INTER_AREA), (W * S, H * S), interpolation=cv2.INTER_NEAREST)
     tiles = [(src, "colour 95x63")]
-    for w in (0.20, 0.10, 0.06, 0.04, 0.025):
+    for w in (0.06, 0.04, 0.025):
         b, hf = hatch(rgb, w, want=True)
         tiles.append((cv2.cvtColor(cv2.resize(np.where(b, 0, 255).astype(np.uint8), (W * S, H * S), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR),
-                      f"stretch w={w}  hatched {hf:.0%}"))
+                      f"stretch w={w}  chequer {hf:.1%}"))
     lab = [cv2.putText(cv2.copyMakeBorder(t, 20, 4, 4, 4, cv2.BORDER_CONSTANT, value=(255, 255, 255)), n, (4, 14),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA) for t, n in tiles]
-    cv2.imwrite(sys.argv[2], np.vstack([np.hstack(lab[:3]), np.hstack(lab[3:])]))
+    cv2.imwrite(sys.argv[2], np.vstack([np.hstack(lab[:2]), np.hstack(lab[2:])]))
