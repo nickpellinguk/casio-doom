@@ -13,9 +13,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, os.pardir, os.pardir)
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools")]
 import numpy as np
+import nmodel as N, game as G
 from asm import Asm, CMD, DAT
 import extrom as X, drawkernel as D
-import nmodel as N, game as G
 
 HOOK, CODE = 0x7138, 0x1800
 FB = 0x4000
@@ -36,6 +36,10 @@ RNGL, RNGH = 0x70, 0x71
 SPL_, SPH_ = 0x74, 0x75                     # the key script pointer (test builds)
 CNTL, CNTH = 0x72, 0x73                     # ticks left (test builds)
 
+TICK = 91000                                # cycles a tick: 10 ticks a second at 910 kHz
+UNIT = 350                                  # cycles one PACE unit costs, measured
+FRAME = [13560, 63940, 98090, 71390, 35740, 75000]     # mean cycles of each mode's frame (title .. end), measured
+PACE = [min(255, max(0, (TICK - f) // UNIT)) for f in FRAME]
 _n = [0]
 
 
@@ -87,6 +91,7 @@ def rom_tables():
     t["BLOCKP"] = bytes(o["block"] for o in N.OPP); t["MOVES"] = bytes(v for o in N.OPP for v in o["moves"])
     t["MARKS"] = bytes(N.MARKS + [0]); t["R3"] = bytes([0, 3, 6, 9]); t["R8"] = bytes([0, 8, 16, 24])
     t["R4"] = bytes([0, 4, 8, 12])
+    t["PACE"] = bytes(PACE)
     # the timer: band bytes for 17 * (PICK - j) // PICK black rows, rows 0-16, from the bottom
     tb = bytearray()
     for j in range(N.PICK):
@@ -113,16 +118,27 @@ def rom_tables():
     return data, t, strs, ids
 
 
+# ---------------------------------------------------------------- instructions asm.py lacks (same ALU numbering)
+def orrr(a, d1, s0): a._xreg(0x06, d1, s0, hi7=False)      # d(bank1) |= s(bank0)
+def or1(a, r1, imm): a._reg_imm(0x06, r1, imm)               # bank-1 OR immediate
+
+
+def add16(a, d1, val):
+    """bank-1 pair d1, d1+1 += val (uses bank-0 $0A/$0B: array ops pair registers with equal low bits)."""
+    assert d1 & 7 == 2
+    a.ld0(0x0A, val & 0xFF); a.ld0(0x0B, (val >> 8) & 0xFF); a.addm(d1, 0x0A, 2)
+
+
+def cp16(a, d1, s1):
+    for k in (0, 1): a.movrr0(Z0, s1 + k); a.movrr(d1 + k, Z0)
+
+
 # ---------------------------------------------------------------- the build
 class Layout:
     """First-fit placement of ROM blobs into the free spans."""
-    def __init__(s):
-        s.free = [(0x0000, CODE)] + [(CODE, 0x4000)] + X.high_free()
+    def __init__(s, code_size):
+        s.free = [(0x0010, CODE), (CODE + code_size, 0x4000)] + X.high_free()
         s.blobs = []
-
-    def code_at(s, n):
-        lo, hi = s.free[1]; assert lo == CODE and CODE + n <= hi, n
-        s.free[1] = (CODE + n, hi)
 
     def put(s, b):
         for i, (lo, hi) in enumerate(s.free):
@@ -133,37 +149,36 @@ class Layout:
     def left(s): return sum(h - l for l, h in s.free)
 
 
-def build(keys=None, stop_after=None, delay=0):
+def build(keys=None, stop_after=None, delay=0, name="rom-binface"):
     data, t, strs, ids = rom_tables()
-    lay = Layout()
-    # a first pass assembles at dummy addresses to learn the code's size; the second places everything
+    size = 0
     for pass_ in (0, 1):
-        if pass_:
-            lay = Layout(); lay.code_at(size)
-            addr = {}
-            sprite_keys = [(w, p) for w in N.CAST for p in N.POSES]
-            spa = [lay.put(data["spr"][k]) for k in sprite_keys]
-            addr["SPL"] = lay.put(bytes(x & 0xFF for x in spa)); addr["SPH"] = lay.put(bytes(x >> 8 for x in spa))
-            addr["BG"] = lay.put(data["bg"]); addr["TITLE"] = lay.put(data["title"]); addr["FONT"] = lay.put(data["font"])
-            gl = [addr["FONT"] + 18 * i for i in range(len(N.GLYPHS))]
-            addr["GLL"] = lay.put(bytes(x & 0xFF for x in gl)); addr["GLH"] = lay.put(bytes(x >> 8 for x in gl))
-            sa = [lay.put(s.encode() + b"\0") for s in strs]
-            addr["STRL"] = lay.put(bytes(x & 0xFF for x in sa)); addr["STRH"] = lay.put(bytes(x >> 8 for x in sa))
-            for k, v in t.items(): addr[k] = lay.put(v)
-            if keys is not None:
-                ks = bytearray()
-                for k in keys: ks += bytes([k & 0x3F, (k >> 6) & 7])
-                addr["KEYS"] = lay.put(bytes(ks))
-        else:
-            addr = {k: 0x0100 for k in ["SPL", "SPH", "BG", "TITLE", "FONT", "GLL", "GLH", "STRL", "STRH", "KEYS"] + list(t)}
+        lay = Layout(size); A = {}
+        spa = [lay.put(data["spr"][w, p]) for w in N.CAST for p in N.POSES]
+        A["SPL"] = lay.put(bytes(x & 0xFF for x in spa)); A["SPH"] = lay.put(bytes(x >> 8 for x in spa))
+        A["BG"] = lay.put(data["bg"]); A["TITLE"] = lay.put(data["title"]); A["FONT"] = lay.put(data["font"])
+        gl = [A["FONT"] + 18 * i for i in range(len(N.GLYPHS))]
+        A["GLL"] = lay.put(bytes(x & 0xFF for x in gl)); A["GLH"] = lay.put(bytes(x >> 8 for x in gl))
+        sa = [lay.put(s.encode() + b"\0") for s in strs]
+        A["STRL"] = lay.put(bytes(x & 0xFF for x in sa)); A["STRH"] = lay.put(bytes(x >> 8 for x in sa))
+        for k, v in t.items(): A[k] = lay.put(v)
+        if keys is not None:
+            runs = []
+            for k in keys:
+                if runs and runs[-1][1] == k and runs[-1][0] < 255: runs[-1][0] += 1
+                else: runs.append([1, k])
+            A["KEYS"] = lay.put(b"".join(bytes([c, k & 0x3F, (k >> 6) & 7]) for c, k in runs))
         a = Asm(CODE)
-        emit_all(a, addr, ids, keys is not None, stop_after, delay)
+        emit_all(a, A, ids, keys is not None, stop_after, delay)
         code = a.assemble()
+        if len(code) == size: break
         size = len(code)
-    return a, code, lay, addr
+        if pass_: raise RuntimeError("code size moved")
+    dst = make_rom(code, lay, name)
+    return a, dst, len(code), lay.left()
 
 
-def make_rom(code, lay, name="rom-binface"):
+def make_rom(code, lay, name):
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -175,52 +190,61 @@ def make_rom(code, lay, name="rom-binface"):
     return dst
 
 
-# ---------------------------------------------------------------- code
+# ---------------------------------------------------------------- the main loop
 def emit_all(a, A, ids, scripted, stop_after, delay):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     for r in range(0x10, 0x36): a.ld0(r, 0)
+    a.ld0(CHOSEN, 255)
     a.ld(RNGL, 0xE1); a.ld(RNGH, 0xAC)
     if scripted:
         a.ld(SPL_, A["KEYS"] & 0xFF); a.ld(SPH_, A["KEYS"] >> 8)
-        a.ld(CNTL, stop_after & 0xFF); a.ld(CNTH, stop_after >> 8)
+        a.ld(CNTL, stop_after & 0xFF); a.ld(CNTH, stop_after >> 8); a.ld(0x76, 0)
     a.label("loop")
-    emit_keys(a, scripted)
     a.label("A")
+    emit_keys(a, scripted)
     a.cal("tick")
     a.cal("render")
     a.cal("lcd")
     a.label("B")
-    if delay:
-        a.ld(0x50, delay); a.label("dl"); a.ld(0x51, 0xFF); a.label("di")
-        a.sb(0x51, 1); a.jmp("di", cc="NZ"); a.sb(0x50, 1); a.jmp("dl", cc="NZ")
+    # pacing: PACE[mode] units of 16 inner loops, so that every mode runs at about 10 ticks a second
+    tab(a, 0x50, A["PACE"], MODE); a.an(0x50, 0xFF); a.jmp("paced", cc="NZ", neg=True)
+    a.label("dl"); a.ld(0x51, 16); a.label("di")
+    a.sb(0x51, 1); a.jmp("di", cc="NZ"); a.sb(0x50, 1); a.jmp("dl", cc="NZ")
+    a.label("paced")
     if scripted:
-        a.sb(CNTL, 1); a.jmp("go", cc="C", neg=True); a.sb(CNTH, 1); a.jmp("halt", cc="C")
+        a.sb(CNTL, 1); a.jmp("go", cc="C", neg=True); a.sb(CNTH, 1)
         a.label("go")
-        a.movrr(T, CNTL); a.movrr0(Z0, CNTH); a.orrr(T, Z0); a.jmp("loop", cc="NZ")
+        a.movrr0(Z0, CNTL); a.movrr(T, Z0); a.movrr0(Z1, CNTH); orrr(a, T, Z1); a.jmp("loop", cc="NZ")
         a.label("halt"); a.jmp("halt")
     a.jmp("loop")
     emit_rng(a); emit_mod3(a)
-    emit_tick(a, A)
+    emit_start_fight(a); emit_tick(a)
     emit_act(a, A, CF, FF, True, "act_c"); emit_act(a, A, FF, CF, False, "act_f")
-    emit_control(a, A); emit_ai(a, A); emit_soundbite(a, A)
+    emit_control(a); emit_ai(a, A); emit_soundbite(a, A)
     emit_render(a, A, ids)
-    emit_blit(a, A); emit_text(a, A); emit_fills(a, A); emit_lcd(a, A)
+    emit_blit(a, A); emit_text(a, A); emit_fills(a, A); emit_hud(a, A, ids); emit_lcd(a, A); emit_rowops(a)
 
 
 def emit_keys(a, scripted):
-    if scripted:
+    if scripted:                                        # runs of (count, KA, KB) from ROM
+        have = L()
+        a.an(0x76, 0xFF); a.jmp(have, cc="NZ")
         set_i(a, 0, SPL_, SPH_)
-        a.ldm(0x50, 0x51, ireg=0)
-        a.movrr0(KA, 0x50); a.movrr0(KB, 0x51)
+        a.ldm(0x50, 0x52, ireg=0)
+        a.movrr0(Z0, 0x50); a.movrr(0x76, Z0); a.movrr0(KA, 0x51); a.movrr0(KB, 0x52)
         a.movrr(SPL_, 0x38); a.movrr0(Z0, 0x78); a.movrr(SPH_, Z0)
+        a.label(have)
+        a.sb(0x76, 1)
         return
-    a.pst("KO", 0x44); a.gst_ki(T); a.an(T, 0x78); a.rod(T); a.rod(T); a.rod(T); a.movrr0(KA, T)
+    a.pst("KO", 0x44); a.gst_ki(T); a.an(T, 0x78); a.rod(T); a.rod(T); a.rod(T)
     a.pst("KO", 0x42); a.gst_ki(U)
-    a.movrr0(Z0, U); a.movrr(T, Z0); a.an(T, 0x08); a.rou(T); a.movrr0(Z1, T)       # EXE -> 16
-    a.an(U, 0x01); a.diu(U); a.rou(U)                                                 # SHIFT -> 32
-    a.movrr(T, KA); a.movrr0(Z0, U); a.orrr(T, Z0); a.movrr0(Z0, T); a.movrr(T, Z0)
-    a.orrr(T, Z1); a.movrr0(KA, T)
+    n1, n2 = L(), L()
+    a.movrr0(Z1, U); a.movrr(V, Z1); a.an(V, 0x08); a.jmp(n1, cc="NZ", neg=True); or1(a, T, N.K_EXE)
+    a.label(n1)
+    a.movrr(V, Z1); a.an(V, 0x01); a.jmp(n2, cc="NZ", neg=True); or1(a, T, N.K_SH)
+    a.label(n2)
+    a.movrr0(KA, T)
     a.pst("KO", 0x82); a.gst_ki(T); a.an(T, 0x07); a.movrr0(KB, T)
 
 
@@ -242,97 +266,83 @@ def emit_mod3(a):
     a.label(done); a.rtn()
 
 
+# ---------------------------------------------------------------- the rules
 def busy_jump(a, P, lab):
-    """Jump to lab if the fighter is busy (moving, stunned, blocking or down)."""
     jnz(a, P["MOVE"], lab); jnz(a, P["STUN"], lab); jnz(a, P["BLOCK"], lab); jz(a, P["HP"], lab)
 
 
 def emit_act(a, A, P, Q, is_count, name):
     a.label(name)
-    nost, alive, nomove, noblk, nowalk, w2 = L(), L(), L(), L(), L(), L()
+    nost, alive, nomove, noblk, nowalk, ret = L(), L(), L(), L(), L(), L()
     jz(a, P["STUN"], nost)
     a.ad(P["STUN"], 0xFF)
-    a.ld0(P["POSE"], N.HIT); jnz(a, P["HP"], L("x") if False else alive + "r")
-    a.ld0(P["POSE"], N.DOWN)
-    a.label(alive + "r"); a.rtn()
+    a.ld0(P["POSE"], N.HIT); jnz(a, P["HP"], ret)
+    a.ld0(P["POSE"], N.DOWN); a.rtn()
     a.label(nost)
     jnz(a, P["HP"], alive)
     a.ld0(P["POSE"], N.DOWN); a.rtn()
     a.label(alive)
     jz(a, P["MOVE"], nomove)
-    # idx = move - 1 (Z0)
-    a.movrr(T, P["MOVE"]); a.sb(T, 1); a.movrr0(Z0, T)
-    tab(a, U, A["SU"], Z0)                              # U = start-up
-    a.movrr0(Z1, U)
-    ps = L(); pe = L()
+    a.movrr(T, P["MOVE"]); a.sb(T, 1); a.movrr0(Z0, T)       # idx = move - 1
+    tab(a, U, A["SU"], Z0); a.movrr0(0x0F, U)                 # su in $0F
+    pe, nohit = L(), L()
     a.ld0(P["POSE"], N.ST)
-    a.movrr(T, P["T"]); a.subrr(T, Z1); a.jmp(pe, cc="C")
+    a.movrr(T, P["T"]); a.subrr(T, 0x0F); a.jmp(pe, cc="C")
     tab(a, T, A["MPOSE"], Z0); a.movrr0(P["POSE"], T)
     a.label(pe)
-    nohit = L()
-    a.movrr(T, P["T"]); a.subrr(T, Z1); a.jmp(nohit, cc="NZ")
-    # the active tick: reach and damage
+    a.movrr(T, P["T"]); a.subrr(T, 0x0F); a.jmp(nohit, cc="NZ")
     if is_count:
         tab(a, V, A["CREACH"], Z0); tab(a, W_, A["CDMG"], Z0)
     else:
-        tab(a, T, A["R3"], ROUND); a.movrr0(Z1, T); a.movrr(T, Z1); a.movrr0(Z1, T)
-        a.movrr(T, Z1); a.addrr(T, Z0); a.movrr0(Z1, T)       # round*3 + idx
+        tab(a, T, A["R3"], ROUND); a.addrr(T, Z0); a.movrr0(Z1, T)       # round*3 + idx
         tab(a, V, A["FREACH"], Z1); tab(a, W_, A["FDMG"], Z1)
-    # blocked = Q.block and high
     blk = L()
     jz(a, Q["BLOCK"], blk)
     tab(a, T, A["HIGH"], Z0); a.an(T, 0xFF); a.jmp(nohit, cc="NZ")
     a.label(blk)
-    # d = |Q.X - P.X|
-    pos = L(); dd = L()
+    pos = L()
     a.movrr(T, Q["X"]); a.subrr(T, P["X"]); a.jmp(pos, cc="C", neg=True)
     a.movrr(T, P["X"]); a.subrr(T, Q["X"])
     a.label(pos)
-    # d <= reach: reach - d >= 0  ->  T = d; V - T
-    a.movrr0(Z1, T); a.movrr(T, 0x55 if False else V); a.subrr(T, Z1); a.jmp(nohit, cc="C")
+    a.movrr0(Z1, T); a.movrr0(Z0, V); a.movrr(T, Z0); a.subrr(T, Z1); a.jmp(nohit, cc="C")   # reach - d < 0
     jz(a, Q["HP"], nohit)
-    # Q.hp = hp - dmg if hp > dmg else 0
     zero, hd = L(), L()
-    a.movrr0(Z1, W_); a.movrr(T, Q["HP"]); a.subrr(T, Z1); a.jmp(zero, cc="C"); a.jmp(zero, cc="NZ", neg=True)
+    a.movrr0(Z1, W_); a.movrr(T, Q["HP"]); a.subrr(T, Z1)
+    a.jmp(zero, cc="C"); a.jmp(zero, cc="NZ", neg=True)
     a.movrr0(Q["HP"], T); a.jmp(hd)
     a.label(zero); a.ld0(Q["HP"], 0)
     a.label(hd)
     a.ld0(Q["STUN"], 3); a.ld0(Q["MOVE"], 0)
-    kb = L()
-    if is_count:                                        # foe knocked back right: x + 3 if x < 117 else 120
-        big = L()
-        jcmp(a, Q["X"], "ge", 117, big); a.ad(Q["X"], 3); a.jmp(kb)
-        a.label(big); a.ld0(Q["X"], 120)
-    else:                                               # count knocked back left: x - 3 if x > 11 else 8
-        small = L()
-        jcmp(a, Q["X"], "le", 11, small); a.ad(Q["X"], 0xFD); a.jmp(kb)
-        a.label(small); a.ld0(Q["X"], 8)
+    kb, edge = L(), L()
+    if is_count:
+        jcmp(a, Q["X"], "ge", 117, edge); a.ad(Q["X"], 3); a.jmp(kb)
+        a.label(edge); a.ld0(Q["X"], 120)
+    else:
+        jcmp(a, Q["X"], "le", 11, edge); a.ad(Q["X"], 0xFD); a.jmp(kb)
+        a.label(edge); a.ld0(Q["X"], 8)
     a.label(kb)
     a.label(nohit)
     a.ad(P["T"], 1)
     tab(a, U, A["DUR"], Z0); a.movrr0(Z1, U)
-    a.movrr(T, P["T"]); a.subrr(T, Z1); a.jmp(L("r") if False else nomove + "r", cc="C")
-    a.ld0(P["MOVE"], 0)
-    a.label(nomove + "r"); a.rtn()
+    a.movrr(T, P["T"]); a.subrr(T, Z1); a.jmp(ret, cc="C")
+    a.ld0(P["MOVE"], 0); a.rtn()
     a.label(nomove)
     jz(a, P["BLOCK"], noblk)
     a.ad(P["BLOCK"], 0xFF); a.ld0(P["POSE"], N.BLOCK); a.rtn()
     a.label(noblk)
     jz(a, P["WALK"], nowalk)
     a.ld0(P["WALK"], 0); a.ld0(P["POSE"], N.W2)
-    jnbit(a, P["X"], 0x04, w2 + "e"); a.ld0(P["POSE"], N.W1)
-    a.label(w2 + "e"); a.rtn()
+    jnbit(a, P["X"], 0x04, ret); a.ld0(P["POSE"], N.W1); a.rtn()
     a.label(nowalk)
-    a.ld0(P["POSE"], N.ST); a.rtn()
+    a.ld0(P["POSE"], N.ST)
+    a.label(ret); a.rtn()
 
 
-def emit_control(a, A):
-    """The player: block, punch, kicks, or walk."""
+def emit_control(a):
     a.label("control")
     C, F = CF, FF
-    out = L()
+    out, n1, n2, n3, n4, nl = L(), L(), L(), L(), L(), L()
     busy_jump(a, C, out)
-    n1, n2, n3, n4, nl, nr = L(), L(), L(), L(), L(), L()
     jnbit(a, KA, N.K_SH, n1); a.ld0(C["BLOCK"], 1); a.rtn()
     a.label(n1)
     for bit, m, nx in ((N.K_EXE, 1, n2), (N.K_U, 2, n3), (N.K_D, 3, n4)):
@@ -351,9 +361,7 @@ def emit_ai(a, A):
     a.label("ai")
     C, F = CF, FF
     out, noblk, near, back = L(), L(), L(), L()
-    a.cal("rng")                                        # r (Z1)
-    a.movrr0(0x0F, T)                                   # keep r in bank-0 $0F
-    # winding(c) and high and dist < 30 and r < block
+    a.cal("rng"); a.movrr0(0x0F, T)                      # r in $0F
     jz(a, C["MOVE"], noblk)
     a.movrr(T, C["MOVE"]); a.sb(T, 1); a.movrr0(Z0, T)
     tab(a, U, A["SU"], Z0); a.movrr0(Z1, U); a.movrr(T, C["T"]); a.subrr(T, Z1); a.jmp(noblk, cc="C", neg=True)
@@ -364,16 +372,15 @@ def emit_ai(a, A):
     a.ld0(F["BLOCK"], 4); a.rtn()
     a.label(noblk)
     busy_jump(a, F, out)
-    tab(a, U, A["SPEED"], ROUND); a.movrr0(0x0E, U)     # speed in bank-0 $0E
+    tab(a, U, A["SPEED"], ROUND); a.movrr0(0x0E, U)     # speed in $0E
     a.movrr(T, F["X"]); a.subrr(T, C["X"]); a.sb(T, 23); a.jmp(near, cc="C")
-    # far: walk in if dist - speed >= GAP
     a.movrr(T, F["X"]); a.subrr(T, C["X"]); a.subrr(T, 0x0E); a.sb(T, N.GAP); a.jmp(out, cc="C")
     a.movrr(T, F["X"]); a.subrr(T, 0x0E); a.movrr0(F["X"], T); a.ld0(F["WALK"], 1); a.rtn()
     a.label(near)
     a.cal("rng"); a.movrr0(0x0F, T)
     tab(a, U, A["ATTACK"], ROUND); a.movrr0(Z1, U); a.movrr(T, 0x0F); a.subrr(T, Z1); a.jmp(back, cc="C", neg=True)
     a.cal("rng"); a.an(T, 7); a.movrr0(Z0, T)
-    tab(a, U, A["R8"], ROUND); a.movrr0(Z1, U); a.movrr(T, Z0); a.addrr(T, Z1); a.movrr0(Z0, T)
+    tab(a, T, A["R8"], ROUND); a.addrr(T, Z0); a.movrr0(Z0, T)
     tab(a, U, A["MOVES"], Z0); a.movrr0(F["MOVE"], U); a.ld0(F["T"], 0); a.rtn()
     a.label(back)
     a.movrr(T, 0x0F); a.sb(T, 243); a.jmp(out, cc="C")
@@ -383,11 +390,9 @@ def emit_ai(a, A):
 
 
 def emit_soundbite(a, A):
-    """maybe_soundbite: start a soundbite battle if one is due."""
     a.label("maybe_sb")
     C, F = CF, FF
-    out, due, nodue, mk, mkd = L(), L(), L(), L(), L()
-    # due = (mi < 3 and f.hp <= MARKS[mi]) or quiet > 150
+    out, due, nodue, mk, mkd, inc = L(), L(), L(), L(), L(), L()
     jcmp(a, MI, "ge", 3, nodue)
     tab(a, U, A["MARKS"], MI); a.movrr0(Z1, U); a.movrr(T, F["HP"]); a.subrr(T, Z1)
     a.jmp(due, cc="C"); a.jmp(due, cc="NZ", neg=True)
@@ -396,37 +401,30 @@ def emit_soundbite(a, A):
     a.label(due)
     jz(a, F["HP"], out); jz(a, C["HP"], out)
     jnz(a, C["MOVE"], out); jnz(a, C["STUN"], out); jnz(a, F["MOVE"], out); jnz(a, F["STUN"], out)
-    a.label(mk)                                          # while mi < 3 and f.hp <= MARKS[mi]: mi += 1
+    a.label(mk)
     jcmp(a, MI, "ge", 3, mkd)
     tab(a, U, A["MARKS"], MI); a.movrr0(Z1, U); a.movrr(T, F["HP"]); a.subrr(T, Z1)
-    inc = L(); a.jmp(inc, cc="C"); a.jmp(inc, cc="NZ", neg=True); a.jmp(mkd)
+    a.jmp(inc, cc="C"); a.jmp(inc, cc="NZ", neg=True); a.jmp(mkd)
     a.label(inc); a.ad(MI, 1); a.jmp(mk)
     a.label(mkd)
     a.movrr(T, BSTART); a.addrr(T, NB); a.an(T, 3); a.movrr0(KIND, T)
     a.ad(NB, 1); a.ld0(QUIET, 0)
-    # the wrong kinds: the others in order, less the one at index drop
-    a.cal("rng"); a.cal("mod3"); a.movrr0(0x0D, 0x40 + 0) if False else None
-    a.movrr(T, Z1); a.movrr0(0x0D, T)                   # drop in $0D
-    # w0, w1 (bank-0 $0B, $0C): walk k = 0..3, skipping kind, skipping the drop'th other
-    a.ld0(0x0A, 0)                                      # i: index among the others
-    a.ld0(0x09, 0)                                      # k
-    a.ld0(0x08, 0)                                      # how many wrongs placed
-    lp, nxt, skip = L(), L(), L()
+    a.cal("rng"); a.cal("mod3"); mv00(a, 0x0D, Z1)       # drop
+    a.ld0(0x0A, 0); a.ld0(0x09, 0); a.ld0(0x08, 0)       # i, k, placed
+    lp, nxt, skip, st1 = L(), L(), L(), L()
     a.label(lp)
     a.movrr(T, 0x09); a.subrr(T, KIND); a.jmp(nxt, cc="NZ", neg=True)
     a.movrr(T, 0x0A); a.subrr(T, 0x0D); a.jmp(skip, cc="NZ", neg=True)
-    st1 = L()
-    a.movrr(T, 0x08); a.an(T, 0xFF); a.jmp(st1, cc="NZ")
-    a.movrr(T, 0x09); a.movrr0(0x0B, T); a.ld0(0x08, 1); a.jmp(skip)
-    a.label(st1); a.movrr(T, 0x09); a.movrr0(0x0C, T)
+    jnz(a, 0x08, st1)
+    mv00(a, 0x0B, 0x09); a.ld0(0x08, 1); a.jmp(skip)
+    a.label(st1); mv00(a, 0x0C, 0x09)
     a.label(skip); a.ad(0x0A, 1)
     a.label(nxt); a.ad(0x09, 1); jcmp(a, 0x09, "lt", 4, lp)
-    # right_id = kind*3 + mod3(rng) (Z0 keeps kind*3 in $07)
-    def times3(dst0, src0):
-        a.movrr(T, src0); a.addrr(T, src0); a.addrr(T, src0); a.movrr0(dst0, T)
-    a.cal("rng"); a.cal("mod3"); times3(0x07, KIND); a.movrr(T, 0x07); a.addrr(T, Z1); a.movrr0(0x06, T)   # right id $06
-    a.cal("rng"); a.cal("mod3"); times3(0x07, 0x0B); a.movrr(T, 0x07); a.addrr(T, Z1); a.movrr0(0x0B, T)   # wrong id 0
-    a.cal("rng"); a.cal("mod3"); times3(0x07, 0x0C); a.movrr(T, 0x07); a.addrr(T, Z1); a.movrr0(0x0C, T)   # wrong id 1
+
+    def id3(dst0, k0):                                   # dst = k*3 + mod3(rng)
+        a.cal("rng"); a.cal("mod3")
+        a.movrr(T, k0); a.addrr(T, k0); a.addrr(T, k0); a.addrr(T, Z1); a.movrr0(dst0, T)
+    id3(0x06, KIND); id3(0x0B, 0x0B); id3(0x0C, 0x0C)
     a.cal("rng"); a.cal("mod3"); mv00(a, RIGHT, Z1)
     p1, p2, pd = L(), L(), L()
     jcmp(a, RIGHT, "eq", 1, p1); jcmp(a, RIGHT, "eq", 2, p2)
@@ -451,17 +449,15 @@ def emit_start_fight(a):
     a.rtn()
 
 
-def emit_tick(a, A):
-    emit_start_fight(a)
+def emit_tick(a):
     a.label("tick")
     C, F = CF, FF
     a.ad(TT, 1)
-    m1, m2, m3, m4, m5 = L(), L(), L(), L(), L()
+    m1, m2, m3, m4, m5, out, ko = L(), L(), L(), L(), L(), L(), L()
     jcmp(a, MODE, "ne", N.T_TITLE, m1)
     a.ad(TTI, 1)
-    out = L()
     jnbit(a, KA, N.K_EXE, out)
-    a.movrr(T, TTI); a.movrr0(Z0, T); a.ld(RNGH, 0xAC); a.ld(RNGL, 0xE1); a.xorrr(RNGL, Z0)
+    a.ld(RNGH, 0xAC); a.ld(RNGL, 0xE1); a.xorrr(RNGL, TTI)
     a.ld0(ROUND, 0); a.ld0(SCROLL, 0); a.ld0(C["X"], 16); a.cal("start_fight")
     a.label(out); a.rtn()
     a.label(m1)
@@ -470,19 +466,17 @@ def emit_tick(a, A):
     q = L(); jcmp(a, QUIET, "eq", 255, q); a.ad(QUIET, 1); a.label(q)
     a.cal("maybe_sb")
     jcmp(a, MODE, "ne", N.T_FIGHT, out)
-    ko = L()
     jz(a, F["HP"], ko); jz(a, C["HP"], ko); a.rtn()
     a.label(ko); a.ld0(MODE, N.T_KO); a.ld0(END, 0); a.rtn()
     a.label(m2)
     jcmp(a, MODE, "ne", N.T_SB, m3)
     a.ad(SK, 1)
-    nopick, picked = L(), L()
+    nopick, wrong, res = L(), L(), L()
     jcmp(a, SK, "lt", N.SHOW, nopick); jcmp(a, SK, "ge", N.SHOW + N.PICK, nopick); jcmp(a, CHOSEN, "ne", 255, nopick)
     for i, bit in enumerate((1, 2, 4)):
         nx = L(); jnbit(a, KB, bit, nx); a.ld0(CHOSEN, i); a.jmp(nopick); a.label(nx)
     a.label(nopick)
     jcmp(a, SK, "ne", N.SHOW + N.PICK + N.SAY, out)
-    wrong, res = L(), L()
     a.movrr(T, CHOSEN); a.subrr(T, RIGHT); a.jmp(wrong, cc="NZ")
     z1 = L(); jcmp(a, F["HP"], "le", 30, z1); a.ad(F["HP"], 256 - 30); a.ld0(F["STUN"], 6); a.jmp(res)
     a.label(z1); a.ld0(F["HP"], 0); a.ld0(F["STUN"], 6); a.jmp(res)
@@ -498,10 +492,10 @@ def emit_tick(a, A):
     a.cal("act_c"); a.cal("act_f")
     s12 = L(); jz(a, C["HP"], s12); jcmp(a, END, "le", 12, s12); a.ld0(C["POSE"], N.ST); a.label(s12)
     jcmp(a, END, "le", 30, out)
-    alive, notlast = L(), L()
+    alive, notlast, sm, dn = L(), L(), L(), L()
     jnz(a, C["HP"], alive)
     a.ld0(C["HP"], 100); a.ld0(F["HP"], 100)
-    sm = L(); dn = L(); jcmp(a, C["X"], "le", 18, sm); a.ad(C["X"], 256 - 10); a.jmp(dn)
+    jcmp(a, C["X"], "le", 18, sm); a.ad(C["X"], 256 - 10); a.jmp(dn)
     a.label(sm); a.ld0(C["X"], 8); a.label(dn)
     a.ld0(MI, 0); a.ld0(MODE, N.T_FIGHT)
     for P in (C, F):
@@ -513,31 +507,32 @@ def emit_tick(a, A):
     a.label(m4)
     jcmp(a, MODE, "ne", N.T_WALK, m5)
     a.ad(END, 1)
-    wr, wd = L(), L()
+    wr, wd, w = L(), L(), L()
     jcmp(a, SCROLL, "ge", 46, wr); a.ad(SCROLL, 2); a.jmp(wd)
     a.label(wr); a.ad(SCROLL, 256 - 46)
     a.label(wd)
-    a.ld0(C["POSE"], N.W2); w = L(); jnbit(a, END, 0x02, w); a.ld0(C["POSE"], N.W1); a.label(w)
+    a.ld0(C["POSE"], N.W2); jnbit(a, END, 0x02, w); a.ld0(C["POSE"], N.W1); a.label(w)
     jcmp(a, END, "ne", 24, out)
     a.ad(ROUND, 1); a.cal("start_fight"); a.rtn()
-    a.label(m5)                                          # the end
+    a.label(m5)
     a.ad(END, 1)
-    # pose: spin if end % 10 < 5
-    a.movrr(T, END); a.movrr0(Z1, T)
-    lp, dn2 = L(), L()
+    mv00(a, Z1, END)
+    lp, dn2, sp = L(), L(), L()
     a.label(lp); a.movrr(T, Z1); a.sb(T, 10); a.jmp(dn2, cc="C"); a.movrr0(Z1, T); a.jmp(lp)
     a.label(dn2)
-    a.ld0(C["POSE"], N.ST); sp = L(); jcmp(a, Z1, "ge", 5, sp); a.ld0(C["POSE"], N.SPIN); a.label(sp)
+    a.ld0(C["POSE"], N.ST); jcmp(a, Z1, "ge", 5, sp); a.ld0(C["POSE"], N.SPIN); a.label(sp)
     jcmp(a, END, "ne", 40, out); a.ld0(MODE, N.T_TITLE); a.rtn()
 
 
 # ---------------------------------------------------------------- drawing
+def fb_at(b, col): return FB + STRIDE * b + XOFF + col
+
+
 def str_call(a, sid, line, x, white):
     a.ld0(TSTR, sid); a.ld0(TLINE, line); a.ld0(TX, x); a.cal("text_w" if white else "text_b")
 
 
 def str_call_tab(a, base, idx0, line, x, white):
-    """Draw string number ROM[base + idx0]."""
     tab(a, T, base, idx0); a.movrr0(TSTR, T); a.ld0(TLINE, line); a.ld0(TX, x)
     a.cal("text_w" if white else "text_b")
 
@@ -547,26 +542,21 @@ def emit_render(a, A, ids):
     C, F = CF, FF
     nt = L()
     jcmp(a, MODE, "ne", N.T_TITLE, nt)
-    a.ld0(Z0, 1); a.rtn()                                # title: lcd streams the title image
+    a.rtn()
     a.label(nt)
-    a.ld0(Z0, 0)
     a.cal("street")
-    # the Count
-    a.ld0(0x06, 0); a.movrr(T, C["POSE"]); a.movrr0(0x07, T); a.movrr(T, C["X"]); a.movrr0(0x05, T); a.cal("blit")
-    # the foe, unless walking on / the end, or off to the right
+    a.ld(0x51, 0); mvb(a, 0x52, C["POSE"]); mvb(a, 0x50, C["X"]); a.cal("blit")
     nf = L()
     jcmp(a, MODE, "eq", N.T_WALK, nf); jcmp(a, MODE, "eq", N.T_END, nf); jcmp(a, F["X"], "gt", 98, nf)
-    a.movrr(T, ROUND); a.ad(0x06, 0)
-    a.movrr0(0x06, T); a.ad(0x06, 1)                     # cast = round + 1
-    a.movrr(T, F["POSE"]); a.movrr0(0x07, T); a.movrr(T, F["X"]); a.movrr0(0x05, T); a.cal("blit")
+    a.movrr(0x51, ROUND); a.ld0(Z0, 1); a.addrr(0x51, Z0)
+    mvb(a, 0x52, F["POSE"]); mvb(a, 0x50, F["X"]); a.cal("blit")
     a.label(nf)
-    o1, o2, o3, o4, o5 = L(), L(), L(), L(), L()
+    o1, o2, o3, hudl, none = L(), L(), L(), L(), L()
     jcmp(a, MODE, "ne", N.T_SB, o1)
     a.cal("strip")
     sh, pk = L(), L()
     jcmp(a, SK, "ge", N.SHOW, sh)
-    # header: HEAD[round*4 + kind], bites (round*4+kind)*2 + 0/1
-    tab(a, T, A["R4"], ROUND); a.movrr0(Z1, T); a.movrr(T, Z1); a.addrr(T, KIND); a.movrr0(0x0E, T)
+    tab(a, T, A["R4"], ROUND); a.addrr(T, KIND); a.movrr0(0x0E, T)
     str_call_tab(a, A["S_HEAD"], 0x0E, 0, 1, True)
     a.movrr(T, 0x0E); a.addrr(T, 0x0E); a.movrr0(0x0E, T)
     str_call_tab(a, A["S_BITE"], 0x0E, 1, 1, True)
@@ -575,7 +565,6 @@ def emit_render(a, A, ids):
     a.rtn()
     a.label(sh)
     jcmp(a, SK, "ge", N.SHOW + N.PICK, pk)
-    # the options, one highlighted if chosen; the timer
     for i, opt in enumerate((OPT0, OPT1, OPT2)):
         hl, dn = L(), L()
         jcmp(a, CHOSEN, "eq", i, hl)
@@ -584,29 +573,24 @@ def emit_render(a, A, ids):
         a.ld0(Z1, i); a.cal("hilite")
         str_call(a, ids[f"N{i + 1}"], i, 1, False); str_call_tab(a, A["S_REPLY"], opt, i, 9, False)
         a.label(dn)
-    a.cal("timer")
-    a.rtn()
+    a.jmp("timer")
     a.label(pk)
     str_call(a, ids["CB"], 0, 1, True)
-    nc, dn = L(), L()
+    nc, dn, c1, c2, cd, ok = L(), L(), L(), L(), L(), L()
     jcmp(a, CHOSEN, "eq", 255, nc)
-    a.movrr(T, CHOSEN); a.movrr0(Z1, T)
-    # reply id = opts[chosen]
-    c1, c2, cd = L(), L(), L()
-    jcmp(a, Z1, "eq", 1, c1); jcmp(a, Z1, "eq", 2, c2); mv00(a, 0x0E, OPT0); a.jmp(cd)
+    jcmp(a, CHOSEN, "eq", 1, c1); jcmp(a, CHOSEN, "eq", 2, c2); mv00(a, 0x0E, OPT0); a.jmp(cd)
     a.label(c1); mv00(a, 0x0E, OPT1); a.jmp(cd)
     a.label(c2); mv00(a, 0x0E, OPT2)
     a.label(cd)
     str_call_tab(a, A["S_REPLY"], 0x0E, 1, 1, True); a.jmp(dn)
     a.label(nc); str_call(a, ids["DOTS"], 1, 1, True)
     a.label(dn)
-    ok = L(); dn3 = L()
     a.movrr(T, CHOSEN); a.subrr(T, RIGHT); a.jmp(ok, cc="NZ", neg=True)
     str_call(a, ids["OOF"], 2, 1, True); a.rtn()
     a.label(ok); str_call(a, ids["NAILED"], 2, 1, True); a.rtn()
     a.label(o1)
     jcmp(a, MODE, "ne", N.T_KO, o2)
-    jcmp(a, END, "le", 6, o5)
+    jcmp(a, END, "le", 6, hudl)
     a.cal("strip")
     won = L()
     jz(a, F["HP"], won); str_call(a, ids["BINNED"], 1, 1, True); a.rtn()
@@ -615,145 +599,54 @@ def emit_render(a, A, ids):
     jcmp(a, MODE, "ne", N.T_END, o3)
     a.cal("strip"); str_call(a, ids["EST1"], 0, 1, True); str_call(a, ids["EST2"], 1, 1, True); a.rtn()
     a.label(o3)
-    jcmp(a, MODE, "eq", N.T_WALK, o4)
-    jcmp(a, TT, "ge", 8, o5)
+    jcmp(a, MODE, "eq", N.T_WALK, none)
+    jcmp(a, TT, "ge", 8, hudl)
     a.cal("strip"); str_call_tab(a, A["S_ROUNDB"], ROUND, 1, 1, True); a.rtn()
-    a.label(o5)
-    # (KO with end <= 6 also lands here: the HUD)
-    a.cal("hud")
-    a.label(o4); a.rtn()
+    a.label(hudl)
+    a.jmp("hud")
+    a.label(none); a.rtn()
 
 
-def fb_row(b, col): return FB + STRIDE * b + XOFF + col
-
-
-def emit_fills(a, A):
-    """street: the background; strip: rows 0-16 black; hilite: clear line Z1's rows (cols 0-92);
-    hud: clear rows 0-5, names and health bars; timer: the right-edge bar."""
-    # street: band b <- BG[b][scroll ..]
-    a.label("street")
-    for b in range(8):
-        base = A["BG"] + 144 * b
-        a.ld(0x5A, base & 0xFF); a.ld(0x5B, base >> 8); a.movrr0(0x02, 0x40) if False else None
-        a.movrr(T, SCROLL); a.ld0(0x1A - 0x18 + 0x02, 0) if False else None
-        a.movrr0(0x02, T) if False else None
-        mv00(a, 0x02, SCROLL); a.ld0(0x03, 0); a.addm(0x5A, 0x02, 2)
-        set_i(a, 0, 0x5A, 0x5B)
-        dst = fb_row(b, 0) - 1
-        a.ldw(2, dst)
-        for _ in range(12):
-            a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2)
-    a.rtn()
-
-    def row_op(b, mask, op, ncols=96):
-        """Band b, columns 0..ncols-1: OR mask, or AND ~mask."""
-        v = mask if op == "or" else (~mask & 0xFF)
-        for r in range(8): a.ld0(0x08 + r, v)
-        a.ldw(0, fb_row(b, 0)); a.ldw(2, fb_row(b, 0) - 1)
-        full, rem = divmod(ncols, 8)
-        for _ in range(full):
-            a.ldm(0x48, 0x4F, ireg=0)
-            (a.orm if op == "or" else a.andm)(0x48, 0x08, 8)
-            a.stm(0x48, 0x4F, ireg=2)
-        if rem:
-            a.ldm(0x48, 0x48 + rem - 1, ireg=0)
-            (a.orm if op == "or" else a.andm)(0x48, 0x08, rem)
-            a.stm(0x48, 0x48 + rem - 1, ireg=2)
-
-    a.label("strip")
-    for b in range(3): row_op(b, N.rows_mask(0, 17, b), "or")
-    a.rtn()
-    a.label("hilite")
-    for i, (y0, y1) in enumerate(N.LINE_ROWS):
-        nx = L()
-        jcmp(a, Z1, "ne", i, nx)
-        for b in range(3):
-            m = N.rows_mask(y0, y1, b)
-            if m: row_op(b, m, "and", 93)
-        a.rtn()
-        a.label(nx)
-    a.rtn()
-    a.label("timer")
-    # j = sk - SHOW; bytes TIMER[3j..3j+2]
-    a.movrr(T, SK); a.sb(T, N.SHOW); a.movrr0(Z1, T); a.movrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1); a.movrr0(Z1, T)
-    tab(a, 0x40, A["TIMER"], Z1); a.ad(Z1, 1); tab(a, 0x41, A["TIMER"], Z1); a.ad(Z1, 1); tab(a, 0x42, A["TIMER"], Z1)
-    for x in (N.W - 2, N.W - 1):
-        a.movrr0(Z0, 0x40); a.ldw(1, fb_row(0, x)); a.st_io(Z0, 1, 0)
-        a.movrr0(Z0, 0x41); a.ldw(1, fb_row(1, x)); a.st_io(Z0, 1, 0)
-        a.ldw(1, fb_row(2, x)); a.ld_io(Z0, 1, 0); a.movrr(T, Z0); a.an(T, ~N.rows_mask(0, 17, 2) & 0xFF)
-        a.movrr0(Z0, 0x42); a.orrr(T, Z0); a.movrr0(Z0, T); a.st_io(Z0, 1, 0)
-    a.rtn()
-    a.label("hud")
-    row_op(0, N.rows_mask(0, 6, 0), "and")
-    str_call(a, A["_COUNT"], 0, 1, False) if "_COUNT" in A else None
-    a.rtn()
-
-
-def emit_hud_body(a, A, ids):
-    """The rest of the HUD (names and bars), after hud's clear."""
-    a.label("hud2")
-    C, F = CF, FF
-    str_call(a, ids["COUNT"], 0, 1, False)
-    tab(a, T, A["TAGX"], ROUND); a.movrr0(TX, T)
-    tab(a, T, A["S_TAG"], ROUND); a.movrr0(TSTR, T); a.ld0(TLINE, 0); a.cal("text_b")
-    r13, r2 = N.BIT[1] | N.BIT[3], N.BIT[2]
-    for P, x0, rev in ((C, 22, False), (F, 53, True)):
-        # n = hp // 5 (bank-0 $0C)
-        a.movrr(T, P["HP"]); a.movrr0(Z1, T); a.ld0(0x0C, 0)
-        lp, dn = L(), L()
-        a.label(lp); a.movrr(T, Z1); a.sb(T, 5); a.jmp(dn, cc="C"); a.movrr0(Z1, T); a.ad(0x0C, 1); a.jmp(lp)
-        a.label(dn)
-        if rev:                                          # the foe's bar fills from the right: x >= 20 - n
-            a.ld(T, 20); a.subrr(T, 0x0C); a.movrr0(0x0C, T)
-        a.ldw(1, fb_row(0, x0)); a.ld0(0x0D, 0)          # x
-        lp2, nofill, nx = L(), L(), L()
-        a.label(lp2)
-        a.ld_io(Z0, 1, 0); a.movrr(T, Z0); a.ld0(Z1, r13); a.orrr(T, Z1)
-        a.movrr(U, 0x0D); a.subrr(U, 0x0C)
-        if rev: a.jmp(nofill, cc="C")
-        else: a.jmp(nofill, cc="C", neg=True)
-        a.ld0(Z1, r2); a.orrr(T, Z1)
-        a.label(nofill)
-        a.movrr0(Z0, T); a.st_io(Z0, 1, 0); a.adw(1, 1)
-        a.ad(0x0D, 1); jcmp(a, 0x0D, "lt", 20, lp2)
-    a.rtn()
+def mvb(a, d1, s0):
+    a.movrr(d1, s0)
 
 
 def emit_blit(a, A):
-    """blit: sprite (cast $06, pose $07) with the fighter at screen column $05."""
+    """blit: sprite cast $51, pose $52 at screen column $50 (bank 1)."""
     a.label("blit")
-    # index = cast*10 + pose
-    a.movrr(T, 0x06); a.addrr(T, 0x06); a.movrr0(Z1, T)               # 2c
-    a.movrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1); a.addrr(T, 0x07); a.movrr0(Z1, T)
+    a.movrr0(Z1, 0x51); a.movrr(T, Z1); a.addrr(T, Z1); a.movrr0(Z1, T)      # 2c
+    a.movrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1); a.addrr(T, Z1)    # 10c
+    a.movrr0(Z0, 0x52); a.addrr(T, Z0); a.movrr0(Z1, T)
     tab(a, 0x5C, A["SPL"], Z1); tab(a, 0x5D, A["SPH"], Z1)
     set_i(a, 0, 0x5C, 0x5D)
-    a.ldm(0x40, 0x43, ireg=0)                                           # dx, groups, b0, nb
-    # address of band b0, column x + dx: ROWS[b0] + XOFF + x + dx
-    a.movrr0(0x04, 0x42)                                                # b0 (bank0 $04)
-    a.movrr0(0x0B, 0x41); a.movrr0(0x0A, 0x43)                          # groups $0B, bands left $0A
+    a.ldm(0x40, 0x43, ireg=0)                            # dx, groups, b0, nb
     a.ld(0x5A, (FB + XOFF) & 0xFF); a.ld(0x5B, (FB + XOFF) >> 8)
     lp, dn = L(), L()
-    a.label(lp); jz(a, 0x04, dn); a.ld0(0x02, STRIDE); a.ld0(0x03, 0); a.addm(0x5A, 0x02, 2); a.ad(0x04, 0xFF); a.jmp(lp)
+    a.label(lp)
+    a.an(0x42, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    add16(a, 0x5A, STRIDE); a.sb(0x42, 1); a.jmp(lp)
     a.label(dn)
-    # + x + dx (dx signed: x + dx is always 0..255 here, and >= 0)
-    a.movrr(T, 0x05); a.movrr0(Z0, 0x40); a.addrr(T, Z0); a.movrr0(0x02, T); a.ld0(0x03, 0)
-    a.addm(0x5A, 0x02, 2)
+    # + x + dx, dx sign-extended
+    a.movrr0(0x0A, 0x50); a.ld0(0x0B, 0); a.addm(0x5A, 0x0A, 2)
+    pos = L()
+    a.movrr0(0x0A, 0x40); a.ld0(0x0B, 0)
+    a.movrr(T, 0x0A); a.an(T, 0x80); a.jmp(pos, cc="NZ", neg=True); a.ld0(0x0B, 0xFF)
+    a.label(pos)
+    a.addm(0x5A, 0x0A, 2)
     bl, gl = L(), L()
     a.label(bl)
-    set_i(a, 1, 0x5A, 0x5B)                                             # load pointer
-    a.movrr0(0x3A, 0x5A); a.movrr0(Z0, 0x5B); a.movrr(0x7A, Z0); a.sbw(2, 1)   # store pointer (pre-increment)
-    a.movrr(T, 0x0B); a.movrr0(0x0C, T)                                 # groups left
+    set_i(a, 1, 0x5A, 0x5B)
+    cp16(a, 0x52, 0x5A); add16(a, 0x52, 0xFFFF); set_i(a, 2, 0x52, 0x53)
+    a.movrr0(Z0, 0x41); a.movrr(0x58, Z0)                # groups left
     a.label(gl)
     a.ldm(0x48, 0x4B, ireg=1)
-    a.ldm(0x00, 0x03, ireg=0, bank1=False); a.ldm(0x08, 0x0B - 0 if False else 0x0B, ireg=0, bank1=False) if False else None
-    a.ldm(0x10 - 0x10 + 0x00 + 0x00, 0x03, ireg=0, bank1=False) if False else None
+    a.ldm(0x00, 0x03, ireg=0, bank1=False); a.ldm(0x08, 0x0B, ireg=0, bank1=False)
     a.andm(0x48, 0x00, 4)
-    a.ldm(0x08, 0x0B, ireg=0, bank1=False)
     a.orm(0x48, 0x08, 4)
     a.stm(0x48, 0x4B, ireg=2)
-    a.ad(0x0C, 0xFF); jnz(a, 0x0C, gl)
-    a.ld0(0x02, STRIDE); a.ld0(0x03, 0); a.addm(0x5A, 0x02, 2)
-    a.ad(0x0A, 0xFF); jnz(a, 0x0A, bl)
+    a.sb(0x58, 1); a.jmp(gl, cc="NZ")
+    add16(a, 0x5A, STRIDE)
+    a.sb(0x43, 1); a.jmp(bl, cc="NZ")
     a.rtn()
 
 
@@ -761,53 +654,184 @@ def emit_text(a, A):
     """text_b / text_w: string TSTR on line TLINE from column TX, ink black (OR) or white (clear)."""
     for white in (False, True):
         a.label("text_w" if white else "text_b")
-        tab(a, 0x5C, A["STRL"], TSTR); tab(a, 0x5D, A["STRH"], TSTR)
-        set_i(a, 2, 0x5C, 0x5D)                                         # I2: the string
-        # I1 = row of the line's first band + column TX
-        l2, ld = L(), L()
-        a.ld(0x52, fb_row(0, 0) & 0xFF); a.ld(0x53, fb_row(0, 0) >> 8)
-        jcmp(a, TLINE, "ne", 2, ld)
-        a.ld(0x52, fb_row(1, 0) & 0xFF); a.ld(0x53, fb_row(1, 0) >> 8)
+        tab(a, 0x44, A["STRL"], TSTR); tab(a, 0x45, A["STRH"], TSTR)
+        ld, l1 = L(), L()
+        a.ld(0x5A, fb_at(0, 0) & 0xFF); a.ld(0x5B, fb_at(0, 0) >> 8); a.ld0(0x0C, 0); a.ld0(0x0D, 0)
+        jcmp(a, TLINE, "ne", 2, l1)
+        a.ld(0x5A, fb_at(1, 0) & 0xFF); a.ld(0x5B, fb_at(1, 0) >> 8); a.ld0(0x0C, 12)
+        a.label(l1)
+        jcmp(a, TLINE, "ne", 1, ld); a.ld0(0x0C, 6)
         a.label(ld)
-        mv00(a, 0x02, TX); a.ld0(0x03, 0); a.addm(0x52, 0x02, 2)
-        set_i(a, 1, 0x52, 0x53)
+        mv00(a, 0x0A, TX); a.ld0(0x0B, 0); a.addm(0x5A, 0x0A, 2)
         lp, dn = L(), L()
         a.label(lp)
-        a.ldm(0x50, 0x50, ireg=2); a.movrr0(Z0, 0x50)
-        a.movrr(T, Z0); a.an(T, 0xFF); a.jmp(dn, cc="NZ", neg=True)
-        a.sb(T, 32); a.movrr0(Z1, T)
+        set_i(a, 0, 0x44, 0x45)
+        a.ldm(0x50, 0x50, ireg=0)
+        a.movrr(0x44, 0x38); a.movrr0(Z0, 0x78); a.movrr(0x45, Z0)
+        a.an(0x50, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+        a.sb(0x50, 32); a.movrr0(Z1, 0x50)
         tab(a, 0x5C, A["GLL"], Z1); tab(a, 0x5D, A["GLH"], Z1)
+        a.addm(0x5C, 0x0C, 2)
         set_i(a, 0, 0x5C, 0x5D)
-        n1, n2 = L(), L()
-        jcmp(a, TLINE, "ne", 1, n1); a.adw(0, 6)
-        a.label(n1)
-        jcmp(a, TLINE, "ne", 2, n2); a.adw(0, 12)
-        a.label(n2)
-        a.ldm(0x40, 0x45, ireg=0)                                       # glyph: 3 bytes this band, 3 the next
-        for c in range(3): a.ld_io(0x00 + c, 1, c); a.ld_io(0x03 + c, 1, STRIDE + c)
-        if white:
-            a.invm(0x40, 0x45); a.andm0(0x00, 0x40, 3); a.andm0(0x03, 0x43, 3)
-        else:
-            a.orm0(0x00, 0x40, 3); a.orm0(0x03, 0x43, 3)
-        for c in range(3): a.st_io(0x00 + c, 1, c); a.st_io(0x03 + c, 1, STRIDE + c)
-        a.adw(1, 4); a.jmp(lp)
+        a.ldm(0x00, 0x05, ireg=0, bank1=False)
+        for half, src in ((0, 0x00), (1, 0x03)):
+            fb = 0x48 + src
+            if half: add16(a, 0x5A, STRIDE)
+            set_i(a, 1, 0x5A, 0x5B)
+            a.ldm(fb, fb + 2, ireg=1)
+            a.orm(fb, src, 3)
+            if white: a.xrm(fb, src, 3)
+            cp16(a, 0x52, 0x5A); add16(a, 0x52, 0xFFFF); set_i(a, 2, 0x52, 0x53)
+            a.stm(fb, fb + 2, ireg=2)
+        add16(a, 0x5A, 4 - STRIDE)
+        a.jmp(lp)
         a.label(dn); a.rtn()
 
 
+def row_op(a, b, mask, op, ncols=96):
+    """Band b, columns 0..ncols-1: OR mask in, or AND it (through the rowop_or / rowop_and loops)."""
+    for r in range(8): a.ld0(0x08 + r, mask)
+    a.ldw(0, fb_at(b, 0)); a.ldw(2, fb_at(b, 0) - 1)
+    full, rem = divmod(ncols, 8)
+    a.ld(0x58, full); a.cal("rowop_" + op)
+    if rem:
+        f = a.orm if op == "or" else a.andm
+        a.ldm(0x48, 0x48 + rem - 1, ireg=0); f(0x48, 0x08, rem); a.stm(0x48, 0x48 + rem - 1, ireg=2)
+
+
+def emit_rowops(a):
+    for op in ("or", "and"):
+        a.label("rowop_" + op); lp = L(); a.label(lp)
+        a.ldm(0x48, 0x4F, ireg=0); (a.orm if op == "or" else a.andm)(0x48, 0x08, 8); a.stm(0x48, 0x4F, ireg=2)
+        a.sb(0x58, 1); a.jmp(lp, cc="NZ"); a.rtn()
+    a.label("copy12"); lp = L(); a.ld(0x58, 12); a.label(lp)
+    a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x58, 1); a.jmp(lp, cc="NZ"); a.rtn()
+
+
+def emit_fills(a, A):
+    a.label("street")
+    for b in range(8):
+        base = A["BG"] + 144 * b
+        a.ld(0x5A, base & 0xFF); a.ld(0x5B, base >> 8)
+        mv00(a, 0x0A, SCROLL); a.ld0(0x0B, 0); a.addm(0x5A, 0x0A, 2)
+        set_i(a, 0, 0x5A, 0x5B)
+        a.ldw(2, fb_at(b, 0) - 1); a.cal("copy12")
+    a.rtn()
+    a.label("strip")
+    for b in range(3): row_op(a, b, N.rows_mask(0, 17, b), "or")
+    a.rtn()
+    a.label("hilite")
+    for i, (y0, y1) in enumerate(N.LINE_ROWS):
+        nx = L()
+        jcmp(a, Z1, "ne", i, nx)
+        for b in range(3):
+            m = N.rows_mask(y0, y1, b)
+            if m: row_op(a, b, ~m & 0xFF, "and", N.W - 3)
+        a.rtn()
+        a.label(nx)
+    a.rtn()
+    a.label("timer")
+    a.movrr(T, SK); a.sb(T, N.SHOW); a.movrr0(Z1, T); a.addrr(T, Z1); a.addrr(T, Z1); a.movrr0(Z1, T)
+    tab(a, 0x40, A["TIMER"], Z1); a.ad(Z1, 1); tab(a, 0x41, A["TIMER"], Z1); a.ad(Z1, 1); tab(a, 0x42, A["TIMER"], Z1)
+    clear2 = N.rows_mask(0, 17, 2)
+    for x in (N.W - 2, N.W - 1):
+        a.ldw(2, fb_at(0, x) - 1); a.st_inc(0x40, 2)
+        a.ldw(2, fb_at(1, x) - 1); a.st_inc(0x41, 2)
+        a.ldw(0, fb_at(2, x)); a.ldm(U, U, ireg=0); a.an(U, ~clear2 & 0xFF)
+        a.movrr0(Z0, 0x42); orrr(a, U, Z0)
+        a.ldw(2, fb_at(2, x) - 1); a.st_inc(U, 2)
+    a.rtn()
+
+
+def emit_hud(a, A, ids):
+    a.label("hud")
+    C, F = CF, FF
+    row_op(a, 0, ~N.rows_mask(0, 6, 0) & 0xFF, "and")
+    str_call(a, ids["COUNT"], 0, 1, False)
+    tab(a, T, A["TAGX"], ROUND); a.movrr0(TX, T)
+    tab(a, T, A["S_TAG"], ROUND); a.movrr0(TSTR, T); a.ld0(TLINE, 0); a.cal("text_b")
+    r13, r2 = N.BIT[1] | N.BIT[3], N.BIT[2]
+    for P, x0, rev in ((C, 22, False), (F, 53, True)):
+        a.movrr(T, P["HP"]); a.movrr0(Z1, T); a.ld0(0x0C, 0)
+        lp, dn = L(), L()
+        a.label(lp); a.movrr(T, Z1); a.sb(T, 5); a.jmp(dn, cc="C"); a.movrr0(Z1, T); a.ad(0x0C, 1); a.jmp(lp)
+        a.label(dn)
+        if rev:
+            a.ld(T, 20); a.subrr(T, 0x0C); a.movrr0(0x0C, T)
+        a.ldw(0, fb_at(0, x0)); a.ldw(2, fb_at(0, x0) - 1); a.ld0(0x0D, 0)
+        lp2, nofill = L(), L()
+        a.label(lp2)
+        a.ldm(U, U, ireg=0); or1(a, U, r13)
+        a.movrr(T, 0x0D); a.subrr(T, 0x0C)
+        a.jmp(nofill, cc="C") if rev else a.jmp(nofill, cc="C", neg=True)
+        or1(a, U, r2)
+        a.label(nofill)
+        a.st_inc(U, 2)
+        a.ad(0x0D, 1); jcmp(a, 0x0D, "lt", 20, lp2)
+    a.rtn()
+
+
 def emit_lcd(a, A):
-    """lcd: send the frame (or, with Z0 = 1, the title image) to the LCD."""
+    """lcd: send the frame, or on the title page the title image, to the LCD."""
+    a.label("send12"); lp = L(); a.ld(0x58, 12); a.label(lp)
+    a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT); a.sb(0x58, 1); a.jmp(lp, cc="NZ"); a.rtn()
     a.label("lcd")
     tl = L()
-    jnz(a, Z0, tl)
+    jcmp(a, MODE, "eq", N.T_TITLE, tl)
     for bank in (0, 1):
         D.gfx_cmd(a, bank)
         for band in range(4):
-            a.ldw(0, fb_row(4 * bank + band, 0))
-            for _ in range(12): a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT)
+            a.ldw(0, fb_at(4 * bank + band, 0)); a.cal("send12")
     a.rtn()
     a.label(tl)
     for bank in (0, 1):
         D.gfx_cmd(a, bank)
         a.ldw(0, A["TITLE"] + 384 * bank)
-        for _ in range(48): a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT)
+        lp = L(); a.ld(0x58, 48); a.label(lp)
+        a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT); a.sb(0x58, 1); a.jmp(lp, cc="NZ")
     a.rtn()
+
+
+# ---------------------------------------------------------------- checks
+def run(nticks, keys):
+    a, dst, cs, left = build(keys=keys, stop_after=nticks, name="rom-binface-test")
+    shot = os.path.join(ROOT, "out", "binface.pgm")
+    env = dict(os.environ, BENCH_A=f"{a.labels['A']:04X}", BENCH_B=f"{a.labels['B']:04X}", BENCH_RAM2K="1")
+    sc = os.path.join(ROOT, "out", "binface.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait {300 + nticks * 200}\nscale 1\nshot {shot}\n")
+    out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
+    cyc = [int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH ")]
+    return D.read_pgm(shot), cyc, cs, left, out
+
+
+def record_gif(path=os.path.join(HERE, "binface-native.gif"), ms=100, secs=75):
+    """Play the real ROM with the keyboard at the calculator's real speed, and save it as a GIF."""
+    from PIL import Image
+    a, dst, cs, left = build()
+    rec = os.path.join(ROOT, "out", "binface-frames"); os.makedirs(rec, exist_ok=True)
+    for f in os.listdir(rec): os.remove(os.path.join(rec, f))
+    body = "wait 1500\nhold 150\npress EXE\nwait 1200\nhold 1500\npress RIGHT\n"
+    beat = ["EXE", "EXE", "UP", "DOWN", "SHIFT", "EXE", "DOWN", "1", "2", "3", "UP", "EXE", "RIGHT"]
+    t = 0
+    while t < secs * 1000:
+        for k in beat:
+            body += f"wait 350\nhold 150\npress {k}\n"; t += 500
+    sc = os.path.join(ROOT, "out", "binface-rec.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nwait 200\nrecord {rec} {ms}\n{body}record off\n")
+    subprocess.run([os.path.join(ROOT, "build", "fxrun"), "-d", dst, sc], check=True, capture_output=True)
+    files = sorted(f for f in os.listdir(rec) if f.endswith(".pgm"))
+    frames = [Image.open(os.path.join(rec, f)).convert("L").resize((96 * 2, 64 * 2), Image.NEAREST).convert("P")
+              for f in files]
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=ms, loop=0, optimize=True)
+    print(f"{len(frames)} frames -> {path} ({os.path.getsize(path) // 1024} KB); code {cs} B, ROM left {left} B")
+
+
+if __name__ == "__main__":
+    if "gif" in sys.argv[1:]: record_gif(); sys.exit()
+    N.rom_data()
+    frames, keys, g = N.play(2100)
+    for n in [int(v) for v in sys.argv[1:]] or [1, 10, 60, 200, 400, 700, 1000, 1300, 1600, 1900, 2050]:
+        got, cyc, cs, left, out = run(n, keys[:n + 2])
+        want = frames[n - 1]
+        diff = sum(bool(got[y][x]) != bool(want[y][x]) for y in range(64) for x in range(96))
+        print(f"tick {n}: pixel diffs {diff}; code {cs} B, ROM left {left} B, cycles {cyc[-3:]}")
