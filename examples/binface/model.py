@@ -147,6 +147,8 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False):
         if armour: box(hard, kx - 1, ky - 1, kx + 1, ky + 1)
     if armour:                                # shoulder pads
         box(hard, tx - 4, ty, tx + 4, ty + 2)
+        box(hard, hx - 3, hy - 1, hx + 3, hy + 2)   # the space jockstrap: black briefs over the armour
+        box(hard, hx - 1, hy + 3, hx + 1, hy + 4)
     for up, fo in ((a[4], a[5]), (a[6], a[7])):
         ex, ey = limb(mask, tx, ty + 2, up, UPPER, f)
         wx, wy = limb(mask, ex, ey, fo, FORE, f)
