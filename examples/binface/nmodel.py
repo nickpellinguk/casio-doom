@@ -28,6 +28,7 @@ C_REACH = {1: 24, 2: 27, 3: 26}; C_DMG = {1: 8, 2: 12, 3: 8}
 GAP = 18
 SHOW, PICK, SAY = 18, 24, 14
 MARKS = [75, 45, 20]
+POPLIFE = 8
 
 OPP = [  # speed, attack, block (of 256), move table (8), damage (punch, high, low), reach, name, tag, cast name
     dict(speed=1, attack=26, block=77, moves=[1, 1, 1, 1, 1, 2, 2, 3], dmg=(8, 12, 8), reach=(22, 24, 23)),
@@ -60,7 +61,9 @@ def mod3(v):
 
 # ---------------------------------------------------------------- state and rules
 class Fighter:
-    def __init__(s): s.x = s.hp = s.pose = s.move = s.t = s.stun = s.block = s.walk = 0
+    def __init__(s):
+        s.x = s.hp = s.pose = s.move = s.t = s.stun = s.block = s.walk = 0
+        s.pop = ""; s.pl = 0                       # the damage number floating over it, and its life
 
 
 class Game:
@@ -78,6 +81,7 @@ class Game:
         s.c.hp = s.f.hp = 100; s.f.x = 120
         for p in (s.c, s.f): p.move = p.stun = p.block = 0; p.pose = ST
         s.mi = 0; s.quiet = 0; s.nb = 0; s.bstart = s.rng() & 3
+        s.c.pl = s.f.pl = 0
 
     # -- moves
     def winding(s, p):
@@ -101,7 +105,7 @@ class Game:
                 d = q.x - p.x if q.x > p.x else p.x - q.x
                 if d <= reach and not blocked and q.hp:
                     q.hp = q.hp - dmg if q.hp > dmg else 0
-                    q.stun = 3; q.move = 0
+                    q.stun = 3; q.move = 0; q.pop = f"-{dmg}"; q.pl = POPLIFE
                     if is_count: q.x = q.x + 3 if q.x < 117 else 120
                     else: q.x = q.x - 3 if q.x > 11 else 8
             p.t += 1
@@ -159,6 +163,8 @@ class Game:
     # -- one tick
     def tick(s, k):
         s.t = (s.t + 1) & 0xFF
+        for p in (s.c, s.f):
+            if p.pl: p.pl -= 1
         if s.mode == T_TITLE:
             s.title_ticks = (s.title_ticks + 1) & 0xFF
             if k & K_EXE:
@@ -179,9 +185,9 @@ class Game:
                     if k & b: s.chosen = i; break
             if s.sk == SHOW + PICK + SAY:
                 if s.chosen == s.right:
-                    s.f.hp = s.f.hp - 30 if s.f.hp > 30 else 0; s.f.stun = 6
+                    s.f.hp = s.f.hp - 30 if s.f.hp > 30 else 0; s.f.stun = 6; s.f.pop = "-30"; s.f.pl = POPLIFE
                 else:
-                    s.c.hp = s.c.hp - 15 if s.c.hp > 15 else 0; s.c.stun = 4
+                    s.c.hp = s.c.hp - 15 if s.c.hp > 15 else 0; s.c.stun = 4; s.c.pop = "-15"; s.c.pl = POPLIFE
                 s.mode = T_FIGHT
                 if not s.f.hp or not s.c.hp: s.mode = T_KO; s.end = 0
             return
@@ -391,6 +397,8 @@ def render(g, data):
     blit(fb, spr["COUNT", POSES[g.c.pose]], g.c.x)
     show_foe = g.mode not in (T_WALK, T_END) and g.f.x <= 98
     if show_foe: blit(fb, spr[CAST[g.round + 1], POSES[g.f.pose]], g.f.x)
+    for p in (g.c, g.f):                       # damage numbers rise from line 2 to line 1
+        if p.pl: text(fb, p.pop, 2 if p.pl >= 5 else 1, p.x - 4)
     o = OPP[g.round]
     if g.mode == T_SB:
         k = g.sk

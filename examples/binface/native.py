@@ -40,6 +40,7 @@ TICK = 91000                                # cycles a tick: 10 ticks a second a
 UNIT = 350                                  # cycles one PACE unit costs, measured
 FRAME = [13560, 63940, 98090, 71390, 35740, 75000]     # mean cycles of each mode's frame (title .. end), measured
 PACE = [min(255, max(0, (TICK - f) // UNIT)) for f in FRAME]
+POP = {True: (0x60, 0x61), False: (0x62, 0x63)}     # bank-1 (string, life) of the Count's / foe's damage number
 _n = [0]
 
 
@@ -113,7 +114,9 @@ def rom_tables():
                  ("OOF", "  OOF."), ("BINTHERE", " BIN THERE, DONE THAT."), ("BINNED", "  THE COUNT IS BINNED."),
                  ("EST1", "  THE ESTABLISHMENT"), ("EST2", "    HAS BEEN BINNED."), ("N1", "1"), ("N2", "2"), ("N3", "3")]:
         ids[k] = sid(s)
-    for k in ("HEAD", "BITE", "REPLY", "ROUNDB", "TAG"): t["S_" + k] = bytes(ids[k])
+    dmgs = {15, 30} | set(N.C_DMG.values()) | {d for o in N.OPP for d in o["dmg"]}
+    ids["DMG"] = [sid(f"-{d}") if d in dmgs else 0 for d in range(31)]
+    for k in ("HEAD", "BITE", "REPLY", "ROUNDB", "TAG", "DMG"): t["S_" + k] = bytes(ids[k])
     t["TAGX"] = bytes(N.W - 1 - 4 * len(o["tag"]) for o in N.OPP)
     return data, t, strs, ids
 
@@ -219,7 +222,7 @@ def emit_all(a, A, ids, scripted, stop_after, delay):
         a.label("halt"); a.jmp("halt")
     a.jmp("loop")
     emit_rng(a); emit_mod3(a)
-    emit_start_fight(a); emit_tick(a)
+    emit_start_fight(a); emit_tick(a, ids)
     emit_act(a, A, CF, FF, True, "act_c"); emit_act(a, A, FF, CF, False, "act_f")
     emit_control(a); emit_ai(a, A); emit_soundbite(a, A)
     emit_render(a, A, ids)
@@ -313,6 +316,8 @@ def emit_act(a, A, P, Q, is_count, name):
     a.label(zero); a.ld0(Q["HP"], 0)
     a.label(hd)
     a.ld0(Q["STUN"], 3); a.ld0(Q["MOVE"], 0)
+    ps, pl = POP[not is_count]
+    a.movrr0(Z1, W_); tab(a, ps, A["S_DMG"], Z1); a.ld(pl, N.POPLIFE)
     kb, edge = L(), L()
     if is_count:
         jcmp(a, Q["X"], "ge", 117, edge); a.ad(Q["X"], 3); a.jmp(kb)
@@ -445,14 +450,17 @@ def emit_start_fight(a):
         for k in ("MOVE", "STUN", "BLOCK"): a.ld0(P[k], 0)
         a.ld0(P["POSE"], N.ST)
     a.ld0(MI, 0); a.ld0(QUIET, 0); a.ld0(NB, 0)
+    a.ld(0x61, 0); a.ld(0x63, 0)
     a.cal("rng"); a.an(T, 3); a.movrr0(BSTART, T)
     a.rtn()
 
 
-def emit_tick(a):
+def emit_tick(a, ids):
     a.label("tick")
     C, F = CF, FF
     a.ad(TT, 1)
+    for r in (0x61, 0x63):
+        z = L(); a.an(r, 0xFF); a.jmp(z, cc="NZ", neg=True); a.sb(r, 1); a.label(z)
     m1, m2, m3, m4, m5, out, ko = L(), L(), L(), L(), L(), L(), L()
     jcmp(a, MODE, "ne", N.T_TITLE, m1)
     a.ad(TTI, 1)
@@ -478,11 +486,13 @@ def emit_tick(a):
     a.label(nopick)
     jcmp(a, SK, "ne", N.SHOW + N.PICK + N.SAY, out)
     a.movrr(T, CHOSEN); a.subrr(T, RIGHT); a.jmp(wrong, cc="NZ")
-    z1 = L(); jcmp(a, F["HP"], "le", 30, z1); a.ad(F["HP"], 256 - 30); a.ld0(F["STUN"], 6); a.jmp(res)
-    a.label(z1); a.ld0(F["HP"], 0); a.ld0(F["STUN"], 6); a.jmp(res)
+    z1 = L(); jcmp(a, F["HP"], "le", 30, z1); a.ad(F["HP"], 256 - 30); a.ld0(F["STUN"], 6); a.jmp(z1 + "p")
+    a.label(z1); a.ld0(F["HP"], 0); a.ld0(F["STUN"], 6)
+    a.label(z1 + "p"); a.ld(0x62, ids["DMG"][30]); a.ld(0x63, N.POPLIFE); a.jmp(res)
     a.label(wrong)
-    z2 = L(); jcmp(a, C["HP"], "le", 15, z2); a.ad(C["HP"], 256 - 15); a.ld0(C["STUN"], 4); a.jmp(res)
+    z2 = L(); jcmp(a, C["HP"], "le", 15, z2); a.ad(C["HP"], 256 - 15); a.ld0(C["STUN"], 4); a.jmp(z2 + "p")
     a.label(z2); a.ld0(C["HP"], 0); a.ld0(C["STUN"], 4)
+    a.label(z2 + "p"); a.ld(0x60, ids["DMG"][15]); a.ld(0x61, N.POPLIFE)
     a.label(res)
     a.ld0(MODE, N.T_FIGHT)
     jz(a, F["HP"], ko); jz(a, C["HP"], ko); a.rtn()
@@ -551,6 +561,13 @@ def emit_render(a, A, ids):
     a.movrr(0x51, ROUND); a.ld0(Z0, 1); a.addrr(0x51, Z0)
     mvb(a, 0x52, F["POSE"]); mvb(a, 0x50, F["X"]); a.cal("blit")
     a.label(nf)
+    for P, (ps, pl) in ((C, POP[True]), (F, POP[False])):       # damage numbers, rising from line 2 to 1
+        np_, l1 = L(), L()
+        a.an(pl, 0xFF); a.jmp(np_, cc="NZ", neg=True)
+        a.movrr0(TSTR, ps); a.movrr(T, P["X"]); a.sb(T, 4); a.movrr0(TX, T)
+        a.ld0(TLINE, 1); a.movrr0(Z0, pl); a.movrr(T, Z0); a.sb(T, 5); a.jmp(l1, cc="C"); a.ld0(TLINE, 2)
+        a.label(l1); a.cal("text_b")
+        a.label(np_)
     o1, o2, o3, hudl, none = L(), L(), L(), L(), L()
     jcmp(a, MODE, "ne", N.T_SB, o1)
     a.cal("strip")
