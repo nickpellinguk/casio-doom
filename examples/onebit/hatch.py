@@ -1,7 +1,7 @@
 """Contrast-stretched tone with a moderate hatching band.
   tone: |rgb| linear lightness, averaged per region (region abstraction's segments) so patches are coherent.
   stretch: logistic curve around the median, width w. Narrow w pushes most regions to solid black/white;
-           only regions left in the middle get hatched (line patterns from render.py, never chequers).
+           only regions left in the middle get hatched (50% chequer, knight's pattern or its inverse only).
   detail: XDoG face/feature marks inside smooth regions, as in regions_abstract.
 Grid over w shows the hatched fraction for each stretch."""
 import sys, cv2, numpy as np
@@ -9,6 +9,15 @@ sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import convert as C, greys as G, regions_abstract as RA, render as RN
 from xdog_metric import run
 W, H = 95, 63
+
+def pattern(level, x, y):
+    """Only the allowed fills: white, knight's pattern (20%, dots a knight's move apart), 50% chequer,
+    inverse knight's (80%), black."""
+    if level == 0: return np.zeros_like(x, bool)
+    if level == 1: return (x + 2 * y) % 5 == 0
+    if level == 2: return (x + y) % 2 == 0
+    if level == 3: return (x + 2 * y) % 5 != 0
+    return np.ones_like(x, bool)
 
 def hatch(rgb, w=0.08, centre_q=0.5, want=False):
     _, seg, smooth = RA.abstract(rgb, want=True)
@@ -18,14 +27,14 @@ def hatch(rgb, w=0.08, centre_q=0.5, want=False):
     for r in np.unique(seg): m = seg == r; tone[m] = g[m].mean()
     c = np.quantile(tone, centre_q)
     s = 1 / (1 + np.exp(-(tone - c) / w))                              # stretched lightness 0..1
-    level = np.clip(np.round((1 - s) * 5), 0, 5).astype(int)          # 0 white .. 5 black
+    level = np.clip(np.round((1 - s) * 4), 0, 4).astype(int)          # 0 white .. 4 black
     yy, xx = np.mgrid[0:H, 0:W]; out = np.zeros((H, W), bool)
-    for lv in range(6): m = level == lv; out[m] = RN.pattern(lv, xx[m], yy[m])
+    for lv in range(5): m = level == lv; out[m] = pattern(lv, xx[m], yy[m])
     detail = run(cv2.bilateralFilter((grey * 255).astype(np.uint8), 9, 25, 5).astype(np.float32) / 255)
-    light = level <= 1; dark = level >= 4
+    light = level == 0; dark = level == 4
     out[smooth & light & detail] = True
     out[smooth & dark & ~detail] = False
-    hatched = ((level > 0) & (level < 5)).mean()
+    hatched = ((level > 0) & (level < 4)).mean()
     return (out, hatched) if want else out
 
 if __name__ == "__main__":
