@@ -75,6 +75,8 @@ if __name__ == "__main__":
             (t, dv, dr, dm), _, b = [r for r in res if r[1] == n][0]
             m = cv2.applyColorMap((np.clip(dm / np.percentile(dm, 99.5), 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
             img = cv2.cvtColor(cv2.resize(np.where(b, 0, 255).astype(np.uint8), (R.W * R.UP, R.H * R.UP), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
-            tt = cv2.copyMakeBorder(np.hstack([img, m]), 22, 3, 3, 3, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            src = cv2.resize(cv2.resize(cv2.cvtColor(C.crop_aspect(rgb), cv2.COLOR_RGB2BGR), (R.W, R.H), interpolation=cv2.INTER_AREA),
+                             (R.W * R.UP, R.H * R.UP), interpolation=cv2.INTER_NEAREST)       # original colour at 95x63
+            tt = cv2.copyMakeBorder(np.hstack([src, img, m]), 22, 3, 3, 3, cv2.BORDER_CONSTANT, value=(255, 255, 255))
             cv2.putText(tt, f"{n}  total={t:.1f}  V1={dv:.1f}", (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA); tiles.append(tt)
         cv2.imwrite(sys.argv[2], np.vstack(tiles))
