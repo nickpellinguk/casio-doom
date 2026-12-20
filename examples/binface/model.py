@@ -1,6 +1,8 @@
 """Binface Karate: the reference model of one fight, with a soundbite battle.
 
-Count Binface against Baron Spin on a scrolling street. Fighters are skeletons posed by joint
+Count Binface against Baron Spin on a scrolling street. The opponents are bobble heads on the
+Establishment body (black City suit, vast belly, stubby legs); the end boss, Nigel, is a slug in a
+tweed jacket and shooting cap (slug.py). Fighters are skeletons posed by joint
 angles and drawn as black silhouettes with a white rim; heads are small bitmaps. Moves have a
 start-up, an active frame and a recovery; a hit lands if the foe is in reach and not blocking it
 (a block stops punches and high kicks, not low kicks). Mid-fight the foe stops and fires a
