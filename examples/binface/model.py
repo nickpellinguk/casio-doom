@@ -128,9 +128,10 @@ def hip_height(a, th=None, sh=None):
 
 
 SMALL = (5, 5, 8, 5, 5)                       # the bobble-headed opponents' little bodies
+FAT = (4, 4, 13, 5, 5)                        # the Establishment: stubby legs under a long, vast belly
 
 
-def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=None, bob=(0, 0)):
+def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=None, bob=(0, 0), fat=False):
     """Draw a fighter with hips at screen column sx, facing f (+1 right, -1 left). dims: (thigh, shin,
     torso, upper arm, forearm) lengths; bob: the head's wobble offset (x, y)."""
     THIGH, SHIN, TORSO, UPPER, FORE = dims or (globals()["THIGH"], globals()["SHIN"], globals()["TORSO"],
@@ -157,10 +158,13 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=
         box(hard, tx - 4, ty, tx + 4, ty + 2)
         box(hard, hx - 3, hy - 1, hx + 3, hy + 2)   # the space jockstrap: black briefs over the armour
         box(hard, hx - 1, hy + 3, hx + 1, hy + 4)
+    fists = []
     for up, fo in ((a[4], a[5]), (a[6], a[7])):
         ex, ey = limb(mask, tx, ty + 2, up, UPPER, f)
         wx, wy = limb(mask, ex, ey, fo, FORE, f)
         box(mask, wx - 2, wy - 2, wx + 2, wy + 2)   # fists
+        fists.append((wx, wy))
+    wx, wy = fists[0]
     hb = head if f > 0 else [r[::-1] for r in head]
     hw, hh = len(hb[0]), len(hb)
     x0 = int(round(tx)) - hw // 2 + f; y0 = int(round(ty)) - hh + 1
@@ -171,6 +175,14 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=
         for c, ch in enumerate(row):
             y, x = y0 + r, x0 + c
             if ch != " " and 0 <= x < W and 0 <= y < H: solid[y, x] = True; ink[y, x] = ch == "#"
+    belly = np.zeros((H, W), bool)
+    if fat:                                   # the Establishment: a vast pinstriped belly, pushed out front
+        bx, by = hx + f * 3 + (tx - hx) * 0.5, (hy + ty) / 2 + 1
+        rx, ry = 10, 10
+        if pose == "down": rx, ry = 10, 6
+        yy, xx = np.mgrid[0:H, 0:W]
+        belly = ((xx + 0.5 - bx) / rx) ** 2 + ((yy + 0.5 - by) / ry) ** 2 <= 1
+        mask |= belly
     legm = legs[0] | legs[1]
     body = (mask | legm | hard) & ~solid
     whole = body | solid
@@ -185,8 +197,34 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=
             for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)): inner &= np.roll(np.roll(lm, dy, 0), dx, 1)
             img[lm] = True; img[inner] = False
         img[hard] = True
+    if fat:
+        yy, xx = np.mgrid[0:H, 0:W]
+        inside = belly.copy()
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)): inside &= np.roll(np.roll(belly, dy, 0), dx, 1)
+        img[inside & (xx % 3 == 0)] = False                       # white pinstripes
+        if pose != "down":
+            for k in range(-5, 6):                                # the gold watch chain, sagging across
+                x = int(round(bx + k)); y = int(round(by + 1 + (25 - k * k) / 8))
+                if 0 <= x < W and 0 <= y < H and k % 2 == 0: img[y, x] = False
+            cx, cy = int(round(tx)) + f, int(round(ty)) + 1      # shirt front and a bow tie
+            for r in range(5):
+                for c in range(-2, 3):
+                    if abs(c) <= 2 - r // 2 and 0 <= cy + r < H and 0 <= cx + c < W: img[cy + r, cx + c] = False
+            for c in (-2, -1, 1, 2):
+                if 0 <= cx + c < W and 0 <= cy < H: img[cy, cx + c] = True
+                if 0 <= cx + c < W and abs(c) == 2 and 0 <= cy + 1 < H: img[cy + 1, cx + c] = True
+            if 0 <= cx < W: img[cy, cx] = True
     img[solid] = ink[solid]
-    if shirt and pose != "down":              # the Baron's shirt front and tie
+    if fat and pose != "down":                # a fat cigar clamped in the corner of the sneer
+        mx = x0 + (hw - 3 if f > 0 else 2); my = y0 + hh - 6
+        for c in range(0, 7):
+            x = mx + f * c
+            for d in (-1, 0, 1):
+                if 0 <= x < W and 0 <= my + d < H: img[my + d, x] = d != 0 or c >= 6
+        for k in range(1, 4):                 # smoke curling up
+            x = mx + f * (7 + k % 2); y = my - 1 - 2 * k
+            if 0 <= x < W and 0 <= y < H: img[y, x] = True
+    if shirt and not fat and pose != "down":              # the Baron's shirt front and tie
         cx, cy = int(round(tx)), int(round(ty)) + 1
         for r in range(6):
             for c in range(-2, 3):
@@ -280,7 +318,7 @@ def run():
         fighter(img, int(count.x - cam), count.pose, 1, BIN, cape=True, armour=True)
         wob = (0, (t // 2) % 2) if baron.pose.startswith("walk") else \
             ((1 if t % 2 else -1), 0) if baron.pose == "hit" else (0, 0)          # the bobble head wobbles
-        fighter(img, int(baron.x - cam), baron.pose, -1, Hd.BARON, shirt=True, dims=SMALL, bob=wob)
+        fighter(img, int(baron.x - cam), baron.pose, -1, Hd.BARON, dims=FAT, bob=wob, fat=True)
         for who, s in events: pops.append([who, s, 8])
         for p in pops:
             if p[2] > 0:

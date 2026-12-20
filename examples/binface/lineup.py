@@ -8,7 +8,7 @@ def shot(cast):
     img = np.zeros((B.H, B.W), bool); B.street(img, 0)
     for x, name, f in cast:
         if name == "COUNT": B.fighter(img, x, "stand", f, B.BIN, cape=True, armour=True)
-        else: B.fighter(img, x, "stand", f, Hd.OPPONENTS[name], shirt=True, dims=B.SMALL)
+        else: B.fighter(img, x, "stand", f, Hd.OPPONENTS[name], dims=B.FAT, fat=True)
     return img
 
 
