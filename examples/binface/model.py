@@ -54,7 +54,7 @@ def panel(img, y0, y1):
 # + = forwards) for front thigh, front shin, back thigh, back shin, front upper arm, front forearm,
 # back upper arm, back forearm
 POSES = {
-    "stand":  (0, 13, 15, 5, -15, -5, 35, 120, 15, 100),
+    "stand":  (0, 13, 28, 8, -28, -10, 35, 120, 15, 100),
     "walk1":  (5, 13, 28, 10, -22, -30, 40, 120, 5, 90),
     "walk2":  (5, 13, 5, -5, -8, -10, 30, 110, 25, 110),
     "punch":  (12, 13, 20, 5, -25, -10, 90, 90, 10, 110),
@@ -65,20 +65,24 @@ POSES = {
     "down":   (-85, 5, 85, 95, 80, 90, -100, -90, -120, -110),
     "spin":   (0, 13, 15, 5, -15, -5, 20, 150, -20, -150),   # soundbite pose: arms spread
 }
-THIGH, SHIN, TORSO, UPPER, FORE, BOOT = 8, 8, 12, 6, 6, 4
+THIGH, SHIN, TORSO, UPPER, FORE, BOOT = 7, 7, 11, 6, 6, 4
 
-BIN = ["    #####    ",                     # the Count's bin: handle, lid, eye slits, ribs
-       "#############",
-       "#############",
-       " #.........# ",
-       " #.###.###.# ",
-       " #.........# ",
-       " #.........# ",
-       " #..#.#.#..# ",
-       " #..#.#.#..# ",
-       " #..#.#.#..# ",
-       " #.........# ",
-       " ########### "]
+BIN = ["      ###      ",                 # the Count's metal bin: handle, lid, visor slit, square window, ribs
+       "     #...#     ",
+       "###############",
+       "#.............#",
+       "###############",
+       " #...........# ",
+       " #.#########.# ",
+       " #...........# ",
+       " #.#.......#.# ",
+       " #.#..###..#.# ",
+       " #.#..###..#.# ",
+       " #.#..###..#.# ",
+       " #.#.......#.# ",
+       "  #.#.....#.#  ",
+       "  #.........#  ",
+       "  ###########  "]
 BARON = ["  #######  ",                       # Baron Spin: slick hair, specs, big grin
          " ######### ",
          "###########",
@@ -121,7 +125,7 @@ def hip_height(a):
                THIGH * cos(radians(a[2])) + SHIN * cos(radians(a[3]))) + BOOT
 
 
-def fighter(img, sx, pose, f, head, cape=False, shirt=False):
+def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False):
     """Draw a fighter with hips at screen column sx, facing f (+1 right, -1 left)."""
     lean, hip, *a = POSES[pose]
     if pose != "down": hip = hip_height(POSES["stand"][2:]) if pose in ("high", "low") else hip_height(a)
@@ -133,10 +137,16 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False):
             limb(mask, tx - f * 2, ty + 1, -12 - t * 2, 15 + t * 0.15, f, 2)
     for i in range(-3, 4):                    # torso, 7 wide
         limb(mask, hx + i * cos(radians(lean)), hy, 180 - lean, TORSO, f, 2)
-    for fr, (th, sh) in ((1, a[0:2]), (-1, a[2:4])):
-        kx, ky = limb(mask, hx + fr * f * 2, hy, th, THIGH, f)
-        ax, ay = limb(mask, kx, ky, sh, SHIN, f)
-        boot(mask, ax, ay, f if abs(sh) < 60 else f)
+    legs = []; hard = np.zeros((H, W), bool)   # armoured legs (back one first); knee pads and boots
+    lw = 5 if armour else 3
+    for fr, (th, sh) in ((-1, a[2:4]), (1, a[0:2])):
+        lm = np.zeros((H, W), bool); legs.append(lm)
+        kx, ky = limb(lm, hx + fr * f * 2, hy, th, THIGH, f, lw)
+        ax, ay = limb(lm, kx, ky, sh, SHIN, f, lw)
+        boot(hard, ax, ay, f)
+        if armour: box(hard, kx - 1, ky - 1, kx + 1, ky + 1)
+    if armour:                                # shoulder pads
+        box(hard, tx - 4, ty, tx + 4, ty + 2)
     for up, fo in ((a[4], a[5]), (a[6], a[7])):
         ex, ey = limb(mask, tx, ty + 2, up, UPPER, f)
         wx, wy = limb(mask, ex, ey, fo, FORE, f)
@@ -150,13 +160,21 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False):
         for c, ch in enumerate(row):
             y, x = y0 + r, x0 + c
             if ch != " " and 0 <= x < W and 0 <= y < H: solid[y, x] = True; ink[y, x] = ch == "#"
-    body = mask & ~solid
+    legm = legs[0] | legs[1]
+    body = (mask | legm | hard) & ~solid
     whole = body | solid
     rim = np.zeros_like(whole)
     for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
         rim |= np.roll(np.roll(whole, dy, 0), dx, 1)
     img[rim & ~whole] = False
-    img[body] = True; img[solid] = ink[solid]
+    img[body] = True
+    if armour:
+        for lm in legs:                       # light armour: an outlined leg over what is behind it
+            inner = lm.copy()
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)): inner &= np.roll(np.roll(lm, dy, 0), dx, 1)
+            img[lm] = True; img[inner] = False
+        img[hard] = True
+    img[solid] = ink[solid]
     if shirt and pose != "down":              # the Baron's shirt front and tie
         cx, cy = int(round(tx)), int(round(ty)) + 1
         for r in range(6):
@@ -248,7 +266,7 @@ def run():
         if t == sb_at + 50:
             baron.hp -= 30; baron.stun = 6; events.append((baron, "-30"))
         if baron.hp <= 0: baron.pose = "down"; baron.stun = 99
-        fighter(img, int(count.x - cam), count.pose, 1, BIN, cape=True)
+        fighter(img, int(count.x - cam), count.pose, 1, BIN, cape=True, armour=True)
         fighter(img, int(baron.x - cam), baron.pose, -1, BARON, shirt=True)
         for who, s in events: pops.append([who, s, 8])
         for p in pops:
