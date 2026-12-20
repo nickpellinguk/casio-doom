@@ -218,15 +218,6 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False, armour=False, dims=
                 if 0 <= cx + c < W and abs(c) == 2 and 0 <= cy + 1 < H: img[cy + 1, cx + c] = True
             if 0 <= cx < W: img[cy, cx] = True
     img[solid] = ink[solid]
-    if fat and pose != "down":                # a fat cigar clamped in the corner of the sneer
-        mx = x0 + (hw - 3 if f > 0 else 2); my = y0 + hh - 6
-        for c in range(0, 7):
-            x = mx + f * c
-            for d in (-1, 0, 1):
-                if 0 <= x < W and 0 <= my + d < H: img[my + d, x] = d != 0 or c >= 6
-        for k in range(1, 4):                 # smoke curling up
-            x = mx + f * (7 + k % 2); y = my - 1 - 2 * k
-            if 0 <= x < W and 0 <= y < H: img[y, x] = True
     if shirt and not fat and pose != "down":              # the Baron's shirt front and tie
         cx, cy = int(round(tx)), int(round(ty)) + 1
         for r in range(6):
