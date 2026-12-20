@@ -30,6 +30,19 @@ def text(img, s, x, y, ink=True):
         x += 4
 
 
+def band(img, lines, hi=None, timer=None):
+    """Up to 3 lines of white text on a black strip across the top (rows 0-16), above the fighters'
+    heads; line hi is shown black on white; timer (0-1) is a shrinking bar down the right edge."""
+    img[0:17, :] = True
+    for i, ln in enumerate(lines):
+        y = 6 * i
+        if i == hi: img[y:y + 5, 0:W - 3] = False
+        text(img, ln, 1, y, ink=i == hi)
+    if timer is not None:
+        img[0:17, W - 2:] = False
+        img[17 - int(17 * timer):17, W - 2:] = True
+
+
 def panel(img, y0, y1):
     img[y0:y1 + 1, :] = False
     img[y0, :] = img[y1, :] = True; img[y0:y1 + 1, 0] = img[y0:y1 + 1, W - 1] = True
@@ -49,32 +62,37 @@ POSES = {
     "low":    (-15, 13, 65, 85, -15, -5, 40, 120, 0, 90),
     "block":  (-5, 13, 15, 5, -15, -5, 60, 170, 45, 160),
     "hit":    (-25, 13, 10, 0, -25, -15, -40, -80, -60, -100),
-    "down":   (-85, 3, 85, 95, 80, 90, -100, -90, -120, -110),
+    "down":   (-85, 5, 85, 95, 80, 90, -100, -90, -120, -110),
     "spin":   (0, 13, 15, 5, -15, -5, 20, 150, -20, -150),   # soundbite pose: arms spread
 }
-THIGH, SHIN, TORSO, UPPER, FORE = 6, 7, 9, 5, 5
+THIGH, SHIN, TORSO, UPPER, FORE, BOOT = 8, 8, 12, 6, 6, 4
 
-BIN = ["   ###   ",                         # the Count's bin: handle, lid, ribs, eye slits
-       "#########",
-       "#########",
-       " #.....# ",
-       " #.##.## ",
-       " #.....# ",
-       " #.#.#.# ",
-       " #.#.#.# ",
-       " #.....# ",
-       " ####### "]
-BARON = [" ###### ",                         # Baron Spin: slick hair, specs, big grin
-         "########",
-         "##.....#",
-         "#.##.##.",
-         "#.......",
-         "#..###..",
-         " #.....#",
-         "  ##### "]
+BIN = ["    #####    ",                     # the Count's bin: handle, lid, eye slits, ribs
+       "#############",
+       "#############",
+       " #.........# ",
+       " #.###.###.# ",
+       " #.........# ",
+       " #.........# ",
+       " #..#.#.#..# ",
+       " #..#.#.#..# ",
+       " #..#.#.#..# ",
+       " #.........# ",
+       " ########### "]
+BARON = ["  #######  ",                       # Baron Spin: slick hair, specs, big grin
+         " ######### ",
+         "###########",
+         "##........#",
+         "#.###.###..",
+         "#.#.#.#.#..",
+         "#.###.###..",
+         "#..........",
+         "#..######..",
+         " #..####..#",
+         "  ######## "]
 
 
-def limb(mask, x0, y0, ang, ln, f, w=2):
+def limb(mask, x0, y0, ang, ln, f, w=3):
     x1 = x0 + f * sin(radians(ang)) * ln; y1 = y0 + cos(radians(ang)) * ln
     n = int(ln * 2) + 1
     for i in range(n + 1):
@@ -86,26 +104,47 @@ def limb(mask, x0, y0, ang, ln, f, w=2):
     return x1, y1
 
 
+def box(mask, x0, y0, x1, y1):
+    for y in range(int(round(min(y0, y1))), int(round(max(y0, y1))) + 1):
+        for x in range(int(round(min(x0, x1))), int(round(max(x0, x1))) + 1):
+            if 0 <= x < W and 0 <= y < H: mask[y, x] = True
+
+
+def boot(mask, ax, ay, f):
+    """A big chunky boot under the ankle: a tall shaft and a long, thick sole."""
+    box(mask, ax - 2, ay - 1, ax + 2, ay + 2)
+    box(mask, ax - 3 * f, ay + 1, ax + 5 * f, ay + BOOT)
+
+
+def hip_height(a):
+    return max(THIGH * cos(radians(a[0])) + SHIN * cos(radians(a[1])),
+               THIGH * cos(radians(a[2])) + SHIN * cos(radians(a[3]))) + BOOT
+
+
 def fighter(img, sx, pose, f, head, cape=False, shirt=False):
     """Draw a fighter with hips at screen column sx, facing f (+1 right, -1 left)."""
     lean, hip, *a = POSES[pose]
+    if pose != "down": hip = hip_height(POSES["stand"][2:]) if pose in ("high", "low") else hip_height(a)
     mask = np.zeros((H, W), bool)
     hx, hy = sx, FLOOR - hip
     tx = hx + f * sin(radians(lean)) * TORSO; ty = hy - cos(radians(lean)) * TORSO
     if cape:                                  # the Count's cape: a wedge from the shoulders down behind him
-        for t in range(0, 11):
-            limb(mask, tx - f * 1, ty + 1, -20 - t * 2, 11 + t * 0.2, f, 2)
-    for i in range(-2, 3):                    # torso, 5 wide
-        limb(mask, hx + i * cos(radians(lean)), hy + i * sin(radians(lean)) * f * 0,
-             180 - lean if f > 0 else 180 - lean, TORSO, f, 2)
-    kx, ky = limb(mask, hx + f, hy, a[0], THIGH, f); limb(mask, kx, ky, a[1], SHIN, f)
-    kx, ky = limb(mask, hx - f, hy, a[2], THIGH, f); limb(mask, kx, ky, a[3], SHIN, f)
-    ex, ey = limb(mask, tx, ty + 1, a[4], UPPER, f); limb(mask, ex, ey, a[5], FORE, f)
-    ex, ey = limb(mask, tx, ty + 1, a[6], UPPER, f); limb(mask, ex, ey, a[7], FORE, f)
+        for t in range(0, 14):
+            limb(mask, tx - f * 2, ty + 1, -12 - t * 2, 15 + t * 0.15, f, 2)
+    for i in range(-3, 4):                    # torso, 7 wide
+        limb(mask, hx + i * cos(radians(lean)), hy, 180 - lean, TORSO, f, 2)
+    for fr, (th, sh) in ((1, a[0:2]), (-1, a[2:4])):
+        kx, ky = limb(mask, hx + fr * f * 2, hy, th, THIGH, f)
+        ax, ay = limb(mask, kx, ky, sh, SHIN, f)
+        boot(mask, ax, ay, f if abs(sh) < 60 else f)
+    for up, fo in ((a[4], a[5]), (a[6], a[7])):
+        ex, ey = limb(mask, tx, ty + 2, up, UPPER, f)
+        wx, wy = limb(mask, ex, ey, fo, FORE, f)
+        box(mask, wx - 2, wy - 2, wx + 2, wy + 2)   # fists
     hb = head if f > 0 else [r[::-1] for r in head]
     hw, hh = len(hb[0]), len(hb)
-    x0 = int(round(tx)) - hw // 2 + f; y0 = int(round(ty)) - hh
-    if pose == "down": x0 -= f * 2; y0 += 3
+    x0 = int(round(tx)) - hw // 2 + f; y0 = int(round(ty)) - hh + 1
+    if pose == "down": x0 -= f * 3; y0 += 5
     solid = np.zeros((H, W), bool); ink = np.zeros((H, W), bool)
     for r, row in enumerate(hb):
         for c, ch in enumerate(row):
@@ -120,9 +159,9 @@ def fighter(img, sx, pose, f, head, cape=False, shirt=False):
     img[body] = True; img[solid] = ink[solid]
     if shirt and pose != "down":              # the Baron's shirt front and tie
         cx, cy = int(round(tx)), int(round(ty)) + 1
-        for r in range(4):
-            for c in (-1, 0, 1):
-                if abs(c) <= 1 - r // 3 and 0 <= cy + r < H and 0 <= cx + c < W: img[cy + r, cx + c] = False
+        for r in range(6):
+            for c in range(-2, 3):
+                if abs(c) <= 2 - r // 2 and 0 <= cy + r < H and 0 <= cx + c < W: img[cy + r, cx + c] = False
             if 0 <= cy + r < H and 0 <= cx < W: img[cy + r, cx] = r > 0
     return x0, y0
 
@@ -147,9 +186,9 @@ def street(img, cam):
 # ---------------------------------------------------------------- the fight
 
 MOVES = {          # start-up ticks, active tick, recovery ticks, reach (px), damage, height
-    "punch": (1, 1, 2, 16, 10, "high"),
-    "high":  (2, 1, 3, 19, 15, "high"),
-    "low":   (2, 1, 2, 18, 10, "low"),
+    "punch": (1, 1, 2, 24, 10, "high"),
+    "high":  (2, 1, 3, 27, 15, "high"),
+    "low":   (2, 1, 2, 26, 10, "low"),
 }
 
 SOUNDBITE = ("BARON SPIN:", "potholes fixed by 2040.", "probably.")
@@ -193,8 +232,8 @@ def run():
         events = []
         # walking in
         if t < 40:
-            if count.x < baron.x - 18: count.x += 2; count.pose = "walk1" if t % 4 < 2 else "walk2"
-            if t > 10 and baron.x - count.x > 18: baron.x -= 1.5; baron.pose = "walk2" if t % 4 < 2 else "walk1"
+            if count.x < baron.x - 26: count.x += 2; count.pose = "walk1" if t % 4 < 2 else "walk2"
+            if t > 10 and baron.x - count.x > 26: baron.x -= 1.5; baron.pose = "walk2" if t % 4 < 2 else "walk1"
         else:
             count.block = 60 <= t < 66
             if t in cs and not count.stun: count.start(cs[t])
@@ -214,33 +253,24 @@ def run():
         for who, s in events: pops.append([who, s, 8])
         for p in pops:
             if p[2] > 0:
-                text(img, p[1], int(p[0].x - cam) - 4, 22 - (8 - p[2])); p[2] -= 1
+                text(img, p[1], int(p[0].x - cam) - 4, 8 - (8 - p[2]) // 2); p[2] -= 1
         # health bars
         img[0:6, :] = False
         text(img, "COUNT", 1, 0); text(img, "SPIN", 79, 0)
         for x in range(21):
             img[2, 22 + x] = x < count.hp * 21 // 100; img[2, 76 - x] = x < baron.hp * 21 // 100
         img[1, 22:43] = img[3, 22:43] = True; img[1, 56:77] = img[3, 56:77] = True
-        if 40 <= t < 46: text(img, "FIGHT!", 36, 14)
-        k = t - sb_at
+        if 40 <= t < 46: text(img, "FIGHT!", 36, 9)
+        k = t - sb_at                       # the soundbite battle uses the strip above the heads (rows 0-16)
         if 0 <= k < 18:
-            panel(img, 7, 27)
-            for i, ln in enumerate(SOUNDBITE): text(img, ln, 2, 9 + 6 * i)
+            band(img, [SOUNDBITE[0], SOUNDBITE[1], SOUNDBITE[2]])
         elif 18 <= k < 36:
-            panel(img, 7, 35)
-            text(img, "COUNTER!", 2, 9)
             choose = 0 if k < 26 else RIGHT
-            for i, ln in enumerate(REPLIES):
-                y = 15 + 5 * i + i
-                text(img, f"{i + 1} {ln}", 2, y)
-                if i == choose: img[y - 1:y + 5, 1:W - 1] ^= True
-            left = 36 - k
-            img[33, 2:2 + left * 5] = True
+            band(img, [f"{i + 1} {ln}" for i, ln in enumerate(REPLIES)], hi=choose, timer=(36 - k) / 18)
         elif 36 <= k < 50:
-            panel(img, 7, 21)
-            text(img, "COUNT BINFACE:", 2, 9); text(img, REPLIES[RIGHT], 2, 15)
+            band(img, ["COUNT BINFACE:", REPLIES[RIGHT]])
         if t >= 150 and baron.hp <= 0:
-            panel(img, 7, 21); text(img, "BIN THERE,", 26, 9); text(img, "DONE THAT.", 26, 15)
+            band(img, ["", " BIN THERE, DONE THAT."])
         frames.append(img)
         if t == 140: baron.hp = min(baron.hp, 15)   # the finishing kick lands for the last of it
     return frames
