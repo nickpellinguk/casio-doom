@@ -90,7 +90,7 @@ def rom_tables():
     t["FREACH"] = bytes(v for o in N.OPP for v in o["reach"]); t["FDMG"] = bytes(v for o in N.OPP for v in o["dmg"])
     t["SPEED"] = bytes(o["speed"] for o in N.OPP); t["ATTACK"] = bytes(o["attack"] for o in N.OPP)
     t["BLOCKP"] = bytes(o["block"] for o in N.OPP); t["MOVES"] = bytes(v for o in N.OPP for v in o["moves"])
-    t["MARKS"] = bytes(N.MARKS + [0]); t["R3"] = bytes([0, 3, 6, 9]); t["R8"] = bytes([0, 8, 16, 24])
+    t["MARKS"] = bytes(N.MARKS + [0]); t["R3"] = bytes([0, 3, 6, 9, 12]); t["R8"] = bytes([0, 8, 16, 24])
     t["R4"] = bytes([0, 4, 8, 12])
     t["PACE"] = bytes(PACE)
     # the timer: band bytes for 17 * (PICK - j) // PICK black rows, rows 0-16, from the bottom
@@ -112,11 +112,12 @@ def rom_tables():
     ids["TAG"] = [sid(o["tag"]) for o in N.OPP]
     for k, s in [("COUNT", "COUNT"), ("CB", "COUNT BINFACE:"), ("DOTS", "..."), ("NAILED", "  NAILED IT!"),
                  ("OOF", "  OOF."), ("BINTHERE", " BIN THERE, DONE THAT."), ("BINNED", "  THE COUNT IS BINNED."),
-                 ("EST1", "  THE ESTABLISHMENT"), ("EST2", "    HAS BEEN BINNED."), ("N1", "1"), ("N2", "2"), ("N3", "3")]:
+                 ("N1", "1"), ("N2", "2"), ("N3", "3")]:
         ids[k] = sid(s)
     dmgs = {15, 30} | set(N.C_DMG.values()) | {d for o in N.OPP for d in o["dmg"]}
     ids["DMG"] = [sid(f"-{d}") if d in dmgs else 0 for d in range(31)]
-    for k in ("HEAD", "BITE", "REPLY", "ROUNDB", "TAG", "DMG"): t["S_" + k] = bytes(ids[k])
+    ids["END"] = [sid(l) for p in N.ENDING for l in p]
+    for k in ("HEAD", "BITE", "REPLY", "ROUNDB", "TAG", "DMG", "END"): t["S_" + k] = bytes(ids[k])
     t["TAGX"] = bytes(N.W - 1 - 4 * len(o["tag"]) for o in N.OPP)
     return data, t, strs, ids
 
@@ -159,8 +160,10 @@ def build(keys=None, stop_after=None, delay=0, name="rom-binface"):
         lay = Layout(size); A = {}
         spa = [lay.put(data["spr"][w, p]) for w in N.CAST for p in N.POSES]
         A["SPL"] = lay.put(bytes(x & 0xFF for x in spa)); A["SPH"] = lay.put(bytes(x >> 8 for x in spa))
-        A["BG"] = lay.put(data["bg"]); A["TITLE"] = lay.put(data["title"]); A["FONT"] = lay.put(data["font"])
-        gl = [A["FONT"] + 18 * i for i in range(len(N.GLYPHS))]
+        A["BG"] = lay.put(data["bg"]); A["TITLE"] = lay.put(data["title"])
+        used = sorted({N.GLYPHS.index(c) for st in strs for c in st})          # only the glyphs the text uses
+        A["FONT"] = lay.put(b"".join(data["font"][18 * i:18 * i + 18] for i in used))
+        gl = [A["FONT"] + 18 * (used.index(i) if i in used else 0) for i in range(len(N.GLYPHS))]
         A["GLL"] = lay.put(bytes(x & 0xFF for x in gl)); A["GLH"] = lay.put(bytes(x >> 8 for x in gl))
         sa = [lay.put(s.encode() + b"\0") for s in strs]
         A["STRL"] = lay.put(bytes(x & 0xFF for x in sa)); A["STRH"] = lay.put(bytes(x >> 8 for x in sa))
@@ -525,13 +528,14 @@ def emit_tick(a, ids):
     jcmp(a, END, "ne", 24, out)
     a.ad(ROUND, 1); a.cal("start_fight"); a.rtn()
     a.label(m5)
-    a.ad(END, 1)
+    sat = L(); jcmp(a, END, "eq", 255, sat); a.ad(END, 1); a.label(sat)
     mv00(a, Z1, END)
     lp, dn2, sp = L(), L(), L()
     a.label(lp); a.movrr(T, Z1); a.sb(T, 10); a.jmp(dn2, cc="C"); a.movrr0(Z1, T); a.jmp(lp)
     a.label(dn2)
     a.ld0(C["POSE"], N.ST); jcmp(a, Z1, "ge", 5, sp); a.ld0(C["POSE"], N.SPIN); a.label(sp)
-    jcmp(a, END, "ne", 40, out); a.ld0(MODE, N.T_TITLE); a.rtn()
+    jcmp(a, END, "lt", N.PAGE * (len(N.ENDING) - 1) + 10, out)
+    jnbit(a, KA, N.K_EXE, out); a.ld0(MODE, N.T_TITLE); a.rtn()
 
 
 # ---------------------------------------------------------------- drawing
@@ -614,7 +618,18 @@ def emit_render(a, A, ids):
     a.label(won); str_call(a, ids["BINTHERE"], 1, 1, True); a.rtn()
     a.label(o2)
     jcmp(a, MODE, "ne", N.T_END, o3)
-    a.cal("strip"); str_call(a, ids["EST1"], 0, 1, True); str_call(a, ids["EST2"], 1, 1, True); a.rtn()
+    a.cal("strip")
+    mv00(a, Z1, END); a.ld0(0x0E, 0)                     # page = min(end // PAGE, last), then 3 lines from S_END
+    lp, dn = L(), L()
+    a.label(lp)
+    jcmp(a, 0x0E, "eq", len(N.ENDING) - 1, dn)
+    a.movrr(T, Z1); a.sb(T, N.PAGE); a.jmp(dn, cc="C"); a.movrr0(Z1, T); a.ad(0x0E, 1); a.jmp(lp)
+    a.label(dn)
+    tab(a, T, A["R3"], 0x0E); a.movrr0(0x0E, T)
+    for j in range(3):
+        str_call_tab(a, A["S_END"], 0x0E, j, 1, True)
+        if j < 2: a.ad(0x0E, 1)
+    a.rtn()
     a.label(o3)
     jcmp(a, MODE, "eq", N.T_WALK, none)
     jcmp(a, TT, "ge", 8, hudl)
@@ -846,7 +861,7 @@ def record_gif(path=os.path.join(HERE, "binface-native.gif"), ms=100, secs=75):
 if __name__ == "__main__":
     if "gif" in sys.argv[1:]: record_gif(); sys.exit()
     N.rom_data()
-    frames, keys, g = N.play(2100)
+    frames, keys, g = N.play(2600)
     for n in [int(v) for v in sys.argv[1:]] or [1, 10, 60, 200, 400, 700, 1000, 1300, 1600, 1900, 2050]:
         got, cyc, cs, left, out = run(n, keys[:n + 2])
         want = frames[n - 1]
