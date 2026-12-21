@@ -81,11 +81,36 @@ def busy(g, hf=HF):
     n, lab, st, _ = cv2.connectedComponentsWithStats(t, connectivity=4)
     return np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 20])
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF):
+def figure(rgb, iters=5, inset=0.08):
+    """Figure-ground: GrabCut (seeded, deterministic) from a rectangle inset from the frame edges, at 4x Casio size.
+    Returns the subject mask at 95x63; falls back to 'everything is figure' if GrabCut finds nothing sensible."""
+    c = cv2.resize(C.crop_aspect(rgb), (W * 4, H * 4), interpolation=cv2.INTER_AREA)
+    bgr = cv2.cvtColor(c, cv2.COLOR_RGB2BGR); h, w = bgr.shape[:2]
+    mask = np.zeros((h, w), np.uint8); bg = np.zeros((1, 65), np.float64); fg = np.zeros((1, 65), np.float64)
+    rect = (int(w * inset), int(h * inset), int(w * (1 - 2 * inset)), int(h * (1 - 2 * inset)))
+    cv2.setRNGSeed(0)
+    cv2.grabCut(bgr, mask, rect, bg, fg, iters, cv2.GC_INIT_WITH_RECT)
+    m = (mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD)
+    f = cv2.resize(m.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
+    f = cv2.morphologyEx(f.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)).astype(bool)
+    if not 0.03 < f.mean() < 0.97: return np.ones((H, W), bool)
+    return f
+
+GROUND_BUSY = 0.045
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     out = cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark, tex)
     if hf:                                              # busy patches: drop their lines, keep their tone as a solid
         m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
         out[m] = s[m] < np.median(s)
-    return out
+    fig = None
+    if ground:                                          # busy patches in the background only: solid by tone
+        fig = figure(rgb)
+        t = cv2.GaussianBlur(texture(g), (0, 0), 1.2) > ground
+        m = t & ~cv2.dilate(fig.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8)).astype(bool)
+        s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 2.0)
+        out[m] = s[m] < np.median(s)
+    return (out, fig) if want else out
