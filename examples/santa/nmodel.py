@@ -8,14 +8,16 @@ the screen column of the trench centre at Santa's depth, the bend's throw, and t
 2-8 (where presents sit).
 
 The game, all integers:
+  rounds      round r: collect 10 + 2(r-1) presents in 25 s (TPS ticks a second); a box before each
+              round (EXE starts it); time up ends the game (EXE goes back to round 1)
+  sp          speed, 0-8 quarter frames a tick: UP adds one, DOWN takes one; bends throw harder faster
   px, vx      Santa's offset from the trench centre and his speed, in 1/16 pixel at his depth
-  each tick   vx += throw + steer * ACC;  vx -= vx >> 3;  px += vx;  a wall stops him, halves and turns vx
-              round, and costs a heart (then 12 ticks of grace, Santa flickering)
-  presents    ring r (of the loop's 48) holds GIFT[r]: none or a lane; it reaches Santa on the 4th frame
-              of its ring step, and is collected if |px - lane| < CATCH
-  game over   no hearts: a box; EXE starts again
-Pictures: the trench, then the presents far to near, Santa, the HUD (hearts, presents collected), the box.
-Each is a sprite of (ink, solid) pixels composited over what is there.
+  each tick   vx += throw * sp/4 + steer * ACC;  vx -= vx >> 3;  px += vx;  a wall stops him dead
+              (sp = vx = 0) and spins him round for SPINT ticks, no control meanwhile
+  presents    ring r (of the loop's 48) holds GIF[r]: none or a lane, each a lane over at most from
+              the last; one is collected as its ring passes Santa if |px - lane| < CATCH
+Pictures: the trench, then the presents far to near, Santa (back, side, front, side while spinning),
+the HUD (round and seconds left; presents got and needed), the box.
 """
 import math, os, random, sys
 import numpy as np
@@ -34,11 +36,11 @@ NRING = P.NRING
 LOOP = NFR * T.SPEED                # the path's period, in trench units
 ZP = 2.0                            # Santa's depth
 KZ = T.FOCAL / ZP                   # pixels a trench unit at his depth
-ACC, CATCH, GRACE, HEARTS = 7, 13 * 16, 12, 5
+ACC, CATCH = 7, 13 * 16
 GTHROW = 70.0                       # throw per unit of curvature, 1/16 px a tick
 LANES = [0, -22, -11, 0, 11, 22]    # lane 1-5 in 1/16 trench units (0: no present)
 SANTA_BOT = 60                      # Santa's lowest row
-K_L, K_R, K_EXE = 1, 2, 16
+K_L, K_R, K_U, K_D, K_EXE = 1, 2, 4, 8, 16
 
 def bend(s):
     w = 2 * math.pi / LOOP
@@ -83,7 +85,10 @@ def extras(n):
 
 def gift_table(seed=7):
     rng = random.Random(seed); g = [0] * (NFR // 4); r = 6
-    while r < len(g) - 1: g[r] = rng.randint(1, 5); r += rng.randint(3, 5)
+    lane = 3
+    while r < len(g) - 1:
+        g[r] = lane; r += rng.randint(2, 3)
+        lane = max(1, min(5, lane + rng.choice((-1, 0, 1))))   # the next one a lane over at most
     return g
 
 GIFT = gift_table()
@@ -113,8 +118,6 @@ def gift_place(k, lane, bx, a=0):
     fy = 30 + round(KD[k] * cs / 32 - lx * sn / 1024)
     return gx - ink.shape[1] // 2, fy - ink.shape[0] + 1, s
 
-HEART = np.array([[0, 1, 0, 1, 0], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [0, 1, 1, 1, 0], [0, 0, 1, 0, 0]], bool)
-
 def glyph(ch):
     g = np.zeros((5, 3), bool)
     for cx, col in enumerate(SH.glyph_cols(ch)):
@@ -130,51 +133,70 @@ def text_sprite(lines, w, h):
             ink[y:y + 5, x:x + 3][glyph(ch)] = 0; x += 4
     return ink, sol
 
-BOX = text_sprite(["GAME OVER", "PRESS EXE"], 72, 16)
-BOXX, BOXY = 12, 24
-HUD_H = (36, 0)                     # hearts patch: 36 columns from column 0
-HUD_S = (16, 80)                    # score patch: 16 columns from column 80
+BOXX, BOXY, BOXW, BOXH = 12, 21, 72, 23
 
-def hud_hearts(hearts):
-    ink = np.ones((7, HUD_H[0]), np.uint8); ink[7 - 1:, :] = 1
-    for i in range(HEARTS):
-        for r in range(5):
-            for c in range(5):
-                if HEART[r, c]: ink[1 + r, 1 + 7 * i + c] = 0 if i < hearts else (r + c) % 2
+def need(r): return 10 + 2 * (r - 1)
+
+def box_for(g):
+    if g.state == READY: return text_sprite([f"ROUND {g.round}", f"GET {need(g.round)} IN {TIME // TPS}S", "PRESS EXE"], BOXW, BOXH)
+    if g.state == OVER: return text_sprite(["TIME UP", f"ROUND {g.round}", "PRESS EXE"], BOXW, BOXH)
+    return None
+
+HUD_L = (24, 0)                     # round and seconds left: 24 columns from column 0
+HUD_R = (20, 76)                    # presents got / needed: 20 columns from column 76
+
+def hud_text(text, w):
+    ink = np.ones((7, w), np.uint8)
+    for j, ch in enumerate(text):
+        if ch != " ": ink[1:6, 1 + 4 * j:4 + 4 * j][glyph(ch)] = 0
     return ink
 
-def hud_score(got):
-    ink = np.ones((7, HUD_S[0]), np.uint8)
-    for j, ch in enumerate(f"{got:3d}"):
-        if ch != " ": ink[1:6, 3 + 4 * j:6 + 4 * j][glyph(ch)] = 0
-    return ink
+def hud_left(g): return hud_text(f"R{g.round}{-(-g.t // TPS):3d}", HUD_L[0])
+def hud_right(g): return hud_text(f"{g.got:2d}/{need(g.round):2d}"[-5:], HUD_R[0])
 
 # ---------------------------------------------------------------- the game
+
+READY, RUN, OVER = 0, 1, 2
+TPS = 4                             # ticks a second (the calculator runs at about 4.4)
+TIME = 25 * TPS
+SPMAX, SP0 = 8, 4                   # speed in quarter frames a tick: 4 is a frame a tick
+SPINT = 8                           # ticks of spinning after a wall
 
 class Game:
     def __init__(s): s.reset()
     def reset(s):
-        s.n = 0; s.px = 0; s.vx = 0; s.hearts = HEARTS; s.got = 0; s.hit = 0; s.over = False
+        s.round = 1; s.n = 0; s.new_round()
+    def new_round(s):
+        s.state = READY; s.px = 0; s.vx = 0; s.sp = SP0; s.q = 0; s.got = 0; s.spin = 0; s.t = TIME
     def tick(s, keys):
-        if s.over:
+        if s.state == OVER:
             if keys & K_EXE: s.reset()
             return
-        steer = (1 if keys & K_R else 0) - (1 if keys & K_L else 0)
-        sx, thr, _ = EXTRA[s.n]
-        s.vx += thr + steer * ACC
+        if s.state == READY:
+            if keys & K_EXE: s.state = RUN
+            return
+        if s.spin:
+            s.spin -= 1
+        else:
+            if keys & K_U: s.sp = min(SPMAX, s.sp + 1)
+            if keys & K_D: s.sp = max(0, s.sp - 1)
+            steer = (1 if keys & K_R else 0) - (1 if keys & K_L else 0)
+            s.vx += ((EXTRA[s.n][1] * s.sp) >> 2) + steer * ACC
         s.vx -= s.vx >> 3
         s.px += s.vx
-        if s.hit: s.hit -= 1
-        lim = LIM
-        if s.px > lim or s.px < -lim:
-            s.px = lim if s.px > 0 else -lim
-            s.vx = -(s.vx >> 1)
-            if s.hit == 0: s.hearts -= 1; s.hit = GRACE
-        if s.n % 4 == 3:
-            lane = GIFT[(s.n // 4 + 2) % len(GIFT)]
-            if lane and abs(s.px - LANEPX[lane]) < CATCH: s.got = min(999, s.got + 1)
-        s.n = (s.n + 1) % NFR
-        if s.hearts == 0: s.over = True
+        if s.px > LIM or s.px < -LIM:
+            s.px = LIM if s.px > 0 else -LIM
+            s.vx = 0; s.sp = 0; s.spin = SPINT
+        s.q += s.sp
+        while s.q >= 4:
+            s.q -= 4
+            if s.n % 4 == 3:
+                lane = GIFT[(s.n // 4 + 2) % len(GIFT)]
+                if lane and abs(s.px - LANEPX[lane]) < CATCH: s.got += 1
+            s.n = (s.n + 1) % NFR
+        s.t -= 1
+        if s.got >= need(s.round): s.round += 1; s.new_round()
+        elif s.t == 0: s.state = OVER
     def santa_left(s):
         return EXTRA[s.n][0] + (s.px >> 4) - SP.W // 2
 
@@ -199,31 +221,36 @@ def gifts_drawn(n):
 
 def draw(g):
     img = P.reference(g.n).astype(np.uint8)
-    for x, y, s in gifts_drawn(g.n): comp(img, *GSPR[s], x, y)
-    if not g.hit & 2: comp(img, SP.INK, SP.SOLID, g.santa_left(), SANTA_BOT - SP.INK.shape[0] + 1)
-    img[0:7, 0:HUD_H[0]] = hud_hearts(g.hearts)
-    img[0:7, HUD_S[1]:HUD_S[1] + HUD_S[0]] = hud_score(g.got)
-    if g.over: comp(img, *BOX, BOXX, BOXY)
+    for x, y, sz in gifts_drawn(g.n): comp(img, *GSPR[sz], x, y)
+    ink, sol = SP.SPIN[(g.spin + 3) // 2 % 4 if g.spin else 0]   # a full turn and a bit, ending facing away
+    comp(img, ink, sol, g.santa_left(), SANTA_BOT - ink.shape[0] + 1)
+    img[0:7, 0:HUD_L[0]] = hud_left(g)
+    img[0:7, HUD_R[1]:HUD_R[1] + HUD_R[0]] = hud_right(g)
+    bx = box_for(g)
+    if bx: comp(img, *bx, BOXX, BOXY)
     return img
 
 def bot_keys(g, rng):
-    """A stand-in player: heads for the next present, leans against the throw, sloppy now and then."""
-    if g.over: return K_EXE
+    """A stand-in player: heads for the next present, eases off on sharp bends, sloppy now and then."""
+    if g.state != RUN: return K_EXE if rng.random() < 0.15 else 0
     want = 0
     for i in range(2, 9):
         lane = GIFT[(g.n // 4 + i) % len(GIFT)]
         if lane: want = LANEPX[lane]; break
-    sx, thr, _ = EXTRA[g.n]
+    thr = (EXTRA[g.n][1] * g.sp) >> 2
     d = want - g.px - 4 * g.vx - 6 * thr
-    if rng.random() < 0.1: return rng.choice((K_L, K_R, 0))
-    return K_R if d > 40 else K_L if d < -40 else 0
+    k = K_R if d > 40 else K_L if d < -40 else 0
+    target = 7
+    k |= K_U if g.sp < target else K_D if g.sp > target else 0
+    if rng.random() < 0.06: k = rng.choice((K_L, K_R, 0)) | (k & (K_U | K_D))
+    return k
 
 if __name__ == "__main__":
     from PIL import Image
     g = Game(); rng = random.Random(3); frames = []; keys = []
     for t in range(int(os.environ.get("TICKS", 600))):
         k = bot_keys(g, rng); keys.append(k); g.tick(k); frames.append(draw(g))
-    print(f"{len(frames)} ticks, {g.got} presents, {g.hearts} hearts, LIM {LIM}, throw max {max(abs(e[1]) for e in EXTRA)}")
+    print(f"{len(frames)} ticks, {g.got} presents, round {g.round}, LIM {LIM}, throw max {max(abs(e[1]) for e in EXTRA)}")
     out = os.path.join(HERE, "santa-nmodel.gif")
     ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in frames]
     ims[0].save(out, save_all=True, append_images=ims[1:], duration=100, loop=0)
