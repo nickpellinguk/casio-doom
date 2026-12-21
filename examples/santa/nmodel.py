@@ -9,7 +9,7 @@ the screen column of the trench centre at Santa's depth, the bend's throw, and t
 
 The game, all integers:
   rounds      round r: collect 10 + 2(r-1) presents in 30 s (TPS ticks a second); a box before each
-              round (EXE starts it); time up ends the game (EXE goes back to the title page)
+              round (GET READY; EXE starts it; the HUD shows the round and the target), at most round 9; time up ends the game (EXE goes back to the title page)
   title       the name, Santa turning round on his skidoo, PRESS EXE; EXE goes to round 1
   sp          speed, 0-8 quarter frames a tick: UP adds one, DOWN takes one; bends throw harder faster
   px, vx      Santa's offset from the trench centre and his speed, in 1/16 pixel at his depth
@@ -134,14 +134,14 @@ def text_sprite(lines, w, h):
             ink[y:y + 5, x:x + 3][glyph(ch)] = 0; x += 4
     return ink, sol
 
-BOXX, BOXY, BOXW, BOXH = 12, 21, 72, 23
+BOXX, BOXY, BOXW, BOXH = 12, 24, 72, 16
 
 def need(r): return 10 + 2 * (r - 1)
 
 def box_for(g):
-    if g.state == READY: return text_sprite([f"ROUND {g.round}", f"GET {need(g.round)} IN {TIME // TPS}S", "PRESS EXE"], BOXW, BOXH)
-    if g.state == OVER: return text_sprite(["TIME UP", f"ROUND {g.round}", "PRESS EXE"], BOXW, BOXH)
-    return None
+    return BOXES.get(g.state)
+
+BOXES = {}                          # filled once READY and OVER exist
 
 HUD_L = (24, 0)                     # round and seconds left: 24 columns from column 0
 HUD_R = (20, 76)                    # presents got / needed: 20 columns from column 76
@@ -160,6 +160,8 @@ def hud_right(g): return hud_text(f"{g.got:2d}/{need(g.round):2d}"[-5:], HUD_R[0
 READY, RUN, OVER, TITLE = 0, 1, 2, 3
 TPS = 4                             # ticks a second (the calculator runs at about 4.4)
 TIME = 30 * TPS
+BOXES.update({READY: text_sprite(["GET READY", "PRESS EXE"], BOXW, BOXH),
+              OVER: text_sprite(["TIME UP", "PRESS EXE"], BOXW, BOXH)})
 SPMAX, SP0 = 8, 4                   # speed in quarter frames a tick: 4 is a frame a tick
 SPINT = 8                           # ticks of spinning after a wall
 
@@ -200,7 +202,7 @@ class Game:
                 if lane and abs(s.px - LANEPX[lane]) < CATCH: s.got += 1
             s.n = (s.n + 1) % NFR
         s.t -= 1
-        if s.got >= need(s.round): s.round += 1; s.new_round()
+        if s.got >= need(s.round): s.round = min(9, s.round + 1); s.new_round()
         elif s.t == 0: s.state = OVER
     def santa_left(s):
         return EXTRA[s.n][0] + (s.px >> 4) - SP.W // 2
