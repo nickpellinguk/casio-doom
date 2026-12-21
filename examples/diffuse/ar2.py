@@ -7,7 +7,7 @@ Inputs for pixel (y, x), all in {-1, 0, +1} or small reals:
   position - y, x scaled to -1..1
 Network: 202 -> 192 -> 64 -> 1. Weights 5-level {-1, -0.5, 0, +0.5, +1} x a per layer, packed 3 per 7 bits (MODES=0,3 for float/ternary), trained with a straight-through
 estimator; float shadow weights only during training. Held-out score: bits per image (lower is better).
-usage: python3 examples/diffuse/ar2.py LABELS_CSV CLASS_DESCRIPTIONS_CSV [out.png]"""
+usage: python3 examples/diffuse/ar2.py LABELS_CSV CLASS_DESCRIPTIONS_CSV|- [out.png]"""
 import os, sys, csv, time, collections, numpy as np, cv2
 from numpy.lib.stride_tricks import sliding_window_view as swv
 sys.path.insert(0, os.path.dirname(__file__))
@@ -21,13 +21,14 @@ RULES = [("person", {"Person", "Man", "Woman", "Girl", "Boy", "Human face", "Hum
          ("food", {"Food", "Dish", "Cuisine", "Meal", "Baked goods", "Produce"}),
          ("plant", {"Plant", "Flower", "Flora", "Tree", "Petal"})]
 rng = np.random.default_rng(0)
+CTX_NOISE = float(os.environ.get("CTX_NOISE", 0))   # share of window pixels flipped while training (robustness to own mistakes)
 NAMES = {0: 'float', 3: '3-level', 5: '5-level'}
 
 def classes_for(ids, labels_csv, desc_csv):
-    names = {r[0]: r[1] for r in csv.reader(open(desc_csv, encoding="utf-8"))}
+    names = {r[0]: r[1] for r in csv.reader(open(desc_csv, encoding="utf-8")) if len(r) >= 2} if desc_csv and desc_csv != "-" else {}
     have = collections.defaultdict(set); idset = set(ids)
     for r in csv.DictReader(open(labels_csv)):
-        if r["ImageID"] in idset and float(r["Confidence"] or 0) >= 1: have[r["ImageID"]].add(names.get(r["LabelName"], ""))
+        if r["ImageID"] in idset and float(r["Confidence"] or 0) >= 1: have[r["ImageID"]].add(names.get(r["LabelName"]) or r.get("DisplayName") or "")
     out = []
     for i in ids:
         out.append(next((k for k, (c, s) in enumerate(RULES) if have[i] & s), len(CLASSES) - 1))
@@ -133,7 +134,9 @@ if __name__ == "__main__":
         net = TMLP(x0.shape[1], tuple(int(h) for h in os.environ.get("HIDDEN", "192,64").split(","))); t0 = time.time(); ls = []
         for k in range(steps):
             i = rng.choice(train_i, 512); ys = rng.integers(0, H, 512); xs = rng.integers(0, W, 512)
-            ls.append(net.step(features(LW, TH, cls, i, ys, xs), imgs[i, ys, xs].astype(np.float32),
+            f = features(LW, TH, cls, i, ys, xs)
+            if CTX_NOISE: f[:, :LOC.sum()] *= np.where(rng.random((len(i), LOC.sum())) < CTX_NOISE, -1, 1)   # flip some drawn pixels
+            ls.append(net.step(f, imgs[i, ys, xs].astype(np.float32),
                                lr=2e-3 if k < steps * 0.7 else 4e-4))
             if (k + 1) % (steps // 4) == 0: print(f"  {NAMES[quant]} step {k+1}: loss {np.mean(ls[-1000:]):.4f} {time.time()-t0:.0f}s", flush=True)
         bpi = bits_per_image(net, LW, TH, cls, imgs, test); results[quant] = (net, bpi)
