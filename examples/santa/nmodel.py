@@ -9,7 +9,8 @@ the screen column of the trench centre at Santa's depth, the bend's throw, and t
 
 The game, all integers:
   rounds      round r: collect 10 + 2(r-1) presents in 25 s (TPS ticks a second); a box before each
-              round (EXE starts it); time up ends the game (EXE goes back to round 1)
+              round (EXE starts it); time up ends the game (EXE goes back to the title page)
+  title       the name, Santa turning round on his skidoo, PRESS EXE; EXE goes to round 1
   sp          speed, 0-8 quarter frames a tick: UP adds one, DOWN takes one; bends throw harder faster
   px, vx      Santa's offset from the trench centre and his speed, in 1/16 pixel at his depth
   each tick   vx += throw * sp/4 + steer * ACC;  vx -= vx >> 3;  px += vx;  a wall stops him dead
@@ -156,7 +157,7 @@ def hud_right(g): return hud_text(f"{g.got:2d}/{need(g.round):2d}"[-5:], HUD_R[0
 
 # ---------------------------------------------------------------- the game
 
-READY, RUN, OVER = 0, 1, 2
+READY, RUN, OVER, TITLE = 0, 1, 2, 3
 TPS = 4                             # ticks a second (the calculator runs at about 4.4)
 TIME = 25 * TPS
 SPMAX, SP0 = 8, 4                   # speed in quarter frames a tick: 4 is a frame a tick
@@ -165,10 +166,14 @@ SPINT = 8                           # ticks of spinning after a wall
 class Game:
     def __init__(s): s.reset()
     def reset(s):
-        s.round = 1; s.n = 0; s.new_round()
+        s.round = 1; s.n = 0; s.new_round(); s.state = TITLE; s.spin = 0
     def new_round(s):
         s.state = READY; s.px = 0; s.vx = 0; s.sp = SP0; s.q = 0; s.got = 0; s.spin = 0; s.t = TIME
     def tick(s, keys):
+        if s.state == TITLE:
+            s.spin += 1
+            if keys & K_EXE: s.new_round()
+            return
         if s.state == OVER:
             if keys & K_EXE: s.reset()
             return
@@ -219,7 +224,31 @@ def gifts_drawn(n):
         if lane: out.append(gift_place(ph * 16 + i, lane, bx[i - 2], rings[i][0]))
     return out
 
+def big_text(img, text, y):
+    """Black text at twice size, centred, on row y."""
+    x = (W - (8 * len(text) - 2)) // 2
+    for ch in text:
+        if ch != " ": img[y:y + 10, x:x + 6][np.kron(glyph(ch), np.ones((2, 2), bool))] = 1
+        x += 8
+
+def small_text(img, text, y):
+    x = (W - (4 * len(text) - 1)) // 2
+    for ch in text:
+        if ch != " ": img[y:y + 5, x:x + 3][glyph(ch)] = 1
+        x += 4
+
+def title(g):
+    """White page: the name at twice size, Santa turning round on his skidoo, PRESS EXE (blinking)."""
+    img = np.zeros((H, W), np.uint8)
+    big_text(img, "SANTA'S", 2); big_text(img, "SKIDOO RUN", 14)
+    img[26:51, 30:66] = 0; img[50, 34:62] = 1                  # Santa's patch of snow, a shadow line
+    ink, sol = SP.SPIN[g.spin // 2 % 4]
+    comp(img, ink, sol, 48 - SP.W // 2, 50 - ink.shape[0])
+    if g.spin & 4: small_text(img, "PRESS EXE", 56)
+    return img
+
 def draw(g):
+    if g.state == TITLE: return title(g)
     img = P.reference(g.n).astype(np.uint8)
     for x, y, sz in gifts_drawn(g.n): comp(img, *GSPR[sz], x, y)
     ink, sol = SP.SPIN[(g.spin + 3) // 2 % 4 if g.spin else 0]   # a full turn and a bit, ending facing away
@@ -232,6 +261,7 @@ def draw(g):
 
 def bot_keys(g, rng):
     """A stand-in player: heads for the next present, eases off on sharp bends, sloppy now and then."""
+    if g.state == TITLE: return K_EXE if g.spin > 30 else 0
     if g.state != RUN: return K_EXE if rng.random() < 0.15 else 0
     want = 0
     for i in range(2, 9):
