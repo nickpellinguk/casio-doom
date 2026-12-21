@@ -10,7 +10,7 @@ usage: python3 examples/diffuse/proto.py [ar|mask|flip|all] [samples.png]"""
 import os, sys, time, numpy as np, cv2
 from numpy.lib.stride_tricks import sliding_window_view as swv
 W, H, R, K = 95, 63, 5, 5                  # image; window radius (11x11); AR rows above / half width
-CORPUS = os.path.join(os.path.dirname(__file__), "..", "..", "out", "corpus")
+CORPUS = os.environ.get("CORPUS") or os.path.join(os.path.dirname(__file__), "..", "..", "out", "corpus")
 rng = np.random.default_rng(0)
 
 def load(limit=None):

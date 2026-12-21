@@ -27,7 +27,7 @@ def classes_for(ids, labels_csv, desc_csv):
     names = {r[0]: r[1] for r in csv.reader(open(desc_csv, encoding="utf-8"))}
     have = collections.defaultdict(set); idset = set(ids)
     for r in csv.DictReader(open(labels_csv)):
-        if r["ImageID"] in idset and r["Confidence"] == "1": have[r["ImageID"]].add(names.get(r["LabelName"], ""))
+        if r["ImageID"] in idset and float(r["Confidence"] or 0) >= 1: have[r["ImageID"]].add(names.get(r["LabelName"], ""))
     out = []
     for i in ids:
         out.append(next((k for k, (c, s) in enumerate(RULES) if have[i] & s), len(CLASSES) - 1))
@@ -130,7 +130,7 @@ if __name__ == "__main__":
     for quant in modes:
         TMLP.quant = quant
         x0 = features(LW, TH, cls, train_i[:2], np.zeros(2, int), np.zeros(2, int))
-        net = TMLP(x0.shape[1], (192, 64)); t0 = time.time(); ls = []
+        net = TMLP(x0.shape[1], tuple(int(h) for h in os.environ.get("HIDDEN", "192,64").split(","))); t0 = time.time(); ls = []
         for k in range(steps):
             i = rng.choice(train_i, 512); ys = rng.integers(0, H, 512); xs = rng.integers(0, W, 512)
             ls.append(net.step(features(LW, TH, cls, i, ys, xs), imgs[i, ys, xs].astype(np.float32),
