@@ -32,4 +32,7 @@ if __name__ == "__main__":
     cols = 3; tiles += [np.full_like(tiles[0], 255)] * (-len(tiles) % cols)
     rows = [np.hstack(tiles[k:k + cols]) for k in range(0, len(tiles), cols)]
     for j in range(0, len(rows), 8): cv2.imwrite(os.path.join(out, f"busy-{j // 8 + 1}.png"), np.vstack(rows[j:j + 8]))
+    acc = os.path.join(out, "accepted"); os.makedirs(acc, exist_ok=True)
+    for sc, n, _, b in res:
+        if sc <= LIMIT: cv2.imwrite(os.path.join(acc, os.path.splitext(n)[0] + ".png"), np.where(b, 0, 255).astype(np.uint8))
     print(f"{len(res)} photos, {sum(s <= LIMIT for s, *_ in res)} accepted at busy <= {LIMIT}")
