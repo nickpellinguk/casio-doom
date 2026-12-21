@@ -21,6 +21,7 @@ RULES = [("person", {"Person", "Man", "Woman", "Girl", "Boy", "Human face", "Hum
          ("food", {"Food", "Dish", "Cuisine", "Meal", "Baked goods", "Produce"}),
          ("plant", {"Plant", "Flower", "Flora", "Tree", "Petal"})]
 rng = np.random.default_rng(0)
+NAMES = {0: 'float', 3: '3-level', 5: '5-level'}
 
 def classes_for(ids, labels_csv, desc_csv):
     names = {r[0]: r[1] for r in csv.reader(open(desc_csv, encoding="utf-8"))}
@@ -49,11 +50,28 @@ def thumbs(v):                              # (N,H,W) -> (N,H,96): thumbnail of 
             out[:, y, by] = cum[:, min(y, hi)] - cum[:, min(y, lo)]
     return (out / 64).reshape(len(v), H, 96)
 
+def q5(w):
+    """5 levels {-1, -0.5, 0, +0.5, +1} x a per layer; a chosen (grid search) to minimise squared error."""
+    best = None
+    for a in np.abs(w).mean() * np.linspace(1.0, 4.0, 13):
+        q = np.clip(np.round(w / a * 2), -2, 2) / 2 * a; e = float(((q - w) ** 2).sum())
+        if best is None or e < best[0]: best = (e, a, q)
+    return best[2].astype(np.float32), best[1]
+
+def pack5(levels):
+    """levels in {-2..2} (= -1..+1 in halves), flattened; three per 7-bit code (5^3 = 125 <= 128)."""
+    l = np.asarray(levels).ravel() + 2; l = np.concatenate([l, np.full(-len(l) % 3, 2)])
+    return (l[0::3] + 5 * l[1::3] + 25 * l[2::3]).astype(np.uint8)
+
+def unpack5(codes, n):
+    c = codes.astype(int); return np.stack([c % 5, c // 5 % 5, c // 25], 1).ravel()[:n] - 2
+
 class TMLP(PR.MLP):
-    """MLP whose forward pass uses ternary weights (straight-through estimator)."""
-    quant = True
+    """MLP whose forward pass uses quantised weights (straight-through estimator): quant = 0 (float), 3 or 5 levels."""
+    quant = 3
     def q(s, w):
         if not s.quant: return w
+        if s.quant == 5: return q5(w)[0]
         t = 0.7 * np.abs(w).mean(); m = np.abs(w) > t
         a = np.abs(w[m]).mean() if m.any() else 0.0
         return (np.sign(w) * m * a).astype(np.float32)
@@ -108,7 +126,8 @@ if __name__ == "__main__":
     V = PR.enc(imgs); LW = local_windows(V); TH = thumbs(V)
     perm = rng.permutation(len(imgs)); test, train_i = perm[:60], perm[60:]
     steps = int(os.environ.get("STEPS", 40000)); results = {}
-    for quant in (False, True):
+    modes = [int(m) for m in os.environ.get("MODES", "0,3,5").split(",")]
+    for quant in modes:
         TMLP.quant = quant
         x0 = features(LW, TH, cls, train_i[:2], np.zeros(2, int), np.zeros(2, int))
         net = TMLP(x0.shape[1], (192, 64)); t0 = time.time(); ls = []
@@ -116,11 +135,17 @@ if __name__ == "__main__":
             i = rng.choice(train_i, 512); ys = rng.integers(0, H, 512); xs = rng.integers(0, W, 512)
             ls.append(net.step(features(LW, TH, cls, i, ys, xs), imgs[i, ys, xs].astype(np.float32),
                                lr=2e-3 if k < steps * 0.7 else 4e-4))
-            if (k + 1) % (steps // 4) == 0: print(f"  {'2-bit' if quant else 'float'} step {k+1}: loss {np.mean(ls[-1000:]):.4f} {time.time()-t0:.0f}s", flush=True)
+            if (k + 1) % (steps // 4) == 0: print(f"  {NAMES[quant]} step {k+1}: loss {np.mean(ls[-1000:]):.4f} {time.time()-t0:.0f}s", flush=True)
         bpi = bits_per_image(net, LW, TH, cls, imgs, test); results[quant] = (net, bpi)
-        print(f"  {'2-bit' if quant else 'float'}: {net.nweights()} weights, held-out {bpi:.0f} bits/image", flush=True)
-        np.savez(os.path.join(PR.CORPUS, "..", f"ar2-{'q' if quant else 'f'}.npz"), *net.W, *net.b)
-    TMLP.quant = True; net = results[True][0]
+        print(f"  {NAMES[quant]}: {net.nweights()} weights, held-out {bpi:.0f} bits/image", flush=True)
+        np.savez(os.path.join(PR.CORPUS, "..", f"ar2-{quant}.npz"), *net.W, *net.b)
+    best = min(results, key=lambda m: results[m][1] if m else 1e9); TMLP.quant = best; net = results[best][0]
+    if best == 5:                                        # check the 7-bits-per-3-weights packing round-trips
+        nbytes = 0
+        for w in net.W:
+            q, a = q5(w); lv = np.round(q / a * 2).astype(int); code = pack5(lv)
+            assert (unpack5(code, lv.size) == lv.ravel()).all(); nbytes += len(code) * 7 / 8
+        print(f"  5-level packed: {nbytes / 1024:.1f} KB of weights (7 bits per 3)", flush=True)
     rows = []
     for k, c in enumerate(CLASSES):
         s = sample(net, 5, np.full(5, k))
