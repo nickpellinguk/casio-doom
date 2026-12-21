@@ -8,7 +8,7 @@ the screen column of the trench centre at Santa's depth, the bend's throw, and t
 2-8 (where presents sit).
 
 The game, all integers:
-  rounds      round r: collect 10 + 2(r-1) presents in 25 s (TPS ticks a second); a box before each
+  rounds      round r: collect 10 + 2(r-1) presents in 30 s (TPS ticks a second); a box before each
               round (EXE starts it); time up ends the game (EXE goes back to the title page)
   title       the name, Santa turning round on his skidoo, PRESS EXE; EXE goes to round 1
   sp          speed, 0-8 quarter frames a tick: UP adds one, DOWN takes one; bends throw harder faster
@@ -159,7 +159,7 @@ def hud_right(g): return hud_text(f"{g.got:2d}/{need(g.round):2d}"[-5:], HUD_R[0
 
 READY, RUN, OVER, TITLE = 0, 1, 2, 3
 TPS = 4                             # ticks a second (the calculator runs at about 4.4)
-TIME = 25 * TPS
+TIME = 30 * TPS
 SPMAX, SP0 = 8, 4                   # speed in quarter frames a tick: 4 is a frame a tick
 SPINT = 8                           # ticks of spinning after a wall
 
