@@ -239,11 +239,21 @@ def small_text(img, text, y):
         if ch != " ": img[y:y + 5, x:x + 3][glyph(ch)] = 1
         x += 4
 
+_r = random.Random(12)
+FLAKES = [(_r.randint(2, 93), _r.randint(0, 63), 1 + i // 8) for i in range(16)]   # x, y, rows a tick
+WOB = [0, 0, 1, 1, 1, 1, 0, 0, 0, 0, -1, -1, -1, -1, 0, 0]                        # the drift, by tick
+
+def snow(img, spin):
+    """Snowflakes, one black pixel each, falling 1 or 2 rows a tick and drifting from side to side."""
+    for i, (x, y, v) in enumerate(FLAKES):
+        img[(y + spin * v) & 63, x + WOB[(spin + 3 * i) & 15]] = 1
+
 def title(g):
-    """White page: the name at twice size, Santa turning round on his skidoo, PRESS EXE (blinking)."""
+    """White page: the name at twice size, falling snow, Santa turning round on his skidoo, PRESS EXE (blinking)."""
     img = np.zeros((H, W), np.uint8)
     big_text(img, "SANTA'S", 2); big_text(img, "SKIDOO RUN", 14)
-    img[26:51, 30:66] = 0; img[50, 34:62] = 1                  # Santa's patch of snow, a shadow line
+    img[50, 34:62] = 1                                         # a shadow line
+    snow(img, g.spin & 255)
     ink, sol = SP.SPIN[g.spin // 2 % 4]
     comp(img, ink, sol, 48 - SP.W // 2, 50 - ink.shape[0])
     if g.spin & 4: small_text(img, "PRESS EXE", 56)

@@ -134,6 +134,10 @@ def tables():
             pl.append((x0, x1 - x0, 0x40 + b, key))
         trecs[name] = pl
     t["_TREC"] = trecs
+    t["HX"] = bytes(4 * j if j < 6 else N.HUD_R[1] + 4 * (j - 6) for j in range(11))
+    t["FX"] = bytes(x for x, _, _ in N.FLAKES); t["FY"] = bytes(y for _, y, _ in N.FLAKES)
+    t["FW"] = bytes(3 * i & 15 for i in range(len(N.FLAKES))); t["WOB"] = bytes(w & 0xFF for w in N.WOB)
+    assert [v for _, _, v in N.FLAKES] == [1] * 8 + [2] * 8
     return t
 
 
@@ -435,8 +439,39 @@ def emit_title(a):
     a.movrr0(0x11, 0x46); a.movrr(T, 0x11); a.an(T, 4); a.jmp("ti_nb", cc="NZ", neg=True)
     a.ld(0x44, ADDR["TR1"] & 0xFF); a.ld(0x45, ADDR["TR1"] >> 8); recs(a, 0x44, 0x45)
     a.label("ti_nb")
+    emit_snow(a)
+    a.ldw(1, VAR + V_SPIN); a.ldm(0x46, 0x46, ireg=1)
     a.movrr0(0x11, 0x46); a.addrr(0x46, 0x11); a.an(0x46, 0x0C)  # 4 view, view = spin >> 1 & 3
     santa(a, "TV", TSX, TABS["_TVB"])
+
+
+SNB = 0x41B0                          # a snowflake's patch: (keep, ink)
+HUDB = 0x41B4                         # the HUD's 11 character cells
+
+
+def emit_snow(a):
+    """nmodel.snow: per flake y = (y0 + spin v) & 63, x = x0 + WOB[(spin + 3i) & 15], a 1-column patch.
+    Flakes 0-7 fall a row a tick, 8-15 two. Bank 1: $46 spin, $47 the flake, $48-$4B scratch."""
+    T = 0x57
+    a.ldw(1, VAR + V_SPIN); a.ldm(0x46, 0x46, ireg=1); a.ld(0x47, 0)
+    a.label("sn_l")
+    a.movrr0(0x10, 0x47)
+    tab(a, 0x48, "FY", 0x10); a.movrr0(0x11, 0x46); a.addrr(0x48, 0x11)        # y0 + spin
+    a.movrr(T, 0x10); a.sb(T, 8); a.jmp("sn_v1", cc="C")
+    a.addrr(0x48, 0x11)                                                        # + spin again
+    a.label("sn_v1"); a.an(0x48, 63)
+    tab(a, 0x49, "FW", 0x10); a.addrr(0x49, 0x11); a.an(0x49, 15)              # (spin + 3i) & 15
+    a.movrr0(0x12, 0x49); tab(a, 0x49, "WOB", 0x12)
+    tab(a, 0x4A, "FX", 0x10); a.movrr0(0x12, 0x49); a.addrr(0x4A, 0x12)       # x
+    a.movrr0(0x12, 0x48)
+    a.ldw(1, FL.ROWHI); a.ld_ro(0x4B, 0x12, ireg=1)                            # the band
+    a.ldw(1, FL.ROWHI + 192); a.ld_ro(0x49, 0x12, ireg=1)                      # the bit
+    a.movrr0(0x13, 0x49); a.movrr(0x48, 0x13); a.xr(0x48, 0xFF)               # keep = ~bit
+    a.ldw(2, SNB - 1); a.stm(0x48, 0x49, ireg=2)
+    a.ldw(1, SNB)
+    a.movrr0(0x18, 0x4A); a.ld0(0x19, 1); a.movrr0(0x1A, 0x4B)
+    a.cal("patch")
+    a.sb(0x47, 0xFF); a.movrr0(0x10, 0x47); a.movrr(T, 0x10); a.sb(T, len(N.FLAKES)); a.jmp("sn_l", cc="NZ")
 
 
 def santa(a, name, x, band0, xreg=None):
@@ -467,17 +502,20 @@ def emit_overlays(a):
     a.movrr0(0x10, 0x4F); tab(a, 0x46, "SPF4", 0x10)
     santa(a, "SV", 0, TABS["_SVB"], xreg=0x08)
     # the HUD: R, round, blank, seconds (2), blank | got (2), /, need (2)
-    a.ldw(1, VAR + V_ROUND); a.ldm(0x48, 0x4A, ireg=1)         # round, got, t
-    cells = []
-    a.ld(0x40, HUD_CHARS.index("R")); a.movrr0(0x11, 0x48); a.movrr(0x41, 0x11); a.ld(0x42, 10)
-    a.movrr0(0x10, 0x4A); tab(a, 0x43, "STN", 0x10); tab(a, 0x44, "SUN", 0x10); a.ld(0x45, 10)
-    a.movrr0(0x10, 0x49); tab(a, 0x46, "GTN", 0x10); tab(a, 0x47, "GUN", 0x10); a.ld(0x4C, HUD_CHARS.index("/"))
-    a.movrr0(0x10, 0x48); tab(a, 0x4D, "NTN", 0x10); tab(a, 0x4E, "NUN", 0x10)
-    for j, r in enumerate((0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x4C, 0x4D, 0x4E)):
-        x = 4 * j if j < 6 else N.HUD_R[1] + 4 * (j - 6)
-        a.movrr0(0x10, r); tab(a, 0x48, "CL", 0x10); tab(a, 0x49, "CH", 0x10)
-        a.movrr0(0x39, 0x48); a.movrr0(0x11, 0x49); a.movrr(0x79, 0x11)
-        a.ld0(0x18, x); a.ld0(0x19, 4); a.ld0(0x1A, 0x40); a.cal("patch")
+    a.ldw(1, VAR + V_ROUND); a.ldm(0x50, 0x52, ireg=1)         # round, got, t
+    a.ld(0x40, HUD_CHARS.index("R")); a.movrr0(0x11, 0x50); a.movrr(0x41, 0x11); a.ld(0x42, 10)
+    a.movrr0(0x10, 0x52); tab(a, 0x43, "STN", 0x10); tab(a, 0x44, "SUN", 0x10); a.ld(0x45, 10)
+    a.movrr0(0x10, 0x51); tab(a, 0x46, "GTN", 0x10); tab(a, 0x47, "GUN", 0x10); a.ld(0x48, HUD_CHARS.index("/"))
+    a.movrr0(0x10, 0x50); tab(a, 0x49, "NTN", 0x10); tab(a, 0x4A, "NUN", 0x10)
+    a.ldw(2, HUDB - 1); a.stm(0x40, 0x47, ireg=2); a.stm(0x48, 0x4A, ireg=2)
+    a.ld(0x4C, 0)
+    a.label("o_hl")
+    a.movrr0(0x10, 0x4C)
+    a.ldw(1, HUDB); a.ld_ro(0x4D, 0x10, ireg=1); tab(a, 0x4E, "HX", 0x10); a.movrr0(0x18, 0x4E)
+    a.movrr0(0x10, 0x4D); tab(a, 0x48, "CL", 0x10); tab(a, 0x49, "CH", 0x10)
+    a.movrr0(0x39, 0x48); a.movrr0(0x11, 0x49); a.movrr(0x79, 0x11)
+    a.ld0(0x19, 4); a.ld0(0x1A, 0x40); a.cal("patch")
+    a.sb(0x4C, 0xFF); a.movrr0(0x10, 0x4C); a.movrr(0x57, 0x10); a.sb(0x57, 11); a.jmp("o_hl", cc="NZ")
     # the box: GET READY or TIME UP
     w = N.BOXW
     a.ldw(1, VAR + V_STATE); a.ldm(0x44, 0x44, ireg=1)
