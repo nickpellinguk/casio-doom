@@ -96,7 +96,7 @@ def figure(rgb, iters=5, inset=0.08):
     if not 0.03 < f.mean() < 0.97: return np.ones((H, W), bool)
     return f
 
-GROUND_BUSY = 0.045
+GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
 def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
