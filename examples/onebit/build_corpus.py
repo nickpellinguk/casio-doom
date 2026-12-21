@@ -10,6 +10,13 @@ outputs in OUT_DIR:
   accepted/<ImageID>.png   corpus images (95x63, black = 0)
   scores.csv               ImageID,busy,accepted   (every photo tried; failed downloads have busy = -1)
   credits.csv              ImageID,License,Author,OriginalLandingURL   (accepted photos only, CC BY 2.0 attribution)
+  labels.csv               ImageID,LabelName,DisplayName,Source,Confidence   (with --labels; accepted photos only,
+                           positive labels only: human-verified Confidence 1, machine labels at >= --min-conf)
+
+image-level labels (optional, Open Images 2018_04 files, streamed so the 1-3 GB train files are fine):
+  --labels FILE [FILE ...]  e.g. validation-annotations-human-imagelabels.csv validation-annotations-machine-imagelabels.csv
+  --classes FILE            class-descriptions.csv (LabelName -> readable name)
+  --labels-only             skip downloading; just (re)build labels.csv for photos already accepted in OUT_DIR
 """
 import argparse, csv, os, sys, time, urllib.request, multiprocessing as mp
 import cv2, numpy as np
@@ -41,12 +48,38 @@ def work(row):
     except Exception as e:
         return row, -1.0, False
 
+def attach_labels(out, files, classes, min_conf):
+    """Stream the label files, keep positive labels for accepted photos, write labels.csv (rebuilt from scratch)."""
+    acc = set()
+    with open(os.path.join(out, "scores.csv")) as f:
+        acc = {r["ImageID"] for r in csv.DictReader(f) if r["accepted"] == "1"}
+    names = {}
+    if classes:
+        with open(classes, newline="", encoding="utf-8") as f:
+            names = {r[0]: r[1] for r in csv.reader(f) if len(r) >= 2}
+    n, imgs = 0, set()
+    with open(os.path.join(out, "labels.csv"), "w", newline="", encoding="utf-8") as fo:
+        w = csv.writer(fo); w.writerow(["ImageID", "LabelName", "DisplayName", "Source", "Confidence"])
+        for path in files:
+            with open(path, newline="", encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    if r["ImageID"] not in acc: continue
+                    c = float(r["Confidence"])
+                    if c <= 0 or (r["Source"] == "machine" and c < min_conf): continue
+                    w.writerow([r["ImageID"], r["LabelName"], names.get(r["LabelName"], ""), r["Source"], r["Confidence"]])
+                    n += 1; imgs.add(r["ImageID"])
+    print(f"labels: {n} labels on {len(imgs)} of {len(acc)} accepted images", flush=True)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("csv"); ap.add_argument("out")
     ap.add_argument("--workers", type=int, default=max(1, os.cpu_count() - 2))
     ap.add_argument("--limit", type=int, default=0); ap.add_argument("--keep-photos", action="store_true")
+    ap.add_argument("--labels", nargs="*", default=[]); ap.add_argument("--classes")
+    ap.add_argument("--min-conf", type=float, default=0.7); ap.add_argument("--labels-only", action="store_true")
     a = ap.parse_args()
+    if a.labels_only:
+        attach_labels(a.out, a.labels, a.classes, a.min_conf); return
     os.makedirs(os.path.join(a.out, "accepted"), exist_ok=True)
     if a.keep_photos: os.makedirs(os.path.join(a.out, "photos"), exist_ok=True)
     sp, cp = os.path.join(a.out, "scores.csv"), os.path.join(a.out, "credits.csv")
@@ -70,6 +103,7 @@ def main():
                 fs.flush(); fc.flush(); r = n / (time.time() - t0)
                 print(f"{n}/{len(rows)}  accepted {acc}  failed {fail}  {r:.1f}/s  eta {(len(rows) - n) / r / 3600:.1f} h", flush=True)
     print(f"done: {n} tried, {acc} accepted, {fail} failed", flush=True)
+    if a.labels: attach_labels(a.out, a.labels, a.classes, a.min_conf)
 
 if __name__ == "__main__":
     main()
