@@ -1,0 +1,217 @@
+"""Santa's Skidoo Run: the integer model of the native build (native.py checks the calculator against it,
+pixel for pixel).
+
+The trench is the trench demo's (examples/trench/player.py): per frame a stream gives each ring's bend
+offset, the calculator places the rings, toggles the panels' edges and XOR-fills them. Here the path only
+bends left and right (no roll, no dips) and loops every NFR frames. The stream also carries, per frame,
+the screen column of the trench centre at Santa's depth, the bend's throw, and the centre column of rings
+2-8 (where presents sit).
+
+The game, all integers:
+  px, vx      Santa's offset from the trench centre and his speed, in 1/16 pixel at his depth
+  each tick   vx += throw + steer * ACC;  vx -= vx >> 3;  px += vx;  a wall stops him, halves and turns vx
+              round, and costs a heart (then 12 ticks of grace, Santa flickering)
+  presents    ring r (of the loop's 48) holds GIFT[r]: none or a lane; it reaches Santa on the 4th frame
+              of its ring step, and is collected if |px - lane| < CATCH
+  game over   no hearts: a box; EXE starts again
+Pictures: the trench, then the presents far to near, Santa, the HUD (hearts, presents collected), the box.
+Each is a sprite of (ink, solid) pixels composited over what is there.
+"""
+import math, os, random, sys
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, os.pardir, "trench"), os.path.join(HERE, os.pardir, "minibox")]
+import trench as T
+_argv = sys.argv; sys.argv = sys.argv[:1]
+import player as P
+sys.argv = _argv
+import shell as SH
+import sprite as SP
+
+W, H = 96, 64
+NFR = P.NFR                         # 192 frames: 48 ring steps of 4
+NRING = P.NRING
+LOOP = NFR * T.SPEED                # the path's period, in trench units
+ZP = 2.0                            # Santa's depth
+KZ = T.FOCAL / ZP                   # pixels a trench unit at his depth
+ACC, CATCH, GRACE, HEARTS = 7, 13 * 16, 12, 5
+GTHROW = 70.0                       # throw per unit of curvature, 1/16 px a tick
+LANES = [0, -22, -11, 0, 11, 22]    # lane 1-5 in 1/16 trench units (0: no present)
+SANTA_BOT = 60                      # Santa's lowest row
+K_L, K_R, K_EXE = 1, 2, 16
+
+def bend(s):
+    w = 2 * math.pi / LOOP
+    return 6.0 * math.sin(w * s) + 0.45 * math.sin(3 * w * s + 1.0)
+
+def curve(s, h=0.25): return (bend(s + h) - 2 * bend(s) + bend(s - h)) / (h * h)
+
+def frame_data(n):
+    """(ph, parity, [(a, ox, oy)] per ring) for frame n: the trench player's stream, bends only."""
+    s0 = (n % NFR) * T.SPEED; ph = n % 4; h = 0.05
+    x0 = bend(s0); dx0 = (bend(s0 + h) - x0) / h
+    rings = []
+    for z in P.zs(ph):
+        ox = bend(s0 + z) - x0 - dx0 * z
+        rings.append((0, max(-120, min(120, round(ox * 16))), 0))
+    return ph, ((n % NFR) // 4 - 1) & 1, rings
+
+P.frame_data = frame_data           # the trench player's reference now draws this path
+KW, KT, KD, KO = P.slot_tables()
+
+def bx_of(k, ox): return ((KO[k] * ((ox & 0xFF) ^ 0x80)) >> 4) + 48 - 8 * KO[k]
+
+def extras(n):
+    """Santa's centre column, the throw, and the centre column of rings 2-8."""
+    s0 = (n % NFR) * T.SPEED; h = 0.05; x0 = bend(s0); dx0 = (bend(s0 + h) - x0) / h
+    sx = 48 + round(KZ * (bend(s0 + ZP) - x0 - dx0 * ZP))
+    thr = max(-127, min(127, round(-GTHROW * curve(s0 + ZP))))
+    ph, _, rings = frame_data(n)
+    bx = [bx_of(ph * 16 + i, rings[i][1]) for i in range(2, 9)]
+    for v in [sx] + bx: assert -128 <= v < 128 + 96
+    return sx, thr, bx
+
+def gift_table(seed=7):
+    rng = random.Random(seed); g = [0] * (NFR // 4); r = 6
+    while r < len(g) - 1: g[r] = rng.randint(1, 5); r += rng.randint(3, 5)
+    return g
+
+GIFT = gift_table()
+LANEPX = [round(l * KZ) for l in LANES]       # a lane at Santa's depth, 1/16 px
+
+# ---------------------------------------------------------------- sprites: (ink, solid), top-left origin
+
+def present_sprite(s):
+    """A present s pixels square: black box, white rim and ribbon, a white bow on top when big."""
+    ink = np.zeros((s + 4, s + 2), np.uint8); sol = np.zeros_like(ink, bool)
+    for r in range(-1, s + 1):
+        for c in range(-1, s + 1):
+            edge = r in (-1, s) or c in (-1, s); rib = s >= 5 and (r == s // 2 or c == s // 2)
+            ink[r + 3, c + 1] = 0 if edge or rib else 1; sol[r + 3, c + 1] = True
+    if s >= 5:
+        for c in (-1, 1): sol[0, s // 2 + 1 + c] = True
+    return ink, sol
+
+def gift_size(k): return max(2, min(10, round(KO[k] * 0.45)))
+GSPR = {s: present_sprite(s) for s in range(2, 11)}
+def gift_place(k, lane, bx):
+    """(left column, top row, size) of a present on ring slot k."""
+    s = gift_size(k); ink, _ = GSPR[s]
+    fy = 30 + 2 * KD[k]
+    gx = bx + round(KO[k] * LANES[lane] / 16)
+    return gx - ink.shape[1] // 2, fy - ink.shape[0] + 1, s
+
+HEART = np.array([[0, 1, 0, 1, 0], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [0, 1, 1, 1, 0], [0, 0, 1, 0, 0]], bool)
+
+def glyph(ch):
+    g = np.zeros((5, 3), bool)
+    for cx, col in enumerate(SH.glyph_cols(ch)):
+        for r in range(5): g[r, cx] = col >> r & 1
+    return g
+
+def text_sprite(lines, w, h):
+    """White text on a black box, w x h, lines centred."""
+    ink = np.ones((h, w), np.uint8); sol = np.ones((h, w), bool)
+    for i, s in enumerate(lines):
+        x = (w - (4 * len(s) - 1)) // 2; y = 2 + 7 * i
+        for ch in s:
+            ink[y:y + 5, x:x + 3][glyph(ch)] = 0; x += 4
+    return ink, sol
+
+BOX = text_sprite(["GAME OVER", "PRESS EXE"], 72, 16)
+BOXX, BOXY = 12, 24
+HUD_H = (36, 0)                     # hearts patch: 36 columns from column 0
+HUD_S = (16, 80)                    # score patch: 16 columns from column 80
+
+def hud_hearts(hearts):
+    ink = np.ones((7, HUD_H[0]), np.uint8); ink[7 - 1:, :] = 1
+    for i in range(HEARTS):
+        for r in range(5):
+            for c in range(5):
+                if HEART[r, c]: ink[1 + r, 1 + 7 * i + c] = 0 if i < hearts else (r + c) % 2
+    return ink
+
+def hud_score(got):
+    ink = np.ones((7, HUD_S[0]), np.uint8)
+    for j, ch in enumerate(f"{got:3d}"):
+        if ch != " ": ink[1:6, 3 + 4 * j:6 + 4 * j][glyph(ch)] = 0
+    return ink
+
+# ---------------------------------------------------------------- the game
+
+class Game:
+    def __init__(s): s.reset()
+    def reset(s):
+        s.n = 0; s.px = 0; s.vx = 0; s.hearts = HEARTS; s.got = 0; s.hit = 0; s.over = False
+    def tick(s, keys):
+        if s.over:
+            if keys & K_EXE: s.reset()
+            return
+        steer = (1 if keys & K_R else 0) - (1 if keys & K_L else 0)
+        sx, thr, _ = EXTRA[s.n]
+        s.vx += thr + steer * ACC
+        s.vx -= s.vx >> 3
+        s.px += s.vx
+        if s.hit: s.hit -= 1
+        lim = LIM
+        if s.px > lim or s.px < -lim:
+            s.px = lim if s.px > 0 else -lim
+            s.vx = -(s.vx >> 1)
+            if s.hit == 0: s.hearts -= 1; s.hit = GRACE
+        if s.n % 4 == 3:
+            lane = GIFT[(s.n // 4 + 2) % len(GIFT)]
+            if lane and abs(s.px - LANEPX[lane]) < CATCH: s.got = min(999, s.got + 1)
+        s.n = (s.n + 1) % NFR
+        if s.hearts == 0: s.over = True
+    def santa_left(s):
+        return EXTRA[s.n][0] + (s.px >> 4) - SP.W // 2
+
+LIM = round((T.TW * KZ - SP.W // 2 - 1) * 16)
+EXTRA = [extras(n) for n in range(NFR)]
+
+def comp(img, ink, sol, x, y):
+    h, w = ink.shape
+    for r in range(h):
+        for c in range(w):
+            if sol[r, c] and 0 <= x + c < W and 0 <= y + r < H: img[y + r, x + c] = ink[r, c]
+
+def gifts_drawn(n):
+    """The presents in view at frame n, far to near: (left, top, size)."""
+    ph = n % 4; out = []
+    _, _, bx = EXTRA[n]
+    for i in range(8, 1, -1):
+        if i == 2 and ph == 3: continue
+        lane = GIFT[(n // 4 + i) % len(GIFT)]
+        if lane: out.append(gift_place(ph * 16 + i, lane, bx[i - 2]))
+    return out
+
+def draw(g):
+    img = P.reference(g.n).astype(np.uint8)
+    for x, y, s in gifts_drawn(g.n): comp(img, *GSPR[s], x, y)
+    if not g.hit & 2: comp(img, SP.INK, SP.SOLID, g.santa_left(), SANTA_BOT - SP.INK.shape[0] + 1)
+    img[0:7, 0:HUD_H[0]] = hud_hearts(g.hearts)
+    img[0:7, HUD_S[1]:HUD_S[1] + HUD_S[0]] = hud_score(g.got)
+    if g.over: comp(img, *BOX, BOXX, BOXY)
+    return img
+
+def bot_keys(g, rng):
+    """A stand-in player: heads for the next present, leans against the throw, sloppy now and then."""
+    if g.over: return K_EXE
+    want = 0
+    for i in range(2, 9):
+        lane = GIFT[(g.n // 4 + i) % len(GIFT)]
+        if lane: want = LANEPX[lane]; break
+    sx, thr, _ = EXTRA[g.n]
+    d = want - g.px - 4 * g.vx - 6 * thr
+    if rng.random() < 0.1: return rng.choice((K_L, K_R, 0))
+    return K_R if d > 40 else K_L if d < -40 else 0
+
+if __name__ == "__main__":
+    from PIL import Image
+    g = Game(); rng = random.Random(3); frames = []; keys = []
+    for t in range(int(os.environ.get("TICKS", 600))):
+        k = bot_keys(g, rng); keys.append(k); g.tick(k); frames.append(draw(g))
+    print(f"{len(frames)} ticks, {g.got} presents, {g.hearts} hearts, LIM {LIM}, throw max {max(abs(e[1]) for e in EXTRA)}")
+    out = os.path.join(HERE, "santa-nmodel.gif")
+    ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in frames]
+    ims[0].save(out, save_all=True, append_images=ims[1:], duration=100, loop=0)
