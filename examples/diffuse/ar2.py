@@ -5,7 +5,7 @@ Inputs for pixel (y, x), all in {-1, 0, +1} or small reals:
   thumb    - 12x8 thumbnail of the picture so far (8x8 blocks, mean of finished rows, unfinished = 0): 96 values
   class    - one-hot of 7 coarse classes (person, vehicle, aircraft, animal, food, plant, other)
   position - y, x scaled to -1..1
-Network: 202 -> 192 -> 64 -> 1. Weights ternary {-a, 0, +a} per layer (2 bits), trained with a straight-through
+Network: 202 -> 192 -> 64 -> 1. Weights 5-level {-1, -0.5, 0, +0.5, +1} x a per layer, packed 3 per 7 bits (MODES=0,3 for float/ternary), trained with a straight-through
 estimator; float shadow weights only during training. Held-out score: bits per image (lower is better).
 usage: python3 examples/diffuse/ar2.py LABELS_CSV CLASS_DESCRIPTIONS_CSV [out.png]"""
 import os, sys, csv, time, collections, numpy as np, cv2
@@ -68,7 +68,7 @@ def unpack5(codes, n):
 
 class TMLP(PR.MLP):
     """MLP whose forward pass uses quantised weights (straight-through estimator): quant = 0 (float), 3 or 5 levels."""
-    quant = 3
+    quant = 5
     def q(s, w):
         if not s.quant: return w
         if s.quant == 5: return q5(w)[0]
@@ -126,7 +126,7 @@ if __name__ == "__main__":
     V = PR.enc(imgs); LW = local_windows(V); TH = thumbs(V)
     perm = rng.permutation(len(imgs)); test, train_i = perm[:60], perm[60:]
     steps = int(os.environ.get("STEPS", 40000)); results = {}
-    modes = [int(m) for m in os.environ.get("MODES", "0,3,5").split(",")]
+    modes = [int(m) for m in os.environ.get("MODES", "5").split(",")]
     for quant in modes:
         TMLP.quant = quant
         x0 = features(LW, TH, cls, train_i[:2], np.zeros(2, int), np.zeros(2, int))
