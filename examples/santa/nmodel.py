@@ -46,6 +46,15 @@ def bend(s):
 
 def curve(s, h=0.25): return (bend(s + h) - 2 * bend(s) + bend(s - h)) / (h * h)
 
+TILT = 0.13                         # the steepest bank, in radians
+
+
+def bank(s):
+    """The trench's roll at s: leaning into the bend, by its curvature (Santa stays upright)."""
+    w = 2 * math.pi / LOOP
+    return -TILT * (6 * math.sin(w * s) + 4.05 * math.sin(3 * w * s + 1)) / 10
+
+
 def frame_data(n):
     """(ph, parity, [(a, ox, oy)] per ring) for frame n: the trench player's stream, bends only."""
     s0 = (n % NFR) * T.SPEED; ph = n % 4; h = 0.05
@@ -53,7 +62,8 @@ def frame_data(n):
     rings = []
     for z in P.zs(ph):
         ox = bend(s0 + z) - x0 - dx0 * z
-        rings.append((0, max(-120, min(120, round(ox * 16))), 0))
+        a = round(bank(s0 + z) / (2 * math.pi) * 256) & 0xFF
+        rings.append((a, max(-120, min(120, round(ox * 16))), 0))
     return ph, ((n % NFR) // 4 - 1) & 1, rings
 
 P.frame_data = frame_data           # the trench player's reference now draws this path
@@ -94,11 +104,13 @@ def present_sprite(s):
 
 def gift_size(k): return max(2, min(10, round(KO[k] * 0.45)))
 GSPR = {s: present_sprite(s) for s in range(2, 11)}
-def gift_place(k, lane, bx):
-    """(left column, top row, size) of a present on ring slot k."""
+def gift_place(k, lane, bx, a=0):
+    """(left column, top row, size) of a present on ring slot k, on the floor rolled by a."""
     s = gift_size(k); ink, _ = GSPR[s]
-    fy = 30 + 2 * KD[k]
-    gx = bx + round(KO[k] * LANES[lane] / 16)
+    sn, cs = P.sb(P.TRIG[a]), P.sb(P.TRIG[a + 64])
+    lx = KO[k] * LANES[lane]
+    gx = bx + round(lx * cs / 1024 + KD[k] * sn / 32)
+    fy = 30 + round(KD[k] * cs / 32 - lx * sn / 1024)
     return gx - ink.shape[1] // 2, fy - ink.shape[0] + 1, s
 
 HEART = np.array([[0, 1, 0, 1, 0], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [0, 1, 1, 1, 0], [0, 0, 1, 0, 0]], bool)
@@ -178,11 +190,11 @@ def comp(img, ink, sol, x, y):
 def gifts_drawn(n):
     """The presents in view at frame n, far to near: (left, top, size)."""
     ph = n % 4; out = []
-    _, _, bx = EXTRA[n]
+    _, _, bx = EXTRA[n]; rings = frame_data(n)[2]
     for i in range(8, 1, -1):
         if i == 2 and ph == 3: continue
         lane = GIFT[(n // 4 + i) % len(GIFT)]
-        if lane: out.append(gift_place(ph * 16 + i, lane, bx[i - 2]))
+        if lane: out.append(gift_place(ph * 16 + i, lane, bx[i - 2], rings[i][0]))
     return out
 
 def draw(g):
