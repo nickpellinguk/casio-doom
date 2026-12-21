@@ -65,7 +65,27 @@ def dark_mass(g, dark=DARK, tex=TEXTURE):
     n, lab, st, _ = cv2.connectedComponentsWithStats(d, connectivity=4)
     return np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 12])
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE):
+HF = 0.0             # busy-patch filter off by default: on Lena/Open Images it cannot tell hair from grass
+
+def texture_full(g):
+    """texture() at full resolution (same measure, not reduced to 95x63)."""
+    m = cv2.GaussianBlur(g, (0, 0), 5)
+    f = np.abs(g - cv2.GaussianBlur(g, (0, 0), 1.0))
+    return cv2.medianBlur(cv2.GaussianBlur(f, (0, 0), 3).astype(np.float32), 5) / (m + 10)
+
+def busy(g, hf=HF):
+    """High-frequency patches at 95x63: fine texture (Weber, as texture()) above `hf`, smoothed and kept only as
+    sizeable patches. Lena's hair sits around 0.10-0.12, so it stays below the default and keeps its lines."""
+    t = cv2.GaussianBlur(texture(g), (0, 0), 1.2) > hf
+    t = cv2.morphologyEx(t.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(t, connectivity=4)
+    return np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 20])
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
-    return cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark, tex)
+    out = cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark, tex)
+    if hf:                                              # busy patches: drop their lines, keep their tone as a solid
+        m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
+        out[m] = s[m] < np.median(s)
+    return out
