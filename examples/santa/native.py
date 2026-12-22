@@ -5,17 +5,17 @@ The trench is the trench demo's engine (examples/trench/player.py): per frame th
 ring's bend offset, the calculator places the rings, walks the panels' edges into the edge-flag buffer,
 and XOR-fills each row on its way to the LCD. On top of it, per tick:
 
-  keys      LEFT / RIGHT steer, UP / DOWN change speed, EXE starts (all one keyboard row but EXE)
-  game      nmodel.Game.tick: the title page, the round's box, the clock, the speed, Santa's offset
+  keys      LEFT / RIGHT steer, EXE starts
+  game      nmodel.Game.tick: the title page, the round's box, the clock, the speed back after a spin, Santa's offset
             and sideways speed (16-bit, 1/16 pixel), the bend's throw times the speed from a table,
-            the walls (stop dead, spin), the presents passed at this speed, the round won or lost
+            the walls (stop dead, spin), the presents passed at this speed, the score, the round won or lost
   overlays  sprites are written into the edge-flag buffer before the fill, so that the fill itself
             produces them: for a sprite column, the buffer byte becomes (what the fill would show there,
             kept where the sprite is see-through, inked where it is solid) xor the previous column's
             shown byte; the column after the sprite is fixed up so the rest of the row is unchanged.
             The presents (per frame, from tables), Santa (one of four views), the HUD (11 character
             cells) and the box. The title page skips the trench: a flag in column 0 of every row turns
-            the page white, then patches put the name, PRESS EXE and Santa on it.
+            the page white, then patches put the name, PRESS EXE or the score, the snow and Santa on it.
 
 Everything is in the 2 KB of RAM: the frame buffer (8 bands at $4000 + 256 b, columns at + 8 .. + 103),
 and in the gaps of bands 0-1 the ring corners and the game state; the stack is
@@ -51,7 +51,8 @@ VAR = 0x4190                          # the game state: bank 1 $48-$4F then $40-
 V_N, V_PX, V_VX, V_SP, V_Q, V_SPIN = 0, 1, 3, 5, 6, 7                 # $48 n .. $4F spin
 V_STATE, V_ROUND, V_GOT, V_T = 8, 9, 10, 11                            # $40 state .. $43 ticks left
 V_KEYS, V_RUN, V_CNT = 12, 13, 16                                      # keys; scripted keys; ticks left (tests)
-K_L, K_R, K_U, K_D, K_EXE = N.K_L, N.K_R, N.K_U, N.K_D, N.K_EXE
+V_TOT, V_PLAYED = 18, 21                                               # the score's digits (units first); a game played
+K_L, K_R, K_EXE = N.K_L, N.K_R, N.K_EXE
 READY, RUN, OVER, TITLE = N.READY, N.RUN, N.OVER, N.TITLE
 HUD_CHARS = "0123456789 R/"           # the HUD's cells: 4 columns each (a black one, then the glyph)
 TSX, TSY = 48 - N.SP.W // 2, 50 - N.SP.INK.shape[0]     # Santa on the title page
@@ -122,7 +123,12 @@ def tables():
         t[name] = b"".join(d for _, _, _, d in patches(*N.BOXES[st], N.BOXX, N.BOXY))
     # the title page: the white page comes from the fill; these patches put the black on it
     trecs = {}
-    for name, img in (("T0", title_static(False)), ("T1", title_static(True) ^ title_static(False))):
+    sc = np.zeros((H, N.W), np.uint8); N.small_text(sc, "SCORE    ", 56)
+    for d in range(11):
+        g = np.zeros((5, 3), np.uint8) if d == 10 else N.glyph(str(d)).astype(np.uint8)
+        gi = np.zeros((8, 3), np.uint8); gi[:5] = g
+        t[f"TD{d}"] = patches(gi, gi.astype(bool), 0, 56)[0][3]
+    for name, img in (("T0", title_static(False)), ("T1", title_static(True) ^ title_static(False)), ("T2", sc)):
         pl = []
         for b in range(8):
             cols = np.nonzero(img[8 * b:8 * b + 8].any(axis=0))[0]
@@ -134,6 +140,7 @@ def tables():
             pl.append((x0, x1 - x0, 0x40 + b, key))
         trecs[name] = pl
     t["_TREC"] = trecs
+    t["PXL"] = bytes(v & 0xFF for v in N.PX0); t["PXH"] = bytes((v >> 8) & 0xFF for v in N.PX0)
     t["HX"] = bytes(4 * j if j < 6 else N.HUD_R[1] + 4 * (j - 6) for j in range(11))
     t["FX"] = bytes(x for x, _, _ in N.FLAKES); t["FY"] = bytes(y for _, y, _ in N.FLAKES)
     t["FW"] = bytes(3 * i & 15 for i in range(len(N.FLAKES))); t["WOB"] = bytes(w & 0xFF for w in N.WOB)
@@ -172,6 +179,7 @@ def emit(a, scripted, stop_after):
     a.sb(0x47, 1); a.jmp("t_clr", cc="NZ")
     a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp("t_clb", cc="NZ")
     a.cal("reset"); a.ldw(2, VAR - 1); a.stm(0x48, 0x4F, ireg=2); a.stm(0x40, 0x43, ireg=2)
+    a.ldm_fill(0x50, 0x53, 0); a.ldw(2, VAR + V_TOT - 1); a.stm(0x50, 0x53, ireg=2)   # no score, no game yet
     if scripted:
         a.ldw(2, VAR + V_RUN - 1); a.ld(0x50, 0); a.ld(0x51, ADDR["KEYS"] & 0xFF); a.ld(0x52, ADDR["KEYS"] >> 8)
         a.ld(0x53, stop_after & 0xFF); a.ld(0x54, stop_after >> 8); a.stm(0x50, 0x54, ireg=2)
@@ -198,7 +206,8 @@ def emit_reset(a):
     a.label("reset")
     a.ld(0x48, 0); a.ld(0x41, 1); a.cal("newround"); a.ld(0x40, TITLE); a.rtn()
     a.label("newround")
-    a.ld(0x40, READY); a.ld(0x49, 0); a.ld(0x4A, 0); a.ld(0x4B, 0); a.ld(0x4C, 0)
+    a.ld(0x40, READY); a.ld(0x4B, 0); a.ld(0x4C, 0)
+    a.movrr0(0x10, 0x48); tab(a, 0x49, "PXL", 0x10); tab(a, 0x4A, "PXH", 0x10)   # Santa mid-screen
     a.ld(0x4D, N.SP0); a.ld(0x4E, 0); a.ld(0x4F, 0); a.ld(0x42, 0); a.ld(0x43, N.TIME)
     a.rtn()
 
@@ -216,7 +225,7 @@ def emit_keys(a, scripted):
         a.label("k_have")
         a.sb(0x50, 1); a.ldw(2, VAR + V_RUN - 1); a.stm(0x50, 0x52, ireg=2)
         return
-    a.pst("KO", 0x44); a.gst_ki(0x50); a.an(0x50, 0x78); a.rod(0x50); a.rod(0x50); a.rod(0x50)   # L R U D
+    a.pst("KO", 0x44); a.gst_ki(0x50); a.an(0x50, 0x78); a.rod(0x50); a.rod(0x50); a.rod(0x50)   # L R (U D unused)
     a.pst("KO", 0x42); a.gst_ki(T)
     a.movrr0(0x10, T); a.movrr(0x51, 0x10); a.an(0x51, 0x08); a.jmp("k3", cc="NZ", neg=True); FL.or1(a, 0x50, K_EXE)
     a.label("k3"); a.ldw(2, VAR + V_KEYS - 1); a.st_inc(0x50, 2)
@@ -233,7 +242,9 @@ def emit_tick(a):
     def on_exe(lab):                                            # jump to lab unless EXE
         a.movrr0(0x11, 0x50); a.movrr(T, 0x11); a.an(T, K_EXE); a.jmp(lab, cc="NZ", neg=True)
     is_state(TITLE, "tk_s1")
-    a.sb(0x4F, 0xFF); on_exe("tk_st"); a.cal("newround"); a.jmp("tk_st")
+    a.sb(0x4F, 0xFF); on_exe("tk_st"); a.cal("newround")
+    a.ld(0x51, 0); a.ld(0x52, 0); a.ld(0x53, 0); a.ldw(2, VAR + V_TOT - 1); a.stm(0x51, 0x53, ireg=2)
+    a.jmp("tk_st")
     a.label("tk_s1"); is_state(OVER, "tk_s2")
     on_exe("tk_st"); a.cal("reset"); a.jmp("tk_st")
     a.label("tk_s2"); is_state(READY, "tk_play")
@@ -243,10 +254,7 @@ def emit_tick(a):
     a.sb(0x4F, 1); a.jmp("tk_damp")
     a.label("tk_ctl")
     a.movrr0(0x11, 0x50)
-    a.movrr(T, 0x11); a.an(T, K_U); a.jmp("tk_nu", cc="NZ", neg=True)
-    a.movrr0(0x12, 0x4D); a.movrr(T, 0x12); a.sb(T, N.SPMAX); a.jmp("tk_nu", cc="C", neg=True); a.sb(0x4D, 0xFF)
-    a.label("tk_nu"); a.movrr(T, 0x11); a.an(T, K_D); a.jmp("tk_nd", cc="NZ", neg=True)
-    a.an(0x4D, 0xFF); a.jmp("tk_nd", cc="NZ", neg=True); a.sb(0x4D, 1)
+    a.movrr0(0x12, 0x4D); a.movrr(T, 0x12); a.sb(T, N.SP0); a.jmp("tk_nd", cc="C", neg=True); a.sb(0x4D, 0xFF)
     a.label("tk_nd")
     # vx += (throw * sp) >> 2
     a.movrr0(0x10, 0x48)                                        # n (bank 0)
@@ -271,14 +279,14 @@ def emit_tick(a):
     a.movrr0(0x03, 0x53); a.movrr0(0x04, 0x54); a.subm(0x4B, 0x03, 2)
     # px += vx
     a.movrr0(0x01, 0x4B); a.movrr0(0x02, 0x4C); a.addm(0x49, 0x01, 2)
-    # the walls: px - (LIM + 1) >= 0, or px + LIM + 1 < 0: stop dead and spin
+    # the walls: px - (LIM + 1) >= 0, or px + LIM < 0: stop dead and spin
     def px_to_51():
         a.movrr0(0x01, 0x49); a.movrr0(0x02, 0x4A); a.movrr(0x51, 0x01); a.movrr(0x52, 0x02)
     px_to_51(); a.ld0(0x01, (LIM + 1) & 0xFF); a.ld0(0x02, (LIM + 1) >> 8); a.subm(0x51, 0x01, 2)
     a.an(0x52, 0x80); a.jmp("tk_wl", cc="NZ")
     a.ld(0x49, LIM & 0xFF); a.ld(0x4A, LIM >> 8); a.jmp("tk_bo")
     a.label("tk_wl")
-    px_to_51(); a.ld0(0x01, (LIM + 1) & 0xFF); a.ld0(0x02, (LIM + 1) >> 8); a.addm(0x51, 0x01, 2)
+    px_to_51(); a.ld0(0x01, LIM & 0xFF); a.ld0(0x02, LIM >> 8); a.addm(0x51, 0x01, 2)
     a.an(0x52, 0x80); a.jmp("tk_adv", cc="NZ", neg=True)
     a.ld(0x49, -LIM & 0xFF); a.ld(0x4A, (-LIM >> 8) & 0xFF)
     a.label("tk_bo")
@@ -297,19 +305,27 @@ def emit_tick(a):
     a.ld0(0x01, (2 * N.CATCH - 1) & 0xFF); a.ld0(0x02, (2 * N.CATCH - 1) >> 8); a.tsbm(0x51, 0x01, 2)
     a.jmp("tk_next", cc="C", neg=True)
     a.sb(0x42, 0xFF)
+    a.ldw(1, VAR + V_TOT); a.ldm(0x51, 0x53, ireg=1)            # the score += 1, three digits, held at 999
+    for k, d in enumerate((0x51, 0x52, 0x53)):
+        a.movrr0(0x11, d); a.movrr(T, 0x11); a.sb(T, 9); a.jmp(f"tk_d{k}", cc="NZ"); a.ld(d, 0)
+    a.ld(0x51, 9); a.ld(0x52, 9); a.ld(0x53, 9); a.jmp("tk_dst")
+    for k, d in enumerate((0x51, 0x52, 0x53)):
+        a.label(f"tk_d{k}"); a.sb(d, 0xFF); a.jmp("tk_dst")
+    a.label("tk_dst"); a.ldw(2, VAR + V_TOT - 1); a.stm(0x51, 0x53, ireg=2)
     a.label("tk_next")
     a.sb(0x48, 0xFF); a.movrr0(0x10, 0x48); a.movrr(T, 0x10); a.sb(T, NFR); a.jmp("tk_al", cc="NZ"); a.ld(0x48, 0)
     a.jmp("tk_al")
     # the clock; the round won, or the time up
     a.label("tk_time")
     a.sb(0x43, 1)
-    a.movrr0(0x11, 0x41); a.movrr(T, 0x11); a.addrr(T, 0x11); a.sb(T, 0xF8)       # need = 8 + 2 round
+    a.movrr0(0x11, 0x41); a.movrr(T, 0x11); a.sb(T, (-9) & 0xFF)             # need = 9 + round
     a.movrr0(0x11, T); a.movrr0(0x12, 0x42); a.movrr(T, 0x12); a.subrr(T, 0x11)
     a.jmp("tk_lost", cc="C")
     a.movrr0(0x11, 0x41); a.movrr(T, 0x11); a.sb(T, 9); a.jmp("tk_r9", cc="NZ", neg=True); a.sb(0x41, 0xFF)
     a.label("tk_r9"); a.cal("newround"); a.jmp("tk_st")
     a.label("tk_lost")
     a.an(0x43, 0xFF); a.jmp("tk_st", cc="NZ"); a.ld(0x40, OVER)
+    a.ld(0x51, 1); a.ldw(2, VAR + V_PLAYED - 1); a.stm(0x51, 0x51, ireg=2)
     a.label("tk_st")
     a.ldw(2, VAR - 1); a.stm(0x48, 0x4F, ireg=2); a.stm(0x40, 0x43, ireg=2)
 
@@ -319,7 +335,8 @@ def emit_frame(a):
     KWA, KTA, KDA, KOA, TRIGA = ADDR["KW"], ADDR["KT"], ADDR["KD"], ADDR["KO"], ADDR["TRIG"]
     a.ldw(1, VAR + V_STATE); a.ldm(0x44, 0x44, ireg=1); a.sb(0x44, TITLE); a.jmp("f_game", cc="NZ")
     a.ld(0x44, 0xFF)                                            # a white page: flag column 0 of every row
-    for b in range(8): a.ldw(2, FL.FB + 256 * b + 8 - 1); a.stm(0x44, 0x44, ireg=2)
+    a.ldw(2, FL.FB + 8 - 1); a.ld(0x45, 8)
+    a.label("f_wh"); a.stm(0x44, 0x44, ireg=2); a.adw(2, 255); a.sb(0x45, 1); a.jmp("f_wh", cc="NZ")
     emit_title(a); a.jmp("t_fill")
     a.label("f_game")
     a.ldw(1, VAR + V_N); a.ldm(0x44, 0x44, ireg=1); a.movrr0(0x10, 0x44)
@@ -436,8 +453,22 @@ def emit_title(a):
     T = 0x57
     a.ld(0x44, ADDR["TR0"] & 0xFF); a.ld(0x45, ADDR["TR0"] >> 8); recs(a, 0x44, 0x45)
     a.ldw(1, VAR + V_SPIN); a.ldm(0x46, 0x46, ireg=1)
-    a.movrr0(0x11, 0x46); a.movrr(T, 0x11); a.an(T, 4); a.jmp("ti_nb", cc="NZ", neg=True)
-    a.ld(0x44, ADDR["TR1"] & 0xFF); a.ld(0x45, ADDR["TR1"] >> 8); recs(a, 0x44, 0x45)
+    a.movrr0(0x11, 0x46); a.movrr(T, 0x11); a.an(T, 4); a.jmp("ti_sc", cc="NZ", neg=True)
+    a.ld(0x44, ADDR["TR1"] & 0xFF); a.ld(0x45, ADDR["TR1"] >> 8); recs(a, 0x44, 0x45); a.jmp("ti_nb")
+    a.label("ti_sc")                                            # SCORE and its digits, leading zeros blank
+    a.ldw(1, VAR + V_TOT); a.ldm(0x40, 0x43, ireg=1); a.an(0x43, 0xFF); a.jmp("ti_nb", cc="NZ", neg=True)
+    a.an(0x42, 0xFF); a.jmp("ti_z", cc="NZ"); a.ld(0x42, 10)
+    a.an(0x41, 0xFF); a.jmp("ti_z", cc="NZ"); a.ld(0x41, 10)
+    a.label("ti_z")
+    a.ldw(2, HUDB - 1); a.stm(0x40, 0x42, ireg=2)
+    a.ld(0x44, ADDR["TR2"] & 0xFF); a.ld(0x45, ADDR["TR2"] >> 8); recs(a, 0x44, 0x45)
+    a.ld(0x4C, 2); a.ld(0x4D, SCX)                              # hundreds, tens, units
+    a.label("ti_dl")
+    a.movrr0(0x10, 0x4C); a.ldw(1, HUDB); a.ld_ro(0x40, 0x10, ireg=1); a.movrr0(0x10, 0x40)
+    tab(a, 0x44, "TDL", 0x10); tab(a, 0x45, "TDH", 0x10)
+    a.movrr0(0x39, 0x44); a.movrr0(0x11, 0x45); a.movrr(0x79, 0x11)
+    a.movrr0(0x18, 0x4D); a.ld0(0x19, 3); a.ld0(0x1A, 0x47); a.cal("patch")
+    a.sb(0x4D, 0xFC); a.sb(0x4C, 1); a.jmp("ti_dl", cc="C", neg=True)
     a.label("ti_nb")
     emit_snow(a)
     a.ldw(1, VAR + V_SPIN); a.ldm(0x46, 0x46, ireg=1)
@@ -447,6 +478,7 @@ def emit_title(a):
 
 SNB = 0x41B0                          # a snowflake's patch: (keep, ink)
 HUDB = 0x41B4                         # the HUD's 11 character cells
+SCX = (N.W - 35) // 2 + 4 * 6         # the score's digits on the title page (SCORE nnn)
 
 
 def emit_snow(a):
@@ -616,10 +648,10 @@ def build(keys=None, stop_after=0, name="rom-santa"):
     fixed = [(FL.ROWHI, rows + bytes(0x80 >> (y & 7) for y in range(64)))]
     t["FTL"] = bytes(NFR); t["FTH"] = bytes(NFR)
     PTRS = {"CL": [f"C{c}" for c in range(len(HUD_CHARS))], "SVL": [f"SV{k}" for k in range(16)],
-            "TVL": [f"TV{k}" for k in range(16)]}
+            "TVL": [f"TV{k}" for k in range(16)], "TDL": [f"TD{d}" for d in range(11)]}
     for k, v in PTRS.items(): t[k] = bytes(len(v)); t[k[:-1] + "H"] = bytes(len(v))
     trecs = TABS["_TREC"]
-    for k in ("T0", "T1"): t["TR" + k[1]] = bytes(1 + 5 * len(trecs[k]))
+    for k in ("T0", "T1", "T2"): t["TR" + k[1]] = bytes(1 + 5 * len(trecs[k]))
     t["GTL"] = bytes(NFR); t["GTH"] = bytes(NFR)
     recs = TABS["_GREC"]
     for n in range(NFR): t[f"R{n}"] = bytes(1 + 5 * len(recs[n]))
@@ -648,7 +680,7 @@ def build(keys=None, stop_after=0, name="rom-santa"):
         t["FTL"] = bytes(ADDR[f"S{n}"] & 0xFF for n in range(NFR)); t["FTH"] = bytes(ADDR[f"S{n}"] >> 8 for n in range(NFR))
         for k, v in PTRS.items():
             t[k] = bytes(ADDR[x] & 0xFF for x in v); t[k[:-1] + "H"] = bytes(ADDR[x] >> 8 for x in v)
-        for k in ("T0", "T1"):
+        for k in ("T0", "T1", "T2"):
             t["TR" + k[1]] = bytes([len(trecs[k])]) + b"".join(bytes([x, w, bh, ADDR[d] & 0xFF, ADDR[d] >> 8]) for x, w, bh, d in trecs[k])
         for n in range(NFR):
             t[f"R{n}"] = bytes([len(recs[n])]) + b"".join(bytes([x & 0xFF, w, bh, ADDR[k] & 0xFF, ADDR[k] >> 8]) for x, w, bh, k in recs[n])
@@ -714,13 +746,11 @@ def record_gif(path=os.path.join(HERE, "santa-native.gif"), ms=100, ticks=330, t
     keys = script_keys(ticks, seed=11)
     runs = []
     for k in keys:
-        k = k & (N.K_L | N.K_R | N.K_EXE) or k
         if runs and runs[-1][1] == k: runs[-1][0] += 1
         else: runs.append([1, k])
     body = "gap 0\n"
     for c, k in runs:
-        name = next((nm for b, nm in ((N.K_L, "LEFT"), (N.K_R, "RIGHT"), (N.K_EXE, "EXE"), (N.K_U, "UP"),
-                                      (N.K_D, "DOWN")) if k & b), None)   # one key at a time: steering first
+        name = next((nm for b, nm in ((N.K_L, "LEFT"), (N.K_R, "RIGHT"), (N.K_EXE, "EXE")) if k & b), None)
         body += f"hold {c * tick_ms}\npress {name}\n" if name else f"wait {c * tick_ms}\n"
     rec = os.path.join(ROOT, "out", "santa-frames"); os.makedirs(rec, exist_ok=True)
     for f in os.listdir(rec): os.remove(os.path.join(rec, f))
