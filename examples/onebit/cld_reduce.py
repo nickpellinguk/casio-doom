@@ -121,7 +121,18 @@ def merge(line, mass, strong=None):
         white_line &= strong
     return (grown | line) & ~white_line
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER):
+SHADE = 0.0           # mid-tone shading: sparse ordered dither in smooth mid-grey areas (0 = off)
+BAYER4 = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16.0
+
+def shade(g, lo=DARK, hi=170.0, amount=SHADE, tex=0.10):
+    """Mid-tone areas (grey between `lo` and `hi`, smooth) get a sparse 4x4 ordered dither whose density
+    rises from 0 at `hi` to `amount` at `lo`, so shaded sides of rounded objects read as solid."""
+    s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.0)
+    smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
+    dens = np.clip((hi - s) / (hi - lo), 0, 1) * amount
+    return smooth & (s < hi) & (np.tile(BAYER4, (H // 4 + 1, W // 4 + 1))[:H, :W] < dens)
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
@@ -130,6 +141,9 @@ def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY,
         out = merge(line, mass, strong)
     else:
         out = line | mass
+    if shading:
+        near = cv2.dilate(out.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        out = out | (shade(g, amount=shading) & ~near & ~mass)
     if hf:                                              # busy patches: drop their lines, keep their tone as a solid
         m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
         out[m] = s[m] < np.median(s)
