@@ -142,3 +142,25 @@ def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY,
         s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 2.0)
         out[m] = s[m] < np.median(s)
     return (out, fig) if want else out
+
+
+# --- busyness metric and per-picture steering -------------------------------------------------------------
+BAND = (0.25, 0.37)   # (busy, ink) of the pictures that look right (Lena, House)
+
+def busy(b):
+    """Fraction of the image covered by dense black/white flicker: 5x5 windows where the mean count of
+    neighbour transitions per pixel exceeds 0.6. Clean lines and solid areas score low; speckle scores high."""
+    b = b.astype(np.int8)
+    t = np.pad(np.abs(np.diff(b, axis=1)), ((0, 0), (0, 1))) + np.pad(np.abs(np.diff(b, axis=0)), ((0, 1), (0, 0)))
+    return float((cv2.boxFilter(t.astype(np.float32), -1, (5, 5)) > 0.6).mean())
+
+def steer(rgb, band=BAND, covers=(0.30, 0.40, 0.50, 0.60, 0.70), darks=(65, 80, 95, 110, 125), **kw):
+    """Pick the line-coverage and dark thresholds that bring (busy, ink) closest to `band`, preferring the
+    defaults when equally close. Returns (image, cover, dark)."""
+    best = None
+    for cv in covers:
+        for dk in darks:
+            b = convert(rgb, cover=cv, dark=dk, **kw)
+            cost = abs(busy(b) - band[0]) + abs(b.mean() - band[1]) + 0.02 * (covers.index(cv) + darks.index(dk))
+            if best is None or cost < best[0]: best = (cost, b, cv, dk)
+    return best[1:]
