@@ -121,6 +121,7 @@ def merge(line, mass, strong=None):
         white_line &= strong
     return (grown | line) & ~white_line
 
+DARK_LO = 35.0        # dark masses lighter than this get white knight's pattern when shading
 SHADE = False         # mid-tone shading in knight's pattern (off by default)
 
 def knight(h=H, w=W):
@@ -135,6 +136,12 @@ def shade(g, lo=DARK, hi=150.0, tex=0.10):
     smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
     return smooth & (s < hi) & knight()
 
+def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
+    """Smooth dark-grey areas (between `lo` and `hi`): white knight's pattern, the inverse of `shade`."""
+    s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.0)
+    smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
+    return smooth & (s > lo) & knight()
+
 def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
@@ -147,6 +154,10 @@ def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY,
     if shading:
         near = cv2.dilate(out.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
         out = out | (shade(g) & ~near & ~mass)
+        # inverse: the lighter, smooth parts of a dark mass get white knight's pattern, clear of its border and lines
+        inner = cv2.erode(mass.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~cv2.dilate(
+            (out & ~mass).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        out = out & ~(shade_dark(g) & inner)
     if hf:                                              # busy patches: drop their lines, keep their tone as a solid
         m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
         out[m] = s[m] < np.median(s)

@@ -62,13 +62,10 @@ def load(src):
     return cv2.cvtColor(cv2.imread(src), cv2.COLOR_BGR2RGB)
 
 
-SHADED = {"peppers_color.tif"}      # pictures whose smooth mid-tones get knight's-pattern shading
-
-
 def picture(src):
     """The converter's 95x63 picture on the 96x64 screen (the last column and row white)."""
     p = np.zeros((H, W), bool)
-    p[:C.H, :C.W] = R.convert(load(src), merged=True, shading=os.path.basename(str(src)) in SHADED); return p
+    p[:C.H, :C.W] = R.convert(load(src), merged=True, shading=True); return p
 
 
 def text(img, s, y, k):
