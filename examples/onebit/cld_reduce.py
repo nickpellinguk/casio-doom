@@ -98,7 +98,7 @@ def figure(rgb, iters=5, inset=0.08):
 
 GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
-WHITE_TAU, WHITE_COVER = 0.05, 0.6  # stricter edge test for white lines inside a dark mass
+WHITE_TAU, WHITE_COVER = 0.2, 0.5   # stricter edge test for white lines inside a dark mass
 MERGE = False         # outlines meet the dark masses, and lines inside a mass are drawn white
 
 def merge(line, mass, strong=None):
