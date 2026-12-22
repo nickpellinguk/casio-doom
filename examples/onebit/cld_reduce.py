@@ -142,13 +142,10 @@ def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
     smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
     return smooth & (s > lo) & knight()
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, tau=0.5, flatten=0, sc=1.0):
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
-    if flatten:           # remove a broad lighting gradient: divide by a heavy blur, keep the overall mean
-        bg = cv2.GaussianBlur(g, (0, 0), flatten * g.shape[1])
-        g = np.clip(g / (bg + 1) * bg.mean(), 0, 255).astype(np.float32)
-    line, mass = cells(CL.cld(g, tau=tau, iters=3, sc=sc, sm=3.0 * sc), cover), dark_mass(g, dark, tex)
+    line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
     if merged:
         strong = cells(CL.cld(g, tau=wtau, iters=3), wcover) if wtau else None
         out = merge(line, mass, strong)
