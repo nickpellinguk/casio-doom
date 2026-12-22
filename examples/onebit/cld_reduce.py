@@ -99,8 +99,8 @@ def figure(rgb, iters=5, inset=0.08):
 GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
 WHITE_TAU, WHITE_COVER = 0.2, 0.5   # stricter edge test for white lines inside a dark mass
-SNAP = 0              # line cells lighter than their surroundings by more than this are dropped (0 = off)
-MERGE = False         # outlines meet the dark masses, and lines inside a mass are drawn white
+SNAP = 0.01           # line cells lighter than their surroundings by more than this are dropped (0 = off)
+MERGE = True          # outlines meet the dark masses, and lines inside a mass are drawn white
 
 def merge(line, mass, strong=None, fillable=None):
     """The FDoG line sits a cell or two off an edge, on its light side, and is always black. By a dark
@@ -123,7 +123,7 @@ def merge(line, mass, strong=None, fillable=None):
     return (grown | line) & ~white_line
 
 DARK_LO = 35.0        # dark masses lighter than this get white knight's pattern when shading
-SHADE = False         # mid-tone shading in knight's pattern (off by default)
+SHADE = True          # mid-tone shading in knight's pattern
 
 def knight(h=H, w=W):
     """Knight's-move lattice: one pixel in five, each a knight's move from its neighbours."""
@@ -143,7 +143,10 @@ def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
     smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
     return smooth & (s > lo) & knight()
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, snap=SNAP, gap_fill=None, hollow=0):
+GAP_FILL = 30         # the merge only fills gaps darker than DARK + this (None = any gap)
+HOLLOW = 8            # cells inside a dark mass this much lighter than around them stay white (0 = off)
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, snap=SNAP, gap_fill=GAP_FILL, hollow=HOLLOW):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
