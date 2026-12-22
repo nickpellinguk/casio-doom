@@ -99,9 +99,10 @@ def figure(rgb, iters=5, inset=0.08):
 GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
 WHITE_TAU, WHITE_COVER = 0.2, 0.5   # stricter edge test for white lines inside a dark mass
+SNAP = 0              # line cells lighter than their surroundings by more than this are dropped (0 = off)
 MERGE = False         # outlines meet the dark masses, and lines inside a mass are drawn white
 
-def merge(line, mass, strong=None):
+def merge(line, mass, strong=None, fillable=None):
     """The FDoG line sits a cell or two off an edge, on its light side, and is always black. By a dark
     mass: the gap between mass and line is filled (the line becomes the mass's border). Then each line
     cell with black all round, at least two cells in from the black's edge, is drawn white; others stay black."""
@@ -110,7 +111,7 @@ def merge(line, mass, strong=None):
     grown = mass.copy()
     for _ in range(2):                 # a gap is up to two cells: white, touching the mass and an outside line
         out_line = line & ~grown
-        grown |= ~grown & ~line & dil(grown) & dil(out_line)
+        grown |= ~grown & ~line & dil(grown) & dil(out_line) & (True if fillable is None else fillable)
     # each line cell takes the colour opposite its surroundings (the non-line cells round it)
     bg = (~line).astype(np.float32); ink = (grown & ~line).astype(np.float32)
     nb = cv2.filter2D(bg, -1, k3.astype(np.float32), borderType=cv2.BORDER_REPLICATE)
@@ -142,13 +143,20 @@ def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
     smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
     return smooth & (s > lo) & knight()
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE):
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, snap=SNAP, gap_fill=None, hollow=0):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
+    if snap:              # keep a line cell only on the dark side of its edge, so lines don't eat into light shapes
+        sm = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
+        line &= sm <= cv2.GaussianBlur(sm, (0, 0), 1.0) + snap
     if merged:
         strong = cells(CL.cld(g, tau=wtau, iters=3), wcover) if wtau else None
-        out = merge(line, mass, strong)
+        sm = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
+        fillable = sm < dark + gap_fill if gap_fill is not None else None   # don't fill a light gap (a face)
+        if hollow:    # light detail inside a dark mass (eye whites) stays white
+            mass = mass & ~(sm > cv2.GaussianBlur(sm, (0, 0), 1.5) + hollow)
+        out = merge(line, mass, strong, fillable)
     else:
         out = line | mass
     if shading:
