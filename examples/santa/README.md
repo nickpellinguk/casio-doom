@@ -3,13 +3,14 @@
 [Play it in the emulator](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-santa&title=Santa%27s%20Skidoo%20Run)
 
 Santa rides a skidoo down an XOR-filled snow trench on the fx-7000G. The trench bends left and right,
-banking into each bend, and every bend throws the skidoo towards the outside wall, harder the faster
-you go. Each round is against the clock: collect 10 presents in 30 seconds in round 1, and 2 more in
-each round after. Hit a wall and Santa spins round and stops dead, so you lose time getting going again.
-When the time runs out it's back to the title page.
+banking into each bend, and every bend throws the skidoo towards the outside wall. Each round is
+against the clock: collect 10 presents in 30 seconds in round 1, and one more in each round after.
+Santa starts each round in the middle of the screen. Hit a wall and he spins round and stops dead, so
+you lose time getting going again. When the time runs out it's back to the title page, which shows your
+score: every present you collected in the game.
 
-**Keys:** LEFT and RIGHT steer, UP speeds up and DOWN slows down (the cursor keys in the web
-emulator); EXE (Enter) starts the game and each round.
+**Keys:** LEFT and RIGHT steer (the cursor keys in the web emulator); EXE (Enter) starts the game and
+each round.
 
 ![The native game](santa-native.gif)
 

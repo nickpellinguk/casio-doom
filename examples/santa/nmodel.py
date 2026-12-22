@@ -8,14 +8,18 @@ the screen column of the trench centre at Santa's depth, the bend's throw, and t
 2-8 (where presents sit).
 
 The game, all integers:
-  rounds      round r: collect 10 + 2(r-1) presents in 30 s (TPS ticks a second); a box before each
-              round (GET READY; EXE starts it; the HUD shows the round and the target), at most round 9; time up ends the game (EXE goes back to the title page)
-  title       the name, Santa turning round on his skidoo, PRESS EXE; EXE goes to round 1
-  sp          speed, 0-8 quarter frames a tick: UP adds one, DOWN takes one; bends throw harder faster
+  rounds      round r: collect 9 + r presents in 30 s (TPS ticks a second); a box before each round
+              (GET READY; EXE starts it; the HUD shows the round and the target), at most round 9;
+              Santa starts each round in the middle of the screen; time up ends the game, and EXE goes
+              back to the title page, which then shows the score: every present of the game
+  title       the name, Santa turning round on his skidoo, PRESS EXE (and SCORE after a game) in turn;
+              EXE starts round 1
+  sp          speed in quarter frames a tick, cruising at SP0; a wall stops him, and he picks up speed
+              again by one a tick after the spin; bends throw harder the faster he goes
   px, vx      Santa's offset from the trench centre and his speed, in 1/16 pixel at his depth
   each tick   vx += throw * sp/4 + steer * ACC;  vx -= vx >> 3;  px += vx;  a wall stops him dead
               (sp = vx = 0) and spins him round for SPINT ticks, no control meanwhile
-  presents    ring r (of the loop's 48) holds GIF[r]: none or a lane, each a lane over at most from
+  presents    ring r (of the loop's 48) holds GIFT[r]: none or a lane, each a lane over at most from
               the last; one is collected as its ring passes Santa if |px - lane| < CATCH
 Pictures: the trench, then the presents far to near, Santa (back, side, front, side while spinning),
 the HUD (round and seconds left; presents got and needed), the box.
@@ -41,7 +45,7 @@ ACC, CATCH = 7, 13 * 16
 GTHROW = 70.0                       # throw per unit of curvature, 1/16 px a tick
 LANES = [0, -22, -11, 0, 11, 22]    # lane 1-5 in 1/16 trench units (0: no present)
 SANTA_BOT = 60                      # Santa's lowest row
-K_L, K_R, K_U, K_D, K_EXE = 1, 2, 4, 8, 16
+K_L, K_R, K_EXE = 1, 2, 16
 
 def bend(s):
     w = 2 * math.pi / LOOP
@@ -136,7 +140,7 @@ def text_sprite(lines, w, h):
 
 BOXX, BOXY, BOXW, BOXH = 12, 24, 72, 16
 
-def need(r): return 10 + 2 * (r - 1)
+def need(r): return 9 + r
 
 def box_for(g):
     return BOXES.get(g.state)
@@ -162,19 +166,20 @@ TPS = 4                             # ticks a second (the calculator runs at abo
 TIME = 30 * TPS
 BOXES.update({READY: text_sprite(["GET READY", "PRESS EXE"], BOXW, BOXH),
               OVER: text_sprite(["TIME UP", "PRESS EXE"], BOXW, BOXH)})
-SPMAX, SP0 = 8, 4                   # speed in quarter frames a tick: 4 is a frame a tick
+SP0 = int(os.environ.get("SANTA_SP", 6))   # cruising speed in quarter frames a tick: 4 is a frame a tick
 SPINT = 8                           # ticks of spinning after a wall
 
 class Game:
     def __init__(s): s.reset()
     def reset(s):
         s.round = 1; s.n = 0; s.new_round(); s.state = TITLE; s.spin = 0
+        if not hasattr(s, "total"): s.total = 0; s.played = False
     def new_round(s):
-        s.state = READY; s.px = 0; s.vx = 0; s.sp = SP0; s.q = 0; s.got = 0; s.spin = 0; s.t = TIME
+        s.state = READY; s.px = PX0[s.n]; s.vx = 0; s.sp = SP0; s.q = 0; s.got = 0; s.spin = 0; s.t = TIME
     def tick(s, keys):
         if s.state == TITLE:
             s.spin += 1
-            if keys & K_EXE: s.new_round()
+            if keys & K_EXE: s.total = 0; s.new_round()
             return
         if s.state == OVER:
             if keys & K_EXE: s.reset()
@@ -185,8 +190,7 @@ class Game:
         if s.spin:
             s.spin -= 1
         else:
-            if keys & K_U: s.sp = min(SPMAX, s.sp + 1)
-            if keys & K_D: s.sp = max(0, s.sp - 1)
+            if s.sp < SP0: s.sp += 1                                 # back up to speed after a spin
             steer = (1 if keys & K_R else 0) - (1 if keys & K_L else 0)
             s.vx += ((EXTRA[s.n][1] * s.sp) >> 2) + steer * ACC
         s.vx -= s.vx >> 3
@@ -199,16 +203,17 @@ class Game:
             s.q -= 4
             if s.n % 4 == 3:
                 lane = GIFT[(s.n // 4 + 2) % len(GIFT)]
-                if lane and abs(s.px - LANEPX[lane]) < CATCH: s.got += 1
+                if lane and abs(s.px - LANEPX[lane]) < CATCH: s.got += 1; s.total = min(999, s.total + 1)
             s.n = (s.n + 1) % NFR
         s.t -= 1
         if s.got >= need(s.round): s.round = min(9, s.round + 1); s.new_round()
-        elif s.t == 0: s.state = OVER
+        elif s.t == 0: s.state = OVER; s.played = True
     def santa_left(s):
         return EXTRA[s.n][0] + (s.px >> 4) - SP.W // 2
 
 LIM = round((T.TW * KZ - SP.W // 2 - 1) * 16)
 EXTRA = [extras(n) for n in range(NFR)]
+PX0 = [(48 - e[0]) * 16 for e in EXTRA]          # a round starts with Santa in the middle of the screen
 
 def comp(img, ink, sol, x, y):
     h, w = ink.shape
@@ -257,6 +262,7 @@ def title(g):
     ink, sol = SP.SPIN[g.spin // 2 % 4]
     comp(img, ink, sol, 48 - SP.W // 2, 50 - ink.shape[0])
     if g.spin & 4: small_text(img, "PRESS EXE", 56)
+    elif g.played: small_text(img, f"SCORE{g.total:4d}", 56)
     return img
 
 def draw(g):
@@ -282,9 +288,7 @@ def bot_keys(g, rng):
     thr = (EXTRA[g.n][1] * g.sp) >> 2
     d = want - g.px - 4 * g.vx - 6 * thr
     k = K_R if d > 40 else K_L if d < -40 else 0
-    target = 7
-    k |= K_U if g.sp < target else K_D if g.sp > target else 0
-    if rng.random() < 0.06: k = rng.choice((K_L, K_R, 0)) | (k & (K_U | K_D))
+    if rng.random() < 0.06: k = rng.choice((K_L, K_R, 0))
     return k
 
 if __name__ == "__main__":
