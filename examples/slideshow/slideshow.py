@@ -62,10 +62,16 @@ def load(src):
     return cv2.cvtColor(cv2.imread(src), cv2.COLOR_BGR2RGB)
 
 
+TUNE = {   # per-picture converter settings
+    "pirate.tif": dict(sc=2.5, shading=False),                                # coarser edges: hair and fabric texture drops out
+    "coins": dict(dark=110, tex=1.0, merged=False, shading=False),        # the whole background solid black, coins white
+}
+
+
 def picture(src):
     """The converter's 95x63 picture on the 96x64 screen (the last column and row white)."""
     p = np.zeros((H, W), bool)
-    p[:C.H, :C.W] = R.convert(load(src), merged=True, shading=True); return p
+    p[:C.H, :C.W] = R.convert(load(src), **{**dict(merged=True, shading=True), **TUNE.get(os.path.basename(str(src)), {})}); return p
 
 
 def text(img, s, y, k):
