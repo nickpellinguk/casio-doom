@@ -98,16 +98,31 @@ def figure(rgb, iters=5, inset=0.08):
 
 GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
-HALO = 0              # drop line cells this close to a dark mass (its border is already the outline)
+MERGE = False         # outlines meet the dark masses, and lines inside a mass are drawn white
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, halo=HALO):
+def merge(line, mass):
+    """The FDoG line sits a cell or two off an edge, on its light side, and is always black. By a dark
+    mass: the gap between mass and line is filled (the line becomes the mass's border). Then each line
+    cell with black all round, at least two cells in from the black's edge, is drawn white; others stay black."""
+    k3 = np.ones((3, 3), np.uint8)
+    dil = lambda m: cv2.dilate(m.astype(np.uint8), k3).astype(bool)
+    grown = mass.copy()
+    for _ in range(2):                 # a gap is up to two cells: white, touching the mass and an outside line
+        out_line = line & ~grown
+        grown |= ~grown & ~line & dil(grown) & dil(out_line)
+    # each line cell takes the colour opposite its surroundings (the non-line cells round it)
+    bg = (~line).astype(np.float32); ink = (grown & ~line).astype(np.float32)
+    nb = cv2.filter2D(bg, -1, k3.astype(np.float32), borderType=cv2.BORDER_REPLICATE)
+    nk = cv2.filter2D(ink, -1, k3.astype(np.float32), borderType=cv2.BORDER_REPLICATE)
+    deep = cv2.erode((grown | line).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    white_line = line & deep & (nb > 0) & (nk >= nb)        # black all round, two cells in from any edge
+    return (grown | line) & ~white_line
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
-    if halo:              # the FDoG line sits on the light side of an edge, leaving a white gap by a mass
-        near = cv2.dilate(mass.astype(np.uint8), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8)).astype(bool)
-        line = line & ~near
-    out = line | mass
+    out = merge(line, mass) if merged else line | mass
     if hf:                                              # busy patches: drop their lines, keep their tone as a solid
         m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
         out[m] = s[m] < np.median(s)
