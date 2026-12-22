@@ -5,6 +5,7 @@ so each could run on the calculator from a rolling buffer), and the full-resolut
            7-9 black knight's pattern on white, 10-15 white)
   edges  - tone, plus black where a screen-scale difference of Gaussians says "dark side of an edge"
   masses - edges, but flat dark areas solid and lines drawn white inside them (the converter's rules, at 95x63)
+Contrast before quantising: env CONTRAST = none, stretch (default), equalise or clahe (see grey4).
 Writes out/grey96-compare.png (third-party pictures, so not committed).
 usage: python3 examples/diffuse/grey96_compare.py"""
 import os, sys, numpy as np, cv2
@@ -20,11 +21,24 @@ KNIGHT = (X + 2 * Y) % 5 == 0
 CHECK = (X + Y) % 2 == 0
 
 
-def grey4(rgb):
-    """The converter's grey (|rgb|, linear light), cropped and averaged to 95x63, quantised to 16 levels 0..15."""
+CONTRAST = os.environ.get("CONTRAST", "stretch")
+
+
+def grey4(rgb, contrast=None):
+    """The converter's grey (|rgb|, linear light), cropped and averaged to 95x63, then contrast-adjusted and quantised
+    to 16 levels 0..15. contrast: "none"; "stretch" (2nd-98th percentile to the full range); "equalise" (each level
+    holds about the same number of pixels); "clahe" (equalised locally, in 4x3 tiles, with the gain limited)."""
+    contrast = contrast or CONTRAST
     c = R.C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(R.G.norm(R.G.mag_lin(c)), np.float32) * 255
     s = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
+    if contrast == "stretch":
+        lo, hi = np.percentile(s, (2, 98)); s = (s - lo) / max(hi - lo, 1) * 255
+    elif contrast == "equalise":
+        s = (np.argsort(np.argsort(s.ravel())).reshape(s.shape) + 0.5) / s.size * 255
+    elif contrast == "clahe":
+        s = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 3)).apply(np.clip(s, 0, 255).astype(np.uint8)).astype(np.float32)
+        lo, hi = np.percentile(s, (2, 98)); s = (s - lo) / max(hi - lo, 1) * 255
     return np.clip(np.round(s / 255 * 15), 0, 15).astype(np.uint8)
 
 
