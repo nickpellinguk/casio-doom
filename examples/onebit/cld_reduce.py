@@ -143,13 +143,16 @@ def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
     smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
     return smooth & (s > lo) & knight()
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, snap=SNAP, gap_fill=None, hollow=0):
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, snap=SNAP, gap_fill=None, hollow=0, speck=0):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
     if snap:              # keep a line cell only on the dark side of its edge, so lines don't eat into light shapes
         sm = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
         line &= sm <= cv2.GaussianBlur(sm, (0, 0), 1.0) + snap
+    if speck:             # texture (brickwork, grain) leaves specks of 1-2 cells: drop line pieces that small
+        n, lab, st, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
+        line = np.isin(lab, [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] > speck])
     if merged:
         strong = cells(CL.cld(g, tau=wtau, iters=3), wcover) if wtau else None
         sm = cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA)
