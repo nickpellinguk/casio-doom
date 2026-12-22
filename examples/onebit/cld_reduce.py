@@ -98,10 +98,16 @@ def figure(rgb, iters=5, inset=0.08):
 
 GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False):
+HALO = 0              # drop line cells this close to a dark mass (its border is already the outline)
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, halo=HALO):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
-    out = cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark, tex)
+    line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
+    if halo:              # the FDoG line sits on the light side of an edge, leaving a white gap by a mass
+        near = cv2.dilate(mass.astype(np.uint8), np.ones((2 * halo + 1, 2 * halo + 1), np.uint8)).astype(bool)
+        line = line & ~near
+    out = line | mass
     if hf:                                              # busy patches: drop their lines, keep their tone as a solid
         m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
         out[m] = s[m] < np.median(s)
