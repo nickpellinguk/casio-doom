@@ -6,8 +6,8 @@ Santa rides a skidoo down an XOR-filled snow trench on the fx-7000G. The trench 
 banking into each bend, and every bend throws the skidoo towards the outside wall. Each round is
 against the clock: collect 10 presents in 30 seconds in round 1, and one more in each round after.
 Santa starts each round in the middle of the screen. Hit a wall and he spins round and stops dead, so
-you lose time getting going again. When the time runs out it's back to the title page, which shows your
-score: every present you collected in the game.
+you lose time getting going again. When the time runs out it's back to the title page, which shows the
+high score (your score is every present you collected in the game).
 
 **Keys:** LEFT and RIGHT steer (the cursor keys in the web emulator); EXE (Enter) starts the game and
 each round.

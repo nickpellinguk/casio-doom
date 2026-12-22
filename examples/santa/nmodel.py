@@ -11,8 +11,8 @@ The game, all integers:
   rounds      round r: collect 9 + r presents in 30 s (TPS ticks a second); a box before each round
               (GET READY; EXE starts it; the HUD shows the round and the target), at most round 9;
               Santa starts each round in the middle of the screen; time up ends the game, and EXE goes
-              back to the title page, which then shows the score: every present of the game
-  title       the name, Santa turning round on his skidoo, PRESS EXE (and SCORE after a game) in turn;
+              back to the title page, which then shows the high score (a score: every present of the game)
+  title       the name, Santa turning round on his skidoo, PRESS EXE (and HI SCORE after a game) in turn;
               EXE starts round 1
   sp          speed in quarter frames a tick, cruising at SP0; a wall stops him, and he picks up speed
               again by one a tick after the spin; bends throw harder the faster he goes
@@ -173,7 +173,7 @@ class Game:
     def __init__(s): s.reset()
     def reset(s):
         s.round = 1; s.n = 0; s.new_round(); s.state = TITLE; s.spin = 0
-        if not hasattr(s, "total"): s.total = 0; s.played = False
+        if not hasattr(s, "total"): s.total = 0; s.best = 0; s.played = False
     def new_round(s):
         s.state = READY; s.px = PX0[s.n]; s.vx = 0; s.sp = SP0; s.q = 0; s.got = 0; s.spin = 0; s.t = TIME
     def tick(s, keys):
@@ -207,7 +207,7 @@ class Game:
             s.n = (s.n + 1) % NFR
         s.t -= 1
         if s.got >= need(s.round): s.round = min(9, s.round + 1); s.new_round()
-        elif s.t == 0: s.state = OVER; s.played = True
+        elif s.t == 0: s.state = OVER; s.played = True; s.best = max(s.best, s.total)
     def santa_left(s):
         return EXTRA[s.n][0] + (s.px >> 4) - SP.W // 2
 
@@ -262,7 +262,7 @@ def title(g):
     ink, sol = SP.SPIN[g.spin // 2 % 4]
     comp(img, ink, sol, 48 - SP.W // 2, 50 - ink.shape[0])
     if g.spin & 4: small_text(img, "PRESS EXE", 56)
-    elif g.played: small_text(img, f"SCORE{g.total:4d}", 56)
+    elif g.played: small_text(img, f"HI SCORE{g.best:4d}", 56)
     return img
 
 def draw(g):

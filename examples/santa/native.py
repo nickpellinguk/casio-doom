@@ -15,7 +15,7 @@ and XOR-fills each row on its way to the LCD. On top of it, per tick:
             shown byte; the column after the sprite is fixed up so the rest of the row is unchanged.
             The presents (per frame, from tables), Santa (one of four views), the HUD (11 character
             cells) and the box. The title page skips the trench: a flag in column 0 of every row turns
-            the page white, then patches put the name, PRESS EXE or the score, the snow and Santa on it.
+            the page white, then patches put the name, PRESS EXE or the high score, the snow and Santa on it.
 
 Everything is in the 2 KB of RAM: the frame buffer (8 bands at $4000 + 256 b, columns at + 8 .. + 103),
 and in the gaps of bands 0-1 the ring corners and the game state; the stack is
@@ -51,7 +51,7 @@ VAR = 0x4190                          # the game state: bank 1 $48-$4F then $40-
 V_N, V_PX, V_VX, V_SP, V_Q, V_SPIN = 0, 1, 3, 5, 6, 7                 # $48 n .. $4F spin
 V_STATE, V_ROUND, V_GOT, V_T = 8, 9, 10, 11                            # $40 state .. $43 ticks left
 V_KEYS, V_RUN, V_CNT = 12, 13, 16                                      # keys; scripted keys; ticks left (tests)
-V_TOT, V_PLAYED = 18, 21                                               # the score's digits (units first); a game played
+V_TOT, V_PLAYED, V_BEST = 18, 21, 22                                   # the score's digits (units first); a game played; the high score's
 K_L, K_R, K_EXE = N.K_L, N.K_R, N.K_EXE
 READY, RUN, OVER, TITLE = N.READY, N.RUN, N.OVER, N.TITLE
 HUD_CHARS = "0123456789 R/"           # the HUD's cells: 4 columns each (a black one, then the glyph)
@@ -123,7 +123,7 @@ def tables():
         t[name] = b"".join(d for _, _, _, d in patches(*N.BOXES[st], N.BOXX, N.BOXY))
     # the title page: the white page comes from the fill; these patches put the black on it
     trecs = {}
-    sc = np.zeros((H, N.W), np.uint8); N.small_text(sc, "SCORE    ", 56)
+    sc = np.zeros((H, N.W), np.uint8); N.small_text(sc, "HI SCORE    ", 56)
     for d in range(11):
         g = np.zeros((5, 3), np.uint8) if d == 10 else N.glyph(str(d)).astype(np.uint8)
         gi = np.zeros((8, 3), np.uint8); gi[:5] = g
@@ -179,7 +179,7 @@ def emit(a, scripted, stop_after):
     a.sb(0x47, 1); a.jmp("t_clr", cc="NZ")
     a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp("t_clb", cc="NZ")
     a.cal("reset"); a.ldw(2, VAR - 1); a.stm(0x48, 0x4F, ireg=2); a.stm(0x40, 0x43, ireg=2)
-    a.ldm_fill(0x50, 0x53, 0); a.ldw(2, VAR + V_TOT - 1); a.stm(0x50, 0x53, ireg=2)   # no score, no game yet
+    a.ldm_fill(0x50, 0x56, 0); a.ldw(2, VAR + V_TOT - 1); a.stm(0x50, 0x56, ireg=2)   # no score, no game, no best yet
     if scripted:
         a.ldw(2, VAR + V_RUN - 1); a.ld(0x50, 0); a.ld(0x51, ADDR["KEYS"] & 0xFF); a.ld(0x52, ADDR["KEYS"] >> 8)
         a.ld(0x53, stop_after & 0xFF); a.ld(0x54, stop_after >> 8); a.stm(0x50, 0x54, ireg=2)
@@ -237,17 +237,16 @@ def emit_tick(a):
     T = 0x57
     LIM = N.LIM
     a.ldw(1, VAR); a.ldm(0x48, 0x4F, ireg=1); a.ldm(0x40, 0x43, ireg=1); a.ldm(0x50, 0x50, ireg=1)
-    def is_state(v, lab):                                       # jump to lab unless state == v
-        a.movrr0(0x11, 0x40); a.movrr(T, 0x11); a.sb(T, v); a.jmp(lab, cc="NZ")
     def on_exe(lab):                                            # jump to lab unless EXE
-        a.movrr0(0x11, 0x50); a.movrr(T, 0x11); a.an(T, K_EXE); a.jmp(lab, cc="NZ", neg=True)
-    is_state(TITLE, "tk_s1")
+        a.movrr0(0x11, 0x50); a.movrr(0x58, 0x11); a.an(0x58, K_EXE); a.jmp(lab, cc="NZ", neg=True)
+    a.movrr0(0x11, 0x40); a.movrr(T, 0x11)                      # T = state - v, v = TITLE, OVER, READY in turn
+    a.sb(T, TITLE); a.jmp("tk_s1", cc="NZ")
     a.sb(0x4F, 0xFF); on_exe("tk_st"); a.cal("newround")
-    a.ld(0x51, 0); a.ld(0x52, 0); a.ld(0x53, 0); a.ldw(2, VAR + V_TOT - 1); a.stm(0x51, 0x53, ireg=2)
+    a.ldm_fill(0x51, 0x53, 0); a.ldw(2, VAR + V_TOT - 1); a.stm(0x51, 0x53, ireg=2)
     a.jmp("tk_st")
-    a.label("tk_s1"); is_state(OVER, "tk_s2")
+    a.label("tk_s1"); a.sb(T, (OVER - TITLE) & 0xFF); a.jmp("tk_s2", cc="NZ")
     on_exe("tk_st"); a.cal("reset"); a.jmp("tk_st")
-    a.label("tk_s2"); is_state(READY, "tk_play")
+    a.label("tk_s2"); a.sb(T, (READY - OVER) & 0xFF); a.jmp("tk_play", cc="NZ")
     on_exe("tk_st"); a.ld(0x40, RUN); a.jmp("tk_st")
     a.label("tk_play")
     a.an(0x4F, 0xFF); a.jmp("tk_ctl", cc="NZ", neg=True)
@@ -325,7 +324,12 @@ def emit_tick(a):
     a.label("tk_r9"); a.cal("newround"); a.jmp("tk_st")
     a.label("tk_lost")
     a.an(0x43, 0xFF); a.jmp("tk_st", cc="NZ"); a.ld(0x40, OVER)
-    a.ld(0x51, 1); a.ldw(2, VAR + V_PLAYED - 1); a.stm(0x51, 0x51, ireg=2)
+    a.ldw(1, VAR + V_TOT); a.ldm(0x50, 0x56, ireg=1)            # $50-$52 score, $53 played, $54-$56 best
+    a.ld(0x53, 1)
+    for k in range(3): a.movrr0(0x04 + k, 0x50 + k)
+    a.tsbm(0x54, 0x04, 3); a.jmp("tk_nb", cc="C", neg=True)     # digit by digit, units first: best < score?
+    for k in range(3): a.movrr(0x54 + k, 0x04 + k)
+    a.label("tk_nb"); a.ldw(2, VAR + V_TOT - 1); a.stm(0x50, 0x56, ireg=2)
     a.label("tk_st")
     a.ldw(2, VAR - 1); a.stm(0x48, 0x4F, ireg=2); a.stm(0x40, 0x43, ireg=2)
 
@@ -456,7 +460,8 @@ def emit_title(a):
     a.movrr0(0x11, 0x46); a.movrr(T, 0x11); a.an(T, 4); a.jmp("ti_sc", cc="NZ", neg=True)
     a.ld(0x44, ADDR["TR1"] & 0xFF); a.ld(0x45, ADDR["TR1"] >> 8); recs(a, 0x44, 0x45); a.jmp("ti_nb")
     a.label("ti_sc")                                            # SCORE and its digits, leading zeros blank
-    a.ldw(1, VAR + V_TOT); a.ldm(0x40, 0x43, ireg=1); a.an(0x43, 0xFF); a.jmp("ti_nb", cc="NZ", neg=True)
+    a.ldw(1, VAR + V_PLAYED); a.ldm(0x43, 0x43, ireg=1); a.ldm(0x40, 0x42, ireg=1)
+    a.an(0x43, 0xFF); a.jmp("ti_nb", cc="NZ", neg=True)
     a.an(0x42, 0xFF); a.jmp("ti_z", cc="NZ"); a.ld(0x42, 10)
     a.an(0x41, 0xFF); a.jmp("ti_z", cc="NZ"); a.ld(0x41, 10)
     a.label("ti_z")
@@ -478,7 +483,7 @@ def emit_title(a):
 
 SNB = 0x41B0                          # a snowflake's patch: (keep, ink)
 HUDB = 0x41B4                         # the HUD's 11 character cells
-SCX = (N.W - 35) // 2 + 4 * 6         # the score's digits on the title page (SCORE nnn)
+SCX = (N.W - 47) // 2 + 4 * 9         # the high score's digits on the title page (HI SCORE nnn)
 
 
 def emit_snow(a):
