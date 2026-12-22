@@ -51,15 +51,21 @@ def encode(fbs):
     return blobs
 
 
-def build(fbs, delay=(1, 0), stop_after=None):
+def build(fbs, delay=(1, 0), stop_after=None, name="rom-rick"):
+    """Frames with identical blobs share one copy (a held picture costs its table entry). A table
+    longer than the 256 frames that fit at TABLE goes in the free ROM with the blobs."""
     blobs = encode(fbs); n = len(blobs)
     regions = [list(r) for r in REGIONS]
     # skip the kept firmware in the high window
     regions = regions[:3] + [list(r) for r in XR.high_free()]
-    placed, adr = [], []
+    tadr = TABLE
+    if 2 * n > 0x1C00 - TABLE:
+        r = next(r for r in regions if r[1] - r[0] >= 2 * n); tadr = r[0]; r[0] += 2 * n
+    placed, adr, seen = [], [], {}
     for b in blobs:
+        if b in seen: adr.append(seen[b]); continue
         r = next(r for r in regions if r[1] - r[0] >= len(b))
-        adr.append(r[0]); placed.append((r[0], b)); r[0] += len(b)
+        seen[b] = r[0]; adr.append(r[0]); placed.append((r[0], b)); r[0] += len(b)
     first = bytes(fbs[0])
     r = next(r for r in regions if r[1] - r[0] >= 768); fadr = r[0]; placed.append((fadr, first)); r[0] += 768
     table = b"".join(bytes([x & 0xFF, x >> 8]) for x in adr)
@@ -71,8 +77,12 @@ def build(fbs, delay=(1, 0), stop_after=None):
     a.ldw(1, fadr); a.ldw(2, FB - 1); a.ld(0x46, 96)
     a.label("init"); a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stm(0x48, 0x4F, ireg=2, bank1=True)
     a.sb(0x46, 1); a.jmp("init", cc="NZ")
-    if stop_after is not None: a.ld(0x6E, stop_after + 1)
-    a.label("loop"); a.ldw(0, TABLE); a.ld(0x6F, n)
+    if stop_after is not None:                       # 16-bit: $6E low, $6C high + 1
+        m = stop_after + 1 + (1 if (stop_after + 1) & 0xFF == 0 else 0)
+        assert m == stop_after + 1, "stop_after + 1 must not be a multiple of 256"
+        a.ld(0x6E, m & 0xFF); a.ld(0x6C, (m >> 8) + 1)
+    assert n & 0xFF, "frame count must not be a multiple of 256"
+    a.label("loop"); a.ldw(0, tadr); a.ld(0x6F, n & 0xFF); a.ld(0x6D, (n >> 8) + 1)
     a.label("frame")
     a.label("A")
     a.ldm(0x10, 0x11, ireg=0, bank1=False)            # this frame's stream address
@@ -104,21 +114,25 @@ def build(fbs, delay=(1, 0), stop_after=None):
         a.ld(0x45, fine); a.label("df"); a.sb(0x45, 1); a.jmp("df", cc="NZ")
     a.label("E")
     if stop_after is not None:
-        a.sb(0x6E, 1); a.jmp("halt", cc="NZ", neg=True)
-    a.sb(0x6F, 1); a.jmp("frame", cc="NZ"); a.jmp("loop")
+        a.sb(0x6E, 1); a.jmp("go", cc="NZ"); a.sb(0x6C, 1); a.jmp("halt", cc="NZ", neg=True)
+        a.label("go")
+    a.sb(0x6F, 1); a.jmp("frame", cc="NZ")
+    if n > 255:
+        a.sb(0x6D, 1); a.jmp("loop", cc="NZ", neg=True); a.jmp("frame")
+    a.jmp("loop")
     a.label("halt"); a.jmp("halt")
     code = a.assemble()
-    assert CODE + len(code) <= TABLE and TABLE + len(table) <= 0x1C00
+    assert CODE + len(code) <= TABLE and (tadr != TABLE or TABLE + len(table) <= 0x1C00)
 
-    dst = os.path.join(ROOT, "out", "rom-rick"); os.makedirs(dst, exist_ok=True)
+    dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     rom1 = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     XR.wipe(rom1)
-    XR.place(rom1, [(CODE, code), (TABLE, table)] + placed)
+    XR.place(rom1, [(CODE, code), (tadr, table)] + placed)
     rom1[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(rom1)
-    return a.labels, dst, len(code), sum(len(b) for b in blobs) + 768 + len(table)
+    return a.labels, dst, len(code), sum(len(b) for _, b in placed) + len(table)
 
 
 def fxbench(script, labels, dst, a="A", b="B"):
