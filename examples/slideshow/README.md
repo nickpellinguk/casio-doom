@@ -1,7 +1,8 @@
 # Test-image slideshow
 
 Thirteen classic image-processing test pictures on the fx-7000G, each converted to 1 bit by
-`examples/onebit/convert.py` (95×63, flat black and white areas plus edge lines, no dither): Lena,
+the CLD converter, `examples/onebit/cld_reduce.py` (95×63: coherent line drawing, coverage, solid dark
+masses; no dither): Lena,
 Mandrill, Peppers, Cameraman, Barbara, Boat, Jet plane, House, Pirate, Woman, the Shepp-Logan phantom,
 Coins and Astronaut.
 

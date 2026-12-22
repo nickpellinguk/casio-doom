@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A slideshow of classic image-processing test pictures on the fx-7000G, each converted to 1 bit by
-examples/onebit/convert.py (95x63, flat black and white areas plus edge lines, no dither).
+the CLD converter, examples/onebit/cld_reduce.py (95x63: coherent line drawing, coverage, solid dark masses).
 
 Per picture: a name card (1.6 s), a wipe from the card to the picture, 16 columns a frame (1.2 s), the
 picture held (4 s). The calculator side is examples/rickroll/player.py: frames as changed 8x8 chunks
@@ -20,8 +20,12 @@ import importlib.util
 import numpy as np
 import cv2
 import player as PL
-_spec = importlib.util.spec_from_file_location("onebit_convert", os.path.join(ROOT, "examples", "onebit", "convert.py"))
+OB = os.path.join(ROOT, "examples", "onebit")
+_spec = importlib.util.spec_from_file_location("convert", os.path.join(OB, "convert.py"))
 C = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(C)      # not rickroll's convert.py
+sys.modules["convert"] = C                                                    # cld_reduce imports it by name
+sys.path.insert(0, OB)
+import cld_reduce as R
 import shell as SH
 import drawkernel as D
 
@@ -60,7 +64,7 @@ def load(src):
 
 def picture(src):
     """The converter's 95x63 picture on the 96x64 screen (the last column and row white)."""
-    p = np.zeros((H, W), bool); p[:C.H, :C.W] = C.convert(load(src)); return p
+    p = np.zeros((H, W), bool); p[:C.H, :C.W] = R.convert(load(src)); return p
 
 
 def text(img, s, y, k):
