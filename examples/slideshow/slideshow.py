@@ -64,7 +64,8 @@ def load(src):
 
 def picture(src):
     """The converter's 95x63 picture on the 96x64 screen (the last column and row white)."""
-    p = np.zeros((H, W), bool); p[:C.H, :C.W] = R.convert(load(src)); return p
+    p = np.zeros((H, W), bool)
+    p[:C.H, :C.W] = R.convert(load(src), merged=True, shading=True); return p
 
 
 def text(img, s, y, k):

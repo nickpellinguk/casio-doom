@@ -98,10 +98,66 @@ def figure(rgb, iters=5, inset=0.08):
 
 GROUND_BUSY = 0.0     # figure-ground calming off: failed about as often as it helped on Open Images
 
-def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False):
+WHITE_TAU, WHITE_COVER = 0.2, 0.5   # stricter edge test for white lines inside a dark mass
+MERGE = False         # outlines meet the dark masses, and lines inside a mass are drawn white
+
+def merge(line, mass, strong=None):
+    """The FDoG line sits a cell or two off an edge, on its light side, and is always black. By a dark
+    mass: the gap between mass and line is filled (the line becomes the mass's border). Then each line
+    cell with black all round, at least two cells in from the black's edge, is drawn white; others stay black."""
+    k3 = np.ones((3, 3), np.uint8)
+    dil = lambda m: cv2.dilate(m.astype(np.uint8), k3).astype(bool)
+    grown = mass.copy()
+    for _ in range(2):                 # a gap is up to two cells: white, touching the mass and an outside line
+        out_line = line & ~grown
+        grown |= ~grown & ~line & dil(grown) & dil(out_line)
+    # each line cell takes the colour opposite its surroundings (the non-line cells round it)
+    bg = (~line).astype(np.float32); ink = (grown & ~line).astype(np.float32)
+    nb = cv2.filter2D(bg, -1, k3.astype(np.float32), borderType=cv2.BORDER_REPLICATE)
+    nk = cv2.filter2D(ink, -1, k3.astype(np.float32), borderType=cv2.BORDER_REPLICATE)
+    deep = cv2.erode((grown | line).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    white_line = line & deep & (nb > 0) & (nk >= nb)        # black all round, two cells in from any edge
+    if strong is not None:                                   # white-on-black needs a stronger edge
+        white_line &= strong
+    return (grown | line) & ~white_line
+
+DARK_LO = 35.0        # dark masses lighter than this get white knight's pattern when shading
+SHADE = False         # mid-tone shading in knight's pattern (off by default)
+
+def knight(h=H, w=W):
+    """Knight's-move lattice: one pixel in five, each a knight's move from its neighbours."""
+    y, x = np.mgrid[:h, :w]
+    return (x + 2 * y) % 5 == 0
+
+def shade(g, lo=DARK, hi=150.0, tex=0.10):
+    """Smooth mid-grey areas (between `lo` and `hi`) get knight's pattern, so shaded sides of rounded
+    objects read as solid."""
+    s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.0)
+    smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
+    return smooth & (s < hi) & knight()
+
+def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
+    """Smooth dark-grey areas (between `lo` and `hi`): white knight's pattern, the inverse of `shade`."""
+    s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.0)
+    smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
+    return smooth & (s > lo) & knight()
+
+def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE):
     c = C.crop_aspect(rgb).astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
-    out = cells(CL.cld(g, iters=3), cover) | dark_mass(g, dark, tex)
+    line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
+    if merged:
+        strong = cells(CL.cld(g, tau=wtau, iters=3), wcover) if wtau else None
+        out = merge(line, mass, strong)
+    else:
+        out = line | mass
+    if shading:
+        near = cv2.dilate(out.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        out = out | (shade(g) & ~near & ~mass)
+        # inverse: the lighter, smooth parts of a dark mass get white knight's pattern, clear of its border and lines
+        inner = cv2.erode(mass.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~cv2.dilate(
+            (out & ~mass).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        out = out & ~(shade_dark(g) & inner)
     if hf:                                              # busy patches: drop their lines, keep their tone as a solid
         m = busy(g, hf); s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
         out[m] = s[m] < np.median(s)
@@ -114,3 +170,25 @@ def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY,
         s = cv2.GaussianBlur(cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA), (0, 0), 2.0)
         out[m] = s[m] < np.median(s)
     return (out, fig) if want else out
+
+
+# --- busyness metric and per-picture steering -------------------------------------------------------------
+BAND = (0.25, 0.37)   # (busy, ink) of the pictures that look right (Lena, House)
+
+def busy(b):
+    """Fraction of the image covered by dense black/white flicker: 5x5 windows where the mean count of
+    neighbour transitions per pixel exceeds 0.6. Clean lines and solid areas score low; speckle scores high."""
+    b = b.astype(np.int8)
+    t = np.pad(np.abs(np.diff(b, axis=1)), ((0, 0), (0, 1))) + np.pad(np.abs(np.diff(b, axis=0)), ((0, 1), (0, 0)))
+    return float((cv2.boxFilter(t.astype(np.float32), -1, (5, 5)) > 0.6).mean())
+
+def steer(rgb, band=BAND, covers=(0.30, 0.40, 0.50, 0.60, 0.70), darks=(65, 80, 95, 110, 125), **kw):
+    """Pick the line-coverage and dark thresholds that bring (busy, ink) closest to `band`, preferring the
+    defaults when equally close. Returns (image, cover, dark)."""
+    best = None
+    for cv in covers:
+        for dk in darks:
+            b = convert(rgb, cover=cv, dark=dk, **kw)
+            cost = abs(busy(b) - band[0]) + abs(b.mean() - band[1]) + 0.02 * (covers.index(cv) + darks.index(dk))
+            if best is None or cost < best[0]: best = (cost, b, cv, dk)
+    return best[1:]
