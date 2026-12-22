@@ -143,11 +143,15 @@ def shade_dark(g, lo=DARK_LO, hi=DARK, tex=0.10):
     smooth = cv2.GaussianBlur(texture(g), (0, 0), 1.0) < tex
     return smooth & (s > lo) & knight()
 
+WORK = 512            # photos wider than this (after cropping) are scaled down to it before converting
 GAP_FILL = 30         # the merge only fills gaps darker than DARK + this (None = any gap)
 HOLLOW = 8            # cells inside a dark mass this much lighter than around them stay white (0 = off)
 
 def convert(rgb, cover=COVER, dark=DARK, tex=TEXTURE, hf=HF, ground=GROUND_BUSY, want=False, merged=MERGE, wtau=WHITE_TAU, wcover=WHITE_COVER, shading=SHADE, snap=SNAP, gap_fill=GAP_FILL, hollow=HOLLOW):
-    c = C.crop_aspect(rgb).astype(np.float32) / 255
+    c = C.crop_aspect(rgb)
+    if c.shape[1] > WORK:  # filter sizes are in source pixels, tuned at ~512 wide: scale big photos down first
+        c = cv2.resize(c, (WORK, round(c.shape[0] * WORK / c.shape[1])), interpolation=cv2.INTER_AREA)
+    c = c.astype(np.float32) / 255
     g = np.asarray(G.norm(G.mag_lin(c)), np.float32) * 255
     line, mass = cells(CL.cld(g, iters=3), cover), dark_mass(g, dark, tex)
     if snap:              # keep a line cell only on the dark side of its edge, so lines don't eat into light shapes
