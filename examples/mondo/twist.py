@@ -1,7 +1,7 @@
 """Mondo Casio: overlapping outline squares twisting in opposite directions on the 130 bpm beat (Python model).
 
 Like squares.py, but the squares overlap their neighbours, and the columns move differently: on each beat the
-left column snaps round anticlockwise to TURN degrees and the right column clockwise, easing back as beat.py's
+left column snaps round anticlockwise to TURN (45) degrees and the right column clockwise, easing back as beat.py's
 pump does. First two squares side by side, then 2 x 2, then 3 x 3, where the middle column doesn't turn but
 pumps in size (to GROW times as big). A bar (4 beats) each.
 
@@ -13,10 +13,10 @@ from squares import line
 
 W, H = B.W, B.H
 HERE = os.path.dirname(os.path.abspath(__file__))
-TURN = 30                                   # degrees at the top of the beat
+TURN = 45                                   # degrees at the top of the beat
 GROW = 1.3                                  # the middle column's size at the top of the beat
 # per stage: columns, rows, spacing between centres (px), side (px)
-STAGES = [(2, 1, 30, 38), (2, 2, 23, 27), (3, 3, 17, 19)]
+STAGES = [(2, 1, 30, 38), (2, 2, 22, 25), (3, 3, 15, 19)]
 FRAMES = B.BEAT * 4 * len(STAGES)
 
 
