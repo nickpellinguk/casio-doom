@@ -1,96 +1,85 @@
-"""Mondo Casio: procedural smoke, blown in from the right of the 96x64 screen (Python model).
-Grey smoke on black: the background is solid ink and the smoke is drawn in unlit pixels.
+"""Mondo Casio: live procedural smoke, blown in from the right of the 96x64 screen. Grey smoke on black.
 
-Puffs leave a mouth at the right edge every few frames, travel left, slow down, rise, swell and fade. Each puff is a
-cluster of particles carried by a smooth swirling velocity field (curl of a sum of drifting sine waves, so it has no
-divergence and the smoke curls rather than bunching up). Density is splatted at 2x resolution, blurred, and drawn in
-1-bit with the demo's tones: knight's pattern of lit dots for thin smoke, 50% checker for medium, solid for the thick core.
-The animation loops exactly: the field repeats every PERIOD frames and puffs are born on a fixed rhythm, so each
-particle's path depends only on its age and its slot in the rhythm.
-usage: python3 examples/mondo/smoke.py [out.gif]"""
-import os, sys, numpy as np, cv2
+Python model of what the calculator draws each frame, using only what it can afford: whole numbers, shifts, a
+16-bit LFSR, and two small tables (HALF: disc row half-widths; SWIRL: a 16-entry signed wave). No floats, no blur.
+
+  * Every BREATH frames a breath starts: for its first PUFF frames one blob a frame leaves the mouth (just off the
+    right edge) with a fast leftward push and a little random spread.
+  * A blob is x, y (8.8 fixed point), vx, vy (signed, /256 px per frame) and age. Each frame the push decays by 1/8,
+    the blob rises slowly, and SWIRL adds a sideways wobble that depends on its position and the frame, so the
+    breath curls. Blobs die at age LIFE; at most NB are alive (a fixed table on the calculator).
+  * Drawing: the screen starts solid black (ink). Each blob lights a disc whose radius grows with age and whose tone
+    thins with age: solid while young, then 50% checker, then knight's pattern. Discs are ORed together, so
+    overlapping blobs build up a dense core and the edges stay thin.
+Live smoke needn't loop: the LFSR makes every breath different.
+usage: python3 examples/mondo/smoke.py [out.gif] [frames]"""
+import os, sys, numpy as np
 from PIL import Image
 
 W, H = 96, 64
-PERIOD = 96                 # frames in the loop
-PUFFS = 3                   # breaths per loop, well apart
-PER_PUFF = 420              # particles per puff
-LIFE = 84                   # frames a particle lives: each breath fades before the next one reaches it
-MOUTH = (W + 2.0, 44.0)     # just off the right edge
+NB = 32                     # blob table size
+BREATH, PUFF = 40, 10       # a breath every 40 frames, blowing for 10 of them
+LIFE = 72
+MOUTH_X, MOUTH_Y = 98, 44
 FPS = 12
-rng = np.random.default_rng(7)
-
-# swirl field: stream function psi = sum a_k sin(kx x + ky y + w t + p); velocity = (dpsi/dy, -dpsi/dx)
-MODES = [(a, kx, ky, w, p) for a, kx, ky, w, p in zip(
-    [6.0, 4.0, 2.6, 1.6], [0.07, 0.11, 0.16, 0.23], [0.09, 0.05, 0.14, 0.19],
-    [2 * np.pi / PERIOD * m for m in (1, 2, -1, 3)], rng.uniform(0, 2 * np.pi, 4))]
-
-
-def swirl(x, y, t):
-    u = np.zeros_like(x); v = np.zeros_like(x)
-    for a, kx, ky, w, p in MODES:
-        c = a * np.cos(kx * x + ky * y + w * t + p)
-        u += c * ky; v -= c * kx
-    return u, v
-
-
-# each particle: birth slot, offset inside the puff, its own push and buoyancy
-N = PUFFS * PER_PUFF
-slot = np.repeat(np.arange(PUFFS), PER_PUFF)
-off = rng.normal(0, 1.0, (N, 2)) * [1.2, 0.8]
-push = rng.normal(1.0, 0.18, N)
-lift = rng.normal(1.0, 0.3, N)
-
-
-def path():
-    """Positions of every particle at every age 0..LIFE-1, given its birth frame: (LIFE, N, 2)."""
-    birth = slot * PERIOD / PUFFS
-    x = MOUTH[0] + off[:, 0]; y = MOUTH[1] + off[:, 1]
-    out = np.zeros((LIFE, N, 2), np.float32)
-    for age in range(LIFE):
-        out[age, :, 0], out[age, :, 1] = x, y
-        jet = 2.6 * push * np.exp(-age / 14.0)                    # the breath: fast, dying away
-        u, v = swirl(x, y, birth + age)
-        grow = min(1.0, age / 25.0)                               # the swirl takes hold as the jet dies
-        spread = 0.10 * grow * np.sqrt(age + 1) / 3                # turbulent diffusion: puffs swell
-        x = x - jet + 0.45 * grow * u - 0.10 + spread * off[:, 0] * 0.3
-        y = y + 0.45 * grow * v - 0.16 * lift * grow + spread * off[:, 1] * 0.6
-    return out
-
-
-P = path()
-
-
-BINS = [(0, 20, 1.6), (20, 50, 2.6), (50, 95, 3.8), (95, 10**9, 5.2)]   # (age from, to, blur sigma at 2x)
-
-
-def density(t, s=2):
-    """Smoke density at frame t on a (H*s, W*s) grid; older smoke is blurred wider, so puffs swell and soften."""
-    gs = [np.zeros((H * s, W * s), np.float32) for _ in BINS]
-    for k in range(-(LIFE // PERIOD) - 1, 1):                     # puffs born in this loop and earlier ones
-        age = (t - slot * PERIOD / PUFFS - k * PERIOD).astype(int)
-        live = (age >= 0) & (age < LIFE)
-        if not live.any(): continue
-        a = age[live]; xy = P[a, np.nonzero(live)[0]]
-        wgt = np.clip(1 - a / LIFE, 0, 1) ** 0.8
-        xi = np.round(xy[:, 0] * s).astype(int); yi = np.round(xy[:, 1] * s).astype(int)
-        ok = (xi >= 0) & (xi < W * s) & (yi >= 0) & (yi < H * s)
-        for g, (lo, hi, _) in zip(gs, BINS):
-            m = ok & (a >= lo) & (a < hi)
-            np.add.at(g, (yi[m], xi[m]), wgt[m])
-    return sum(cv2.GaussianBlur(g, (0, 0), sg) * (sg / 1.6) ** 2 * 0.55 for g, (_, _, sg) in zip(gs, BINS))
-
+RMAX = 7
+# HALF[r] = half-widths of a disc of radius r, row by row from -r to r (the calculator keeps one table of these rows)
+HALF = {r: [int((r * r - dy * dy + r) ** 0.5) for dy in range(-r, r + 1)] for r in range(RMAX + 1)}
+SWIRL = [0, 25, 46, 60, 64, 60, 46, 25, 0, -25, -46, -60, -64, -60, -46, -25]   # signed wave, /256 px per frame
+TABLE_BYTES = sum(len(v) for v in HALF.values()) + len(SWIRL)
 
 Y, X = np.mgrid[:H, :W]
-KNIGHT = (X + 2 * Y) % 5 == 0
-CHECK = (X + Y) % 2 == 0
+TONES = [np.ones((H, W), bool), (X + Y) % 2 == 0, (X + 2 * Y) % 5 == 0]   # solid, checker, knight
 
 
-def frame(t, lo=0.16, mid=0.5, hi=1.1):
-    d = cv2.resize(density(t), (W, H), interpolation=cv2.INTER_AREA)
-    d = d * 2.2                                                   # scale so a fresh puff's core is about 1
-    lit = np.select([d > hi, d > mid, d > lo], [True, CHECK, KNIGHT], False)   # smoke is lit pixels
-    return ~lit                                                   # ink = black background
+class LFSR:
+    def __init__(s, v=0xACE1): s.v = v
+    def __call__(s, bits=8):                         # 16-bit Galois LFSR, low bits out
+        lsb = s.v & 1; s.v >>= 1
+        if lsb: s.v ^= 0xB400
+        return s.v & ((1 << bits) - 1)
+
+
+def radius(age): return min(RMAX, 1 + age // 10)
+def tone(age): return 0 if age < 18 else 1 if age < 44 else 2
+
+
+class Smoke:
+    def __init__(s, seed=0xACE1):
+        s.r = LFSR(seed); s.t = 0
+        s.b = [None] * NB                            # each: [x, y, vx, vy, age]
+
+    def step(s):
+        if s.t % BREATH < PUFF:                      # blow
+            for i in range(NB):
+                if s.b[i] is None:
+                    s.b[i] = [MOUTH_X << 8, (MOUTH_Y << 8) + (s.r(8) - 128) * 2,
+                              -(900 + s.r(8) * 2), (s.r(8) - 128) * 2, 0]
+                    break
+        for i, b in enumerate(s.b):
+            if b is None: continue
+            x, y, vx, vy, age = b
+            vx -= vx >> 3                            # the push dies away
+            vy -= 3                                  # warm smoke rises
+            vy -= vy >> 4
+            k = min(age >> 2, 4)                     # the swirl takes hold as it ages
+            sx = SWIRL[((y >> 9) + (s.t >> 2)) & 15] * k >> 1
+            sy = SWIRL[((x >> 9) + (s.t >> 1) + 4) & 15] * k >> 1
+            x += vx + sx - 60; y += vy + sy; age += 1
+            s.b[i] = None if age >= LIFE or x < -(RMAX << 8) or y < -(RMAX << 8) else [x, y, vx, vy, age]
+        s.t += 1
+
+    def draw(s):
+        lit = np.zeros((H, W), bool)
+        for b in s.b:
+            if b is None: continue
+            cx, cy, r = b[0] >> 8, b[1] >> 8, radius(b[4]); pat = TONES[tone(b[4])]
+            for dy, h in zip(range(-r, r + 1), HALF[r]):
+                yy = cy + dy
+                if 0 <= yy < H:
+                    x0, x1 = max(0, cx - h), min(W, cx + h + 1)
+                    if x0 < x1: lit[yy, x0:x1] |= pat[yy, x0:x1]
+        return ~lit                                  # ink: black background
 
 
 def gif(frames, path, k=4):
@@ -100,6 +89,10 @@ def gif(frames, path, k=4):
 
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "smoke.gif")
-    fr = [frame(t) for t in range(PERIOD)]
+    n = int(sys.argv[2]) if len(sys.argv) > 2 else 160
+    sm = Smoke(); fr = []; most = 0
+    for _ in range(40): sm.step()                    # start with smoke already on screen
+    for _ in range(n):
+        sm.step(); fr.append(sm.draw()); most = max(most, sum(b is not None for b in sm.b))
     gif(fr, out)
-    print("wrote", out, f"{len(fr)} frames, ink {np.mean(fr):.2f}")
+    print(f"wrote {out}: {n} frames, most blobs alive {most}/{NB}, tables {TABLE_BYTES} bytes")
