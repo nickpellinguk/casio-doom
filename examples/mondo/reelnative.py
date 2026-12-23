@@ -503,7 +503,10 @@ def cube_edges(cx, cy, side, m):
         for k in range(4):
             e = tuple(sorted((f[k], f[(k + 1) % 4])))
             cnt[e] = cnt.get(e, 0) + 1
-    out = [("mask", cube_mask(xy, p))]
+    one = np.zeros((H, W), np.uint8); CU.draw(one, cx, cy, side, m)
+    seam = cube_mask(xy, p) & ~one.astype(bool)                     # the model's own white lines
+    near = seam | np.roll(seam, 1, 0) | np.roll(seam, -1, 0) | np.roll(seam, 1, 1) | np.roll(seam, -1, 1)
+    out = [("mask", cube_mask(xy, p) & near)]                       # where a white line may go
     for (i, j), v in cnt.items():
         A, Bp = xy[i], xy[j]
         if v == 1: out.append((A, Bp, 0))
@@ -525,11 +528,17 @@ def cube_recs(edges):
             rows.append(0 <= c and c + w <= W and mask[r0 + k, c:c + w].all())
         if w > 1 and n == 1 and not rows[0]:                        # a flat run: trim its columns instead
             cs = [c for c in range(x >> 8, (x >> 8) + w) if 0 <= c < W and mask[r0, c]]
-            if cs: recs.append((r0, 1, cs[0] << 8, 0, cs[-1] - cs[0] + 1))
+            while cs:                                               # each unbroken stretch of columns
+                j = 1
+                while j < len(cs) and cs[j] == cs[j - 1] + 1: j += 1
+                recs.append((r0, 1, cs[0] << 8, 0, j)); cs = cs[j:]
             return
-        while rows and not rows[0]: rows.pop(0); r0 += 1; x += d; n -= 1
-        while rows and not rows[-1]: rows.pop(); n -= 1
-        if n > 0: recs.append((r0, n, x, d, w))
+        k = 0
+        while k < n:                                                # each run of good rows becomes a record
+            if not rows[k]: k += 1; continue
+            j = k
+            while j < n and rows[j]: j += 1
+            recs.append((r0 + k, j - k, x + k * d, d, w)); k = j
     for A, Bp, w in edges[1:]:
         if A[1] > Bp[1]: A, Bp = Bp, A
         if not w:
