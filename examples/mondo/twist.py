@@ -17,13 +17,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REST = 45                                   # every square rests turned this far (a diamond)
 TURN = 30                                   # degrees further at the top of the beat
 GROW = 1.3                                  # the middle column's size at the top of the beat
-# per stage: columns, rows, spacing between centres (px), side (px)
-STAGES = [(2, 1, 30, 40), (2, 2, 22, 25), (3, 3, 15, 16)]
+# per stage: columns, rows, spacing between centres across and down (px), side (px): columns spaced so their
+# diamonds just overlap across; rows closer, so they overlap more down
+STAGES = [(2, 1, 36, 0, 40), (2, 2, 30, 22, 25), (3, 3, 20, 15, 16)]
 FRAMES = B.BEAT * 4 * len(STAGES)
 
 
 def frame(t):
-    cols, rows, gap, side = STAGES[(t // (B.BEAT * 4)) % len(STAGES)]
+    cols, rows, gx, gy, side = STAGES[(t // (B.BEAT * 4)) % len(STAGES)]
     h = B.heart(t)
     img = np.zeros((H, W), np.uint8)
     for i in range(cols):
@@ -32,7 +33,7 @@ def frame(t):
         c, s, r = np.cos(a), np.sin(a), sz / 2                                        # (y is down: + is clockwise)
         corners = [(round(r * (c * x - s * y)), round(r * (s * x + c * y))) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         for j in range(rows):
-            cx, cy = int(W / 2 + gap * (i - (cols - 1) / 2)), int(H / 2 + gap * (j - (rows - 1) / 2))
+            cx, cy = int(W / 2 + gx * (i - (cols - 1) / 2)), int(H / 2 + gy * (j - (rows - 1) / 2))
             p = [(cx + x, cy + y) for x, y in corners]
             for k in range(4): line(img, *p[k], *p[(k + 1) % 4])
     return img                                                                         # 1 = ink
