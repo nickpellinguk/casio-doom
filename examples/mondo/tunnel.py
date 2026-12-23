@@ -6,7 +6,8 @@ clockwise, bound five layers of wall. Each wall panel (a quad between two rings)
 around and along the tunnel, so they make a checker; the fill is XOR, as the edge-flag filler would do it.
 On each beat the tunnel's size swells from LOW to HIGH times its rest and eases back (beat.py's pump). Two beats
 of that; then two beats where it also spins SPIN degrees clockwise as it swells; then a vortex: every ring
-spinning clockwise, each one inward faster (VSWIRL), still pumping.
+spinning clockwise, all at one speed at first, then each one inward
+drifting a little faster (VSWIRL, over VSPREAD frames) so the pattern turns kaleidoscopic; still pumping.
 usage: python3 examples/mondo/tunnel.py [out.gif]"""
 import os, sys, numpy as np
 from PIL import Image, ImageDraw
@@ -21,7 +22,8 @@ LAYERS = 5
 LOW, HIGH = 1.0, 1.35
 SPIN = 90                                   # degrees a spin-pump beat turns the tunnel (a square's symmetry)
 VSPIN = 14                                  # vortex: degrees per frame the outer ring turns, at full speed
-VSWIRL = 0.35                               # vortex: each ring inward turns this much faster than the one outside
+VSWIRL = 0.12                               # vortex: in the end each ring inward turns this much faster than the one outside
+VSPREAD = 24                                # vortex: frames over which the rings drift apart in speed (from all the same)
 VRAMP = 6                                   # vortex: frames to reach full speed
 FRAMES = B.BEAT * 4 * 3                     # 2 pump beats, 2 spin-pump beats, then 8 beats of vortex
 
@@ -36,8 +38,8 @@ def angle(t, j):
         e = min(1.0, f / B.RISE) if f < B.RISE else 1.0
         return base + SPIN * (b - 2 + e)
     v = t - 4 * B.BEAT                                                              # vortex frames
-    run = sum(min(1.0, (i + 1) / VRAMP) for i in range(v))                          # eased up to speed
-    return base + 2 * SPIN + VSPIN * run * (1 + VSWIRL * j)
+    run = sum(min(1.0, (i + 1) / VRAMP) * (1 + VSWIRL * j * min(1.0, i / VSPREAD)) for i in range(v))
+    return base + 2 * SPIN + VSPIN * run                       # all together at first, then each inward a bit faster
 
 
 def rings(t):
