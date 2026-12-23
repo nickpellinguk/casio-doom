@@ -1,4 +1,4 @@
-"""Grey generator: draws a 143x95 4-bit grey image cell by cell (top to bottom, left to right), then the grey-only
+"""Grey generator: draws a 95x63 4-bit grey image (contrast-stretched, CONTRAST=stretch) cell by cell (top to bottom, left to right), then the grey-only
 clean-up net (cleanup_test.py, 7x7 window) turns it into the 95x63 1-bit picture. Both run in row order, so on the
 Casio only a rolling band of grey rows need be kept.
 Generator inputs per cell: grey already drawn - 4 rows above x 13 wide plus 6 to the left (58); a 12x8 thumbnail of
@@ -6,7 +6,7 @@ finished rows (96); 7 classes; position (2). Output: 16-way softmax over grey le
 Reports held-out bits per image, then draws samples (generated grey / clean-up result) for held-out classes.
 usage: python3 examples/diffuse/grey_gen.py LABELS_CSV CLASS_DESCRIPTIONS_CSV [out.png]   (env STEPS, SAMPLE_T)"""
 import os, sys, time, numpy as np, cv2
-os.environ.setdefault("GREY", "143x95"); os.environ.setdefault("WIN", "7")
+os.environ.setdefault("GREY", "95x63"); os.environ.setdefault("WIN", "7")
 sys.path.insert(0, os.path.dirname(__file__))
 import proto as PR, ar2 as A, cleanup_test as CT
 GW, GH, W, H = CT.GW, CT.GH, CT.W, CT.H
@@ -66,7 +66,7 @@ def sample(net, cls_ids, T):
 if __name__ == "__main__":
     out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(PR.CORPUS, "..", "grey-gen.png")
     ids = [f[:-4] for f in sorted(os.listdir(PR.CORPUS))]; imgs = PR.load(); cls = A.classes_for(ids, sys.argv[1], sys.argv[2])
-    cache = os.path.join(PR.CORPUS, "..", f"grey{GW}x{GH}.npy")
+    cache = os.path.join(PR.CORPUS, "..", f"grey{GW}x{GH}-{CT.CONTRAST}.npy")
     if os.path.exists(cache): Gr = np.load(cache)
     else: Gr = np.stack([CT.grey(i) for i in ids]).astype(np.float32); np.save(cache, Gr)
     lev = np.round((Gr + 1) / 2 * 15).astype(int); P = np.pad(Gr, ((0, 0), (RU, 0), (HW, HW))); TH = thumbs(Gr)
