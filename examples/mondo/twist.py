@@ -1,0 +1,42 @@
+"""Mondo Casio: overlapping outline squares twisting in opposite directions on the 130 bpm beat (Python model).
+
+Like squares.py, but the squares overlap their neighbours, and the columns move differently: on each beat the
+left column snaps round anticlockwise to TURN degrees and the right column clockwise, easing back as beat.py's
+pump does. First two squares side by side, then 2 x 2, then 3 x 3, where the middle column doesn't turn but
+pumps in size (to GROW times as big). A bar (4 beats) each.
+
+Whole numbers, as a native version would draw it: corners rounded to pixels, lines by Bresenham (squares.py).
+usage: python3 examples/mondo/twist.py [out.gif]"""
+import os, sys, numpy as np
+import beat as B
+from squares import line
+
+W, H = B.W, B.H
+HERE = os.path.dirname(os.path.abspath(__file__))
+TURN = 30                                   # degrees at the top of the beat
+GROW = 1.3                                  # the middle column's size at the top of the beat
+# per stage: columns, rows, spacing between centres (px), side (px)
+STAGES = [(2, 1, 30, 38), (2, 2, 23, 27), (3, 3, 17, 19)]
+FRAMES = B.BEAT * 4 * len(STAGES)
+
+
+def frame(t):
+    cols, rows, gap, side = STAGES[(t // (B.BEAT * 4)) % len(STAGES)]
+    h = B.heart(t)
+    img = np.zeros((H, W), np.uint8)
+    for i in range(cols):
+        if cols == 3 and i == 1: a, sz = 0.0, side * (1 + (GROW - 1) * h)            # middle: pumps in size
+        else: a, sz = (-1 if i == 0 else 1) * np.radians(TURN) * h, side             # left anticlockwise, right clockwise
+        c, s, r = np.cos(a), np.sin(a), sz / 2                                        # (y is down: + is clockwise)
+        corners = [(round(r * (c * x - s * y)), round(r * (s * x + c * y))) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        for j in range(rows):
+            cx, cy = int(W / 2 + gap * (i - (cols - 1) / 2)), int(H / 2 + gap * (j - (rows - 1) / 2))
+            p = [(cx + x, cy + y) for x, y in corners]
+            for k in range(4): line(img, *p[k], *p[(k + 1) % 4])
+    return img                                                                         # 1 = ink
+
+
+if __name__ == "__main__":
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "twist.gif")
+    B.gif([frame(t) for t in range(FRAMES)], out)
+    print(f"wrote {out}: {FRAMES} frames at {B.FPS:g} fps, {B.BPM} bpm")
