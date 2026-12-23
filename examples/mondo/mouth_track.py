@@ -3,8 +3,9 @@
 MediaPipe's face landmarker only says roughly where the mouth is; the outlines are traced from the pixels:
  - each frame is steadied (a similarity transform onto the first frame's eye corners and nose) and cut out at 4x
    the screen's resolution, framed so the whole take's mouth fits the 96 x 64 screen;
- - every pixel is classed: skin, lip (nearer the lips' colour than the skin's, by
-   hue and saturation in Lab a*b*, not brightness, which the stubble confuses), the opening (inside the
+ - every pixel is classed: skin, lip (nearer the lips' hue than the skin's: pink
+   against yellower, the angle in Lab a*b*; not brightness, which the stubble confuses; the lower lip ends at
+   the sharpest change from lip hue to skin hue, column by column), the opening (inside the
    inner lip line, or dark just outside it), teeth (bright, pale pixels in the opening) and tongue (lit, red
    pixels in the opening that aren't teeth: brighter than TONGUE x the skin round the mouth, and redder than it, in
    the lower part of the opening, in patches of at least TONGUE_MIN screen px and
@@ -27,6 +28,7 @@ K = 4                                       # tracing resolution, x the screen's
 W, H = 96 * K, 64 * K
 TEETH_V, TEETH_S = 140, 85                  # HSV: teeth are brighter than this and less saturated
 CHROMA_BLUR = 3                             # (tracing px) so stubble doesn't break up the lip's edge
+SEARCH = (6, 12)                            # (tracing px) where to look for the lower lip's edge
 DARK = 0.6                                  # the opening: darker than this x the skin round the mouth
 TONGUE = 0.55                               # the tongue: lighter than this x the skin round the mouth
 TONGUE_MIN = 40                             # screen px: smaller patches are gums or glints, not tongue
@@ -76,6 +78,29 @@ def views(lm, a, b):
     return [fit @ m for m in ms]
 
 
+def below_lower_lip(sc, outer, inner):
+    """Mask of what is below the lower lip's edge: in each column, the sharpest fall from lip hue to skin hue
+    between the inner lip line (+SEARCH[0]) and MediaPipe's lower lip line (+SEARCH[1]), smoothed along the lip."""
+    lo = np.vstack([outer[10:], outer[:1]]); lo = lo[np.argsort(lo[:, 0])]
+    li = np.vstack([inner[10:], inner[:1]]); li = li[np.argsort(li[:, 0])]
+    xs = np.arange(int(lo[0, 0]), int(lo[-1, 0]) + 1)
+    if len(xs) < 3: return np.zeros(sc.shape, bool)
+    y0 = np.interp(xs, lo[:, 0], lo[:, 1])
+    g = np.diff(cv2.GaussianBlur(sc, (0, 0), 3), axis=0)                         # falls: lip above, skin below
+    edge = np.empty(len(xs))
+    for j, (x, y) in enumerate(zip(xs, y0)):
+        a = int(max(np.interp(x, li[:, 0], li[:, 1]), y - 40)) + SEARCH[0]
+        b = min(int(y) + SEARCH[1], sc.shape[0] - 2)
+        if b <= a: edge[j] = y; continue
+        edge[j] = a + np.argmin(g[a:b, x]) + 1
+    from scipy.ndimage import median_filter
+    edge = median_filter(edge, 15, mode="nearest")
+    edge = np.convolve(np.pad(edge, 8, mode="edge"), np.ones(17) / 17, "valid")
+    m = np.zeros(sc.shape, bool)
+    for x, e in zip(xs, edge): m[int(round(e)):, x] = True
+    return m
+
+
 def classes(f, lm, m):
     """One-hot (skin, lip, opening, teeth, tongue) x H x W for one frame."""
     img = cv2.warpAffine(f, m, (W, H), flags=cv2.INTER_AREA)
@@ -87,11 +112,16 @@ def classes(f, lm, m):
     mi = np.zeros((H, W), np.uint8); cv2.fillPoly(mi, [P(INNER)], 1)
     band = cv2.dilate(mo, np.ones((25, 25)))
     ring = (cv2.dilate(mo, np.ones((41, 41))) > 0) & (band == 0)                   # skin round the mouth
-    ab = cv2.GaussianBlur(lab[..., 1:], (0, 0), CHROMA_BLUR)                       # colour only, not brightness
-    skin = np.median(ab[ring], 0); lipc = np.median(ab[(mo > 0) & (cv2.dilate(mi, np.ones((9, 9))) == 0)], 0)
-    d = lipc - skin
-    lip = (((ab - skin) @ d) / (d @ d + 1e-3) > 0.5) & (band > 0)                 # nearer the lip colour
-    skin_a = skin[0]
+    ab = cv2.GaussianBlur(lab[..., 1:], (0, 0), CHROMA_BLUR) - 128                 # colour only, not brightness
+    hue = np.degrees(np.arctan2(ab[..., 1], ab[..., 0]))                          # pink (lips) .. yellower (skin)
+    lipz = (mo > 0) & (cv2.dilate(mi, np.ones((9, 9))) == 0)
+    skin_h, lip_h = np.median(hue[ring]), np.median(hue[lipz])
+    hs = (hue - skin_h) / (lip_h - skin_h + 1e-3)                                  # 0 skin hue .. 1 lip hue
+    skin, lipc = np.median(ab[ring], 0), np.median(ab[lipz], 0); d = lipc - skin
+    sc = ((ab - skin) @ d) / (d @ d + 1e-3)                                      # 0 skin colour .. 1 lip colour
+    lip = (sc > 0.5) & (band > 0)
+    lip &= ~below_lower_lip(hs, P(OUTER), P(INNER))
+    skin_a = np.median(ab[ring][:, 0]) + 128
     near = cv2.dilate(mi, np.ones((7, 7))) > 0
     teeth = (hsv[..., 2] > TEETH_V) & (hsv[..., 1] < TEETH_S) & near
     inside = (mi > 0) | (near & (L < DARK * np.median(L[ring]))) | teeth
