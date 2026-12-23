@@ -1,9 +1,10 @@
 """Mondo Casio: procedural smoke, blown in from the right of the 96x64 screen (Python model).
+Grey smoke on black: the background is solid ink and the smoke is drawn in unlit pixels.
 
 Puffs leave a mouth at the right edge every few frames, travel left, slow down, rise, swell and fade. Each puff is a
 cluster of particles carried by a smooth swirling velocity field (curl of a sum of drifting sine waves, so it has no
 divergence and the smoke curls rather than bunching up). Density is splatted at 2x resolution, blurred, and drawn in
-1-bit with the demo's tones: knight's pattern for thin smoke, 50% checker for medium, solid for thick.
+1-bit with the demo's tones: knight's pattern of lit dots for thin smoke, 50% checker for medium, solid for the thick core.
 The animation loops exactly: the field repeats every PERIOD frames and puffs are born on a fixed rhythm, so each
 particle's path depends only on its age and its slot in the rhythm.
 usage: python3 examples/mondo/smoke.py [out.gif]"""
@@ -12,9 +13,9 @@ from PIL import Image
 
 W, H = 96, 64
 PERIOD = 96                 # frames in the loop
-PUFFS = 6                   # puffs per loop
-PER_PUFF = 260              # particles per puff
-LIFE = 170                  # frames a particle lives (longer than PERIOD: several puffs on screen at once)
+PUFFS = 3                   # breaths per loop, well apart
+PER_PUFF = 420              # particles per puff
+LIFE = 84                   # frames a particle lives: each breath fades before the next one reaches it
 MOUTH = (W + 2.0, 44.0)     # just off the right edge
 FPS = 12
 rng = np.random.default_rng(7)
@@ -71,7 +72,7 @@ def density(t, s=2):
         live = (age >= 0) & (age < LIFE)
         if not live.any(): continue
         a = age[live]; xy = P[a, np.nonzero(live)[0]]
-        wgt = np.clip(1 - a / LIFE, 0, 1) ** 1.2
+        wgt = np.clip(1 - a / LIFE, 0, 1) ** 0.8
         xi = np.round(xy[:, 0] * s).astype(int); yi = np.round(xy[:, 1] * s).astype(int)
         ok = (xi >= 0) & (xi < W * s) & (yi >= 0) & (yi < H * s)
         for g, (lo, hi, _) in zip(gs, BINS):
@@ -85,10 +86,11 @@ KNIGHT = (X + 2 * Y) % 5 == 0
 CHECK = (X + Y) % 2 == 0
 
 
-def frame(t, lo=0.18, mid=0.45, hi=1.0):
+def frame(t, lo=0.16, mid=0.5, hi=1.1):
     d = cv2.resize(density(t), (W, H), interpolation=cv2.INTER_AREA)
-    d = d / 1.0                                                   # scale so a fresh puff's core is about 1
-    return np.select([d > hi, d > mid, d > lo], [True, CHECK, KNIGHT], False)
+    d = d * 2.2                                                   # scale so a fresh puff's core is about 1
+    lit = np.select([d > hi, d > mid, d > lo], [True, CHECK, KNIGHT], False)   # smoke is lit pixels
+    return ~lit                                                   # ink = black background
 
 
 def gif(frames, path, k=4):
