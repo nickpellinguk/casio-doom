@@ -767,7 +767,7 @@ def frame_list():
             sq, cp = sq_params(name, t)
             wide = any(not 16 <= c < 80 for r, c in walk_edges_sq(sq))
             out.append((K_SQW if wide else K_SQ, enc_squares(sq, cp), ref_squares(name, t), 1))
-    for n, kind in ((4, K_TUN4), (3, K_TUN3)):                    # a third of the rate: t = 1, 4, 7, ... (pump peaks)
+    for n, kind in ((4, K_TUN4),):                    # a third of the rate: t = 1, 4, 7, ... (pump peaks)
         ts = list(range(1, TU.FRAMES, TUN_RATE[n]))
         for k, t in enumerate(ts):
             last = TU.FRAMES if k + 1 == len(ts) else ts[k + 1]
@@ -1047,7 +1047,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 330, 360):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 
