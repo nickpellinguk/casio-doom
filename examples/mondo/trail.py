@@ -24,6 +24,7 @@ SPOTS = [(-0.6, -1.3), (-1.5, -1.3), (-2.4, -1.3)]   # cube centres across a lay
                                                       # ceiling row, clear of the mirror lines
 SIDES = [(-1.8, 0.0)]                       # wall cubes, on the middle line: they turn about the upright
                                             # axis only, so they mirror top to bottom into whole cubes
+SIDE_TURN = 60                              # degrees added to a wall cube's turn (shows two faces)
 NEAR = 0.8                                  # nearer than this a layer is off the top (and dropped)
 TWIST = 25                                  # degrees a cube turns per unit of depth
 BARS = 4                                    # two forwards-and-back, two forwards
@@ -39,15 +40,21 @@ def quarter(p):
         for x, y in SPOTS: cubes.append((z, x, y, 0))
         for x, y in SIDES: cubes.append((z, x, y, 1))
     for z, x, y, side in sorted(cubes, reverse=True):               # far first
-        m = CU.rot(1, TWIST * z) if side else CU.rot(2, TWIST * z) @ CU.rot(1, TWIST * z)
+        m = CU.rot(1, TWIST * z + SIDE_TURN) if side else CU.rot(2, TWIST * z) @ CU.rot(1, TWIST * z)
         c = CU.CORNERS * HALF @ m.T + (x, y, z)
         if z < NEAR: continue
         xy = [(QW + F * X / Z, QH + F * Y / Z) for X, Y, Z in c]
+        seen = {}
         for f in CU.FACES:
             a, b, cc = c[f[0]], c[f[1]], c[f[2]]
             n = np.cross(b - a, cc - a)
             if np.dot(n, a) >= 0: continue                          # facing away from the eye
             d.polygon([xy[i] for i in f], fill=1, outline=0)
+            for k in range(4):
+                e = tuple(sorted((f[k], f[(k + 1) % 4]))); seen[e] = seen.get(e, 0) + 1
+        if side:                                                    # the seam between its faces, drawn last: the turn
+            for (i, j), v in seen.items():
+                if v == 2: d.line([xy[i], xy[j]], fill=0)
     return np.array(img, np.uint8)
 
 
