@@ -1,6 +1,6 @@
 """Mondo Casio: the word CASIO, solid, in a chunky slanted 1980s face of its own, XOR-filled and beating.
 
-One copy of the word, centred, pumps on the beat at BPM: each beat it swells quickly from LOW to HIGH of the screen's
+One word at a time, centred, a word a beat through the bar: MONDO MONDO CASIO CASIO. The word pumps on the beat at BPM: each beat it swells quickly from LOW to HIGH of the screen's
 width and eases back down, then rests. It is filled by XOR, in whole numbers, exactly as beatnative.py draws it:
   edges     each sloping edge of each letter outline, at each size, is a record: first row, rows, x (8.8 fixed point,
             biased by +$7F so the column is its high byte) and slope (x per row, 8.8)
@@ -28,11 +28,17 @@ GLYPHS = {
     "S": [[(2, 0), (8, 0), (8, 3), (3, 3), (3, 4), (6, 4), (8, 6), (8, 8), (6, 10), (0, 10), (0, 7), (5, 7),
            (5, 6), (2, 6), (0, 4), (0, 2)]],
     "I": [[(0, 0), (3, 0), (3, 10), (0, 10)]],
+    "M": [[(0, 0), (3, 0), (4, 2), (5, 0), (8, 0), (8, 10), (5, 10), (5, 5), (4, 7), (3, 5), (3, 10), (0, 10)]],
+    "N": [[(0, 0), (3, 0), (5, 4), (5, 0), (8, 0), (8, 10), (5, 10), (3, 6), (3, 10), (0, 10)]],
+    "D": [[(0, 0), (6, 0), (8, 2), (8, 8), (6, 10), (0, 10)], [(3, 3), (5, 3), (5, 7), (3, 7)]],
     "O": [[(2, 0), (6, 0), (8, 2), (8, 8), (6, 10), (2, 10), (0, 8), (0, 2)],
           [(3, 3), (5, 3), (5, 7), (3, 7)]],
 }
 WIDTH = {"I": 3}
 GAP = 1
+
+
+BAR = ["MONDO", "MONDO", "CASIO", "CASIO"]                  # a word a beat
 
 
 def word(text="CASIO"):
@@ -53,10 +59,10 @@ def heart(t):
     return 0.0
 
 
-def records(s):
+def records(s, text="CASIO"):
     """The word's edge records at s screen px per letter unit: (row, rows, x8, slope8)."""
     out = []
-    for poly in word():
+    for poly in word(text):
         for i in range(len(poly)):
             (x0, y0), (x1, y1) = [(W / 2 + s * x, H / 2 + s * y) for x, y in (poly[i], poly[(i + 1) % len(poly)])]
             if y0 == y1: continue
@@ -68,8 +74,12 @@ def records(s):
     return out
 
 
+def text(t):
+    return BAR[(t // BEAT) % len(BAR)]
+
+
 def size(t):
-    xs = [x for p in word() for x, _ in p]
+    xs = [x for p in word(text(t)) for x, _ in p]
     return W * (LOW + (HIGH - LOW) * heart(t)) / (max(xs) - min(xs))  # px per letter unit
 
 
@@ -83,7 +93,7 @@ def render(recs):
 
 
 def frame(t):
-    return render(records(size(t)))                                    # 1 = ink
+    return render(records(size(t), text(t)))                                    # 1 = ink
 
 
 def gif(frames, path, k=4):
