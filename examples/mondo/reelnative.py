@@ -477,7 +477,7 @@ def enc_squares(sq, cp):
 
 # ---------------------------------------------------------------- cubes
 
-import cube as CU
+import cube as CU, trail as TR
 
 
 def cube_mask(xy, p):
@@ -980,10 +980,12 @@ def frame_list():
     for t in [t for t in range(CU.FRAMES) if t not in orb or t % 2 == 0]:       # over the whole screen)
         c4 = B.BEAT * 8 <= t < B.BEAT * 12 or t >= B.BEAT * 20                  # in the corners: their groups only
         out.append((K_CUBE4 if c4 else K_CUBE, enc_cube(cube_frame_recs(t)), ref_cube(t), 2 if t in orb else 1))
+    for t in range(TR.FRAMES):                                       # the trail: a quarter of one of 4 frames
+        out.append((K_QUAD, enc_quarter(TR.QUARTERS[TR.offset(t)]), TR.frame(t), 1))
     return out
 
 
-K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ, K_CUBE, K_CUBE4 = 0, 1, 2, 3, 4, 5, 6, 7      # K_SQW: squares, the whole width filled
+K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ, K_CUBE, K_CUBE4, K_QUAD = 0, 1, 2, 3, 4, 5, 6, 7, 8      # K_SQW: squares, the whole width filled
 TUN_RATE = {4: 3, 3: 3}                                             # frames a tunnel frame lasts (2 a beat)
 
 
@@ -1034,6 +1036,43 @@ def rev_table():
     """A column byte with its band's 8 rows upside down (LCD bit order: rows 0-3 bits 3-0, rows 4-7 bits 7-4)."""
     bit = [8, 4, 2, 1, 0x80, 0x40, 0x20, 0x10]
     return bytes(sum(bit[7 - k] for k in range(8) if v & bit[k]) for v in range(256))
+
+
+def enc_quarter(q):
+    """A 48 x 32 quarter as 4 bands of 48 column bytes (LCD bit order)."""
+    bit = [8, 4, 2, 1, 0x80, 0x40, 0x20, 0x10]
+    return bytes(sum(bit[k] for k in range(8) if q[8 * b + k, x]) for b in range(4) for x in range(48))
+
+
+def emit_show_quad(a):
+    """A frame from the quarter at I0: band b (0-3) is its band b, then the same backwards; band 7-b is that
+    upside down (each byte through REV)."""
+    def i1_from_i0():                                               # I1 = I0 (lo bank 0 $38/$39, hi bank 1 $78/$79)
+        a.movrr(0x50, 0x38); a.movrr0(0x39, 0x50); a.movrr0(0x10, 0x78); a.movrr(0x79, 0x10)
+    a.label("show_quad")
+    a.ldw(2, ADDR["REV"])
+    for half in (0, 1):
+        p1 = (0x4 << 1) | half
+        a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+        if half: a.sbw(0, 48)                                       # bands 4-7: quarter bands 3, 2, 1, 0
+        for band in range(4):
+            lab = f"sqd{half}{band}"
+            a.ld(0x47, 6); a.label(lab + "l")
+            if half:
+                a.ldm(0x10, 0x17, ireg=0, bank1=False)
+                for k in range(8): a.ld_ro(0x48 + k, 0x10 + k, ireg=2)
+            else:
+                a.ldm(0x48, 0x4F, ireg=0)
+            a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp(lab + "l", cc="NZ")
+            i1_from_i0(); a.sbw(1, 8)
+            a.ld(0x47, 6); a.label(lab + "r")
+            a.ldm(0x10, 0x17, ireg=1, bank1=False); a.sbw(1, 16)
+            for k in range(8):
+                if half: a.ld_ro(0x48 + k, 0x17 - k, ireg=2)
+                else: a.movrr(0x48 + k, 0x17 - k)
+            a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp(lab + "r", cc="NZ")
+            if half and band < 3: a.sbw(0, 96)
+    a.rtn()
 
 
 def emit_show_half(a):
@@ -1097,10 +1136,11 @@ def emit(a, nframes, stop):
     a.label("k_tq")
     a.sb(0x4F, 1); a.jmp("k_t3", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_sq5", cc="NZ", neg=True)
-    a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("cedges")
     a.sb(0x4F, 1); a.jmp("k_c1", cc="NZ", neg=True)
-    a.cal("show_c4"); a.jmp("B")
-    a.label("k_c1"); a.cal("show_t"); a.jmp("B")
+    a.sb(0x4F, 1); a.jmp("k_c4", cc="NZ", neg=True)
+    a.cal("show_quad"); a.jmp("B")                                  # the trail: a stored quarter, mirrored
+    a.label("k_c4"); a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("cedges"); a.cal("show_c4"); a.jmp("B")
+    a.label("k_c1"); a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("cedges"); a.cal("show_t"); a.jmp("B")
     a.label("k_sq5")
     a.cal("sq"); a.cal("show_q"); a.jmp("B")
     a.label("k_t3")
@@ -1125,6 +1165,7 @@ def emit(a, nframes, stop):
     emit_show_words(a, "show_t", ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))))
     emit_show_win(a, "show_q", 2, 8)
     emit_show_half(a)
+    emit_show_quad(a)
     emit_show_groups(a, "show_c4", CUBE4_GROUPS); emit_cube_edges(a)
     emit_tunnel(a); emit_squares(a); emit_fast_walk(a)
 
@@ -1262,7 +1303,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384, 385, 395, 410, 432):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384, 385, 395, 410, 432, 433, 440, 470, 500, 528, 529, 560, 576):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 
