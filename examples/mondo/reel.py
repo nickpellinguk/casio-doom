@@ -1,10 +1,10 @@
 """Mondo Casio: the sub-demos threaded into one reel, at 130 bpm throughout (Python models).
 
-Title (MONDO over CASIO, still), robot hand, MONDO MONDO CASIO CASIO, turning squares, nested squares, pumping tunnel. Each part lasts a whole number of bars and starts on a bar, with its own frame count from 0, so the
+Title (MONDO over CASIO, still), robot hand, MONDO MONDO CASIO CASIO, turning squares, nested squares, pumping tunnel, triangular tunnel. Each part lasts a whole number of bars and starts on a bar, with its own frame count from 0, so the
 beat runs on unbroken from one part to the next.
 usage: python3 examples/mondo/reel.py [out.gif]"""
 import os, sys, numpy as np
-import beat as B, hand, squares, rings, tunnel
+import beat as B, hand, squares, rings, tunnel, tritunnel
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BAR = B.BEAT * 4
@@ -21,7 +21,8 @@ def title(t):
 
 
 PARTS = [("title", title, 2), ("hand", hand.frame, 1), ("mondo casio", B.frame, 2),
-         ("squares", squares.frame, 4), ("rings", rings.frame, 2), ("tunnel", tunnel.frame, 9)]   # (name, frame, bars)
+         ("squares", squares.frame, 4), ("rings", rings.frame, 2), ("tunnel", tunnel.frame, 9),
+         ("triangle tunnel", tritunnel.frame, 9)]   # (name, frame, bars)
 
 
 def frames():
