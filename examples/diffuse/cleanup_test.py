@@ -15,6 +15,8 @@ rng = np.random.default_rng(0)
 CY = np.minimum((np.arange(H) + 0.5) * GH / H, GH - 1e-3); CX = np.minimum((np.arange(W) + 0.5) * GW / W, GW - 1e-3)
 IY, IX = CY.astype(int), CX.astype(int); FY, FX = (CY - IY) * 2 - 1, (CX - IX) * 2 - 1      # cell and phase in cell
 
+CONTRAST = os.environ.get("CONTRAST", "stretch")    # "stretch" or "none": contrast of the 4-bit grey before quantising
+
 def grey(iid):
     for d in PHOTOS:
         p = os.path.join(d, iid + ".jpg")
@@ -22,6 +24,8 @@ def grey(iid):
     rgb = cv2.cvtColor(cv2.imread(p), cv2.COLOR_BGR2RGB)
     g = G.norm(G.mag_lin(cv2.resize(C.crop_aspect(rgb), (W * 2, H * 2), interpolation=cv2.INTER_AREA).astype(np.float32) / 255))
     g = cv2.resize(np.asarray(g, np.float32), (GW, GH), interpolation=cv2.INTER_AREA)
+    if CONTRAST == "stretch":                             # 2nd-98th percentile to the full range, so all 16 levels are used
+        lo, hi = np.percentile(g, (2, 98)); g = np.clip((g - lo) / max(hi - lo, 1e-3), 0, 1)
     return np.round(g * 15) / 15 * 2 - 1
 
 def grey_feats(Gr):                                     # (N,GH,GW) -> (N,H,W,K*K+2)
