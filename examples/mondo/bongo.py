@@ -29,7 +29,7 @@ DRUMS = [dict(x=-15.0, z=0.0, h=27.0, rb=9.0, rt=14.0, ncol=10, nrow=4),
 RIM = 1.6                                  # rim depth at top and bottom
 BLOCK = (-6.0, 9.0, 12.0, 17.0, -3.0, 3.0)  # x0, x1, y0, y1, z0, z1
 EYE = np.array([0.0, 62.0, -100.0]); LOOK = np.array([0.0, 11.0, 0.0]); FOCAL = 75.0   # px at unit distance
-ZOOM_Y = 36.0                              # the screen row LOOK lands on
+ZOOM_Y = 54.0                              # the screen row LOOK lands on
 
 _f = LOOK - EYE; _f /= np.linalg.norm(_f)
 _r = np.cross([0, 1, 0], _f); _r /= np.linalg.norm(_r)
