@@ -14,14 +14,14 @@ import beat as B
 
 W, H = B.W, B.H
 HERE = os.path.dirname(os.path.abspath(__file__))
-CELL = 6                                    # checker square, px
-SHIFT = 0.6                                 # seen at an angle: a raised point moves up by this x its height
-DIST = 90.0                                 # viewer's distance, px
-DEPTH = 11.0                                # how far the face pushes the sheet out at full push, px
+CELL = 4                                    # checker square, px
+SHIFT = 0.0                                 # seen at an angle: a raised point moves up by this x its height
+DIST = 40.0                                 # viewer's distance, px
+DEPTH = 22.0                                # how far the face pushes the sheet out at full push, px
 BEAT_PUSH = 0.12                            # extra push at the top of each beat
 PUSH = 2                                    # bars to push in
 BARS = 4
-SOFT = 2.5                                  # the rubber's softening, px
+SOFT = 1.8                                  # the rubber's softening, px
 CX, CY = 48, 33                             # where the face presses
 
 
@@ -29,13 +29,14 @@ def face():
     """Height map (0 .. 1) of the face pressing into the sheet."""
     y, x = np.mgrid[0:H, 0:W].astype(float)
     def blob(cx, cy, rx, ry, p=2): return np.clip(1 - (np.abs((x - cx) / rx) ** p + np.abs((y - cy) / ry) ** p), 0, 1)
-    h = 0.75 * blob(CX, CY, 17, 23) ** 0.8                                     # the head, domed
-    h += 0.35 * blob(CX, CY + 1, 3.2, 8) ** 0.7                                 # nose
-    h += 0.12 * (blob(CX - 7, CY - 7, 6, 2.2) + blob(CX + 7, CY - 7, 6, 2.2))   # brows
-    h += 0.10 * (blob(CX - 9, CY + 5, 5, 4) + blob(CX + 9, CY + 5, 5, 4))      # cheeks
-    h -= 0.22 * (blob(CX - 7, CY - 3, 4.5, 3) + blob(CX + 7, CY - 3, 4.5, 3))   # eye sockets
-    h -= 0.12 * blob(CX, CY + 12, 7, 1.6)                                       # mouth
-    h += 0.08 * blob(CX, CY + 18, 7, 3)                                         # chin
+    h = 0.55 * blob(CX, CY, 17, 23) ** 0.8                                     # the head, domed
+    h += 0.75 * blob(CX, CY + 2, 3.5, 9) ** 0.6                                 # nose
+    h += 0.35 * (blob(CX - 7, CY - 8, 6.5, 2.5) + blob(CX + 7, CY - 8, 6.5, 2.5))  # brows
+    h += 0.25 * (blob(CX - 10, CY + 6, 5, 4) + blob(CX + 10, CY + 6, 5, 4))    # cheeks
+    h -= 0.55 * (blob(CX - 7, CY - 3, 4.5, 3.2) + blob(CX + 7, CY - 3, 4.5, 3.2))  # eye sockets
+    h += 0.30 * (blob(CX, CY + 12, 7, 1.8) + blob(CX, CY + 15, 6, 1.6))        # lips
+    h -= 0.40 * blob(CX, CY + 13.5, 7, 0.9)                                     # the line between them
+    h += 0.25 * blob(CX, CY + 19, 7, 3)                                         # chin
     from scipy.ndimage import gaussian_filter
     return np.clip(gaussian_filter(np.clip(h, 0, None), SOFT), 0, None)
 
