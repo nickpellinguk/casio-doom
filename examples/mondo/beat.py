@@ -1,6 +1,6 @@
 """Mondo Casio: the word CASIO, solid, in a chunky slanted 1980s face of its own, XOR-filled and beating.
 
-One copy of the word, centred, beats like a heart: each beat it swells quickly from LOW to HIGH of the screen's
+One copy of the word, centred, pumps on the beat at BPM: each beat it swells quickly from LOW to HIGH of the screen's
 width and eases back down, then rests. It is filled by XOR: for each edge of each letter outline, every scanline it crosses
 has the row inverted from the crossing to the right edge of the screen. The letters' holes come out of that for
 free, and it is how the native version would draw it (edge lists, row XORs).
@@ -10,10 +10,11 @@ from PIL import Image
 
 W, H = 96, 64
 HERE = os.path.dirname(os.path.abspath(__file__))
-FPS = 12
-BEAT = 24                                   # frames per heartbeat (60 bpm at 12 fps)
+BPM = 130                                   # Blue Monday's tempo
+BEAT = 6                                    # frames per beat
+FPS = BPM * BEAT / 60                       # 13 fps
 LOW, HIGH = 0.50, 0.75                      # the word's width, as a fraction of the screen's
-RISE, FALL = 3, 9                           # frames to swell, frames to ease back
+RISE, FALL = 1, 4                           # frames to swell, frames to ease back: a kick drum's punch
 SLANT = 0.25                                # italic lean, x per unit of height
 TALL = 1.5                                  # letters stretched upright
 
@@ -73,12 +74,14 @@ def frame(t, polys):
 
 def gif(frames, path, k=4):
     ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((W * k, H * k), Image.NEAREST) for f in frames]
-    ims[0].save(path, save_all=True, append_images=ims[1:], duration=round(1000 / FPS), loop=0)
+    ends = [round(100 * (i + 1) / FPS) for i in range(len(ims))]        # GIF delays are in 1/100 s: spread
+    dur = [10 * (e - b) for b, e in zip([0] + ends[:-1], ends)]         # the rounding so the tempo stays exact
+    ims[0].save(path, save_all=True, append_images=ims[1:], duration=dur, loop=0)
 
 
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "beat.gif")
     p = word()
-    fr = [frame(t, p) for t in range(BEAT)]                            # one beat: loops seamlessly
+    fr = [frame(t, p) for t in range(BEAT * 4)]                        # a bar: loops seamlessly
     gif(fr, out)
-    print(f"wrote {out}: {len(fr)} frames at {FPS} fps")
+    print(f"wrote {out}: {len(fr)} frames at {FPS:g} fps, {BPM} bpm")
