@@ -17,9 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REST = 45                                   # every square rests turned this far (a diamond)
 TURN = 30                                   # degrees further at the top of the beat
 GROW = 1.3                                  # the middle column's size at the top of the beat
-# per stage: columns, rows, spacing between centres across and down (px), side (px): columns spaced so their
-# diamonds just overlap across; rows closer, so they overlap more down
-STAGES = [(2, 1, 36, 0, 40), (2, 2, 30, 22, 25), (3, 3, 20, 15, 16)]
+# per stage: columns, rows, spacing between centres across and down (px), side (px): in the grids the columns
+# spread to the screen's width and don't overlap; the rows overlap down
+STAGES = [(2, 1, 36, 0, 40), (2, 2, 56, 22, 25), (3, 3, 35, 15, 16)]
 FRAMES = B.BEAT * 4 * len(STAGES)
 
 
