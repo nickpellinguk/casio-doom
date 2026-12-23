@@ -4,9 +4,12 @@ MediaPipe's face landmarker only says roughly where the mouth is; the outlines a
  - each frame is steadied (a similarity transform onto the first frame's eye corners and nose) and cut out at 4x
    the screen's resolution, framed so the whole take's mouth fits the 96 x 64 screen;
  - every pixel is classed: skin, lip (redder than the skin round the mouth, by Lab a*), the opening (inside the
-   inner lip line, or dark just outside it) and teeth (bright, pale pixels in the opening);
+   inner lip line, or dark just outside it), teeth (bright, pale pixels in the opening) and tongue (lit, red
+   pixels in the opening that aren't teeth: brighter than TONGUE x the skin round the mouth, and redder than it, in
+   the lower part of the opening, in patches of at least TONGUE_MIN screen px and
+   4 px tall: thin strips are the inside of the lower lip);
  - the classes are averaged with the neighbouring frames (1 2 1) and blurred a little to calm them;
- - the edges of lips, opening and teeth are traced and lightly simplified (0.6 screen px).
+ - the edges of lips, opening, teeth and tongue are traced and lightly simplified (0.6 screen px).
 Writes examples/mondo/mouth.npz: pts (all outline points, in screen px), plen (points per outline), pcount
 (outlines per frame), fps. The video stays out of the repository.
 
@@ -23,6 +26,8 @@ K = 4                                       # tracing resolution, x the screen's
 W, H = 96 * K, 64 * K
 TEETH_V, TEETH_S = 140, 85                  # HSV: teeth are brighter than this and less saturated
 DARK = 0.6                                  # the opening: darker than this x the skin round the mouth
+TONGUE = 0.55                               # the tongue: lighter than this x the skin round the mouth
+TONGUE_MIN = 40                             # screen px: smaller patches are gums or glints, not tongue
 EPS = 0.6                                   # outline simplification, screen px
 
 
@@ -70,7 +75,7 @@ def views(lm, a, b):
 
 
 def classes(f, lm, m):
-    """One-hot (skin, lip, opening, teeth) x H x W for one frame."""
+    """One-hot (skin, lip, opening, teeth, tongue) x H x W for one frame."""
     img = cv2.warpAffine(f, m, (W, H), flags=cv2.INTER_AREA)
     P = lambda idx: (lm[idx] @ m[:, :2].T + m[:, 2]).astype(np.int32)
     lab = cv2.cvtColor(cv2.GaussianBlur(img, (0, 0), 1), cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -86,15 +91,22 @@ def classes(f, lm, m):
     teeth = (hsv[..., 2] > TEETH_V) & (hsv[..., 1] < TEETH_S) & near
     inside = (mi > 0) | (near & (L < DARK * np.median(L[ring]))) | teeth
     inside = cv2.morphologyEx(inside.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3))) > 0
-    return np.stack([~lip & ~inside, lip & ~inside, inside & ~teeth, inside & teeth]).astype(np.float32)
+    tongue = inside & ~teeth & (L > TONGUE * np.median(L[ring])) & (a > skin_a)
+    pi = P(INNER); tongue[:int(pi[:, 1].min() + 0.25 * np.ptp(pi[:, 1])), :] = False      # not the upper gums
+    t = cv2.morphologyEx(tongue.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5)))
+    t = cv2.morphologyEx(t, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    n, lb, st, _ = cv2.connectedComponentsWithStats(t)
+    tongue = np.isin(lb, [k for k in range(1, n) if st[k, 4] >= TONGUE_MIN * K * K and st[k, 3] >= 4 * K]) & inside & ~teeth
+    return np.stack([~lip & ~inside, lip & ~inside, inside & ~teeth & ~tongue, inside & teeth,
+                     tongue]).astype(np.float32)
 
 
 def outlines(oh):
-    """Calmed classes -> outlines (lists of screen-px points): lips' outer edge, opening, teeth."""
+    """Calmed classes -> outlines (lists of screen-px points): lips' outer edge, opening, teeth, tongue."""
     oh = np.stack([cv2.GaussianBlur(c, (0, 0), 2.5) for c in oh])
     cl = cv2.medianBlur(oh.argmax(0).astype(np.uint8), 5)
     out = []
-    for m in (cl >= 1, cl >= 2, cl == 3):
+    for m in (cl >= 1, cl >= 2, cl == 3, cl == 4):
         cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
         out += [cv2.approxPolyDP(c, EPS * K, True)[:, 0] / K for c in cs if cv2.contourArea(c) >= 3 * K * K]
     return out
