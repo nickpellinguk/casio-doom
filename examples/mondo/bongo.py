@@ -18,6 +18,8 @@ FPS = 12
 G = 6                                      # gravity, 1/16 px per frame per frame
 BALL_R = 3
 PAUSE = 10                                 # empty frames after the ball leaves
+APEX = (3, 4, 5)                           # the ball centre's highest row in each hop: little height lost per bounce
+VX = 3                                     # px per frame across the screen (about)
 
 # the scene, in world units (y up): per drum base centre x, z, height, bottom and top radius, checker columns
 # round the whole drum, checker rows up it
@@ -103,16 +105,23 @@ def heads():
 
 
 def ball_path():
-    """Per frame: the ball's centre (x, y) in 1/16 px, or None."""
+    """Per frame: the ball's centre (x, y) in 1/16 px, or None. Each hop is set by where it starts and lands and how
+    high it peaks (APEX): its length in frames follows from G. The first starts at its peak, near the top-left,
+    and the last peaks and falls away off the right of the screen."""
     (hx0, hy0), (hx1, hy1) = heads()
-    hops = [(-6, hy0 + 14, hx0, hy0 - BALL_R, 16), (hx0, hy0 - BALL_R, hx1, hy1 - BALL_R, 14),
-            (hx1, hy1 - BALL_R, 104, 56, 14)]
+    up = lambda d: math.sqrt(2 * 16 * max(d, 0) / G)               # frames to fall d px from rest
+    a0, a1, a2 = APEX
+    n0 = round(up(hy0 - BALL_R - a0)); n1 = round(up(hy0 - BALL_R - a1) + up(hy1 - BALL_R - a1))
+    n2 = round(up(hy1 - BALL_R - a2) + up(H + 6 - a2))
+    hops = [(hx0 - VX * n0, a0, hx0, hy0 - BALL_R, n0), (hx0, hy0 - BALL_R, hx1, hy1 - BALL_R, n1),
+            (hx1, hy1 - BALL_R, hx1 + VX * n2, H + 6, n2)]
     out = []
     for i, (x0, y0, x1, y1, n) in enumerate(hops):
         x, y = x0 * 16, y0 * 16
         vx = (x1 - x0) * 16 // n
         vy = ((y1 - y0) * 16 - G * n * (n - 1) // 2) // n           # lands on y1 after n frames
         for f in range(n):
+            if x >> 4 > W + BALL_R + 1: break                            # gone off the right
             out.append((x, y))
             x += vx; y += vy; vy += G
         if i < 2: out.append((x1 * 16, y1 * 16))                       # the landing: on the head for a frame
