@@ -1,13 +1,16 @@
-"""Mondo Casio: track the lips in a video of a mouth saying "Casio" (MediaPipe face landmarker), for mouth.py.
+"""Mondo Casio: trace a mouth saying "Casio" from video, for mouth.py.
 
-Each frame's 478 face landmarks; head movement taken out by a similarity transform per frame onto the first
-frame's eye corners and nose; then, for the frames of one take, the 20 outer and 20 inner lip points, centred on
-the mouth and scaled so the widest mouth in the take spans 1.0. And the teeth, found as they are: the pale, bright
-pixels inside the inner lip line; each frame's teeth mask is moved by the same transform, averaged with its
-neighbours (1 2 1) to calm it, each row joined into one smooth shape, and traced as outlines. Writes examples/mondo/mouth.npz (outer, inner: frames x 20
-x 2; teeth: all the outline points, tlen: points per outline, tcount: outlines per frame; and fps). The video itself stays out of the repository.
+MediaPipe's face landmarker only says roughly where the mouth is; the outlines are traced from the pixels:
+ - each frame is steadied (a similarity transform onto the first frame's eye corners and nose) and cut out at 4x
+   the screen's resolution, framed so the whole take's mouth fits the 96 x 64 screen;
+ - every pixel is classed: skin, lip (redder than the skin round the mouth, by Lab a*), the opening (inside the
+   inner lip line, or dark just outside it) and teeth (bright, pale pixels in the opening);
+ - the classes are averaged with the neighbouring frames (1 2 1) and blurred a little to calm them;
+ - the edges of lips, opening and teeth are traced and lightly simplified (0.6 screen px).
+Writes examples/mondo/mouth.npz: pts (all outline points, in screen px), plen (points per outline), pcount
+(outlines per frame), fps. The video stays out of the repository.
 
-needs: pip install mediapipe, and the face_landmarker.task model from
+needs: pip install mediapipe (and on Linux libegl1), and the face_landmarker.task model from
 https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 usage: python3 examples/mondo/mouth_track.py video.mp4 face_landmarker.task [first last]
        (first, last: the take's frames; default: the take with the widest opening)"""
@@ -16,37 +19,31 @@ import os, sys, numpy as np, cv2
 OUTER = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146]
 INNER = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95]
 ANCHOR = [33, 263, 1, 168]                  # eye corners, nose tip, between the eyes: they don't move with the mouth
+K = 4                                       # tracing resolution, x the screen's
+W, H = 96 * K, 64 * K
+TEETH_V, TEETH_S = 140, 85                  # HSV: teeth are brighter than this and less saturated
+DARK = 0.6                                  # the opening: darker than this x the skin round the mouth
+EPS = 0.6                                   # outline simplification, screen px
 
 
-TEETH_V, TEETH_S = 140, 80                  # HSV: teeth are brighter than this and less saturated
-DOWN = 2                                    # teeth masks are kept at half the video's size
-CLOSE, BLUR = 13, 4                         # (half-size px) join the teeth of a row into one shape; round its edge
-EPS, MINAREA = 6, 1500                      # (video px) outline simplification; smallest outline kept
+def video(path):
+    v = cv2.VideoCapture(path); fr = []
+    ok, f = v.read()
+    while ok: fr.append(f); ok, f = v.read()
+    return fr, v.get(cv2.CAP_PROP_FPS)
 
 
-def teeth_mask(f, inner):
-    m = np.zeros(f.shape[:2], np.uint8); cv2.fillPoly(m, [inner.astype(np.int32)], 1)
-    m = cv2.erode(m, np.ones((5, 5)))
-    hsv = cv2.cvtColor(cv2.GaussianBlur(f, (0, 0), 2), cv2.COLOR_BGR2HSV)
-    t = ((hsv[..., 2] > TEETH_V) & (hsv[..., 1] < TEETH_S) & (m > 0)).astype(np.uint8)
-    t = cv2.morphologyEx(t, cv2.MORPH_OPEN, np.ones((7, 7)))
-    return cv2.resize(t * 255, (f.shape[1] // DOWN, f.shape[0] // DOWN), interpolation=cv2.INTER_AREA)
-
-
-def landmarks(video, model):
+def landmarks(frames, fps, model):
     import mediapipe as mp
     from mediapipe.tasks.python import vision, BaseOptions
     det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=model), running_mode=vision.RunningMode.VIDEO, num_faces=1))
-    v = cv2.VideoCapture(video); fps = v.get(cv2.CAP_PROP_FPS); out = []; masks = []
-    ok, f = v.read()
-    while ok:
+    out = []
+    for i, f in enumerate(frames):
         r = det.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(f, cv2.COLOR_BGR2RGB)),
-                                 int(len(out) * 1000 / fps))
+                                 int(i * 1000 / fps))
         out.append([(p.x * f.shape[1], p.y * f.shape[0]) for p in r.face_landmarks[0]])
-        masks.append(teeth_mask(f, np.array(out[-1])[INNER]))
-        ok, f = v.read()
-    return np.array(out, np.float64), np.array(masks), fps
+    return np.array(out, np.float64)
 
 
 def takes(lm, thresh=20):
@@ -61,48 +58,62 @@ def takes(lm, thresh=20):
     return runs
 
 
-def steady(lm):
-    """Each frame mapped onto frame 0 by the similarity transform that best fits the anchor points."""
-    ref = lm[0, ANCHOR]; out = np.empty_like(lm); ms = []
-    for i, f in enumerate(lm):
-        m, _ = cv2.estimateAffinePartial2D(f[ANCHOR].astype(np.float32), ref.astype(np.float32))
-        out[i] = f @ m[:, :2].T + m[:, 2]; ms.append(m)
-    return out, ms
+def views(lm, a, b):
+    """Per frame, the 2x3 transform from the video to the tracing image: steadied, then framed on the take."""
+    ms = [np.vstack([cv2.estimateAffinePartial2D(f[ANCHOR].astype(np.float32), lm[0, ANCHOR].astype(np.float32))[0],
+                     [0, 0, 1]]) for f in lm]
+    pts = np.vstack([lm[i, OUTER] @ ms[i][:2, :2].T + ms[i][:2, 2] for i in range(a, b + 1)])
+    x0, y0 = pts.min(0) - 25; x1, y1 = pts.max(0) + 25
+    s = min((W - 8) / (x1 - x0), (H - 8) / (y1 - y0))
+    fit = np.array([[s, 0, (W - s * (x1 - x0)) / 2 - s * x0], [0, s, (H - s * (y1 - y0)) / 2 - s * y0]])
+    return [fit @ m for m in ms]
 
 
-def teeth_outlines(masks, ms, frames, c, s):
-    """Per frame, the teeth outlines (lists of points, in the same units as the lips)."""
-    h, w = masks.shape[1:]
-    st = []
-    for i, (t, m) in enumerate(zip(masks, ms)):
-        m = m.copy(); m[:, 2] /= DOWN
-        st.append(cv2.warpAffine(t, m, (w, h)).astype(np.float32) / 255)
-    res = []
-    for i in frames:
-        a = (st[max(i - 1, 0)] + 2 * st[i] + st[min(i + 1, len(st) - 1)]) / 4
-        a = cv2.morphologyEx(a, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE, CLOSE)))
-        a = cv2.GaussianBlur(a, (0, 0), BLUR)
-        cs, _ = cv2.findContours((a > 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        cs = [cv2.approxPolyDP(k, EPS / DOWN, True)[:, 0] * DOWN for k in cs if cv2.contourArea(k) * DOWN * DOWN > MINAREA]
-        res.append([(k - c) / s for k in cs])
-    return res
+def classes(f, lm, m):
+    """One-hot (skin, lip, opening, teeth) x H x W for one frame."""
+    img = cv2.warpAffine(f, m, (W, H), flags=cv2.INTER_AREA)
+    P = lambda idx: (lm[idx] @ m[:, :2].T + m[:, 2]).astype(np.int32)
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (0, 0), 1), cv2.COLOR_BGR2LAB).astype(np.float32)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float32)
+    L, a = lab[..., 0], lab[..., 1]
+    mo = np.zeros((H, W), np.uint8); cv2.fillPoly(mo, [P(OUTER)], 1)
+    mi = np.zeros((H, W), np.uint8); cv2.fillPoly(mi, [P(INNER)], 1)
+    band = cv2.dilate(mo, np.ones((25, 25)))
+    ring = (cv2.dilate(mo, np.ones((41, 41))) > 0) & (band == 0)                   # skin round the mouth
+    skin_a = np.median(a[ring]); lip_a = np.median(a[(mo > 0) & (cv2.dilate(mi, np.ones((9, 9))) == 0)])
+    lip = ((a - skin_a) / (lip_a - skin_a + 1e-3) > 0.5) & (band > 0)
+    near = cv2.dilate(mi, np.ones((7, 7))) > 0
+    teeth = (hsv[..., 2] > TEETH_V) & (hsv[..., 1] < TEETH_S) & near
+    inside = (mi > 0) | (near & (L < DARK * np.median(L[ring]))) | teeth
+    inside = cv2.morphologyEx(inside.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3))) > 0
+    return np.stack([~lip & ~inside, lip & ~inside, inside & ~teeth, inside & teeth]).astype(np.float32)
+
+
+def outlines(oh):
+    """Calmed classes -> outlines (lists of screen-px points): lips' outer edge, opening, teeth."""
+    oh = np.stack([cv2.GaussianBlur(c, (0, 0), 2.5) for c in oh])
+    cl = cv2.medianBlur(oh.argmax(0).astype(np.uint8), 5)
+    out = []
+    for m in (cl >= 1, cl >= 2, cl == 3):
+        cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        out += [cv2.approxPolyDP(c, EPS * K, True)[:, 0] / K for c in cs if cv2.contourArea(c) >= 3 * K * K]
+    return out
 
 
 if __name__ == "__main__":
-    lm, masks, fps = landmarks(sys.argv[1], sys.argv[2])
-    lm, ms = steady(lm)
+    frames, fps = video(sys.argv[1])
+    lm = landmarks(frames, fps, sys.argv[2])
     if len(sys.argv) > 4: a, b = int(sys.argv[3]), int(sys.argv[4])
     else:
         rs = takes(lm); print("takes", rs)
         a, b = max(rs, key=lambda r: np.hypot(*(lm[r[0]:r[1] + 1, 13] - lm[r[0]:r[1] + 1, 14]).T).max())
         a, b = max(0, a - 4), min(len(lm) - 1, b + 4)          # a few closed frames either side
-    o, n = lm[a:b + 1, OUTER], lm[a:b + 1, INNER]
-    c = o.reshape(-1, 2).mean(0); s = np.hypot(*(o[:, 0] - o[:, 10]).T).max()
+    ms = views(lm, a, b)
+    oh = {i: classes(frames[i], lm[i], ms[i]) for i in range(max(a - 1, 0), min(b + 2, len(frames)))}
+    res = [outlines((oh.get(i - 1, oh[i]) + 2 * oh[i] + oh.get(i + 1, oh[i])) / 4) for i in range(a, b + 1)]
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mouth.npz")
-    tt = teeth_outlines(masks, ms, range(a, b + 1), c, s)
-    np.savez_compressed(out, outer=((o - c) / s).astype(np.float32), inner=((n - c) / s).astype(np.float32), fps=fps,
-                        teeth=np.vstack([k for f in tt for k in f] or [np.zeros((0, 2))]).astype(np.float32),
-                        tlen=np.array([len(k) for f in tt for k in f], np.int32),
-                        tcount=np.array([len(f) for f in tt], np.int32))
-    print(f"take {a}-{b}: {b - a + 1} frames at {fps:.0f} fps -> {out}")
+    np.savez_compressed(out, pts=np.vstack([p for f in res for p in f]).astype(np.float32),
+                        plen=np.array([len(p) for f in res for p in f], np.int32),
+                        pcount=np.array([len(f) for f in res], np.int32), fps=fps)
+    print(f"take {a}-{b}: {b - a + 1} frames at {fps:.0f} fps, {sum(len(p) for f in res for p in f)} points -> {out}")
     os._exit(0)                                                 # (MediaPipe's own shutdown can fail)
