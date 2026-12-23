@@ -1,8 +1,8 @@
-"""Mondo Casio: a square tunnel four layers deep, walls XOR-filled, pumping on the 130 bpm beat (Python model).
+"""Mondo Casio: a square tunnel six layers deep, walls XOR-filled, pumping on the 130 bpm beat (Python model).
 
 Like the trench run's filled panels (examples/trench), but walled on all four sides and seen straight down the
-middle. Five square rings, each DEPTH times the size of the one outside it and turned TWIST degrees further
-clockwise, bound four layers of wall. Each wall panel (a quad between two rings) is filled, alternate panels
+middle. Seven square rings, each DEPTH times the size of the one outside it and turned TWIST degrees further
+clockwise, bound six layers of wall. Each wall panel (a quad between two rings) is filled, alternate panels
 around and along the tunnel, so they make a checker; the fill is XOR, as the edge-flag filler would do it.
 On each beat the tunnel's size swells from LOW to HIGH times its rest and eases back (beat.py's pump).
 usage: python3 examples/mondo/tunnel.py [out.gif]"""
@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUTER = 120                                 # outer ring's side at rest, px (beyond the screen)
 DEPTH = 0.55                                # each ring's size against the one outside it
 TWIST = 15                                  # degrees each ring turns further than the one outside it
-LAYERS = 4
+LAYERS = 6
 LOW, HIGH = 1.0, 1.35
 FRAMES = B.BEAT * 4 * 2
 
