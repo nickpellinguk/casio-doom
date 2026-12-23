@@ -4,7 +4,7 @@ Title (MONDO over CASIO, still), robot hand, MONDO MONDO CASIO CASIO, turning sq
 beat runs on unbroken from one part to the next.
 usage: python3 examples/mondo/reel.py [out.gif]"""
 import os, sys, numpy as np
-import beat as B, hand, squares, rings, tunnel, tritunnel
+import beat as B, hand, squares, rings, tunnel, cube
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BAR = B.BEAT * 4
@@ -22,7 +22,7 @@ def title(t):
 
 PARTS = [("mondo casio", B.frame, 2),
          ("squares", squares.frame, 4), ("rings", rings.frame, rings.BARS), ("tunnel", tunnel.frame, 9),
-         ("triangle tunnel", tritunnel.frame, 9)]   # (name, frame, bars)
+         ("cube", cube.frame, cube.BARS)]   # (name, frame, bars)
 
 
 def frames():
