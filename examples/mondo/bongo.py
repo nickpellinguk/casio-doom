@@ -15,19 +15,20 @@ from PIL import Image
 
 W, H = 96, 64
 FPS = 12
-G = 6                                      # gravity, 1/16 px per frame per frame
-BALL_R = 3
+G = 3                                      # gravity, 1/16 px per frame per frame
+BALL_R = 1.5                               # a 3x3 ball
+LAND = 2                                   # the ball's centre sits this far above a head's centre
 PAUSE = 10                                 # empty frames after the ball leaves
-APEX = (3, 4, 5)                           # the ball centre's highest row in each hop: little height lost per bounce
-VX = 3                                     # px per frame across the screen (about)
+RISE = (5, 5, 6)                           # each hop's peak, px above the head it leaves (the first: lands on): little height lost
+VX = 1.5                                   # px per frame across the screen (about)
 
 # the scene, in world units (y up): per drum base centre x, z, height, bottom and top radius, checker columns
 # round the whole drum, checker rows up it
-DRUMS = [dict(x=-15.0, z=0.0, h=27.0, rb=9.0, rt=14.0, ncol=20, nrow=7),
-         dict(x=15.5, z=2.0, h=24.0, rb=7.0, rt=10.0, ncol=16, nrow=6)]
+DRUMS = [dict(x=-15.0, z=0.0, h=27.0, rb=9.0, rt=14.0, ncol=10, nrow=4),
+         dict(x=15.5, z=2.0, h=24.0, rb=7.0, rt=10.0, ncol=8, nrow=3)]
 RIM = 1.6                                  # rim depth at top and bottom
 BLOCK = (-6.0, 9.0, 12.0, 17.0, -3.0, 3.0)  # x0, x1, y0, y1, z0, z1
-EYE = np.array([0.0, 62.0, -100.0]); LOOK = np.array([0.0, 11.0, 0.0]); FOCAL = 150.0   # px at unit distance
+EYE = np.array([0.0, 62.0, -100.0]); LOOK = np.array([0.0, 11.0, 0.0]); FOCAL = 75.0   # px at unit distance
 ZOOM_Y = 36.0                              # the screen row LOOK lands on
 
 _f = LOOK - EYE; _f /= np.linalg.norm(_f)
@@ -100,7 +101,7 @@ def drums():
 
 
 def heads():
-    """Each head's centre on screen (px), where the ball lands: the ball's centre sits BALL_R above it."""
+    """Each head's centre on screen (px), where the ball lands: the ball's centre sits LAND above it."""
     return [tuple(int(round(v)) for v in project((d["x"], d["h"], d["z"]))) for d in DRUMS]
 
 
@@ -110,18 +111,17 @@ def ball_path():
     and the last peaks and falls away off the right of the screen."""
     (hx0, hy0), (hx1, hy1) = heads()
     up = lambda d: math.sqrt(2 * 16 * max(d, 0) / G)               # frames to fall d px from rest
-    a0, a1, a2 = APEX
-    n0 = round(up(hy0 - BALL_R - a0)); n1 = round(up(hy0 - BALL_R - a1) + up(hy1 - BALL_R - a1))
-    n2 = round(up(hy1 - BALL_R - a2) + up(H + 6 - a2))
-    hops = [(hx0 - VX * n0, a0, hx0, hy0 - BALL_R, n0), (hx0, hy0 - BALL_R, hx1, hy1 - BALL_R, n1),
-            (hx1, hy1 - BALL_R, hx1 + VX * n2, H + 6, n2)]
+    l0, l1 = hy0 - LAND, hy1 - LAND
+    a0, a1, a2 = l0 - RISE[0], l0 - RISE[1], l1 - RISE[2]
+    n0 = round(up(l0 - a0)); n1 = round(up(l0 - a1) + up(l1 - a1)); n2 = round(up(l1 - a2) + up(H + 4 - a2))
+    hops = [(round(hx0 - VX * n0), a0, hx0, l0, n0), (hx0, l0, hx1, l1, n1), (hx1, l1, round(hx1 + VX * n2), H + 4, n2)]
     out = []
     for i, (x0, y0, x1, y1, n) in enumerate(hops):
         x, y = x0 * 16, y0 * 16
         vx = (x1 - x0) * 16 // n
         vy = ((y1 - y0) * 16 - G * n * (n - 1) // 2) // n           # lands on y1 after n frames
         for f in range(n):
-            if x >> 4 > W + BALL_R + 1: break                            # gone off the right
+            if x >> 4 > W + 2: break                            # gone off the right
             out.append((x, y))
             x += vx; y += vy; vy += G
         if i < 2: out.append((x1 * 16, y1 * 16))                       # the landing: on the head for a frame
@@ -134,11 +134,10 @@ def frame(p):
     if p is None: return img
     cx, cy = p[0] >> 4, p[1] >> 4
     Y, X = np.mgrid[:H, :W]
-    m = (X - cx) ** 2 + (Y - cy) ** 2 <= (BALL_R + 0.5) ** 2
-    ring = (X - cx) ** 2 + (Y - cy) ** 2 <= (BALL_R + 1.5) ** 2
+    m = (X - cx) ** 2 + (Y - cy) ** 2 <= BALL_R ** 2 + 0.25
+    ring = (X - cx) ** 2 + (Y - cy) ** 2 <= (BALL_R + 1) ** 2
     img[ring & ~m] = 0                                                 # a white halo, so it reads over the checks
     img[m] = 1
-    if 0 <= cy - 1 < H and 0 <= cx - 1 < W and m[cy - 1, cx - 1]: img[cy - 1, cx - 1] = 0   # a highlight
     return img
 
 
