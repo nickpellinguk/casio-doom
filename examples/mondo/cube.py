@@ -4,7 +4,8 @@ A bar of one cube in the middle, turning STEP degrees about one axis on each bea
 swells, eased to a stop) while its size pumps; then a bar of two cubes side by side, one
 turning about its upright axis, the other about its across axis; then a bar of four, one in each corner, turning
 about the upright axis, the across axis, the view axis, and the upright axis the other way; then two bars of four
-going round the middle on an oval, a step on with each beat's turn, each spinning on its upright axis. Seen orthographically (no perspective) from
+going round the middle on an oval, a step on with each beat's turn, each spinning on its upright axis; then two bars of
+four in the corners, all spinning, pumping in size one at a time, clockwise from the top left. Seen orthographically (no perspective) from
 a fixed tilt, so the top or side shows too. Faces are solid ink, with a 1 px gap of paper between faces so
 the edges read.
 usage: python3 examples/mondo/cube.py [out.gif]"""
@@ -21,7 +22,9 @@ LOW, HIGH = 1.0, 1.25                       # the pump's size range
 TILT = (25, 30)                             # view: degrees about x (looking down on it), then y
 STEP = 45                                   # degrees a beat turns
 EASE = 3                                    # frames each turn takes (eased)
-BARS = 5                                    # one cube; two cubes; four cubes; two bars of four orbiting
+BARS = 7                                    # one cube; two; four; two bars of four orbiting; two of four taking turns
+HIGH1 = 1.4                                 # the size a lone pumping cube swells to
+TURNS = [(0, 0), (1, 0), (1, 1), (0, 1)]    # who pumps, beat by beat: ul, ur, br, bl
 ORBIT = (30, 17)                            # px, the orbit's half-width and half-height
 FRAMES = B.BEAT * 4 * BARS
 CORNERS = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
@@ -50,6 +53,17 @@ def orbit(t):
     return [(W / 2 + ORBIT[0] * np.cos(o + k * np.pi / 2), H / 2 + ORBIT[1] * np.sin(o + k * np.pi / 2)) for k in range(4)]
 
 
+def turns(t):
+    """The four corner cubes' centres and sides: only the one whose turn it is this beat pumps."""
+    who = TURNS[(t // B.BEAT) % 4]
+    out = []
+    for j in (0, 1):
+        for i in (0, 1):
+            k = LOW + (HIGH1 - LOW) * B.heart(t) if (i, j) == who else LOW
+            out.append((((1 + 2 * i) * W / 4, (1 + 2 * j) * H / 4), SIZE4 * k))
+    return out
+
+
 def draw(img, cx, cy, side, m):
     """A solid cube: corners turned by m then the view, dropped onto the screen (orthographic, y down)."""
     p = (CORNERS * side / 2) @ (VIEW @ m).T
@@ -71,6 +85,9 @@ def frame(t):
     elif t < B.BEAT * 8:
         draw(img, W / 4 + 2, H / 2, SIZE2 * k, rot(1, a))
         draw(img, 3 * W / 4 - 2, H / 2, SIZE2 * k, rot(0, a))
+    elif t >= B.BEAT * 20:                                                             # four in turn: one pumps a beat
+        for (cx, cy), side in turns(t):
+            draw(img, cx, cy, side, rot(1, a))
     elif t >= B.BEAT * 12:                                                             # four going round the middle
         for (cx, cy) in orbit(t):
             draw(img, cx, cy, SIZE4 * k, rot(1, a))
