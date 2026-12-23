@@ -16,7 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPIN = 16                                   # beats per turn
 TILT = 35                                   # degrees we look down from
 LOW, HIGH = 0.62, 0.86                      # size: px per unit, as a fraction of FIT
-FIT = 1.8                                   # px per model unit at 1.0
+FIT = 2.2                                   # px per model unit at 1.0
+DROP = 10                                   # px below the screen's middle
 DIST = 70                                   # viewer's distance, model units (perspective)
 
 
@@ -55,7 +56,7 @@ def frame(t):
     sz = z * np.cos(ti) - x * np.sin(ti)                                                # up on screen
     d = DIST + x * np.cos(ti) + z * np.sin(ti)                                          # away from the viewer
     k = FIT * (LOW + (HIGH - LOW) * B.heart(t)) * DIST / d
-    q = [(int(round(W / 2 + k[i] * sx[i])), int(round(H / 2 - k[i] * sz[i]))) for i in range(len(sx))]
+    q = [(int(round(W / 2 + k[i] * sx[i])), int(round(H / 2 + DROP - k[i] * sz[i]))) for i in range(len(sx))]
     img = np.zeros((H, W), np.uint8)
     for i, j in EDGES: line(img, *q[i], *q[j])
     return img                                                                          # 1 = ink
