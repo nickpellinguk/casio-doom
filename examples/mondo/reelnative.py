@@ -14,7 +14,7 @@ Renderers
            multiply, edge slopes from a cotangent table by direction (no division), each edge walked as edge
            flags clipped to the screen (off the left: column 0), then XOR-filled. Point-symmetric, so only the
            left half is walked; the right half goes out as the left turned round (bytes through a REV table).
-  cube     one, two, then four solid cubes: per frame precomputed edge records (the outline, plus each edge
+  cube     one, two, four, then four orbiting solid cubes: per frame precomputed edge records (the outline, plus each edge
            between faces as a pair of toggles w apart, a white seam kept inside the shape), XOR-filled. The
            angle is taken mod 90 (a quarter turn leaves a cube as it was), so the 72 frames share 36 records.
 
@@ -575,12 +575,20 @@ def cube_toggles(recs):
     return out
 
 
+def orbit90(a):
+    """cube.orbit at an angle taken mod 90 (the four swap places, so the picture is the same)."""
+    o = np.radians(a + 45)
+    return [(round(W / 2 + CU.ORBIT[0] * np.cos(o + k * np.pi / 2), 6), round(H / 2 + CU.ORBIT[1] * np.sin(o + k * np.pi / 2), 6))
+            for k in range(4)]
+
+
 def cube_frame_edges(t):
     k = CU.LOW + (CU.HIGH - CU.LOW) * B.heart(t)
     a = round(CU.spin(t) % 90, 6)                                  # a quarter turn leaves a cube as it was
     if t < B.BEAT * 4: return [cube_edges(W / 2, H / 2, CU.SIZE * k, CU.rot(1, a))]
     if t < B.BEAT * 8: return [cube_edges(W / 4 + 2, H / 2, CU.SIZE2 * k, CU.rot(1, a)),
                                cube_edges(3 * W / 4 - 2, H / 2, CU.SIZE2 * k, CU.rot(0, a))]
+    if t >= B.BEAT * 12: return [cube_edges(cx, cy, CU.SIZE4 * k, CU.rot(1, a)) for cx, cy in orbit90(a)]
     return [cube_edges(cx, cy, CU.SIZE4 * k, m) for (cx, cy), m in
             zip(((W / 4, H / 4), (3 * W / 4, H / 4), (W / 4, 3 * H / 4), (3 * W / 4, 3 * H / 4)),
                 (CU.rot(1, a), CU.rot(0, a), CU.rot(2, a), CU.rot(1, -a)))]
@@ -967,8 +975,9 @@ def frame_list():
         for k, t in enumerate(ts):
             last = TU.FRAMES if k + 1 == len(ts) else ts[k + 1]
             out.append((kind, bytes(sum(tun_params(n, t), [])), ref_tunnel(n, t), last - (t if k else 0)))           # the first also covers frame 0
-    for t in range(CU.FRAMES):
-        out.append((K_CUBE4 if t >= B.BEAT * 8 else K_CUBE, enc_cube(cube_frame_recs(t)), ref_cube(t), 1))
+    for t in list(range(B.BEAT * 12)) + list(range(B.BEAT * 12, CU.FRAMES, 2)):   # the orbit: half rate (4 cubes
+        out.append((K_CUBE4 if B.BEAT * 8 <= t < B.BEAT * 12 else K_CUBE,                   # over the whole screen)
+                    enc_cube(cube_frame_recs(t)), ref_cube(t), 1 if t < B.BEAT * 12 else 2))
     return out
 
 
@@ -1251,7 +1260,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 

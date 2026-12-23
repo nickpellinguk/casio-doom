@@ -3,7 +3,8 @@
 A bar of one cube in the middle, turning STEP degrees about one axis on each beat (swung round as the beat
 swells, eased to a stop) while its size pumps; then a bar of two cubes side by side, one
 turning about its upright axis, the other about its across axis; then a bar of four, one in each corner, turning
-about the upright axis, the across axis, the view axis, and the upright axis the other way. Seen orthographically (no perspective) from
+about the upright axis, the across axis, the view axis, and the upright axis the other way; then two bars of four
+going round the middle on an oval, a step on with each beat's turn, each spinning on its upright axis. Seen orthographically (no perspective) from
 a fixed tilt, so the top or side shows too. Faces are solid ink, with a 1 px gap of paper between faces so
 the edges read.
 usage: python3 examples/mondo/cube.py [out.gif]"""
@@ -20,7 +21,8 @@ LOW, HIGH = 1.0, 1.25                       # the pump's size range
 TILT = (25, 30)                             # view: degrees about x (looking down on it), then y
 STEP = 45                                   # degrees a beat turns
 EASE = 3                                    # frames each turn takes (eased)
-BARS = 3                                    # one cube; two cubes; four cubes
+BARS = 5                                    # one cube; two cubes; four cubes; two bars of four orbiting
+ORBIT = (30, 17)                            # px, the orbit's half-width and half-height
 FRAMES = B.BEAT * 4 * BARS
 CORNERS = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
 FACES = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]   # outward winding
@@ -40,6 +42,12 @@ def spin(t):
     """Degrees turned by frame t: STEP a beat, swung round from the top of the beat and eased to a stop."""
     b, f = divmod(t, B.BEAT)
     return STEP * (b + np.sin(0.5 * np.pi * min(1.0, (f + 1) / EASE)))
+
+
+def orbit(t):
+    """The four orbiting cubes' centres: a quarter of the way round each, swinging on with the spin."""
+    o = np.radians(spin(t) + 45)
+    return [(W / 2 + ORBIT[0] * np.cos(o + k * np.pi / 2), H / 2 + ORBIT[1] * np.sin(o + k * np.pi / 2)) for k in range(4)]
 
 
 def draw(img, cx, cy, side, m):
@@ -63,6 +71,9 @@ def frame(t):
     elif t < B.BEAT * 8:
         draw(img, W / 4 + 2, H / 2, SIZE2 * k, rot(1, a))
         draw(img, 3 * W / 4 - 2, H / 2, SIZE2 * k, rot(0, a))
+    elif t >= B.BEAT * 12:                                                             # four going round the middle
+        for (cx, cy) in orbit(t):
+            draw(img, cx, cy, SIZE4 * k, rot(1, a))
     else:                                                                              # four corners, four ways
         for (cx, cy), m in zip(((W / 4, H / 4), (3 * W / 4, H / 4), (W / 4, 3 * H / 4), (3 * W / 4, 3 * H / 4)),
                                (rot(1, a), rot(0, a), rot(2, a), rot(1, -a))):
