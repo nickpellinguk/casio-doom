@@ -5,12 +5,17 @@ emulator (pace) so every frame ends on the 130 bpm schedule: 1/13 s a frame; 3/1
 at a third of the rate (2 frames a beat, on the pump peaks), since a tunnel frame takes 140-265k cycles.
 
 Renderers
-  lines    the hand: polylines from ROM, drawn by Bresenham into the frame buffer and
-           sent to the LCD. A polyline can be drawn at up to 4 places along its row at once (a grid's squares
-           are identical): one walk of the line, a pixel written at each place.
+  words    MONDO MONDO CASIO CASIO: beatnative's edge records, XOR-filled (LCD bit order).
+  squares  the squares grid, and the four squares side by side then sliding together until nested, XOR-filled:
+           per square its corner offsets, angle and centre; its 4 edges walked as edge flags (no clipping
+           needed). The grid draws only its first column, then copies those flag columns across (XOR where
+           windows would overlap) before the fill, which skips the empty side columns when it can.
+  tunnel   square and triangle tunnels: 12 bytes a frame (ring sizes and angles); corners by sine table and
+           shift-add multiply, edge slopes from a cotangent table by direction (no division), each edge walked
+           as edge flags clipped to the screen (off the left: column 0), then XOR-filled.
 
-Frame buffer: band b at $4000 + 256b, column x at +8 + x, row r of a band bit $80 >> r (the LCD copy swaps
-nibbles, as the space engine's does).
+Frame buffer: band b at $4000 + 256b, column x at +8 + x; a column byte holds the band's 8 rows in the LCD's
+bit order. Edge flags toggle bits; the fill runs an XOR along each row as the bands go to the LCD.
 
     python3 examples/mondo/reelnative.py [check] [gif]   pace and build out/rom-mondo-reel; check frames against
                                                          the models; record reelnative.gif from the emulator
