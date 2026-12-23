@@ -2,7 +2,8 @@
 
 A bar of one cube in the middle, turning STEP degrees about one axis on each beat (swung round as the beat
 swells, eased to a stop) while its size pumps; then a bar of two cubes side by side, one
-turning about its upright axis, the other about its across axis. Seen orthographically (no perspective) from
+turning about its upright axis, the other about its across axis; then a bar of four, one in each corner, turning
+about the upright axis, the across axis, the view axis, and the upright axis the other way. Seen orthographically (no perspective) from
 a fixed tilt, so the top or side shows too. Faces are solid ink, with a 1 px gap of paper between faces so
 the edges read.
 usage: python3 examples/mondo/cube.py [out.gif]"""
@@ -14,11 +15,12 @@ W, H = B.W, B.H
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIZE = 30                                   # px, a side at rest (one cube)
 SIZE2 = 22                                  # px, a side at rest (two cubes)
+SIZE4 = 14                                  # px, a side at rest (four cubes)
 LOW, HIGH = 1.0, 1.25                       # the pump's size range
 TILT = (25, 30)                             # view: degrees about x (looking down on it), then y
 STEP = 45                                   # degrees a beat turns
 EASE = 3                                    # frames each turn takes (eased)
-BARS = 2                                    # one cube; two cubes
+BARS = 3                                    # one cube; two cubes; four cubes
 FRAMES = B.BEAT * 4 * BARS
 CORNERS = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
 FACES = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]   # outward winding
@@ -58,9 +60,13 @@ def frame(t):
     a = spin(t)
     if t < B.BEAT * 4:
         draw(img, W / 2, H / 2, SIZE * k, rot(1, a))
-    else:
+    elif t < B.BEAT * 8:
         draw(img, W / 4 + 2, H / 2, SIZE2 * k, rot(1, a))
         draw(img, 3 * W / 4 - 2, H / 2, SIZE2 * k, rot(0, a))
+    else:                                                                              # four corners, four ways
+        for (cx, cy), m in zip(((W / 4, H / 4), (3 * W / 4, H / 4), (W / 4, 3 * H / 4), (3 * W / 4, 3 * H / 4)),
+                               (rot(1, a), rot(0, a), rot(2, a), rot(1, -a))):
+            draw(img, cx, cy, SIZE4 * k, m)
     return img                                                                         # 1 = ink
 
 
