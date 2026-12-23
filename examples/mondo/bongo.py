@@ -7,15 +7,15 @@ angle round the axis and height up it, wraps round the body. Each has black rims
 edge, and the two are joined by a block. Edges between surfaces, and the silhouette, are outlined in black.
 
 The ball is live, in whole numbers: screen position and velocity in 1/16 px, gravity G a frame. Each hop's launch
-velocity comes from where it has to land (the centre of a head, projected) and how many frames it takes; at a
-landing the ball squashes for a frame and that drum's head dips a little for two.
+velocity comes from where it has to land (the centre of a head, projected) and how many frames it takes. The ball
+is hard and the drums are rigid: nothing squashes, the ball just touches down for a frame and goes.
 usage: python3 examples/mondo/bongo.py [out.gif]"""
 import math, os, sys, numpy as np
 from PIL import Image
 
 W, H = 96, 64
 FPS = 12
-G = 12                                     # gravity, 1/16 px per frame per frame
+G = 6                                      # gravity, 1/16 px per frame per frame
 BALL_R = 3
 PAUSE = 10                                 # empty frames after the ball leaves
 
@@ -25,7 +25,6 @@ DRUMS = [dict(x=-15.0, z=0.0, h=27.0, rb=9.0, rt=14.0, ncol=20, nrow=7),
          dict(x=15.5, z=2.0, h=24.0, rb=7.0, rt=10.0, ncol=16, nrow=6)]
 RIM = 1.6                                  # rim depth at top and bottom
 BLOCK = (-6.0, 9.0, 12.0, 17.0, -3.0, 3.0)  # x0, x1, y0, y1, z0, z1
-DIP = 0.9                                  # how far a struck head goes down
 EYE = np.array([0.0, 62.0, -100.0]); LOOK = np.array([0.0, 11.0, 0.0]); FOCAL = 150.0   # px at unit distance
 ZOOM_Y = 36.0                              # the screen row LOOK lands on
 
@@ -47,14 +46,14 @@ def rays():
     return d / np.linalg.norm(d, axis=-1, keepdims=True)
 
 
-def trace(dip=(0.0, 0.0)):
+def trace():
     """Per pixel: (surface id, shade) where id 0 = nothing; shade 1 = ink."""
     D = rays(); O = EYE
     best = np.full((H, W), np.inf); sid = np.zeros((H, W), int); ink = np.zeros((H, W), np.uint8)
     dx, dy, dz = D[..., 0], D[..., 1], D[..., 2]
     for k, dr in enumerate(DRUMS):
         px, py, pz = O[0] - dr["x"], O[1], O[2] - dr["z"]
-        top = dr["h"] - dip[k]
+        top = dr["h"]
         b = (dr["rt"] - dr["rb"]) / dr["h"]; a = dr["rb"]
         A = dx * dx + dz * dz - b * b * dy * dy
         B = 2 * (px * dx + pz * dz - b * dy * (a + b * py))
@@ -90,13 +89,12 @@ def trace(dip=(0.0, 0.0)):
     return ink
 
 
-_cache = {}
+_cache = []
 
 
-def drums(dip=(0, 0)):
-    key = tuple(dip)
-    if key not in _cache: _cache[key] = trace(tuple(DIP * d for d in dip))
-    return _cache[key].copy()
+def drums():
+    if not _cache: _cache.append(trace())
+    return _cache[0].copy()
 
 
 def heads():
@@ -105,9 +103,9 @@ def heads():
 
 
 def ball_path():
-    """Per frame: (x, y, squash, which head dips or -1); whole numbers in 1/16 px."""
+    """Per frame: the ball's centre (x, y) in 1/16 px, or None."""
     (hx0, hy0), (hx1, hy1) = heads()
-    hops = [(-6, hy0 - 2, hx0, hy0 - BALL_R, 16), (hx0, hy0 - BALL_R, hx1, hy1 - BALL_R, 14),
+    hops = [(-6, hy0 + 14, hx0, hy0 - BALL_R, 16), (hx0, hy0 - BALL_R, hx1, hy1 - BALL_R, 14),
             (hx1, hy1 - BALL_R, 104, 56, 14)]
     out = []
     for i, (x0, y0, x1, y1, n) in enumerate(hops):
@@ -115,25 +113,20 @@ def ball_path():
         vx = (x1 - x0) * 16 // n
         vy = ((y1 - y0) * 16 - G * n * (n - 1) // 2) // n           # lands on y1 after n frames
         for f in range(n):
-            out.append((x, y, 0, -1))
+            out.append((x, y))
             x += vx; y += vy; vy += G
-        if i < 2:                                                      # the landing: snap to the head, squash
-            out.append((x1 * 16, y1 * 16, 1, i)); out.append((x1 * 16, y1 * 16, 0, i))
+        if i < 2: out.append((x1 * 16, y1 * 16))                       # the landing: on the head for a frame
     out += [None] * PAUSE
     return out
 
 
 def frame(p):
-    dip = [0, 0]
-    if p is not None and p[3] >= 0: dip[p[3]] = 1
-    img = drums(dip)
+    img = drums()
     if p is None: return img
-    x, y, sq, _ = p
-    cx, cy = x >> 4, (y >> 4) + sq + (1 if p[3] >= 0 else 0)
-    ry = BALL_R - sq; rx = BALL_R + sq
+    cx, cy = p[0] >> 4, p[1] >> 4
     Y, X = np.mgrid[:H, :W]
-    m = ((X - cx) / (rx + 0.5)) ** 2 + ((Y - cy) / (ry + 0.5)) ** 2 <= 1
-    ring = ((X - cx) / (rx + 1.5)) ** 2 + ((Y - cy) / (ry + 1.5)) ** 2 <= 1
+    m = (X - cx) ** 2 + (Y - cy) ** 2 <= (BALL_R + 0.5) ** 2
+    ring = (X - cx) ** 2 + (Y - cy) ** 2 <= (BALL_R + 1.5) ** 2
     img[ring & ~m] = 0                                                 # a white halo, so it reads over the checks
     img[m] = 1
     if 0 <= cy - 1 < H and 0 <= cx - 1 < W and m[cy - 1, cx - 1]: img[cy - 1, cx - 1] = 0   # a highlight
