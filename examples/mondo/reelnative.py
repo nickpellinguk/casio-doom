@@ -474,7 +474,10 @@ def enc_squares(sq, cp):
 def ref_tunnel(n, t):
     tog = np.zeros((H, W + 1), np.uint8)
     for r, c in tun_toggles(n, *tun_params(n, t)): tog[r, c] ^= 1
-    return (np.cumsum(tog, axis=1)[:, :W] & 1).astype(np.uint8)
+    img = (np.cumsum(tog, axis=1)[:, :W] & 1).astype(np.uint8)
+    if n == 4:                                                      # point-symmetric: the right half is the left turned round
+        img[:, W // 2:] = img[::-1, W // 2 - 1::-1]
+    return img
 
 
 def emit_tunnel(a):
@@ -545,7 +548,7 @@ def emit_tunnel(a):
     a.sb(0x55, 1); a.jmp("tc_ring", cc="NZ")
 
     a.label("te_walk")                                              # edges of the table at $5D/$5E
-    a.ld0(0x01, 96); a.ld0(0x09, 0x80)
+    a.movrr0(0x01, 0x5F); a.ld0(0x09, 0x80)                         # $5F: the columns walked (96, or 48: a half)
     a.movrr0(0x38, 0x5D); a.movrr0(0x10, 0x5E); a.movrr(0x78, 0x10)  # I0 = the edge table
     a.ldm(0x53, 0x53, ireg=0)
     a.label("te")
@@ -765,7 +768,7 @@ def frame_list():
             wide = any(not 16 <= c < 80 for r, c in walk_edges_sq(sq))
             out.append((K_SQW if wide else K_SQ, enc_squares(sq, cp), ref_squares(name, t), 1))
     for n, kind in ((4, K_TUN4), (3, K_TUN3)):                    # a third of the rate: t = 1, 4, 7, ... (pump peaks)
-        ts = list(range(1, TU.FRAMES, TUN_RATE))
+        ts = list(range(1, TU.FRAMES, TUN_RATE[n]))
         for k, t in enumerate(ts):
             last = TU.FRAMES if k + 1 == len(ts) else ts[k + 1]
             out.append((kind, bytes(sum(tun_params(n, t), [])), ref_tunnel(n, t), last - (t if k else 0)))           # the first also covers frame 0
@@ -773,7 +776,7 @@ def frame_list():
 
 
 K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ = 0, 1, 2, 3, 4, 5      # K_SQW: squares, the whole width filled
-TUN_RATE = 3                                                        # tunnel frames last 3 frames (2 a beat)
+TUN_RATE = {4: 3, 3: 3}                                             # frames a tunnel frame lasts (2 a beat)
 
 
 def emit_show_words(a, name, halves):
@@ -819,6 +822,42 @@ def emit_show_win(a, name, g0, groups):
     a.rtn()
 
 
+def rev_table():
+    """A column byte with its band's 8 rows upside down (LCD bit order: rows 0-3 bits 3-0, rows 4-7 bits 7-4)."""
+    bit = [8, 4, 2, 1, 0x80, 0x40, 0x20, 0x10]
+    return bytes(sum(bit[7 - k] for k in range(8) if v & bit[k]) for v in range(256))
+
+
+def emit_show_half(a):
+    """show for a point-symmetric frame drawn in the left half: fill the left halves in place, then send each
+    band's left half, and for its right half the opposite band's left half backwards, rows upside down."""
+    a.label("show_h")
+    for band in range(8):
+        a.ldw(0, FB + 8 + 256 * band); a.ldw(2, FB + 7 + 256 * band); a.ld(0x48, 0); a.ld(0x47, 6)
+        a.label(f"hf{band}")
+        a.ldm(0x10, 0x17, ireg=0, bank1=False)
+        a.xrm0(0x10, 0x48, 1)
+        for k in range(1, 8):
+            a.movrr(0x48 + k, 0x10 + k - 1); a.xrm0(0x10 + k, 0x48 + k, 1)
+        a.movrr(0x48, 0x17)
+        a.stm(0x10, 0x17, ireg=2, bank1=False)
+        a.sb(0x47, 1); a.jmp(f"hf{band}", cc="NZ")
+    for half, bands in ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))):
+        p1 = (0x4 << 1) | half
+        a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+        for band in bands:
+            a.ldw(0, FB + 8 + 256 * band); a.ld(0x47, 6)
+            a.label(f"hl{band}"); a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp(f"hl{band}", cc="NZ")
+            a.ldw(1, FB + 8 + 40 + 256 * (7 - band)); a.ldw(2, ADDR["REV"]); a.ld(0x47, 6)
+            a.label(f"hr{band}"); a.ldm(0x10, 0x17, ireg=1, bank1=False); a.sbw(1, 16)
+            for k in range(8): a.ld_ro(0x48 + k, 0x17 - k, ireg=2)
+            a.stlem(0x48, 0x4F, DAT); a.sb(0x47, 1); a.jmp(f"hr{band}", cc="NZ")
+    for band in range(8):
+        a.ldw(2, FB + 7 + 256 * band)
+        for k in range(6): a.stm(0x70, 0x77, ireg=2)
+    a.rtn()
+
+
 def emit(a, nframes, stop):
     import beatnative as BN
     a.pst("IE", 0); a.pst("IF", 0x01)
@@ -845,13 +884,13 @@ def emit(a, nframes, stop):
     a.sb(0x4F, 1); a.jmp("k_words", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_title", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_tq", cc="NZ")
-    a.ld(0x57, 4); a.ld(0x53, -64 & 255); a.ld(0x5D, ADDR["EDGES4"] & 0xFF); a.ld(0x5E, ADDR["EDGES4"] >> 8)
-    a.jmp("k_tun")
+    a.ld(0x5F, 48); a.ld(0x57, 4); a.ld(0x53, -64 & 255); a.ld(0x5D, ADDR["EDGES4"] & 0xFF); a.ld(0x5E, ADDR["EDGES4"] >> 8)
+    a.cal("tun"); a.cal("show_h"); a.jmp("B")
     a.label("k_tq")
     a.sb(0x4F, 1); a.jmp("k_t3", cc="NZ", neg=True)
     a.cal("sq"); a.cal("show_q"); a.jmp("B")
     a.label("k_t3")
-    a.ld(0x57, 3); a.ld(0x53, -85 & 255); a.ld(0x5D, ADDR["EDGES3"] & 0xFF); a.ld(0x5E, ADDR["EDGES3"] >> 8)
+    a.ld(0x5F, 96); a.ld(0x57, 3); a.ld(0x53, -85 & 255); a.ld(0x5D, ADDR["EDGES3"] & 0xFF); a.ld(0x5E, ADDR["EDGES3"] >> 8)
     a.label("k_tun"); a.cal("tun")
     a.cal("show_t"); a.jmp("B")
     a.label("k_title")
@@ -871,6 +910,7 @@ def emit(a, nframes, stop):
     emit_show_words(a, "show_w", ((0, (2, 3)), (1, (4, 5))))
     emit_show_words(a, "show_t", ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))))
     emit_show_win(a, "show_q", 2, 8)
+    emit_show_half(a)
     emit_tunnel(a); emit_squares(a); emit_fast_walk(a)
 
 
@@ -878,7 +918,7 @@ def tables(frames):
     wrow = [(0x40 + (r >> 3), [8 >> k if k < 4 else 0x80 >> (k - 4) for k in range(8)][r & 7]) for r in range(64)]
     edges = lambda n: bytes([len(tun_edges(n))] + [v for c, m, p, q in tun_edges(n) for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)])
     t = {"SIN": bytes(v & 255 for v in SIN), "COTL": bytes(v & 255 for v in COT), "COTH": bytes((v >> 8) & 255 for v in COT),
-         "PHI": bytes(PHI), "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]), "EDGES3": edges(3),
+         "PHI": bytes(PHI), "REV": rev_table(), "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]), "EDGES3": edges(3),
          }
     return t
 
