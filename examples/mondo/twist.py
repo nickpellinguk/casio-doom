@@ -1,7 +1,8 @@
 """Mondo Casio: overlapping outline squares twisting in opposite directions on the 130 bpm beat (Python model).
 
 Like squares.py, but the squares overlap their neighbours, and the columns move differently: on each beat the
-left column snaps round anticlockwise to TURN (45) degrees and the right column clockwise, easing back as beat.py's
+squares rest as diamonds (turned REST, 45
+degrees); the left column snaps round a further TURN (30) degrees anticlockwise and the right column clockwise, easing back as beat.py's
 pump does. First two squares side by side, then 2 x 2, then 3 x 3, where the middle column doesn't turn but
 pumps in size (to GROW times as big). A bar (4 beats) each.
 
@@ -13,10 +14,11 @@ from squares import line
 
 W, H = B.W, B.H
 HERE = os.path.dirname(os.path.abspath(__file__))
-TURN = 45                                   # degrees at the top of the beat
+REST = 45                                   # every square rests turned this far (a diamond)
+TURN = 30                                   # degrees further at the top of the beat
 GROW = 1.3                                  # the middle column's size at the top of the beat
 # per stage: columns, rows, spacing between centres (px), side (px)
-STAGES = [(2, 1, 30, 38), (2, 2, 22, 25), (3, 3, 15, 19)]
+STAGES = [(2, 1, 30, 40), (2, 2, 22, 25), (3, 3, 15, 16)]
 FRAMES = B.BEAT * 4 * len(STAGES)
 
 
@@ -25,8 +27,8 @@ def frame(t):
     h = B.heart(t)
     img = np.zeros((H, W), np.uint8)
     for i in range(cols):
-        if cols == 3 and i == 1: a, sz = 0.0, side * (1 + (GROW - 1) * h)            # middle: pumps in size
-        else: a, sz = (-1 if i == 0 else 1) * np.radians(TURN) * h, side             # left anticlockwise, right clockwise
+        if cols == 3 and i == 1: a, sz = np.radians(REST), side * (1 + (GROW - 1) * h)  # middle: pumps in size
+        else: a, sz = np.radians(REST + (-1 if i == 0 else 1) * TURN * h), side      # left anticlockwise, right clockwise
         c, s, r = np.cos(a), np.sin(a), sz / 2                                        # (y is down: + is clockwise)
         corners = [(round(r * (c * x - s * y)), round(r * (s * x + c * y))) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         for j in range(rows):
