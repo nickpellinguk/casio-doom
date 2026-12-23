@@ -4,7 +4,9 @@ Like the trench run's filled panels (examples/trench), but walled on all four si
 middle. Six square rings, each DEPTH times the size of the one outside it and turned TWIST degrees further
 clockwise, bound five layers of wall. Each wall panel (a quad between two rings) is filled, alternate panels
 around and along the tunnel, so they make a checker; the fill is XOR, as the edge-flag filler would do it.
-On each beat the tunnel's size swells from LOW to HIGH times its rest and eases back (beat.py's pump).
+On each beat the tunnel's size swells from LOW to HIGH times its rest and eases back (beat.py's pump). Two beats
+of that; then two beats where it also spins SPIN degrees clockwise as it swells; then a vortex: every ring
+spinning clockwise, each one inward faster (VSWIRL), still pumping.
 usage: python3 examples/mondo/tunnel.py [out.gif]"""
 import os, sys, numpy as np
 from PIL import Image, ImageDraw
@@ -17,14 +19,32 @@ DEPTH = 0.55                                # each ring's size against the one o
 TWIST = 15                                  # degrees each ring turns further than the one outside it
 LAYERS = 5
 LOW, HIGH = 1.0, 1.35
-FRAMES = B.BEAT * 4 * 2
+SPIN = 90                                   # degrees a spin-pump beat turns the tunnel (a square's symmetry)
+VSPIN = 14                                  # vortex: degrees per frame the outer ring turns, at full speed
+VSWIRL = 0.35                               # vortex: each ring inward turns this much faster than the one outside
+VRAMP = 6                                   # vortex: frames to reach full speed
+FRAMES = B.BEAT * 4 * 3                     # 2 pump beats, 2 spin-pump beats, then 8 beats of vortex
+
+
+def angle(t, j):
+    """Degrees ring j is turned at frame t: pump beats 0-1 fixed; spin-pump beats 2-3 each snap SPIN round
+    clockwise, as the pump rises, and stay; then the vortex, every ring spinning, the inner ones faster."""
+    base = TWIST * j
+    b, f = divmod(t, B.BEAT)
+    if b < 2: return base
+    if b < 4:
+        e = min(1.0, f / B.RISE) if f < B.RISE else 1.0
+        return base + SPIN * (b - 2 + e)
+    v = t - 4 * B.BEAT                                                              # vortex frames
+    run = sum(min(1.0, (i + 1) / VRAMP) for i in range(v))                          # eased up to speed
+    return base + 2 * SPIN + VSPIN * run * (1 + VSWIRL * j)
 
 
 def rings(t):
     k = LOW + (HIGH - LOW) * B.heart(t)
     out = []
     for j in range(LAYERS + 1):
-        a, r = np.radians(TWIST * j), OUTER * k * DEPTH ** j / 2
+        a, r = np.radians(angle(t, j)), OUTER * k * DEPTH ** j / 2
         c, s = np.cos(a), np.sin(a)
         out.append([(W / 2 + r * (c * x - s * y), H / 2 + r * (s * x + c * y)) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
     return out
