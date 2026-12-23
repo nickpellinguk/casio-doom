@@ -3,7 +3,8 @@
 MediaPipe's face landmarker only says roughly where the mouth is; the outlines are traced from the pixels:
  - each frame is steadied (a similarity transform onto the first frame's eye corners and nose) and cut out at 4x
    the screen's resolution, framed so the whole take's mouth fits the 96 x 64 screen;
- - every pixel is classed: skin, lip (redder than the skin round the mouth, by Lab a*), the opening (inside the
+ - every pixel is classed: skin, lip (nearer the lips' colour than the skin's, by
+   hue and saturation in Lab a*b*, not brightness, which the stubble confuses), the opening (inside the
    inner lip line, or dark just outside it), teeth (bright, pale pixels in the opening) and tongue (lit, red
    pixels in the opening that aren't teeth: brighter than TONGUE x the skin round the mouth, and redder than it, in
    the lower part of the opening, in patches of at least TONGUE_MIN screen px and
@@ -25,6 +26,7 @@ ANCHOR = [33, 263, 1, 168]                  # eye corners, nose tip, between the
 K = 4                                       # tracing resolution, x the screen's
 W, H = 96 * K, 64 * K
 TEETH_V, TEETH_S = 140, 85                  # HSV: teeth are brighter than this and less saturated
+CHROMA_BLUR = 3                             # (tracing px) so stubble doesn't break up the lip's edge
 DARK = 0.6                                  # the opening: darker than this x the skin round the mouth
 TONGUE = 0.55                               # the tongue: lighter than this x the skin round the mouth
 TONGUE_MIN = 40                             # screen px: smaller patches are gums or glints, not tongue
@@ -85,8 +87,11 @@ def classes(f, lm, m):
     mi = np.zeros((H, W), np.uint8); cv2.fillPoly(mi, [P(INNER)], 1)
     band = cv2.dilate(mo, np.ones((25, 25)))
     ring = (cv2.dilate(mo, np.ones((41, 41))) > 0) & (band == 0)                   # skin round the mouth
-    skin_a = np.median(a[ring]); lip_a = np.median(a[(mo > 0) & (cv2.dilate(mi, np.ones((9, 9))) == 0)])
-    lip = ((a - skin_a) / (lip_a - skin_a + 1e-3) > 0.5) & (band > 0)
+    ab = cv2.GaussianBlur(lab[..., 1:], (0, 0), CHROMA_BLUR)                       # colour only, not brightness
+    skin = np.median(ab[ring], 0); lipc = np.median(ab[(mo > 0) & (cv2.dilate(mi, np.ones((9, 9))) == 0)], 0)
+    d = lipc - skin
+    lip = (((ab - skin) @ d) / (d @ d + 1e-3) > 0.5) & (band > 0)                 # nearer the lip colour
+    skin_a = skin[0]
     near = cv2.dilate(mi, np.ones((7, 7))) > 0
     teeth = (hsv[..., 2] > TEETH_V) & (hsv[..., 1] < TEETH_S) & near
     inside = (mi > 0) | (near & (L < DARK * np.median(L[ring]))) | teeth
