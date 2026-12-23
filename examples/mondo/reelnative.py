@@ -5,7 +5,7 @@ emulator (pace) so every frame ends on the 130 bpm schedule: 1/13 s a frame; 3/1
 at a third of the rate (2 frames a beat, on the pump peaks), since a tunnel frame takes 140-265k cycles.
 
 Renderers
-  lines    hand, squares, nested squares: polylines from ROM, drawn by Bresenham into the frame buffer and
+  lines    the hand: polylines from ROM, drawn by Bresenham into the frame buffer and
            sent to the LCD. A polyline can be drawn at up to 4 places along its row at once (a grid's squares
            are identical): one walk of the line, a pixel written at each place.
 
@@ -348,6 +348,120 @@ def tun_toggles(n, R, A):
     return out
 
 
+def walk_edges(C, edges, out):
+    """tun_toggles' walk, for corners C and edges [(c, mask, p, q)]."""
+    for c, mask, p, q in edges:
+        d = (2 * C[p][2] + c + (C[p][3] & mask)) & 255
+        s = COT[d]
+        P, Q = C[p], C[q]
+        if Q[1] < P[1]: P, Q = Q, P
+        if P[1] < 256: ys, kt = 0, 256 - P[1]
+        else:
+            if P[1] - 256 >= 64: continue
+            ys, kt = P[1] - 256, 0
+        if Q[1] < 256: continue
+        ye, kb = (64, Q[1] - 320) if Q[1] - 256 >= 64 else (Q[1] - 256, 0)
+        cnt = ye - ys
+        if cnt <= 0: continue
+        if s >= 0: x, sw, k, r, dr = P[0] * 256 + 128, s, kt, ys, 1
+        else: x, sw, k, r, dr = Q[0] * 256 + 128, -s, kb + 1, ye - 1, -1
+        x += sw * k
+        if x >= 96 * 256: continue
+        while cnt and x < 0:
+            out.append((r, 0)); cnt -= 1; r += dr; x += sw
+        while cnt and x < 96 * 256:
+            out.append((r, x >> 8)); cnt -= 1; r += dr; x += sw
+    return out
+
+
+EDGESQ = [(192, 0, i, (i + 1) % 4) for i in range(4)]
+
+
+def sq_corners(R, A, cx, cy):
+    C = []
+    th = A
+    for i in range(4):
+        x = cx + mulr(R, SIN[(th + 64) & 255]); y = cy + mulr(R, SIN[th])
+        C.append((min(x, 127), y + 256, th, 0)); th = (th + 64) & 255
+    return C
+
+
+def sq_params(kind, t):
+    """(squares [(R, angle, cx, cy)] of the first column, copies (first column, groups, offsets largest first))."""
+    if kind == "rings":
+        a = (round(rings.TURN * B.heart(t) / 360 * 256) + 160) & 255
+        return [(round(sd / 2 * math.sqrt(2)), a, 48, 32) for sd in rings.SIDES], None
+    n = squares.GRIDS[(t // (B.BEAT * 4)) % len(squares.GRIDS)]
+    cell = H / n
+    half = squares.FIT * cell / (2 * (math.cos(math.radians(squares.TURN)) + math.sin(math.radians(squares.TURN))))
+    a = (round(squares.angle(t) / 360 * 256) + 160) & 255
+    R = round(half * math.sqrt(2))
+    cx = int((W - H) / 2 + cell * 0.5)
+    sq = [(R, a, cx, int(cell * (j + 0.5))) for j in range(n)]
+    if n == 1: return sq, None
+    offs = [int((W - H) / 2 + cell * (i + 0.5)) - cx for i in range(1, n)][::-1]
+    first, last = sq_span(n)
+    G = (last - first + 1) // 8 if (last - first + 1) % 8 == 1 else (last - first + 8) // 8
+    return sq, (first, G, offs, int(last == first + 8 * G))         # + one spare column copied on its own
+
+
+_SPAN = {}
+
+
+def sq_span(n):
+    """The flag columns the grid's first column of squares uses, over its bar."""
+    if n not in _SPAN:
+        cols = set()
+        for t in range(B.BEAT * 4 * squares.GRIDS.index(n), B.BEAT * 4 * (squares.GRIDS.index(n) + 1)):
+            sq, _ = sq_params_col(t)
+            for q in sq: cols |= {c for r, c in walk_edges(sq_corners(*q), EDGESQ, [])}
+        _SPAN[n] = (min(cols), max(cols))
+    return _SPAN[n]
+
+
+def sq_params_col(t):
+    n = squares.GRIDS[(t // (B.BEAT * 4)) % len(squares.GRIDS)]
+    cell = H / n
+    half = squares.FIT * cell / (2 * (math.cos(math.radians(squares.TURN)) + math.sin(math.radians(squares.TURN))))
+    a = (round(squares.angle(t) / 360 * 256) + 160) & 255
+    R = round(half * math.sqrt(2)); cx = int((W - H) / 2 + cell * 0.5)
+    return [(R, a, cx, int(cell * (j + 0.5))) for j in range(n)], n
+
+
+def sq_toggles_buf(sq, cp):
+    tog = np.zeros((H, W + 40), np.uint8)
+    for R_, A_, cx, cy in sq:
+        assert all(0 <= x < 95 and 256 <= y <= 320 for x, y, _, _ in sq_corners(R_, A_, cx, cy))
+        for r, c in walk_edges(sq_corners(R_, A_, cx, cy), EDGESQ, []): tog[r, c] ^= 1
+    if cp:
+        first, G, offs, extra = cp
+        for o in offs:
+            if extra: tog[:, first + 8 * G + o] ^= tog[:, first + 8 * G]
+            for g in reversed(range(G)):
+                c0 = first + 8 * g
+                if plain(cp): tog[:, c0 + o:c0 + o + 8] = tog[:, c0:c0 + 8].copy()
+                else: tog[:, c0 + o:c0 + o + 8] ^= tog[:, c0:c0 + 8].copy()
+    assert not tog[:, W:].any()
+    return tog[:, :W]
+
+
+def ref_squares(kind, t):
+    return (np.cumsum(sq_toggles_buf(*sq_params(kind, t)), axis=1) & 1).astype(np.uint8)
+
+
+def plain(cp):
+    first, G, offs, extra = cp
+    return not extra and 8 * G <= min([offs[-1]] + [a - b for a, b in zip(offs, offs[1:])])
+
+
+def enc_squares(sq, cp):
+    b = bytes([len(sq)] + [v & 255 for R_, A_, cx, cy in sq
+                           for v in (mulr(R_, SIN[(A_ + 64) & 255]), mulr(R_, SIN[A_]), A_, cx, cy)])
+    if cp: b += bytes([len(cp[2]) | (0x80 if plain(cp) else 0), cp[0], cp[1] | (0x80 * cp[3])] + cp[2])
+    else: b += bytes([0, 0, 0])
+    return b
+
+
 def ref_tunnel(n, t):
     tog = np.zeros((H, W + 1), np.uint8)
     for r, c in tun_toggles(n, *tun_params(n, t)): tog[r, c] ^= 1
@@ -387,6 +501,16 @@ def emit_tunnel(a):
     a.movrr0(0x10, 0x53); a.subrr(0x43, 0x10)                       # angle += step ($53 holds -step)
     a.rtn()
 
+    a.label("tq4")                                                  # a square's corners: R $56, angle $43
+    a.ldw(2, ADDR["SIN"]); a.movrr0(0x36, 0x43); a.ad(0x36, 64); a.ld_ro(0x4F, 0x36, ireg=2)
+    a.cal("mulr"); a.movrr0(0x24, 0x61); a.movrr0(0x25, 0x62); a.cmpm(0x61, 0x62); a.movrr0(0x2C, 0x61); a.movrr0(0x2D, 0x62)
+    a.ldw(2, ADDR["SIN"]); a.movrr0(0x36, 0x43); a.ld_ro(0x4F, 0x36, ireg=2)
+    a.cal("mulr"); a.movrr0(0x26, 0x61); a.movrr0(0x27, 0x62); a.cmpm(0x61, 0x62); a.movrr0(0x2E, 0x61); a.movrr0(0x2F, 0x62)
+    a.label("tq4s")                                                 # the corners again, from the same offsets
+    for (xl, yl) in ((0x24, 0x26), (0x2E, 0x24), (0x2C, 0x2E), (0x26, 0x2C)):    # (ox, oy) (-oy, ox) (-ox, -oy) (oy, -ox)
+        a.movrr(0x61, xl); a.movrr(0x62, xl + 1); a.movrr(0x63, yl); a.movrr(0x64, yl + 1); a.cal("tc_st")
+    a.rtn()
+
     a.label("tun")
     a.ld0(0x01, 48); a.ld0(0x02, 0); a.ld0(0x33, 32); a.ld0(0x34, 1)
     a.ldw(1, CR - 1)
@@ -397,13 +521,7 @@ def emit_tunnel(a):
     a.ldw(2, ADDR["PHI"]); a.movrr0(0x36, 0x44); a.ld_ro(0x44, 0x36, ireg=2)
     a.movrr0(0x10, 0x57); a.movrr(0x54, 0x10)                       # corners to go
     a.sb(0x54, 4); a.jmp("tc_c", cc="NZ")
-    # square: two products, four corners by symmetry
-    a.ldw(2, ADDR["SIN"]); a.movrr0(0x36, 0x43); a.ad(0x36, 64); a.ld_ro(0x4F, 0x36, ireg=2)
-    a.cal("mulr"); a.movrr0(0x24, 0x61); a.movrr0(0x25, 0x62); a.cmpm(0x61, 0x62); a.movrr0(0x2C, 0x61); a.movrr0(0x2D, 0x62)
-    a.ldw(2, ADDR["SIN"]); a.movrr0(0x36, 0x43); a.ld_ro(0x4F, 0x36, ireg=2)
-    a.cal("mulr"); a.movrr0(0x26, 0x61); a.movrr0(0x27, 0x62); a.cmpm(0x61, 0x62); a.movrr0(0x2E, 0x61); a.movrr0(0x2F, 0x62)
-    for (xl, yl) in ((0x24, 0x26), (0x2E, 0x24), (0x2C, 0x2E), (0x26, 0x2C)):    # (ox, oy) (-oy, ox) (-ox, -oy) (oy, -ox)
-        a.movrr(0x61, xl); a.movrr(0x62, xl + 1); a.movrr(0x63, yl); a.movrr(0x64, yl + 1); a.cal("tc_st")
+    a.cal("tq4")
     a.jmp("tc_nr")
     a.label("tc_c")
     a.ld(0x54, 3)
@@ -417,7 +535,7 @@ def emit_tunnel(a):
     a.ad(0x30, 1); a.ad(0x35, 1); a.ad(0x37, 1)
     a.sb(0x55, 1); a.jmp("tc_ring", cc="NZ")
 
-    # edges
+    a.label("te_walk")                                              # edges of the table at $5D/$5E
     a.ld0(0x01, 96); a.ld0(0x09, 0x80)
     a.movrr0(0x38, 0x5D); a.movrr0(0x10, 0x5E); a.movrr(0x78, 0x10)  # I0 = the edge table
     a.ldm(0x53, 0x53, ireg=0)
@@ -498,6 +616,106 @@ def emit_tunnel(a):
     a.rtn()
 
 
+def emit_fast_walk(a):
+    """te_walk for the 4 sides of a square wholly on screen (corners at CR): no clipping."""
+    a.label("tf_walk")
+    a.ldw(0, ADDR["EDGESQ"] + 1); a.ld(0x53, 4); a.ld(0x79, WROWS >> 8)
+    a.label("tf")
+    a.ldm(0x43, 0x46, ireg=0)
+    a.ld(0x7A, CR >> 8)
+    a.movrr0(0x3A, 0x45); a.ldm(0x10, 0x14, ireg=2, bank1=False)
+    a.movrr0(0x3A, 0x46); a.ldm(0x48, 0x4A, ireg=2)
+    a.biu(0x13); a.addm0(0x13, 0x43, 1)                             # direction (no PHI: sides)
+    a.ldw(2, ADDR["COTL"]); a.ld_ro(0x4C, 0x13, ireg=2)
+    a.ldw(2, ADDR["COTH"]); a.ld_ro(0x4D, 0x13, ireg=2)
+    a.ld(0x7A, CR >> 8)
+    a.tsbm(0x49, 0x11, 1); a.jmp("tf_ord", cc="C", neg=True)        # Q above P: swap
+    a.movrr0(0x3A, 0x46); a.ldm(0x10, 0x12, ireg=2, bank1=False)
+    a.movrr0(0x3A, 0x45); a.ldm(0x48, 0x4A, ireg=2)
+    a.label("tf_ord")
+    a.movrr0(0x15, 0x49); a.movrr(0x52, 0x15); a.subrr(0x52, 0x11); a.jmp("tf_nx", cc="NZ", neg=True)   # rows
+    a.ld(0x60, 128)
+    a.movrr0(0x15, 0x4D); a.movrr(0x4B, 0x15); a.an(0x4B, 0x80); a.jmp("tf_up", cc="NZ")
+    a.movrr(0x61, 0x10); a.movrr(0x4F, 0x11); a.movrr0(0x39, 0x4F); a.biu(0x39)    # down from P
+    a.movrr0(0x10, 0x4C); a.movrr0(0x11, 0x4D); a.jmp("tf_l")
+    a.label("tf_up")                                                # up from Q, one row above it
+    a.cmpm(0x4C, 0x4D)
+    a.movrr0(0x14, 0x48); a.movrr(0x61, 0x14)
+    a.movrr0(0x10, 0x4C); a.movrr0(0x11, 0x4D); a.addm(0x60, 0x10, 2)
+    a.movrr0(0x39, 0x49); a.biu(0x39); a.cmp(0x39)
+    a.label("tf_l")
+    a.ldm(0x7A, 0x7B, ireg=1); a.movrr0(0x3A, 0x61)
+    a.ld_io(0x13, 2, 8); a.xrm0(0x13, 0x7B, 1); a.st_io(0x13, 2, 8)
+    a.sb(0x52, 1); a.jmp("tf_nx", cc="NZ", neg=True)
+    a.addm(0x60, 0x10, 2); a.jmp("tf_l")
+    a.label("tf_nx")
+    a.sb(0x53, 1); a.jmp("tf", cc="NZ")
+    a.rtn()
+
+
+def emit_squares(a):
+    """XOR-filled squares: data at I0 is m, then per square R, angle, centre x, y; then the copies: k, first
+    column, 8-column groups, k column offsets (largest first). Each square's edges walked as edge flags; then the
+    flag columns copied (XORed) across: the grid's other columns of squares, drawn once."""
+    a.label("sq")
+    a.ldm(0x5F, 0x5F, ireg=0)
+    a.label("sq_r")
+    a.ldm(0x10, 0x14, ireg=0, bank1=False)                          # ox, oy, angle, centre x, y
+    a.movrr(0x66, 0x38); a.movrr0(0x15, 0x78); a.movrr(0x67, 0x15)   # keep the data pointer
+    a.movrr(0x43, 0x12)
+    a.movrr(0x4F, 0x13); a.movrr0(0x01, 0x4F); a.ld0(0x02, 0); a.movrr(0x4F, 0x14); a.movrr0(0x33, 0x4F); a.ld0(0x34, 1)
+    a.ld(0x53, -64 & 255); a.ldw(1, CR - 1)
+    for src, lo, neg in ((0x10, 0x24, 0x2C), (0x11, 0x26, 0x2E)):  # offsets, sign-extended, and negated
+        a.movrr(0x61, src); a.ld(0x62, 0); a.movrr(0x4F, src); a.an(0x4F, 0x80)
+        a.jmp(f"sq_s{lo}", cc="NZ", neg=True); a.ld(0x62, 0xFF)
+        a.label(f"sq_s{lo}")
+        a.movrr0(lo, 0x61); a.movrr0(lo + 1, 0x62); a.cmpm(0x61, 0x62); a.movrr0(neg, 0x61); a.movrr0(neg + 1, 0x62)
+    a.cal("tq4s")
+    a.label("sq_w")
+    a.cal("tf_walk")
+    a.movrr0(0x38, 0x66); a.movrr0(0x14, 0x67); a.movrr(0x78, 0x14)
+    a.sb(0x5F, 1); a.jmp("sq_r", cc="NZ")
+    a.ldm(0x63, 0x65, ireg=0)                                       # k (+$80: plain copies), first column, groups
+    a.an(0x63, 0xFF); a.jmp("sq_x", cc="NZ", neg=True)
+    a.movrr0(0x14, 0x63); a.movrr(0x62, 0x14); a.an(0x62, 0x80); a.an(0x63, 0x7F)   # $62: plain
+    a.movrr0(0x14, 0x65); a.movrr(0x61, 0x14); a.an(0x61, 0x80); a.an(0x65, 0x7F)   # $61: a spare column
+    a.sb(0x65, 1)                                                   # groups - 1
+    a.movrr0(0x14, 0x65); a.biu(0x14); a.biu(0x14); a.biu(0x14)
+    a.movrr(0x4F, 0x14); a.movrr0(0x14, 0x64); a.addrr(0x4F, 0x14)
+    a.movrr0(0x15, 0x4F); a.ad(0x15, 8)                             # $15 = the last group's buffer column
+    a.label("sq_k")
+    a.ldm(0x48, 0x48, ireg=0)                                       # this copy's offset
+    a.movrr(0x66, 0x38); a.movrr0(0x14, 0x78); a.movrr(0x67, 0x14)
+    a.ld(0x4E, 0x40)                                                # band page
+    a.label("sq_b")
+    a.movrr0(0x14, 0x4E); a.movrr(0x7A, 0x14); a.movrr(0x79, 0x14); a.movrr(0x78, 0x14)
+    a.movrr(0x4D, 0x15); a.movrr0(0x3A, 0x4D)                       # I2: source
+    a.movrr0(0x16, 0x48); a.addrr(0x4D, 0x16); a.movrr0(0x39, 0x4D) # I1: target (loads)
+    a.sb(0x4D, 1); a.movrr0(0x38, 0x4D)                             # I0: target - 1 (stores)
+    a.movrr0(0x16, 0x65); a.movrr(0x4C, 0x16)
+    a.an(0x61, 0xFF); a.jmp("sq_e", cc="NZ", neg=True)
+    a.ld_io(0x14, 2, 8); a.ld_io(0x13, 1, 8); a.movrr(0x4B, 0x14); a.xrm0(0x13, 0x4B, 1); a.st_io(0x13, 1, 8)
+    a.label("sq_e")
+    a.an(0x62, 0xFF); a.jmp("sq_p", cc="NZ")
+    a.label("sq_g")                                                 # last group first: reads before writes
+    a.ldm(0x00, 0x07, ireg=2, bank1=False); a.ldm(0x40, 0x47, ireg=1)
+    a.xrm0(0x00, 0x40, 8); a.stm(0x00, 0x07, ireg=0, bank1=False)
+    a.sbw(2, 16); a.sbw(1, 16); a.sbw(0, 16)
+    a.sb(0x4C, 1); a.jmp("sq_g", cc="C", neg=True)
+    a.jmp("sq_nb")
+    a.label("sq_p")                                                 # targets empty, windows apart: plain copy
+    a.ldm(0x00, 0x07, ireg=2, bank1=False); a.stm(0x00, 0x07, ireg=0, bank1=False)
+    a.sbw(2, 16); a.sbw(0, 16)
+    a.sb(0x4C, 1); a.jmp("sq_p", cc="C", neg=True)
+    a.label("sq_nb")
+    a.sb(0x4E, 0xFF)                                                # next band
+    a.movrr0(0x14, 0x4E); a.movrr(0x4D, 0x14); a.sb(0x4D, 0x48); a.jmp("sq_b", cc="C")
+    a.movrr0(0x38, 0x66); a.movrr0(0x14, 0x67); a.movrr(0x78, 0x14)
+    a.sb(0x63, 1); a.jmp("sq_k", cc="NZ")
+    a.label("sq_x")
+    a.rtn()
+
+
 def line_frames():
     """(name, frames as polyline lists) for the line parts, in reel order."""
     return [("hand", [polys_hand(t) for t in range(B.BEAT * 4)]),
@@ -538,8 +756,8 @@ def frame_list():
     for p in parts["hand"]: out.append((K_LINES, enc_lines(p), ref_lines(p), 1))
     for t in range(48):
         out.append((K_WORDS | (0x80 if t == 0 else 0), enc_recs(B.records(B.size(t), B.text(t))), B.frame(t), 1))
-    for name in ("squares", "rings"):
-        for p in parts[name]: out.append((K_LINES, enc_lines(p), ref_lines(p), 1))
+    for name, nf in (("squares", squares.FRAMES), ("rings", B.BEAT * 4 * 2)):
+        for t in range(nf): out.append((K_SQ, enc_squares(*sq_params(name, t)), ref_squares(name, t), 1))
     for n, kind in ((4, K_TUN4), (3, K_TUN3)):                    # a third of the rate: t = 1, 4, 7, ... (pump peaks)
         ts = list(range(1, TU.FRAMES, TUN_RATE))
         for k, t in enumerate(ts):
@@ -548,7 +766,7 @@ def frame_list():
     return out
 
 
-K_LINES, K_WORDS, K_TITLE, K_TUN4, K_TUN3 = 0, 1, 2, 3, 4
+K_LINES, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ = 0, 1, 2, 3, 4, 5
 TUN_RATE = 3                                                        # tunnel frames last 3 frames (2 a beat)
 
 
@@ -570,6 +788,28 @@ def emit_show_words(a, name, halves):
             a.stlem(0x49, 0x4F, DAT); a.stlem(0x48, 0x48, DAT)
             a.stm(0x70, 0x77, ireg=2)
             a.sb(0x47, 1); a.jmp(f"{name}{band}", cc="NZ")
+    a.rtn()
+
+
+def emit_show_win(a, name, g0, groups):
+    """show_t, but only 8-column groups g0 .. g0 + groups - 1 are filled; the rest (never drawn in) go out as zeros."""
+    a.label(name)
+    for half, bands in ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))):
+        p1 = (0x4 << 1) | half
+        a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+        for band in bands:
+            for k in range(g0): a.stlem(0x70, 0x77, DAT)
+            a.ldw(0, FB + 8 + 8 * g0 + 256 * band); a.ldw(2, FB + 7 + 8 * g0 + 256 * band); a.ld(0x48, 0); a.ld(0x47, groups)
+            a.label(f"{name}{band}")
+            a.ldm(0x10, 0x17, ireg=0, bank1=False)
+            a.xrm0(0x10, 0x48, 1)
+            for k in range(1, 8):
+                a.movrr(0x48 + k, 0x10 + k - 1); a.xrm0(0x10 + k, 0x48 + k, 1)
+            a.movrr(0x48, 0x17)
+            a.stlem(0x49, 0x4F, DAT); a.stlem(0x48, 0x48, DAT)
+            a.stm(0x70, 0x77, ireg=2)
+            a.sb(0x47, 1); a.jmp(f"{name}{band}", cc="NZ")
+            for k in range(12 - g0 - groups): a.stlem(0x70, 0x77, DAT)
     a.rtn()
 
 
@@ -598,9 +838,12 @@ def emit(a, nframes, stop):
     a.movrr(0x4F, 0x10); a.an(0x4F, 0x3F); a.jmp("k_lines", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_words", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_title", cc="NZ", neg=True)
-    a.sb(0x4F, 1); a.jmp("k_t3", cc="NZ")
+    a.sb(0x4F, 1); a.jmp("k_tq", cc="NZ")
     a.ld(0x57, 4); a.ld(0x53, -64 & 255); a.ld(0x5D, ADDR["EDGES4"] & 0xFF); a.ld(0x5E, ADDR["EDGES4"] >> 8)
     a.jmp("k_tun")
+    a.label("k_tq")
+    a.sb(0x4F, 1); a.jmp("k_t3", cc="NZ", neg=True)
+    a.cal("sq"); a.cal("show_q"); a.jmp("B")
     a.label("k_t3")
     a.ld(0x57, 3); a.ld(0x53, -85 & 255); a.ld(0x5D, ADDR["EDGES3"] & 0xFF); a.ld(0x5E, ADDR["EDGES3"] >> 8)
     a.label("k_tun"); a.cal("tun")
@@ -621,14 +864,15 @@ def emit(a, nframes, stop):
     BN.emit_edges(a)
     emit_show_words(a, "show_w", ((0, (2, 3)), (1, (4, 5))))
     emit_show_words(a, "show_t", ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))))
-    emit_lines(a); emit_show_plain(a); emit_tunnel(a)
+    emit_show_win(a, "show_q", 2, 8)
+    emit_lines(a); emit_show_plain(a); emit_tunnel(a); emit_squares(a); emit_fast_walk(a)
 
 
 def tables(frames):
     wrow = [(0x40 + (r >> 3), [8 >> k if k < 4 else 0x80 >> (k - 4) for k in range(8)][r & 7]) for r in range(64)]
     edges = lambda n: bytes([len(tun_edges(n))] + [v for c, m, p, q in tun_edges(n) for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)])
     t = {"SIN": bytes(v & 255 for v in SIN), "COTL": bytes(v & 255 for v in COT), "COTH": bytes((v >> 8) & 255 for v in COT),
-         "PHI": bytes(PHI), "EDGES4": edges(4), "EDGES3": edges(3),
+         "PHI": bytes(PHI), "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]), "EDGES3": edges(3),
          "ROW": bytes(v for r in range(64) for v in (0x40 + (r >> 3), 0x80 >> (r & 7), r & 7, 0)), "OPL": bytes(36), "OPH": bytes(36),
          "TOPM": bytes(0xFF >> r for r in range(8)), "BOTK": bytes((0xFF << (8 - k)) & 0xFF for k in range(9))}
     return t
