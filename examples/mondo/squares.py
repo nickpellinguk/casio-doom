@@ -1,4 +1,4 @@
-"""Mondo Casio: outline squares turning on the beat (Python model).
+"""Mondo Casio: XOR-filled squares turning on the beat (Python model).
 
 At 130 bpm (beat.py's tempo and frame timing: 6 frames a beat at 13 fps), each square snaps round to TURN degrees
 on the beat and eases back to square, like beat.py's pump. First one square, then a 2 x 2 grid of them, then 3 x 3,
@@ -35,6 +35,13 @@ def line(img, x0, y0, x1, y1):
         if e2 <= dx: e += dx; y0 += sy
 
 
+def poly(p):
+    """A filled polygon, 1 inside: XORed together, overlapping fills cancel (an edge-flag filler's look)."""
+    from PIL import Image, ImageDraw
+    m = Image.new("1", (W, H)); ImageDraw.Draw(m).polygon(p, fill=1)
+    return np.array(m, np.uint8)
+
+
 def frame(t):
     n = GRIDS[(t // (B.BEAT * 4)) % len(GRIDS)]
     cell = H / n
@@ -47,7 +54,7 @@ def frame(t):
         for j in range(n):
             cx, cy = int((W - H) / 2 + cell * (i + 0.5)), int(cell * (j + 0.5))
             p = [(cx + x, cy + y) for x, y in corners]
-            for k in range(4): line(img, *p[k], *p[(k + 1) % 4])
+            img ^= poly(p)
     return img                                                          # 1 = ink
 
 

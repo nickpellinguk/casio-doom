@@ -1,4 +1,4 @@
-"""Mondo Casio: four concentric outline squares of increasing size, all pump-rotating clockwise on the 130 bpm beat
+"""Mondo Casio: four concentric XOR-filled squares (so alternate bands are ink) of increasing size, all pump-rotating clockwise on the 130 bpm beat
 (Python model).
 
 The squares share the screen's centre, sides SIDES px. On each beat they all snap round TURN (30) degrees
@@ -7,7 +7,7 @@ Whole numbers, as a native version would draw it: corners rounded to pixels, lin
 usage: python3 examples/mondo/rings.py [out.gif]"""
 import os, sys, numpy as np
 import beat as B
-from squares import line
+from squares import line, poly
 
 W, H = B.W, B.H
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +24,7 @@ def frame(t):
         r = side / 2
         p = [(W // 2 + round(r * (c * x - s * y)), H // 2 + round(r * (s * x + c * y)))
              for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]                       # y down: + is clockwise
-        for k in range(4): line(img, *p[k], *p[(k + 1) % 4])
+        img ^= poly(p)
     return img                                                                         # 1 = ink
 
 
