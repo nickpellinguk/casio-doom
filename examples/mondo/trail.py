@@ -6,7 +6,7 @@ quarter of their spacing nearer; a fifth step would be the first frame again, so
 quarter (48 x 32) of each frame is drawn; the rest is that quarter mirrored left-right and top-bottom.
 
 Which frame shows: for two bars the offset pumps forwards and back with each beat's swell (the cubes surge at
-you and fall back), then for two bars it pumps forwards only (a spacing nearer every beat).
+you and fall back), then for two bars it pumps forwards only (a spacing nearer every beat), then for two bars backwards only.
 usage: python3 examples/mondo/trail.py [out.gif]"""
 import os, sys, numpy as np
 from PIL import Image, ImageDraw
@@ -27,7 +27,7 @@ SIDES = [(-1.8, 0.0)]                       # wall cubes, on the middle line: th
 SIDE_TURN = 60                              # degrees added to a wall cube's turn (shows two faces)
 NEAR = 0.8                                  # nearer than this a layer is off the top (and dropped)
 TWIST = 25                                  # degrees a cube turns per unit of depth
-BARS = 4                                    # two forwards-and-back, two forwards
+BARS = 6                                    # two forwards-and-back, two forwards, two backwards
 FRAMES = B.BEAT * 4 * BARS
 
 
@@ -69,7 +69,8 @@ def full(q):
 def offset(t):
     """Which of the four frames shows at frame t."""
     if t < B.BEAT * 8: return [0, 1, 2, 3, 2, 1][t % B.BEAT]        # a step at a time forwards, then back to the start
-    return [1, 2, 3, 0, 0, 0][t % B.BEAT]                           # a spacing nearer each beat
+    if t < B.BEAT * 16: return [1, 2, 3, 0, 0, 0][t % B.BEAT]       # a spacing nearer each beat
+    return [3, 2, 1, 0, 0, 0][t % B.BEAT]                           # a spacing further each beat
 
 
 def frame(t):

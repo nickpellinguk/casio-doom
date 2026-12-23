@@ -1303,7 +1303,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384, 385, 395, 410, 432, 433, 440, 470, 500, 528):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384, 385, 395, 410, 432, 433, 440, 470, 500, 528, 529, 560, 576):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 
