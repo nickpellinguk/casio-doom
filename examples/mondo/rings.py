@@ -1,4 +1,4 @@
-"""Mondo Casio: six concentric outline squares of increasing size, all pump-rotating clockwise on the 130 bpm beat
+"""Mondo Casio: four concentric outline squares of increasing size, all pump-rotating clockwise on the 130 bpm beat
 (Python model).
 
 The squares share the screen's centre, sides SIDES px. On each beat they all snap round TURN (30) degrees
@@ -12,7 +12,7 @@ from squares import line
 W, H = B.W, B.H
 HERE = os.path.dirname(os.path.abspath(__file__))
 TURN = 30                                   # degrees clockwise at the top of the beat
-SIDES = [8, 15, 22, 29, 36, 43]             # px, smallest to largest
+SIDES = [10, 21, 32, 43]                  # px, smallest to largest
 FRAMES = B.BEAT * 4 * 2
 
 
