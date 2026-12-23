@@ -25,7 +25,7 @@ VSPIN = 14                                  # vortex: degrees per frame the oute
 VSWIRL = 0.12                               # vortex: in the end each ring inward turns this much faster than the one outside
 VSPREAD = 24                                # vortex: frames over which the rings drift apart in speed (from all the same)
 VRAMP = 6                                   # vortex: frames to reach full speed
-FRAMES = B.BEAT * 4 * 3                     # 2 pump beats, 2 spin-pump beats, then 8 beats of vortex
+FRAMES = B.BEAT * 4 * 5                     # 2 pump beats, 2 spin-pump beats, then 16 beats of vortex
 
 
 def angle(t, j):
