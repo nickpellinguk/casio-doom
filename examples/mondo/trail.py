@@ -31,14 +31,14 @@ BARS = 6                                    # two forwards-and-back, two forward
 FRAMES = B.BEAT * 4 * BARS
 
 
-def quarter(p):
-    """Frame p (0-3) of the loop: the top-left quarter, 1 = ink."""
+def quarter(p, sides=True):
+    """Frame p (0-3) of the loop: the top-left quarter, 1 = ink (sides: the wall rows too)."""
     img = Image.new("1", (QW, QH)); d = ImageDraw.Draw(img)
     cubes = []
     for k in range(LAYERS):
         z = Z0 + D * (k - p / 4)
         for x, y in SPOTS: cubes.append((z, x, y, 0))
-        for x, y in SIDES: cubes.append((z, x, y, 1))
+        for x, y in SIDES * sides: cubes.append((z, x, y, 1))
     for z, x, y, side in sorted(cubes, reverse=True):               # far first
         m = CU.rot(1, TWIST * z + SIDE_TURN) if side else CU.rot(2, TWIST * z) @ CU.rot(1, TWIST * z)
         c = CU.CORNERS * HALF @ m.T + (x, y, z)
