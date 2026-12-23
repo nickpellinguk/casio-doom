@@ -477,7 +477,8 @@ def enc_squares(sq, cp):
 
 # ---------------------------------------------------------------- cubes
 
-import cube as CU, trail as TR
+import cube as CU, trail as TR, finale as FI
+QH = H // 2
 
 
 def cube_mask(xy, p):
@@ -608,8 +609,16 @@ def ref_cube(t):
 
 
 def enc_cube(recs):
-    b = bytearray([len(recs)])
-    for r, n, x, d, w in recs:
+    """The outline edges as beatnative's 6-byte records after their count, then the white lines' records (7
+    bytes: + w) after theirs. Neither count may be 0 (the walkers run count times, 0 meaning 256)."""
+    outl, seams = [r for r in recs if not r[4]], [r for r in recs if r[4]]
+    assert outl and seams
+    b = bytearray([len(outl)])
+    for r, n, x, d, w in outl:
+        x += 8 << 8; d &= 0xFFFF
+        b += bytes([d & 0xFF, d >> 8, 2 * r, n, x & 0xFF, x >> 8])
+    b.append(len(seams))
+    for r, n, x, d, w in seams:
         x += 8 << 8; d &= 0xFFFF
         b += bytes([d & 0xFF, d >> 8, 2 * r, n, x & 0xFF, x >> 8, w])
     return bytes(b)
@@ -645,33 +654,46 @@ def emit_cube_edges(a):
     a.rtn()
 
 
+def band_ptrs(a, g, lo0, lo2):
+    """I0 low = lo0 + 8g, I2 low = lo2 + 8g (bank 0 $38, $3A); their highs (the band's page) are left as they are."""
+    a.ld0(0x38, lo0 + 8 * g); a.ld0(0x3A, lo2 + 8 * g)
+
+
+def next_band(a, lab):
+    """Both index highs a page on (sb $FF adds 1), and round again while $46 counts down."""
+    a.sb(0x78, 0xFF); a.sb(0x7A, 0xFF); a.sb(0x46, 1); a.jmp(lab, cc="NZ")
+
+
 def emit_show_groups(a, name, groups):
-    """show_t, filling only the listed 8-column groups (each run of them holds whole shapes); the rest go out as zeros."""
+    """show_t, filling only the listed 8-column groups (each run of them holds whole shapes); the rest go out as
+    zeros. A loop over each half's 4 bands."""
     a.label(name)
     runs, g = [], 0
     while g < 12:
         k = g
         while k < 12 and (g in groups) == (k in groups): k += 1
         runs.append((g in groups, g, k - g)); g = k
-    for half, bands in ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))):
+    for half in (0, 1):
         p1 = (0x4 << 1) | half
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
-        for band in bands:
-            for fill, g0, n in runs:
-                if not fill:
-                    for _ in range(n): a.stlem(0x70, 0x77, DAT)
-                    continue
-                lab = f"{name}{band}_{g0}"
-                a.ldw(0, FB + 8 + 8 * g0 + 256 * band); a.ldw(2, FB + 7 + 8 * g0 + 256 * band); a.ld(0x48, 0); a.ld(0x47, n)
-                a.label(lab)
-                a.ldm(0x10, 0x17, ireg=0, bank1=False)
-                a.xrm0(0x10, 0x48, 1)
-                for k in range(1, 8):
-                    a.movrr(0x48 + k, 0x10 + k - 1); a.xrm0(0x10 + k, 0x48 + k, 1)
-                a.movrr(0x48, 0x17)
-                a.stlem(0x49, 0x4F, DAT); a.stlem(0x48, 0x48, DAT)
-                a.stm(0x70, 0x77, ireg=2)
-                a.sb(0x47, 1); a.jmp(lab, cc="NZ")
+        a.ldw(0, FB + 1024 * half); a.ldw(2, FB + 1024 * half); a.ld(0x46, 4)
+        a.label(f"{name}{half}")
+        for fill, g0, n in runs:
+            if not fill:
+                for _ in range(n): a.stlem(0x70, 0x77, DAT)
+                continue
+            lab = f"{name}{half}_{g0}"
+            band_ptrs(a, g0, 8, 7); a.ld(0x48, 0); a.ld(0x47, n)
+            a.label(lab)
+            a.ldm(0x10, 0x17, ireg=0, bank1=False)
+            a.xrm0(0x10, 0x48, 1)
+            for k in range(1, 8):
+                a.movrr(0x48 + k, 0x10 + k - 1); a.xrm0(0x10 + k, 0x48 + k, 1)
+            a.movrr(0x48, 0x17)
+            a.stlem(0x49, 0x4F, DAT); a.stlem(0x48, 0x48, DAT)
+            a.stm(0x70, 0x77, ireg=2)
+            a.sb(0x47, 1); a.jmp(lab, cc="NZ")
+        next_band(a, f"{name}{half}")
     a.rtn()
 
 
@@ -982,10 +1004,13 @@ def frame_list():
         out.append((K_CUBE4 if c4 else K_CUBE, enc_cube(cube_frame_recs(t)), ref_cube(t), 2 if t in orb else 1))
     for t in range(TR.FRAMES):                                       # the trail: a quarter of one of 4 frames
         out.append((K_QUAD, enc_quarter(TR.QUARTERS[TR.offset(t)]), TR.frame(t), 1))
+    for t in range(0, FI.FRAMES, 2):                                 # the finale: trail forwards, words over it,
+        w = t % (B.BEAT * 4)                                         # at half rate (the copy, words and fill)
+        out.append((K_FIN + (t // 2) % 4, enc_recs(B.records(B.size(w), B.text(w))), FI.frame(t), 2))   # shares the opening's
     return out
 
 
-K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ, K_CUBE, K_CUBE4, K_QUAD = 0, 1, 2, 3, 4, 5, 6, 7, 8      # K_SQW: squares, the whole width filled
+K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ, K_CUBE, K_CUBE4, K_QUAD, K_FIN = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9      # K_SQW: squares, the whole width filled
 TUN_RATE = {4: 3, 3: 3}                                             # frames a tunnel frame lasts (2 a beat)
 
 
@@ -1075,20 +1100,60 @@ def emit_show_quad(a):
     a.rtn()
 
 
+def fin_toggles(q):
+    """The top half of a finale trail frame (its quarter mirrored left-right) as edge flags: 4 bands of 96 column
+    bytes, a bit set where the row changes colour (LCD bit order). The bottom half is these bands upside down."""
+    top = np.hstack([q, q[:, ::-1]])
+    d = top ^ np.hstack([np.zeros((QH, 1), np.uint8), top[:, :-1]])
+    bit = [8, 4, 2, 1, 0x80, 0x40, 0x20, 0x10]
+    return bytes(sum(bit[k] for k in range(8) if d[8 * b + k, x]) for b in range(4) for x in range(W))
+
+
+def emit_finale(a):
+    """The finale: the kind is K_FIN + the trail frame (0-3); data is word records (the opening's). The trail's edge flags are copied into the
+    frame buffer (bottom bands through REV), the words' edges toggled on top, and show_t's fill gives the XOR."""
+    a.label("k_fin")                                                # $4F: the kind - 9 (the trail frame) + 1
+    a.movrr(0x64, 0x38); a.movrr0(0x10, 0x78); a.movrr(0x65, 0x10)  # keep I0 (the word records)
+    for i in range(3):
+        a.sb(0x4F, 1); a.jmp(f"fq{i}", cc="NZ", neg=True)
+    a.ldw(0, ADDR["FQ3"]); a.jmp("fq_go")
+    for i in range(3):
+        a.label(f"fq{i}"); a.ldw(0, ADDR[f"FQ{i}"]); a.jmp("fq_go")
+    a.label("fq_go"); a.ldw(1, ADDR["REV"])
+    for band in range(8):
+        a.ldw(2, FB + 7 + 256 * band)
+        if band == 4: a.sbw(0, 96)
+        elif band > 4: a.sbw(0, 192)
+        a.ld(0x47, 12); a.label(f"fqc{band}")
+        if band < 4:
+            a.ldm(0x48, 0x4F, ireg=0)
+        else:
+            a.ldm(0x10, 0x17, ireg=0, bank1=False)
+            for k in range(8): a.ld_ro(0x48 + k, 0x10 + k, ireg=1)
+        a.stm(0x48, 0x4F, ireg=2)
+        a.sb(0x47, 1); a.jmp(f"fqc{band}", cc="NZ")
+    a.movrr0(0x38, 0x64); a.movrr0(0x10, 0x65); a.movrr(0x78, 0x10)  # back to the word records
+    a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("edges"); a.cal("show_t"); a.jmp("B")
+
+
 def emit_show_half(a):
     """show for a point-symmetric frame drawn in the left half: fill the left halves in place, then send each
     band's left half, and for its right half the opposite band's left half backwards, rows upside down."""
     a.label("show_h")
-    for band in range(8):
-        a.ldw(0, FB + 8 + 256 * band); a.ldw(2, FB + 7 + 256 * band); a.ld(0x48, 0); a.ld(0x47, 6)
-        a.label(f"hf{band}")
+    a.ldw(0, FB); a.ldw(2, FB); a.ld(0x46, 8)                       # band 0's page; bands to go
+    a.label("hf_b")
+    band_ptrs(a, 0, 8, 7)
+    a.ld(0x48, 0); a.ld(0x47, 6)
+    if True:
+        a.label("hf")
         a.ldm(0x10, 0x17, ireg=0, bank1=False)
         a.xrm0(0x10, 0x48, 1)
         for k in range(1, 8):
             a.movrr(0x48 + k, 0x10 + k - 1); a.xrm0(0x10 + k, 0x48 + k, 1)
         a.movrr(0x48, 0x17)
         a.stm(0x10, 0x17, ireg=2, bank1=False)
-        a.sb(0x47, 1); a.jmp(f"hf{band}", cc="NZ")
+        a.sb(0x47, 1); a.jmp("hf", cc="NZ")
+    next_band(a, "hf_b")
     for half, bands in ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))):
         p1 = (0x4 << 1) | half
         a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
@@ -1134,17 +1199,17 @@ def emit(a, nframes, stop):
     a.ld(0x5F, 48); a.ld(0x57, 4); a.ld(0x53, -64 & 255); a.ld(0x5D, ADDR["EDGES4"] & 0xFF); a.ld(0x5E, ADDR["EDGES4"] >> 8)
     a.cal("tun"); a.cal("show_h"); a.jmp("B")
     a.label("k_tq")
-    a.sb(0x4F, 1); a.jmp("k_t3", cc="NZ", neg=True)
+    a.sb(0x4F, 1)                                                   # kind 4 (the triangle tunnel) is gone
     a.sb(0x4F, 1); a.jmp("k_sq5", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_c1", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_c4", cc="NZ", neg=True)
+    a.sb(0x4F, 1); a.jmp("k_fin", cc="NZ")
     a.cal("show_quad"); a.jmp("B")                                  # the trail: a stored quarter, mirrored
-    a.label("k_c4"); a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("cedges"); a.cal("show_c4"); a.jmp("B")
-    a.label("k_c1"); a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("cedges"); a.cal("show_t"); a.jmp("B")
+    emit_finale(a)
+    a.label("k_c4"); a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("edges"); a.ldm(0x5A, 0x5A, ireg=0); a.cal("cedges"); a.cal("show_c4"); a.jmp("B")
+    a.label("k_c1"); a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("edges"); a.ldm(0x5A, 0x5A, ireg=0); a.cal("cedges"); a.cal("show_t"); a.jmp("B")
     a.label("k_sq5")
     a.cal("sq"); a.cal("show_q"); a.jmp("B")
-    a.label("k_t3")
-    a.ld(0x5F, 96); a.ld(0x57, 3); a.ld(0x53, -85 & 255); a.ld(0x5D, ADDR["EDGES3"] & 0xFF); a.ld(0x5E, ADDR["EDGES3"] >> 8)
     a.label("k_tun"); a.cal("tun")
     a.cal("show_t"); a.jmp("B")
     a.label("k_title")
@@ -1174,7 +1239,7 @@ def tables(frames):
     wrow = [(0x40 + (r >> 3), [8 >> k if k < 4 else 0x80 >> (k - 4) for k in range(8)][r & 7]) for r in range(64)]
     edges = lambda n: bytes([len(tun_edges(n))] + [v for c, m, p, q in tun_edges(n) for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)])
     t = {"SIN": bytes(v & 255 for v in SIN), "COTL": bytes(v & 255 for v in COT), "COTH": bytes((v >> 8) & 255 for v in COT),
-         "PHI": bytes(PHI), "REV": rev_table(), "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]), "EDGES3": edges(3),
+         "PHI": bytes(PHI), "REV": rev_table(), **{f"FQ{i}": fin_toggles(FI.QUARTERS[i]) for i in range(4)}, "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]),
          }
     return t
 
@@ -1303,7 +1368,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384, 385, 395, 410, 432, 433, 440, 470, 500, 528, 529, 560, 576):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360, 361, 370, 384, 385, 395, 410, 432, 433, 440, 470, 500, 528, 529, 560, 576, 577, 580, 590, 600, 611, 624):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 
