@@ -60,7 +60,7 @@ class Smoke:
             if b is None: continue
             x, y, vx, vy, age = b
             vx -= vx >> 3                            # the push dies away
-            vy -= 3                                  # warm smoke rises
+            vy -= 2 + (age >> 2)                     # warm smoke rises, faster as it thins
             vy -= vy >> 4
             k = min(age >> 2, 4)                     # the swirl takes hold as it ages
             sx = SWIRL[((y >> 9) + (s.t >> 2)) & 15] * k >> 1
