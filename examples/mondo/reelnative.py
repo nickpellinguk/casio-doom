@@ -1119,19 +1119,38 @@ def emit_finale(a):
     a.ldw(0, ADDR["FQ3"]); a.jmp("fq_go")
     for i in range(3):
         a.label(f"fq{i}"); a.ldw(0, ADDR[f"FQ{i}"]); a.jmp("fq_go")
-    a.label("fq_go"); a.ldw(1, ADDR["REV"])
-    for band in range(8):
-        a.ldw(2, FB + 7 + 256 * band)
-        if band == 4: a.sbw(0, 96)
-        elif band > 4: a.sbw(0, 192)
-        a.ld(0x47, 12); a.label(f"fqc{band}")
-        if band < 4:
-            a.ldm(0x48, 0x4F, ireg=0)
-        else:
+    a.label("fq_go")
+    a.movrr(0x66, 0x38); a.movrr0(0x10, 0x78); a.movrr(0x67, 0x10)  # keep I0 (the trail's edge flags)
+    a.ldw(2, FCNT); a.ld_io(0x13, 2, 0)                             # i: the finale's step
+    a.ld_io(0x12, 2, 0); a.ad(0x12, 1); a.st_io(0x12, 2, 0)
+    a.ldw(2, ADDR["FMK"]); a.ld_ro(0x45, 0x13, ireg=2)              # K: top bands kept whole
+    a.ldw(2, ADDR["FMM"]); a.ld_ro(0x50, 0x13, ireg=2)              # band K's rows kept, as a mask
+    a.movrr0(0x14, 0x50)
+    for k in range(1, 8): a.movrr(0x50 + k, 0x14)                   # in $50-$57 (for andm0)
+    a.ldw(1, ADDR["REV"])
+    for low in (0, 1):                                              # the top bands, then the bottom (upside down)
+        if low: a.movrr0(0x38, 0x66); a.movrr0(0x10, 0x67); a.movrr(0x78, 0x10)
+        a.ldw(2, FB + 7 + 256 * 7 * low)
+        a.movrr0(0x14, 0x45); a.movrr(0x46, 0x14); a.an(0x46, 0xFF); a.jmp(f"fm_p{low}", cc="NZ", neg=True)
+        a.label(f"fm_b{low}"); a.ld0(0x3A, 7); a.ld(0x47, 12)
+        a.label(f"fm_c{low}")
+        if low:
             a.ldm(0x10, 0x17, ireg=0, bank1=False)
             for k in range(8): a.ld_ro(0x48 + k, 0x10 + k, ireg=1)
+        else:
+            a.ldm(0x48, 0x4F, ireg=0)
         a.stm(0x48, 0x4F, ireg=2)
-        a.sb(0x47, 1); a.jmp(f"fqc{band}", cc="NZ")
+        a.sb(0x47, 1); a.jmp(f"fm_c{low}", cc="NZ")
+        a.sb(0x7A, 1 if low else 0xFF); a.sb(0x46, 1); a.jmp(f"fm_b{low}", cc="NZ")
+        a.label(f"fm_p{low}"); a.ld0(0x3A, 7); a.ld(0x47, 12)          # band K: only its kept rows
+        a.label(f"fm_q{low}")
+        a.ldm(0x10, 0x17, ireg=0, bank1=False); a.andm0(0x10, 0x50, 8)
+        if low:
+            for k in range(8): a.ld_ro(0x48 + k, 0x10 + k, ireg=1)
+            a.stm(0x48, 0x4F, ireg=2)
+        else:
+            a.stm(0x10, 0x17, ireg=2, bank1=False)
+        a.sb(0x47, 1); a.jmp(f"fm_q{low}", cc="NZ")
     a.movrr0(0x38, 0x64); a.movrr0(0x10, 0x65); a.movrr(0x78, 0x10)  # back to the word records
     a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("edges"); a.cal("show_t"); a.jmp("B")
 
@@ -1181,6 +1200,7 @@ def emit(a, nframes, stop):
     a.sb(0x7A, 0xFF); a.sb(0x46, 1); a.jmp("in_b", cc="NZ")
     a.cal("blank")
     a.label("R")
+    a.ldw(2, FCNT); a.ld0(0x13, 0); a.st_io(0x13, 2, 0)            # the finale's step counter
     a.ld(0x6C, ADDR["FT"] & 0xFF); a.ld(0x6D, ADDR["FT"] >> 8)      # frame table pointer
     n = stop or nframes
     a.ld(0x6E, n & 0xFF); a.ld(0x6F, (n >> 8) + 1)                  # frames to go (lo, hi + 1)
@@ -1239,11 +1259,14 @@ def tables(frames):
     wrow = [(0x40 + (r >> 3), [8 >> k if k < 4 else 0x80 >> (k - 4) for k in range(8)][r & 7]) for r in range(64)]
     edges = lambda n: bytes([len(tun_edges(n))] + [v for c, m, p, q in tun_edges(n) for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)])
     t = {"SIN": bytes(v & 255 for v in SIN), "COTL": bytes(v & 255 for v in COT), "COTH": bytes((v >> 8) & 255 for v in COT),
-         "PHI": bytes(PHI), "REV": rev_table(), **{f"FQ{i}": fin_toggles(FI.QUARTERS[i]) for i in range(4)}, "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]),
+         "PHI": bytes(PHI), "REV": rev_table(), **{f"FQ{i}": fin_toggles(FI.QUARTERS[i]) for i in range(4)},
+         "FMK": bytes((32 - FI.mask(i)) // 8 for i in range(FI.FRAMES // 2)),
+         "FMM": bytes(sum([8, 4, 2, 1, 0x80, 0x40, 0x20, 0x10][k] for k in range((32 - FI.mask(i)) % 8)) for i in range(FI.FRAMES // 2)), "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]),
          }
     return t
 
 
+FCNT = 0x41F8                                                       # RAM: the finale's step (a spare byte of band 1's page)
 WROWS = 0x1000                                                      # page-aligned: rows 0-63 (page, bit), then 63-0
 
 
