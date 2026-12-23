@@ -21,7 +21,7 @@ def title(t):
 
 
 PARTS = [("title", title, 2), ("hand", hand.frame, 1), ("mondo casio", B.frame, 2),
-         ("squares", squares.frame, 4), ("rings", rings.frame, 2), ("tunnel", tunnel.frame, 5)]   # (name, frame, bars)
+         ("squares", squares.frame, 4), ("rings", rings.frame, 2), ("tunnel", tunnel.frame, 9)]   # (name, frame, bars)
 
 
 def frames():
