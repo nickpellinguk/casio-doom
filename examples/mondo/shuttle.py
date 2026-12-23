@@ -16,8 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPIN = 16                                   # beats per turn
 TILT = 35                                   # degrees we look down from
 LOW, HIGH = 0.62, 0.86                      # size: px per unit, as a fraction of FIT
-FIT = 2.2                                   # px per model unit at 1.0
-DROP = 10                                   # px below the screen's middle
+FIT = 2.3                                   # px per model unit at 1.0
+DROP = 7                                    # px below the screen's middle
 DIST = 70                                   # viewer's distance, model units (perspective)
 
 
