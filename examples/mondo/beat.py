@@ -1,9 +1,11 @@
 """Mondo Casio: the word CASIO, solid, in a chunky slanted 1980s face of its own, XOR-filled and beating.
 
 One copy of the word, centred, pumps on the beat at BPM: each beat it swells quickly from LOW to HIGH of the screen's
-width and eases back down, then rests. It is filled by XOR: for each edge of each letter outline, every scanline it crosses
-has the row inverted from the crossing to the right edge of the screen. The letters' holes come out of that for
-free, and it is how the native version would draw it (edge lists, row XORs).
+width and eases back down, then rests. It is filled by XOR, in whole numbers, exactly as beatnative.py draws it:
+  edges     each sloping edge of each letter outline, at each size, is a record: first row, rows, x (8.8 fixed point,
+            biased by +$7F so the column is its high byte) and slope (x per row, 8.8)
+  flags     for each row an edge crosses, the pixel at (column, row) is flipped
+  fill      along each row, a running XOR from the left turns the flags into the solid word (and the holes)
 usage: python3 examples/mondo/beat.py [out.gif]"""
 import os, sys, numpy as np
 from PIL import Image
@@ -51,25 +53,37 @@ def heart(t):
     return 0.0
 
 
-def xor_poly(img, pts):
-    """Edge-flag XOR fill: for each edge, each scanline centre it crosses inverts the row from there rightwards."""
-    n = len(pts)
-    for i in range(n):
-        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
-        if y0 == y1: continue
-        if y0 > y1: x0, y0, x1, y1 = x1, y1, x0, y0
-        for y in range(max(0, int(np.ceil(y0 - 0.5))), min(H, int(np.ceil(y1 - 0.5)))):
-            x = x0 + (y + 0.5 - y0) * (x1 - x0) / (y1 - y0)
-            img[y, max(0, min(W, int(np.ceil(x - 0.5)))):] ^= 1
+def records(s):
+    """The word's edge records at s screen px per letter unit: (row, rows, x8, slope8)."""
+    out = []
+    for poly in word():
+        for i in range(len(poly)):
+            (x0, y0), (x1, y1) = [(W / 2 + s * x, H / 2 + s * y) for x, y in (poly[i], poly[(i + 1) % len(poly)])]
+            if y0 == y1: continue
+            if y0 > y1: x0, y0, x1, y1 = x1, y1, x0, y0
+            r, e = int(np.ceil(y0 - 0.5)), int(np.ceil(y1 - 0.5))
+            if e <= r: continue
+            k = (x1 - x0) / (y1 - y0)
+            out.append((r, e - r, round(256 * (x0 + (r + 0.5 - y0) * k)) + 0x7F, round(256 * k)))
+    return out
 
 
-def frame(t, polys):
+def size(t):
+    xs = [x for p in word() for x, _ in p]
+    return W * (LOW + (HIGH - LOW) * heart(t)) / (max(xs) - min(xs))  # px per letter unit
+
+
+def render(recs):
     img = np.zeros((H, W), np.uint8)
-    xs = [x for p in polys for x, _ in p]
-    s = W * (LOW + (HIGH - LOW) * heart(t)) / (max(xs) - min(xs))     # px per letter unit
-    for poly in polys:
-        xor_poly(img, [(W / 2 + s * x, H / 2 + s * y) for x, y in poly])
-    return img                                                         # 1 = ink
+    for r, n, x, d in recs:
+        for k in range(n):
+            img[r + k, x >> 8] ^= 1
+            x = (x + d) & 0xFFFF
+    return np.bitwise_xor.accumulate(img, axis=1)
+
+
+def frame(t):
+    return render(records(size(t)))                                    # 1 = ink
 
 
 def gif(frames, path, k=4):
@@ -81,7 +95,6 @@ def gif(frames, path, k=4):
 
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "beat.gif")
-    p = word()
-    fr = [frame(t, p) for t in range(BEAT * 4)]                        # a bar: loops seamlessly
+    fr = [frame(t) for t in range(BEAT * 4)]                        # a bar: loops seamlessly
     gif(fr, out)
     print(f"wrote {out}: {len(fr)} frames at {FPS:g} fps, {BPM} bpm")
