@@ -10,9 +10,13 @@ Renderers
            per square its corner offsets, angle and centre; its 4 edges walked as edge flags (no clipping
            needed). The grid draws only its first column, then copies those flag columns across (XOR where
            windows would overlap) before the fill, which skips the empty side columns when it can.
-  tunnel   square and triangle tunnels: 12 bytes a frame (ring sizes and angles); corners by sine table and
-           shift-add multiply, edge slopes from a cotangent table by direction (no division), each edge walked
-           as edge flags clipped to the screen (off the left: column 0), then XOR-filled.
+  tunnel   the square tunnel: 12 bytes a frame (ring sizes and angles); corners by sine table and shift-add
+           multiply, edge slopes from a cotangent table by direction (no division), each edge walked as edge
+           flags clipped to the screen (off the left: column 0), then XOR-filled. Point-symmetric, so only the
+           left half is walked; the right half goes out as the left turned round (bytes through a REV table).
+  cube     one, two, then four solid cubes: per frame precomputed edge records (the outline, plus each edge
+           between faces as a pair of toggles w apart, a white seam kept inside the shape), XOR-filled. The
+           angle is taken mod 90 (a quarter turn leaves a cube as it was), so the 72 frames share 36 records.
 
 Frame buffer: band b at $4000 + 256b, column x at +8 + x; a column byte holds the band's 8 rows in the LCD's
 bit order. Edge flags toggle bits; the fill runs an XOR along each row as the bands go to the LCD.
@@ -471,6 +475,188 @@ def enc_squares(sq, cp):
     return b
 
 
+# ---------------------------------------------------------------- cubes
+
+import cube as CU
+
+
+def cube_mask(xy, p):
+    """The cube's filled shape a pixel in from its outline (pixels where a white line may go)."""
+    from PIL import Image, ImageDraw
+    im = Image.new("1", (W, H)); d = ImageDraw.Draw(im)
+    for f in CU.FACES:
+        a, b, c = p[f[0]], p[f[1]], p[f[2]]
+        if np.cross(b - a, c - a)[2] > 0: d.polygon([xy[i] for i in f], fill=1)
+    m = np.array(im, bool)
+    return m & np.roll(m, 1, 0) & np.roll(m, -1, 0) & np.roll(m, 1, 1) & np.roll(m, -1, 1)
+
+
+def cube_edges(cx, cy, side, m):
+    """[(A, B, w)] in screen pixels: the outline of a solid cube's visible faces (w 0), and the edges between
+    its faces (w > 0: a white line, as two toggles w columns apart)."""
+    p = (CU.CORNERS * side / 2) @ (CU.VIEW @ m).T
+    xy = [(cx + x, cy - y) for x, y, _ in p]
+    cnt = {}
+    for f in CU.FACES:
+        a, b, c = p[f[0]], p[f[1]], p[f[2]]
+        if np.cross(b - a, c - a)[2] <= 0: continue
+        for k in range(4):
+            e = tuple(sorted((f[k], f[(k + 1) % 4])))
+            cnt[e] = cnt.get(e, 0) + 1
+    out = [("mask", cube_mask(xy, p))]
+    for (i, j), v in cnt.items():
+        A, Bp = xy[i], xy[j]
+        if v == 1: out.append((A, Bp, 0))
+        else:
+            dx, dy = Bp[0] - A[0], Bp[1] - A[1]
+            out.append((A, Bp, max(1, int(np.ceil(abs(dx / dy)))) if abs(dy) > 1e-9 else 0))
+    return out
+
+
+def cube_recs(edges):
+    """Edge records (row, rows, x 8.8 of the first toggle, slope 8.8, w). An outline edge toggles the rows whose
+    centres it crosses; a white line between faces covers, on each row, the run of columns the edge passes
+    through within that row's middle (w wide), and stays one pixel inside its ends."""
+    recs, mask = [], edges[0][1]
+    def keep(r0, n, x, d, w):                                       # trim the line's rows to those inside the shape
+        rows = []
+        for k in range(n):
+            c = (x + k * d) >> 8
+            rows.append(0 <= c and c + w <= W and mask[r0 + k, c:c + w].all())
+        if w > 1 and n == 1 and not rows[0]:                        # a flat run: trim its columns instead
+            cs = [c for c in range(x >> 8, (x >> 8) + w) if 0 <= c < W and mask[r0, c]]
+            if cs: recs.append((r0, 1, cs[0] << 8, 0, cs[-1] - cs[0] + 1))
+            return
+        while rows and not rows[0]: rows.pop(0); r0 += 1; x += d; n -= 1
+        while rows and not rows[-1]: rows.pop(); n -= 1
+        if n > 0: recs.append((r0, n, x, d, w))
+    for A, Bp, w in edges[1:]:
+        if A[1] > Bp[1]: A, Bp = Bp, A
+        if not w:
+            r0, r1 = int(np.ceil(A[1] - 0.5)), int(np.ceil(Bp[1] - 0.5))
+            if r1 <= r0: continue
+            s = (Bp[0] - A[0]) / (Bp[1] - A[1])
+            x = A[0] + (r0 + 0.5 - A[1]) * s + 0.5
+            recs.append((r0, r1 - r0, int(round(x * 256)), int(round(s * 256)), 0))
+            continue
+        dx, dy = Bp[0] - A[0], Bp[1] - A[1]
+        L = np.hypot(dx, dy)
+        if L < 3: continue
+        u = (dx / L, dy / L)                                        # pull the ends in a pixel
+        A = (A[0] + u[0], A[1] + u[1]); Bp = (Bp[0] - u[0], Bp[1] - u[1]); dy -= 2 * u[1]; dx -= 2 * u[0]
+        r0, r1 = int(np.floor(A[1])), int(np.floor(Bp[1]))
+        if r1 == r0 or abs(dy) < 1e-9:                              # flat: one row, its whole run
+            xa, xb = sorted((A[0], Bp[0]))
+            keep(r0, 1, int(round(xa * 256)), 0, max(1, int(round(xb - xa)) + 1))
+            continue
+        s = dx / dy
+        w = max(1, int(round(abs(s))))
+        x = A[0] + (r0 + 0.5 - A[1]) * s - (w - 1) / 2
+        keep(r0, r1 - r0 + 1, int(round(x * 256)), int(round(s * 256)), w)
+    return recs
+
+
+def cube_toggles(recs):
+    out = []
+    for r, n, x, d, w in recs:
+        for k in range(n):
+            out.append((r + k, x >> 8))
+            if w: out.append((r + k, (x >> 8) + w))
+            x += d
+    return out
+
+
+def cube_frame_edges(t):
+    k = CU.LOW + (CU.HIGH - CU.LOW) * B.heart(t)
+    a = round(CU.spin(t) % 90, 6)                                  # a quarter turn leaves a cube as it was
+    if t < B.BEAT * 4: return [cube_edges(W / 2, H / 2, CU.SIZE * k, CU.rot(1, a))]
+    if t < B.BEAT * 8: return [cube_edges(W / 4 + 2, H / 2, CU.SIZE2 * k, CU.rot(1, a)),
+                               cube_edges(3 * W / 4 - 2, H / 2, CU.SIZE2 * k, CU.rot(0, a))]
+    return [cube_edges(cx, cy, CU.SIZE4 * k, m) for (cx, cy), m in
+            zip(((W / 4, H / 4), (3 * W / 4, H / 4), (W / 4, 3 * H / 4), (3 * W / 4, 3 * H / 4)),
+                (CU.rot(1, a), CU.rot(0, a), CU.rot(2, a), CU.rot(1, -a)))]
+
+
+def cube_frame_recs(t):
+    return [r for es in cube_frame_edges(t) for r in cube_recs(es)]
+
+
+def ref_cube(t):
+    tog = np.zeros((H, W + 8), np.uint8)
+    for r, c in cube_toggles(cube_frame_recs(t)):
+        assert 0 <= r < H and 0 <= c < W, (t, r, c)
+        tog[r, c] ^= 1
+    return (np.cumsum(tog, axis=1)[:, :W] & 1).astype(np.uint8)
+
+
+def enc_cube(recs):
+    b = bytearray([len(recs)])
+    for r, n, x, d, w in recs:
+        x += 8 << 8; d &= 0xFFFF
+        b += bytes([d & 0xFF, d >> 8, 2 * r, n, x & 0xFF, x >> 8, w])
+    return bytes(b)
+
+
+CUBE4_GROUPS = [1, 2, 3, 4, 7, 8, 9, 10]                           # the four corners' 8-column groups
+
+
+def emit_cube_edges(a):
+    """beatnative's edges, with a second toggle w columns on (a white line) when the record's w isn't 0."""
+    a.label("cedges")
+    a.label("ce_rec")
+    a.ldm(0x18, 0x1E, ireg=0, bank1=False)                         # slope, 2 row, rows, x, w
+    a.movrr(0x60, 0x1C); a.movrr(0x61, 0x1D); a.movrr(0x52, 0x1B); a.movrr(0x62, 0x1E)
+    a.an(0x62, 0xFF); a.jmp("ce_w", cc="NZ")
+    a.label("ce_row")
+    a.ldm_ro(0x7A, 0x1A, 2, ireg=1)
+    a.movrr0(0x3A, 0x61)
+    a.ld_io(0x13, 2, 0); a.xrm0(0x13, 0x7B, 1); a.st_io(0x13, 2, 0)
+    a.addm(0x60, 0x18, 2); a.ad(0x1A, 2)
+    a.sb(0x52, 1); a.jmp("ce_row", cc="NZ")
+    a.jmp("ce_nx")
+    a.label("ce_w")
+    a.ldm_ro(0x7A, 0x1A, 2, ireg=1)
+    a.movrr0(0x3A, 0x61)
+    a.ld_io(0x13, 2, 0); a.xrm0(0x13, 0x7B, 1); a.st_io(0x13, 2, 0)
+    a.addm0(0x3A, 0x62, 1)
+    a.ld_io(0x13, 2, 0); a.xrm0(0x13, 0x7B, 1); a.st_io(0x13, 2, 0)
+    a.addm(0x60, 0x18, 2); a.ad(0x1A, 2)
+    a.sb(0x52, 1); a.jmp("ce_w", cc="NZ")
+    a.label("ce_nx")
+    a.sb(0x5A, 1); a.jmp("ce_rec", cc="NZ")
+    a.rtn()
+
+
+def emit_show_groups(a, name, groups):
+    """show_t, filling only the listed 8-column groups (each run of them holds whole shapes); the rest go out as zeros."""
+    a.label(name)
+    runs, g = [], 0
+    while g < 12:
+        k = g
+        while k < 12 and (g in groups) == (k in groups): k += 1
+        runs.append((g in groups, g, k - g)); g = k
+    for half, bands in ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))):
+        p1 = (0x4 << 1) | half
+        a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+        for band in bands:
+            for fill, g0, n in runs:
+                if not fill:
+                    for _ in range(n): a.stlem(0x70, 0x77, DAT)
+                    continue
+                lab = f"{name}{band}_{g0}"
+                a.ldw(0, FB + 8 + 8 * g0 + 256 * band); a.ldw(2, FB + 7 + 8 * g0 + 256 * band); a.ld(0x48, 0); a.ld(0x47, n)
+                a.label(lab)
+                a.ldm(0x10, 0x17, ireg=0, bank1=False)
+                a.xrm0(0x10, 0x48, 1)
+                for k in range(1, 8):
+                    a.movrr(0x48 + k, 0x10 + k - 1); a.xrm0(0x10 + k, 0x48 + k, 1)
+                a.movrr(0x48, 0x17)
+                a.stlem(0x49, 0x4F, DAT); a.stlem(0x48, 0x48, DAT)
+                a.stm(0x70, 0x77, ireg=2)
+                a.sb(0x47, 1); a.jmp(lab, cc="NZ")
+    a.rtn()
+
+
 def ref_tunnel(n, t):
     tog = np.zeros((H, W + 1), np.uint8)
     for r, c in tun_toggles(n, *tun_params(n, t)): tog[r, c] ^= 1
@@ -772,10 +958,12 @@ def frame_list():
         for k, t in enumerate(ts):
             last = TU.FRAMES if k + 1 == len(ts) else ts[k + 1]
             out.append((kind, bytes(sum(tun_params(n, t), [])), ref_tunnel(n, t), last - (t if k else 0)))           # the first also covers frame 0
+    for t in range(CU.FRAMES):
+        out.append((K_CUBE4 if t >= B.BEAT * 8 else K_CUBE, enc_cube(cube_frame_recs(t)), ref_cube(t), 1))
     return out
 
 
-K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ = 0, 1, 2, 3, 4, 5      # K_SQW: squares, the whole width filled
+K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ, K_CUBE, K_CUBE4 = 0, 1, 2, 3, 4, 5, 6, 7      # K_SQW: squares, the whole width filled
 TUN_RATE = {4: 3, 3: 3}                                             # frames a tunnel frame lasts (2 a beat)
 
 
@@ -888,6 +1076,12 @@ def emit(a, nframes, stop):
     a.cal("tun"); a.cal("show_h"); a.jmp("B")
     a.label("k_tq")
     a.sb(0x4F, 1); a.jmp("k_t3", cc="NZ", neg=True)
+    a.sb(0x4F, 1); a.jmp("k_sq5", cc="NZ", neg=True)
+    a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("cedges")
+    a.sb(0x4F, 1); a.jmp("k_c1", cc="NZ", neg=True)
+    a.cal("show_c4"); a.jmp("B")
+    a.label("k_c1"); a.cal("show_t"); a.jmp("B")
+    a.label("k_sq5")
     a.cal("sq"); a.cal("show_q"); a.jmp("B")
     a.label("k_t3")
     a.ld(0x5F, 96); a.ld(0x57, 3); a.ld(0x53, -85 & 255); a.ld(0x5D, ADDR["EDGES3"] & 0xFF); a.ld(0x5E, ADDR["EDGES3"] >> 8)
@@ -911,6 +1105,7 @@ def emit(a, nframes, stop):
     emit_show_words(a, "show_t", ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))))
     emit_show_win(a, "show_q", 2, 8)
     emit_show_half(a)
+    emit_show_groups(a, "show_c4", CUBE4_GROUPS); emit_cube_edges(a)
     emit_tunnel(a); emit_squares(a); emit_fast_walk(a)
 
 
@@ -1047,7 +1242,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 300, 313, 325, 337, 350, 360):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 
