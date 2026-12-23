@@ -1,10 +1,9 @@
 """Mondo Casio: the word CASIO, solid, in a chunky slanted 1980s face of its own, XOR-filled and beating.
 
-Several copies of the word, nested and scaled about the centre, flow outwards like a tunnel (each grows from
-nothing to well past the screen's edges over FLOW frames, inverting the screen as it passes), and the whole lot bumps with a heartbeat: a strong beat, a weaker one
-just after, then rest. Every copy is filled by XOR: for each edge of each letter outline, every scanline it crosses
-has the row inverted from the crossing to the right edge of the screen. Overlaps of copies and the letters' holes
-come out of that for free, and it is how the native version would draw it (edge lists, row XORs).
+One copy of the word, centred, beats like a heart: each beat it swells quickly from LOW to HIGH of the screen's
+width and eases back down, then rests. It is filled by XOR: for each edge of each letter outline, every scanline it crosses
+has the row inverted from the crossing to the right edge of the screen. The letters' holes come out of that for
+free, and it is how the native version would draw it (edge lists, row XORs).
 usage: python3 examples/mondo/beat.py [out.gif]"""
 import os, sys, numpy as np
 from PIL import Image
@@ -13,12 +12,10 @@ W, H = 96, 64
 HERE = os.path.dirname(os.path.abspath(__file__))
 FPS = 12
 BEAT = 24                                   # frames per heartbeat (60 bpm at 12 fps)
-FLOW = 48                                   # frames for a copy to grow from nothing to full size
-COPIES = 3                                  # copies on screen at once
+LOW, HIGH = 0.50, 0.75                      # the word's width, as a fraction of the screen's
+RISE, FALL = 3, 9                           # frames to swell, frames to ease back
 SLANT = 0.25                                # italic lean, x per unit of height
-FULL = 6.0                                  # screen px per letter unit at full size (well past the screen)
 TALL = 1.5                                  # letters stretched upright
-MIN = 0.5                                   # copies smaller than this (px per unit) aren't drawn
 
 # Letters on a 8 x 10 grid (I is 3 wide), y down; each a list of closed outlines (holes come out by XOR).
 GLYPHS = {
@@ -46,10 +43,11 @@ def word(text="CASIO"):
 
 
 def heart(t):
-    """Beat factor: a strong bump, a weaker one 6 frames later, then rest."""
+    """0 at rest .. 1 at the top of the beat: a quick swell, an eased fall."""
     p = t % BEAT
-    bump = lambda c, a, wdt: a * np.exp(-0.5 * ((p - c) / wdt) ** 2)
-    return 1 + bump(2, 0.22, 1.3) + bump(8, 0.12, 1.5)
+    if p < RISE: return np.sin(0.5 * np.pi * p / RISE)
+    if p < RISE + FALL: return 0.5 + 0.5 * np.cos(np.pi * (p - RISE) / FALL)
+    return 0.0
 
 
 def xor_poly(img, pts):
@@ -66,12 +64,10 @@ def xor_poly(img, pts):
 
 def frame(t, polys):
     img = np.zeros((H, W), np.uint8)
-    b = heart(t)
-    for k in range(COPIES):
-        s = FULL * b * (((t + k * FLOW / COPIES) % FLOW) / FLOW) ** 2  # this copy's size (accelerating)
-        if s < MIN: continue
-        for poly in polys:
-            xor_poly(img, [(W / 2 + s * x, H / 2 + s * y) for x, y in poly])
+    xs = [x for p in polys for x, _ in p]
+    s = W * (LOW + (HIGH - LOW) * heart(t)) / (max(xs) - min(xs))     # px per letter unit
+    for poly in polys:
+        xor_poly(img, [(W / 2 + s * x, H / 2 + s * y) for x, y in poly])
     return img                                                         # 1 = ink
 
 
@@ -83,6 +79,6 @@ def gif(frames, path, k=4):
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "beat.gif")
     p = word()
-    fr = [frame(t, p) for t in range(FLOW)]                            # FLOW is 2 beats: loops seamlessly
+    fr = [frame(t, p) for t in range(BEAT)]                            # one beat: loops seamlessly
     gif(fr, out)
     print(f"wrote {out}: {len(fr)} frames at {FPS} fps")
