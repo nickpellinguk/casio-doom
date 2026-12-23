@@ -390,7 +390,7 @@ def sq_params(kind, t):
     """(squares [(R, angle, cx, cy)] of the first column, copies (first column, groups, offsets largest first))."""
     if kind == "rings":
         a = (round(rings.TURN * B.heart(t) / 360 * 256) + 160) & 255
-        return [(round(sd / 2 * math.sqrt(2)), a, 48, 32) for sd in rings.SIDES], None
+        return [(round(sd / 2 * math.sqrt(2)), a, round(cx), 32) for sd, cx in rings.layout(t)], None
     n = squares.GRIDS[(t // (B.BEAT * 4)) % len(squares.GRIDS)]
     cell = H / n
     half = squares.FIT * cell / (2 * (math.cos(math.radians(squares.TURN)) + math.sin(math.radians(squares.TURN))))
@@ -426,6 +426,10 @@ def sq_params_col(t):
     a = (round(squares.angle(t) / 360 * 256) + 160) & 255
     R = round(half * math.sqrt(2)); cx = int((W - H) / 2 + cell * 0.5)
     return [(R, a, cx, int(cell * (j + 0.5))) for j in range(n)], n
+
+
+def walk_edges_sq(sq):
+    return [rc for q in sq for rc in walk_edges(sq_corners(*q), EDGESQ, [])]
 
 
 def sq_toggles_buf(sq, cp):
@@ -747,17 +751,14 @@ HOLD = 16                                                           # title: fra
 def frame_list():
     """[(kind, data bytes, model image, frames it lasts)]: the reel in order. Kind flags: $80 blank the LCD
     first, $40 hold (draw nothing, just wait)."""
-    import reel
     out = []
-    t0 = reel.title(0)
-    out.append((K_TITLE, enc_recs(title_recs()), t0, HOLD))
-    for k in range(1, 48 // HOLD): out.append((K_TITLE | 0x40, b"", t0, HOLD))
-    parts = dict(line_frames())
-    for p in parts["hand"]: out.append((K_LINES, enc_lines(p), ref_lines(p), 1))
     for t in range(48):
         out.append((K_WORDS | (0x80 if t == 0 else 0), enc_recs(B.records(B.size(t), B.text(t))), B.frame(t), 1))
-    for name, nf in (("squares", squares.FRAMES), ("rings", B.BEAT * 4 * 2)):
-        for t in range(nf): out.append((K_SQ, enc_squares(*sq_params(name, t)), ref_squares(name, t), 1))
+    for name, nf in (("squares", squares.FRAMES), ("rings", rings.FRAMES)):
+        for t in range(nf):
+            sq, cp = sq_params(name, t)
+            wide = any(not 16 <= c < 80 for r, c in walk_edges_sq(sq))
+            out.append((K_SQW if wide else K_SQ, enc_squares(sq, cp), ref_squares(name, t), 1))
     for n, kind in ((4, K_TUN4), (3, K_TUN3)):                    # a third of the rate: t = 1, 4, 7, ... (pump peaks)
         ts = list(range(1, TU.FRAMES, TUN_RATE))
         for k, t in enumerate(ts):
@@ -766,7 +767,7 @@ def frame_list():
     return out
 
 
-K_LINES, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ = 0, 1, 2, 3, 4, 5
+K_SQW, K_WORDS, K_TITLE, K_TUN4, K_TUN3, K_SQ = 0, 1, 2, 3, 4, 5      # K_SQW: squares, the whole width filled
 TUN_RATE = 3                                                        # tunnel frames last 3 frames (2 a beat)
 
 
@@ -835,7 +836,7 @@ def emit(a, nframes, stop):
     a.movrr(0x4F, 0x10); a.an(0x4F, 0x80); a.jmp("A_nb", cc="NZ", neg=True); a.cal("blank")
     a.label("A_nb")
     a.movrr(0x4F, 0x10); a.an(0x4F, 0x40); a.jmp("B", cc="NZ")
-    a.movrr(0x4F, 0x10); a.an(0x4F, 0x3F); a.jmp("k_lines", cc="NZ", neg=True)
+    a.movrr(0x4F, 0x10); a.an(0x4F, 0x3F); a.jmp("k_sqw", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_words", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_title", cc="NZ", neg=True)
     a.sb(0x4F, 1); a.jmp("k_tq", cc="NZ")
@@ -852,7 +853,7 @@ def emit(a, nframes, stop):
     a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("edges"); a.cal("show_t"); a.jmp("B")
     a.label("k_words")
     a.ldm(0x5A, 0x5A, ireg=0); a.ldw(1, ADDR["WROW"]); a.cal("edges"); a.cal("show_w"); a.jmp("B")
-    a.label("k_lines"); a.cal("lines"); a.cal("show_plain")
+    a.label("k_sqw"); a.cal("sq"); a.cal("show_t")
     a.label("B")
     a.label("dl"); a.sb(0x5B, 1); a.jmp("dl", cc="NZ"); a.sb(0x5C, 1); a.jmp("dl", cc="C", neg=True)
     a.ld0(0x14, 5); a.ld0(0x15, 0); a.addm(0x6C, 0x14, 2)           # next entry
@@ -865,7 +866,7 @@ def emit(a, nframes, stop):
     emit_show_words(a, "show_w", ((0, (2, 3)), (1, (4, 5))))
     emit_show_words(a, "show_t", ((0, (0, 1, 2, 3)), (1, (4, 5, 6, 7))))
     emit_show_win(a, "show_q", 2, 8)
-    emit_lines(a); emit_show_plain(a); emit_tunnel(a); emit_squares(a); emit_fast_walk(a)
+    emit_tunnel(a); emit_squares(a); emit_fast_walk(a)
 
 
 def tables(frames):
@@ -873,8 +874,7 @@ def tables(frames):
     edges = lambda n: bytes([len(tun_edges(n))] + [v for c, m, p, q in tun_edges(n) for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)])
     t = {"SIN": bytes(v & 255 for v in SIN), "COTL": bytes(v & 255 for v in COT), "COTH": bytes((v >> 8) & 255 for v in COT),
          "PHI": bytes(PHI), "EDGES4": edges(4), "EDGESQ": bytes([4] + [v for c, m, p, q in EDGESQ for v in (c, m, (CR + 5 * p) & 255, (CR + 5 * q) & 255)]), "EDGES3": edges(3),
-         "ROW": bytes(v for r in range(64) for v in (0x40 + (r >> 3), 0x80 >> (r & 7), r & 7, 0)), "OPL": bytes(36), "OPH": bytes(36),
-         "TOPM": bytes(0xFF >> r for r in range(8)), "BOTK": bytes((0xFF << (8 - k)) & 0xFF for k in range(9))}
+         }
     return t
 
 
@@ -911,7 +911,6 @@ def build(name="rom-mondo-reel", stop=0, frames=None, delays=None):
     for it in range(2):
         a = Asm(CODE)
         emit(a, len(frames), stop); code = a.assemble()
-        blobs["OPL"], blobs["OPH"] = opjt(a.labels)
         ADDR.update(place({k: len(v) for k, v in blobs.items()}, CODE + len(code)))
         ft = bytearray()
         for (kind, data, _, _), dl in zip(frames, delays):
@@ -1003,7 +1002,7 @@ if __name__ == "__main__":
     dst, labels, ncode, ndata = build(frames=fr, delays=delays)
     print(f"code {ncode} bytes, data {ndata} bytes ({ncode + ndata + 256} with the row table)")
     if "check" in sys.argv[1:]:
-        for n in (1, 4, 10, 27, 28, 52, 75, 100, 170, 172, 219, 220, 250, 291, 292, 330, 363):
+        for n in (1, 25, 48, 49, 75, 100, 125, 144, 145, 160, 175, 190, 216, 217, 250, 288, 289, 330, 360):
             print(n, fr[n - 1][0], "pixel diffs", int((shoot(n, fr) != fr[n - 1][2]).sum()), flush=True)
     if "gif" in sys.argv[1:]: print("gif frames", record_gif(delays, frames=fr))
 

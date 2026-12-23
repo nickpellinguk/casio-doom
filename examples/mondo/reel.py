@@ -20,8 +20,8 @@ def title(t):
     return img
 
 
-PARTS = [("title", title, 2), ("hand", hand.frame, 1), ("mondo casio", B.frame, 2),
-         ("squares", squares.frame, 4), ("rings", rings.frame, 2), ("tunnel", tunnel.frame, 9),
+PARTS = [("mondo casio", B.frame, 2),
+         ("squares", squares.frame, 4), ("rings", rings.frame, rings.BARS), ("tunnel", tunnel.frame, 9),
          ("triangle tunnel", tritunnel.frame, 9)]   # (name, frame, bars)
 
 
