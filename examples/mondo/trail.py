@@ -68,7 +68,7 @@ def full(q):
 
 def offset(t):
     """Which of the four frames shows at frame t."""
-    if t < B.BEAT * 8: return int(round(3 * B.heart(t)))            # forwards and back with the swell
+    if t < B.BEAT * 8: return [0, 1, 2, 3, 2, 1][t % B.BEAT]        # a step at a time forwards, then back to the start
     return [1, 2, 3, 0, 0, 0][t % B.BEAT]                           # a spacing nearer each beat
 
 
