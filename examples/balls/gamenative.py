@@ -22,7 +22,7 @@ import model as M, game as G, native as NB, art as A
 CODE, FB = 0x8000, 0x4000
 BS = 0x4080                                          # ball records (band 0's page, past the columns)
 STATE, PREV, ROUND, SCORE, LEFT, TLEFT, FR, WAIT, FIRE = 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x25
-ART = 0x24                                           # the round's backdrop, 0..2
+ART = 0x24                                           # the round's backdrop, 0..len(ARTS)-1
 SPH, SPL = 0x26, 0x27                                # the script pointer (test builds)
 RH, RL = 0x74, 0x75
 ADDR = {}
@@ -82,7 +82,7 @@ def data(keys=None):
     for k, im in enumerate(A.ARTS):
         full = M.frame_bg() | im
         b[f"ART{k}"] = bytes(NB.col_byte(full, band, x) for band in range(8) for x in range(M.W))
-    b["ARTL"] = b["ARTH"] = bytes(3)
+    b["ARTL"] = b["ARTH"] = bytes(len(A.ARTS))
     b["FONT"] = font(); b["FLOOR"] = NB.floor_band(); b["INIT"] = init_records()
     for st in (G.TITLE, G.INTRO_S, G.CLEAR, G.OVER): b[f"SCR{st}"] = screen_items(st)
     if keys is not None: b["KEYS"] = bytes(keys) + b"\xff"
@@ -92,7 +92,7 @@ def data(keys=None):
 def fill(b):
     for i in range(G.N):
         b[f"SPL{i}"] = bytes(ADDR[f"S{i}{s}"] & 255 for s in range(8)); b[f"SPH{i}"] = bytes(ADDR[f"S{i}{s}"] >> 8 for s in range(8))
-    b["ARTL"] = bytes(ADDR[f"ART{k}"] & 255 for k in range(3)); b["ARTH"] = bytes(ADDR[f"ART{k}"] >> 8 for k in range(3))
+    b["ARTL"] = bytes(ADDR[f"ART{k}"] & 255 for k in range(len(A.ARTS))); b["ARTH"] = bytes(ADDR[f"ART{k}"] >> 8 for k in range(len(A.ARTS)))
     b["BLL"] = bytes(ADDR[f"B{k}{s}"] & 255 for k in range(G.EXN) for s in range(8))
     b["BLH"] = bytes(ADDR[f"B{k}{s}"] >> 8 for k in range(G.EXN) for s in range(8))
     w = [M.shadow_w(G.REST - y) for y in range(64)]
@@ -178,8 +178,8 @@ def emit(a, scripted, delay, tdelay):
     a.ad(WAIT, 0xFF); jnz0(a, WAIT, "tend")
     set0(a, STATE, G.PLAY); a.movrr(0x4F, ROUND); a.sb(0x4F, 0xF7); a.movrr0(LEFT, 0x4F)   # 9 + round
     set0(a, TLEFT, G.SECONDS); set0(a, FR, M.FPS)
-    a.movrr(0x4F, ROUND); a.sb(0x4F, 1)                # (round - 1) mod 3
-    a.label("art3"); a.sb(0x4F, 3); a.jmp("art3", cc="C", neg=True); a.sb(0x4F, 0xFD); a.movrr0(ART, 0x4F)
+    a.movrr(0x4F, ROUND); a.sb(0x4F, 1)                # (round - 1) mod the backdrops
+    a.label("art3"); a.sb(0x4F, len(A.ARTS)); a.jmp("art3", cc="C", neg=True); a.sb(0x4F, (-len(A.ARTS)) & 255); a.movrr0(ART, 0x4F)
     a.ldw(0, ADDR["INIT"]); a.ldw(2, BS - 1)                       # positions only
     for i in range(G.N):
         a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.adw(0, 8); a.adw(2, 8)
