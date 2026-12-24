@@ -1,12 +1,12 @@
-"""Step maze: a grid maze seen from a cell's middle (or half a step on), facing one of four ways, drawn from
+"""Step maze: a grid maze seen from a cell's middle (or a third or two thirds of a step on), facing one of four ways, drawn from
 pre-rendered pieces.
 
-The viewer only stands at a cell's centre or halfway to the next, and faces north, east, south or west, so every
+The viewer only stands at a cell's centre or a third or two thirds of the way to the next, and faces north, east, south or west, so every
 wall it can see sits in one of a few fixed places on the screen (a "slot"): the face across the corridor dz cells
 ahead and dx to the side, or a side wall k cells out at depth dz. Each slot is rendered once at 6x the screen
 size, as carved Aztec stone lit by a lantern at the viewer and fading into the dark, and turned to 1 bit with the
 CLD converter (examples/onebit/cld_reduce.py). A view is the floor-and-ceiling backdrop with the slots that have a
-wall painted from far to near. Two sets of pieces: standing (c = 0) and half a step on (c = 0.5).
+wall painted from far to near. Three sets of pieces: standing (c = 0), and a third and two thirds of a step on.
 
     python3 examples/maze/model.py [walk.gif] [--force]    (pieces are cached in out/maze_pieces.npz)
 """
@@ -22,7 +22,7 @@ UP = 6                      # render scale: the converter works from a ~512 px w
 F = W / 2                   # focal length in px: a 90 degree view, the cell's own corners on the screen edges
 HW = (H / 2) * 0.5 / F      # half the wall height (cell = 1): the face just ahead fills the screen
 DEPTH = 5                   # cells ahead that can be seen
-STEPS = (0.0, 0.5)          # standing, and half a step on
+STEPS = (0.0, 1 / 3, 2 / 3)  # standing, a third and two thirds of a step on
 CACHE = os.path.join(HERE, os.pardir, os.pardir, "out", "maze_pieces.npz")
 
 _ys, _xs = np.mgrid[0:H * UP, 0:W * UP]
@@ -220,7 +220,7 @@ def view(mz, pos, facing, c, bg, pieces):
 
 
 def walk(mz, start=(0, 0), facing=2, steps=40):
-    """Follow the left wall: the frames as (pos, facing, c), with a half step between cells."""
+    """Follow the left wall: the frames as (pos, facing, c), with the in-between steps between cells."""
     pos, out = start, [(start, facing, 0.0)]
     for _ in range(steps):
         left = (facing + 3) % 4
@@ -230,12 +230,12 @@ def walk(mz, start=(0, 0), facing=2, steps=40):
         while facing != turn:
             facing = (facing + (1 if (turn - facing) % 4 != 3 else 3)) % 4
             out.append((pos, facing, 0.0))
-        out.append((pos, facing, 0.5))
+        out += [(pos, facing, c) for c in STEPS[1:]]
         dx, dy = DIRS[facing]; pos = (pos[0] + dx, pos[1] + dy); out.append((pos, facing, 0.0))
     return out
 
 
-def gif(frames, path, k=4, ms=160):
+def gif(frames, path, k=4, ms=120):
     ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((W * k, H * k), Image.NEAREST) for f in frames]
     ims[0].save(path, save_all=True, append_images=ims[1:], duration=ms, loop=0)
 
