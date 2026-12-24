@@ -134,7 +134,7 @@ def emit(a, scripted, delay, tdelay):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld(RH, 0xAC); a.ld(RL, 0xE1)
-    for r in (STATE, PREV): set0(a, r, 0)
+    set0(a, STATE, 0); set0(a, PREV, 0 if scripted else 1)      # a key still down from the launch is no shot
     if scripted: set0(a, SPL, ADDR["KEYS"] & 255); set0(a, SPH, ADDR["KEYS"] >> 8)
     a.label("F")
     # --- EXE, and a shot when it goes down
@@ -145,6 +145,7 @@ def emit(a, scripted, delay, tdelay):
         a.movrr0(0x18, 0x56); a.movrr(0x4F, 0x18); a.sb(0x4F, 0xFF); a.jmp("halt", cc="NZ", neg=True)     # $FF: the script's end
     else:
         a.pst("KO", 0x42); a.gst_ki(0x56); a.an(0x56, 0x08)
+        a.pst("KO", 0x41); a.gst_ki(0x57); a.an(0x57, 0x01); a.movrr0(0x18, 0x57); a.orrr(0x56, 0x18)
     nk = L()
     a.ld(0x57, 0); a.an(0x56, 0xFF); a.jmp(nk, cc="NZ", neg=True); a.ld(0x57, 1)
     a.label(nk)
