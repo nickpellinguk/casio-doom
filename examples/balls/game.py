@@ -1,8 +1,9 @@
-"""Ball Blaster: the bouncing balls as a shooting game, as an integer model the native build matches exactly.
+"""Bauble Blast: the bouncing balls as a shooting game, as an integer model the native build matches exactly.
 
 A crosshair sits in the middle of the screen; EXE fires. A shot that hits a ball (the frontmost under the
 crosshair's centre pixel) blows it up; once the blast is over the ball comes back at the left or right edge at a
-random point of its bounce, and every ball gets 1/64 faster. Round n: shoot 9 + n balls in 20 seconds; three misses in a row end the game.
+random point of its bounce, and every ball gets 1/64 faster. Round n: shoot 9 + n balls in 20 seconds, in front of a line drawing
+(tree, Santa, sack of presents in turn; art.py).
 The speed carries over from round to round; a new game starts slow again.
 
 Integer state, as the calculator keeps it
@@ -20,6 +21,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model as M
+import art
 
 W, H, R, FLOOR, FPS = M.W, M.H, M.R, M.FLOOR, M.FPS
 N = len(M.BALLS)
@@ -28,7 +30,6 @@ REST = FLOOR - 2 * R - 1                                # 45: a resting ball's t
 CX, CY = 47, 31                                         # the crosshair's centre
 EXN = 8                                                 # blast frames
 SECONDS, INTRO = 20, 40
-MISSES = 3                                              # misses in a row that end the game
 TITLE, INTRO_S, PLAY, CLEAR, OVER = range(5)
 
 YT = [[REST - round(M.HEIGHTS[i] * (1 - (2 * p / 256 - 1) ** 2)) for p in range(256)] for i in range(N)]
@@ -100,7 +101,7 @@ def num(n, width):
 
 
 SCREENS = {                                             # (band, text); {r} round, {m} balls, {s} score
-    TITLE: [(1, "BALL BLASTER"), (3, "SHOOT THE BALLS"), (4, "BEFORE TIME RUNS OUT"), (5, "3 MISSES AND YOU LOSE"), (6, "PRESS EXE")],
+    TITLE: [(1, "BAUBLE BLAST"), (3, "SHOOT THE BALLS"), (4, "BEFORE TIME RUNS OUT"), (6, "PRESS EXE")],
     INTRO_S: [(2, "ROUND {r}"), (4, "SHOOT {m} BALLS"), (5, "IN 20 SECONDS")],
     CLEAR: [(3, "ROUND {r} CLEAR!")],
     OVER: [(1, "GAME OVER"), (3, "ROUND {r}"), (4, "SCORE {s}"), (6, "PRESS EXE")],
@@ -141,7 +142,7 @@ class Game:
     def __init__(g):
         g.state, g.prev, g.h, g.l = TITLE, 0, 0xAC, 0xE1
         g.balls = [Ball(i) for i in range(N)]
-        g.round = g.score = g.left = g.tleft = g.fr = g.wait = g.miss = 0
+        g.round = g.score = g.left = g.tleft = g.fr = g.wait = 0
 
     def rng(g):
         g.h, g.l = rng_step(g.h, g.l)
@@ -165,7 +166,7 @@ class Game:
             if not g.wait:
                 if st == CLEAR: g.round += 1; g.state, g.wait = INTRO_S, INTRO
                 else:
-                    g.state, g.left, g.tleft, g.fr, g.miss = PLAY, 9 + g.round, SECONDS, FPS, 0
+                    g.state, g.left, g.tleft, g.fr = PLAY, 9 + g.round, SECONDS, FPS
                     for b in g.balls: b.reset()
             return img
         if st == OVER:
@@ -179,10 +180,9 @@ class Game:
                 u, v = (CX - (b.x >> 8)) & 255, (CY - b.y) & 255
                 if u <= 2 * R and v <= 2 * R and DISK[v, u]:
                     b.ex, b.exx, b.exy = EXN, b.x >> 8, b.y
-                    g.left -= 1; g.score += 1; g.miss = 0
+                    g.left -= 1; g.score += 1
                     for c in g.balls: c.vx += c.vx >> 6; c.dp += c.dp >> 6
                     break
-            else: g.miss += 1
         for b in g.balls:
             if not b.ex: b.move()
         img = g.draw()
@@ -196,7 +196,7 @@ class Game:
         g.fr -= 1
         if not g.fr: g.fr = FPS; g.tleft -= 1
         if not g.left: g.state, g.wait = CLEAR, INTRO
-        elif not g.tleft or g.miss == MISSES: g.state = OVER
+        elif not g.tleft: g.state = OVER
         return img
 
     def screen(g, st):
@@ -209,7 +209,7 @@ class Game:
         return img
 
     def draw(g):
-        img = M.frame_bg()
+        img = M.frame_bg() | art.ARTS[(g.round - 1) % 3]
         for b in g.balls:
             if b.ex: continue
             w = M.shadow_w(REST - b.y)
@@ -225,13 +225,12 @@ class Game:
         for dx in (-3, -2, -1, 1, 2, 3): img[CY, CX + dx] ^= True
         text(img, 0, 1, num(g.tleft, 2))
         text(img, 0, W - 8, num(g.left, 2))
-        text(img, 0, 42, "X" * g.miss + " " * (MISSES - 1 - g.miss))
         return img
 
 
 def script(n=1400, seed=5):
     """EXE per frame for a demo game: start, then fire whenever a ball is about to cross the crosshair, with
-    the odd stray shot; from round 4 it hammers EXE and loses to three misses, then starts again."""
+    the odd stray shot."""
     g, keys = Game(), []
     rnd = np.random.default_rng(seed)
     for t in range(n):
@@ -243,7 +242,6 @@ def script(n=1400, seed=5):
                     u, v = CX - (b.x >> 8), CY - b.y
                     if 3 <= u <= 11 and 3 <= v <= 11 and rnd.random() < 0.6: k = 1
             if t % 97 == 50: k = 1                      # a stray shot now and then
-            if g.round >= 4 and t % 8 == 0: k = 1       # then hammering EXE, which loses
         keys.append(k)
         g.step(k)
     return keys

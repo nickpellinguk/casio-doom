@@ -1,4 +1,4 @@
-"""Ball Blaster, natively: game.py on the calculator, frame for frame (EXE fires; a test build plays a script).
+"""Bauble Blast, natively: game.py on the calculator, frame for frame (EXE fires; a test build plays a script).
 
 RAM: ball i's record at BS + 16 i: x lo, hi, phase lo, hi, direction, blast frames left, blast x, y (the bank-1
 run $60-$67 while it is worked on), then speeds vx lo, hi, dp lo, hi (bank 0 $20-$23). Game state in bank 0:
@@ -17,12 +17,12 @@ ROOT = os.path.join(HERE, os.pardir, os.pardir)
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools")]
 import extrom
 from asm import Asm, CMD, DAT
-import model as M, game as G, native as NB
+import model as M, game as G, native as NB, art as A
 
 CODE, FB = 0x8000, 0x4000
 BS = 0x4080                                          # ball records (band 0's page, past the columns)
 STATE, PREV, ROUND, SCORE, LEFT, TLEFT, FR, WAIT, FIRE = 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x25
-MISS = 0x24
+ART = 0x24                                           # the round's backdrop, 0..2
 SPH, SPL = 0x26, 0x27                                # the script pointer (test builds)
 RH, RL = 0x74, 0x75
 ADDR = {}
@@ -79,6 +79,10 @@ def data(keys=None):
     b["SHL"] = b["SHH"] = bytes(64)
     b["SHO"] = bytes((7 + M.R - M.shadow_w(G.REST - y)) & 255 for y in range(64))
     b["DISK"] = bytes(int(G.DISK[v, u]) if u < 15 and v < 15 else 0 for v in range(16) for u in range(16))
+    for k, im in enumerate(A.ARTS):
+        full = M.frame_bg() | im
+        b[f"ART{k}"] = bytes(NB.col_byte(full, band, x) for band in range(8) for x in range(M.W))
+    b["ARTL"] = b["ARTH"] = bytes(3)
     b["FONT"] = font(); b["FLOOR"] = NB.floor_band(); b["INIT"] = init_records()
     for st in (G.TITLE, G.INTRO_S, G.CLEAR, G.OVER): b[f"SCR{st}"] = screen_items(st)
     if keys is not None: b["KEYS"] = bytes(keys) + b"\xff"
@@ -88,6 +92,7 @@ def data(keys=None):
 def fill(b):
     for i in range(G.N):
         b[f"SPL{i}"] = bytes(ADDR[f"S{i}{s}"] & 255 for s in range(8)); b[f"SPH{i}"] = bytes(ADDR[f"S{i}{s}"] >> 8 for s in range(8))
+    b["ARTL"] = bytes(ADDR[f"ART{k}"] & 255 for k in range(3)); b["ARTH"] = bytes(ADDR[f"ART{k}"] >> 8 for k in range(3))
     b["BLL"] = bytes(ADDR[f"B{k}{s}"] & 255 for k in range(G.EXN) for s in range(8))
     b["BLH"] = bytes(ADDR[f"B{k}{s}"] >> 8 for k in range(G.EXN) for s in range(8))
     w = [M.shadow_w(G.REST - y) for y in range(64)]
@@ -172,7 +177,9 @@ def emit(a, scripted, delay, tdelay):
     a.ldw(1, ADDR[f"SCR{G.INTRO_S}"]); a.cal("screen")
     a.ad(WAIT, 0xFF); jnz0(a, WAIT, "tend")
     set0(a, STATE, G.PLAY); a.movrr(0x4F, ROUND); a.sb(0x4F, 0xF7); a.movrr0(LEFT, 0x4F)   # 9 + round
-    set0(a, TLEFT, G.SECONDS); set0(a, FR, M.FPS); set0(a, MISS, 0)
+    set0(a, TLEFT, G.SECONDS); set0(a, FR, M.FPS)
+    a.movrr(0x4F, ROUND); a.sb(0x4F, 1)                # (round - 1) mod 3
+    a.label("art3"); a.sb(0x4F, 3); a.jmp("art3", cc="C", neg=True); a.sb(0x4F, 0xFD); a.movrr0(ART, 0x4F)
     a.ldw(0, ADDR["INIT"]); a.ldw(2, BS - 1)                       # positions only
     for i in range(G.N):
         a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.adw(0, 8); a.adw(2, 8)
@@ -191,7 +198,7 @@ def emit(a, scripted, delay, tdelay):
         a.an(0x65, 0xFF); a.jmp(sk, cc="NZ")
         emit_move(a); store_ball(a, i)
         a.label(sk)
-    a.cal("bg")
+    a.cal("bgart")
     for i in range(G.N):                            # shadows
         load_ball(a, i); sk = L()
         a.an(0x65, 0xFF); a.jmp(sk, cc="NZ")
@@ -221,15 +228,6 @@ def emit(a, scripted, delay, tdelay):
     a.ldw(0, ADDR["FONT"])
     a.ldw(2, FB + 8 + 1 - 1); a.movrr(0x57, TLEFT); a.cal("pnum2")
     a.ldw(2, FB + 8 + M.W - 8 - 1); a.movrr(0x57, LEFT); a.cal("pnum2")
-    a.ldw(2, FB + 8 + 42 - 1)                      # misses: an X each (blanks where the model writes them)
-    for k in range(G.MISSES):
-        nx, nd = L(), L()
-        a.movrr(0x4F, MISS); a.sb(0x4F, k + 1); a.jmp(nx, cc="C")
-        a.ld0(0x13, code4("X")); a.cal("putc"); a.jmp(nd)
-        a.label(nx)
-        if k < G.MISSES - 1:
-            a.ld0(0x13, code4(" ")); a.cal("putc")
-        a.label(nd)
     for i in range(G.N):                            # blasts run out: back at an edge
         load_ball(a, i); sk, rs, side = L(), L(), L()
         a.an(0x65, 0xFF); a.jmp(sk, cc="NZ", neg=True)
@@ -247,9 +245,7 @@ def emit(a, scripted, delay, tdelay):
     a.label(nt)
     jnz0(a, LEFT, nt + "b"); set0(a, STATE, G.CLEAR); set0(a, WAIT, G.INTRO); a.jmp(done)
     a.label(nt + "b")
-    ov = L()
-    jz0(a, TLEFT, ov); a.movrr(0x4F, MISS); a.sb(0x4F, G.MISSES); a.jmp(done, cc="NZ")
-    a.label(ov); set0(a, STATE, G.OVER)
+    jnz0(a, TLEFT, done); set0(a, STATE, G.OVER)
     a.label(done)
     a.ld(0x5B, (delay % 256) + 1); a.ld(0x5C, delay // 256)
 
@@ -316,9 +312,9 @@ def emit_shot(a):
         store_ball(a, i)
         a.jmp("hit")
         a.label(miss)
-    a.ad(MISS, 1); a.jmp("shot_done")
+    a.jmp("shot_done")
     a.label("hit")
-    a.ad(LEFT, 0xFF); a.ad(SCORE, 1); set0(a, MISS, 0)
+    a.ad(LEFT, 0xFF); a.ad(SCORE, 1)
     for i in range(G.N):
         a.ldw(1, BS + 16 * i + 8); a.ldm(0x20, 0x23, ireg=1, bank1=False)
         a.movrr(0x68, 0x20); a.movrr(0x69, 0x21); a.shr16(0x68, 0x69, 4); a.shr16(0x68, 0x69, 2)
@@ -342,6 +338,14 @@ def emit_subs(a):
     a.sb(0x7A, 0xFF); a.sb(0x46, 1); a.jmp("cl_b", cc="NZ")
     a.ld0(0x3A, 7); a.ldw(0, ADDR["FLOOR"]); a.ld(0x47, 12)
     a.label("fl"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp("fl", cc="NZ")
+    a.rtn()
+
+    a.label("bgart")                                # the round's backdrop, floor and all
+    tab(a, 0x50, "ARTL", ART); tab(a, 0x51, "ARTH", ART); ptr_i0(a)
+    a.ldw(2, FB + 7); a.ld(0x46, 8)
+    a.label("ba_b"); a.ld0(0x3A, 7); a.ld(0x47, 12)
+    a.label("ba_c"); a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp("ba_c", cc="NZ")
+    a.sb(0x7A, 0xFF); a.sb(0x46, 1); a.jmp("ba_b", cc="NZ")
     a.rtn()
 
     a.label("blit")                                 # I0 = sprite, $59 / $7A = dest - 1, $5D bands
@@ -418,10 +422,10 @@ def place(sizes, start):
     return out
 
 
-DELAY, TDELAY = 155, 400
+DELAY, TDELAY = 85, 400
 
 
-def build(name="rom-ballblaster", keys=None, delay=None, tdelay=None):
+def build(name="rom-baubleblast", keys=None, delay=None, tdelay=None):
     delay = DELAY if delay is None else delay; tdelay = TDELAY if tdelay is None else tdelay
     b = data(keys)
     for k in b: ADDR.setdefault(k, 0)
@@ -442,7 +446,7 @@ def build(name="rom-ballblaster", keys=None, delay=None, tdelay=None):
 
 
 def bench(dst, script, env=None):
-    sc = os.path.join(ROOT, "out", "ballblaster.txt"); open(sc, "w").write(script)
+    sc = os.path.join(ROOT, "out", "baubleblast.txt"); open(sc, "w").write(script)
     return subprocess.run([os.path.join(ROOT, "build", "fxbench"), "-d", dst, sc], capture_output=True, text=True,
                           env=dict(os.environ, BENCH_RAM2K="1", **(env or {"BENCH_A": "0000", "BENCH_B": "0000"}))).stderr
 
@@ -450,14 +454,14 @@ def bench(dst, script, env=None):
 def shoot(keys):
     """The screen after the scripted frames (the build halts at the script's end)."""
     from PIL import Image
-    dst, *_ = build("rom-ballblaster-test", keys=keys, delay=1, tdelay=1)
-    shot = os.path.join(ROOT, "out", "ballblaster.pgm")
+    dst, *_ = build("rom-baubleblast-test", keys=keys, delay=1, tdelay=1)
+    shot = os.path.join(ROOT, "out", "baubleblast.pgm")
     bench(dst, f"wait 2500\npress AC\nwait {800 + 40 * len(keys)}\nscale 1\nshot {shot}\n")
     return np.array(Image.open(shot))[:64, :96] < 128
 
 
 def periods(keys, label="F"):
-    dst, labels, _, _ = build("rom-ballblaster-test", keys=keys)
+    dst, labels, _, _ = build("rom-baubleblast-test", keys=keys)
     err = bench(dst, f"wait 2500\npress AC\nwait {800 + 60 * len(keys)}\n",
                 {"BENCH_A": "8000", "BENCH_B": "8000", "BENCH_M": f"{labels[label]:04X}"})
     m = [int(l.split()[1]) for l in err.splitlines() if l.startswith("MARK")]
@@ -466,7 +470,7 @@ def periods(keys, label="F"):
 
 def record_gif(keys, path, ms=50):
     from PIL import Image
-    dst, *_ = build("rom-ballblaster-test", keys=keys)
+    dst, *_ = build("rom-baubleblast-test", keys=keys)
     rec = os.path.join(ROOT, "out", "bb-frames"); os.makedirs(rec, exist_ok=True)
     for fn in os.listdir(rec): os.remove(os.path.join(rec, fn))
     bench(dst, f"wait 2500\nscale 1\npress AC\nrecord {rec} {ms}\nwait {len(keys) * 1000 // M.FPS + 500}\nrecord off\n")
@@ -490,4 +494,4 @@ if __name__ == "__main__":
         for n in (1, 30, 61, 100, 150, 222, 300, 420, 555, 700, 900, 1100, 1399):
             print(n, "pixel diffs", int((shoot(keys[:n]) != ref[n - 1]).sum()), flush=True)
     if "gif" in sys.argv[1:]:
-        print("frames", record_gif(keys, os.path.join(ROOT, "out", "ballblaster.gif")))
+        print("frames", record_gif(keys, os.path.join(ROOT, "out", "baubleblast.gif")))
