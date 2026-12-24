@@ -3,7 +3,7 @@
 A crosshair sits in the middle of the screen; EXE fires. A shot that hits a ball (the frontmost under the
 crosshair's centre pixel) blows it up; once the blast is over the ball comes back at the left or right edge at a
 random point of its bounce, and every ball gets 1/64 faster. Round n: shoot 9 + n balls in 20 seconds, in front of a line drawing
-(tree, Santa, sack of presents in turn; art.py).
+(a different one each round, in turn; art.py).
 The speed carries over from round to round; a new game starts slow again.
 
 Integer state, as the calculator keeps it
@@ -209,7 +209,7 @@ class Game:
         return img
 
     def draw(g):
-        img = M.frame_bg() | art.ARTS[(g.round - 1) % 3]
+        img = M.frame_bg() | art.ARTS[(g.round - 1) % len(art.ARTS)]
         for b in g.balls:
             if b.ex: continue
             w = M.shadow_w(REST - b.y)
