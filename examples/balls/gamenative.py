@@ -22,6 +22,7 @@ import model as M, game as G, native as NB
 CODE, FB = 0x8000, 0x4000
 BS = 0x4080                                          # ball records (band 0's page, past the columns)
 STATE, PREV, ROUND, SCORE, LEFT, TLEFT, FR, WAIT, FIRE = 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x25
+MISS = 0x24
 SPH, SPL = 0x26, 0x27                                # the script pointer (test builds)
 RH, RL = 0x74, 0x75
 ADDR = {}
@@ -170,7 +171,7 @@ def emit(a, scripted, delay, tdelay):
     a.ldw(1, ADDR[f"SCR{G.INTRO_S}"]); a.cal("screen")
     a.ad(WAIT, 0xFF); jnz0(a, WAIT, "tend")
     set0(a, STATE, G.PLAY); a.movrr(0x4F, ROUND); a.sb(0x4F, 0xF7); a.movrr0(LEFT, 0x4F)   # 9 + round
-    set0(a, TLEFT, G.SECONDS); set0(a, FR, M.FPS)
+    set0(a, TLEFT, G.SECONDS); set0(a, FR, M.FPS); set0(a, MISS, 0)
     a.ldw(0, ADDR["INIT"]); a.ldw(2, BS - 1)                       # positions only
     for i in range(G.N):
         a.ldm(0x48, 0x4F, ireg=0); a.stm(0x48, 0x4F, ireg=2); a.adw(0, 8); a.adw(2, 8)
@@ -219,6 +220,15 @@ def emit(a, scripted, delay, tdelay):
     a.ldw(0, ADDR["FONT"])
     a.ldw(2, FB + 8 + 1 - 1); a.movrr(0x57, TLEFT); a.cal("pnum2")
     a.ldw(2, FB + 8 + M.W - 8 - 1); a.movrr(0x57, LEFT); a.cal("pnum2")
+    a.ldw(2, FB + 8 + 42 - 1)                      # misses: an X each (blanks where the model writes them)
+    for k in range(G.MISSES):
+        nx, nd = L(), L()
+        a.movrr(0x4F, MISS); a.sb(0x4F, k + 1); a.jmp(nx, cc="C")
+        a.ld0(0x13, code4("X")); a.cal("putc"); a.jmp(nd)
+        a.label(nx)
+        if k < G.MISSES - 1:
+            a.ld0(0x13, code4(" ")); a.cal("putc")
+        a.label(nd)
     for i in range(G.N):                            # blasts run out: back at an edge
         load_ball(a, i); sk, rs, side = L(), L(), L()
         a.an(0x65, 0xFF); a.jmp(sk, cc="NZ", neg=True)
@@ -236,7 +246,9 @@ def emit(a, scripted, delay, tdelay):
     a.label(nt)
     jnz0(a, LEFT, nt + "b"); set0(a, STATE, G.CLEAR); set0(a, WAIT, G.INTRO); a.jmp(done)
     a.label(nt + "b")
-    jnz0(a, TLEFT, done); set0(a, STATE, G.OVER)
+    ov = L()
+    jz0(a, TLEFT, ov); a.movrr(0x4F, MISS); a.sb(0x4F, G.MISSES); a.jmp(done, cc="NZ")
+    a.label(ov); set0(a, STATE, G.OVER)
     a.label(done)
     a.ld(0x5B, (delay % 256) + 1); a.ld(0x5C, delay // 256)
 
@@ -303,13 +315,13 @@ def emit_shot(a):
         store_ball(a, i)
         a.jmp("hit")
         a.label(miss)
-    a.jmp("shot_done")
+    a.ad(MISS, 1); a.jmp("shot_done")
     a.label("hit")
-    a.ad(LEFT, 0xFF); a.ad(SCORE, 1)
+    a.ad(LEFT, 0xFF); a.ad(SCORE, 1); set0(a, MISS, 0)
     for i in range(G.N):
         a.ldw(1, BS + 16 * i + 8); a.ldm(0x20, 0x23, ireg=1, bank1=False)
-        a.movrr(0x68, 0x20); a.movrr(0x69, 0x21); a.shr16(0x68, 0x69, 4); a.shr16(0x68, 0x69, 1)
-        a.movrr(0x6A, 0x22); a.movrr(0x6B, 0x23); a.shr16(0x6A, 0x6B, 4); a.shr16(0x6A, 0x6B, 1)
+        a.movrr(0x68, 0x20); a.movrr(0x69, 0x21); a.shr16(0x68, 0x69, 4); a.shr16(0x68, 0x69, 2)
+        a.movrr(0x6A, 0x22); a.movrr(0x6B, 0x23); a.shr16(0x6A, 0x6B, 4); a.shr16(0x6A, 0x6B, 2)
         a.addm0(0x20, 0x68, 2); a.addm0(0x22, 0x6A, 2)
         a.ldw(2, BS + 16 * i + 7); a.stm(0x20, 0x23, ireg=2, bank1=False)
     a.label("shot_done")
