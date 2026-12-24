@@ -151,7 +151,9 @@ def emit(a, scripted, delay, tdelay):
         a.movrr0(0x18, 0x56); a.movrr(0x4F, 0x18); a.sb(0x4F, 0xFF); a.jmp("halt", cc="NZ", neg=True)     # $FF: the script's end
     else:
         a.pst("KO", 0x42); a.gst_ki(0x56); a.an(0x56, 0x08)
+        a.movrr(0x4F, STATE); a.sb(0x4F, G.PLAY); a.jmp("k_one", cc="NZ")       # the other key: in play only
         a.pst("KO", 0x41); a.gst_ki(0x57); a.an(0x57, 0x01); a.movrr0(0x18, 0x57); a.orrr(0x56, 0x18)
+        a.label("k_one")
     nk = L()
     a.ld(0x57, 0); a.an(0x56, 0xFF); a.jmp(nk, cc="NZ", neg=True); a.ld(0x57, 1)
     a.label(nk)
@@ -300,6 +302,7 @@ def emit_move(a):
 def emit_shot(a):
     """A shot: the frontmost live ball whose mask covers the crosshair's centre blows up; all speed up 1/32."""
     a.movrr(0x4F, FIRE); a.an(0x4F, 0xFF); a.jmp("shot_done", cc="NZ", neg=True)
+    a.label("shoot")
     for i in reversed(M.ORDER):
         miss = L()
         load_ball(a, i)
