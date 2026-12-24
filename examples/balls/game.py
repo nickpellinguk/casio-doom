@@ -100,13 +100,13 @@ def num(n, width):
     return " " * (width - len(s)) + s
 
 
-SCREENS = {                                             # (band, text); {r} round, {m} balls, {s} score
-    TITLE: [(1, "BAUBLE BLAST"), (3, "SHOOT THE BALLS"), (4, "BEFORE TIME RUNS OUT"), (6, "PRESS EXE")],
+SCREENS = {                                             # (band, text); {r} round, {m} balls, {s} score, {h} best
+    TITLE: [(1, "BAUBLE BLAST"), (3, "SHOOT THE BALLS"), (4, "BEFORE TIME RUNS OUT"), (5, "HIGH SCORE {h}"), (6, "PRESS EXE")],
     INTRO_S: [(2, "ROUND {r}"), (4, "SHOOT {m} BALLS"), (5, "IN 20 SECONDS")],
     CLEAR: [(3, "ROUND {r} CLEAR!")],
     OVER: [(1, "GAME OVER"), (3, "ROUND {r}"), (4, "SCORE {s}"), (6, "PRESS EXE")],
 }
-NUMW = {"r": 2, "m": 2, "s": 3}                         # digits a number takes (leading spaces)
+NUMW = {"r": 2, "m": 2, "s": 3, "h": 3}                         # digits a number takes (leading spaces)
 
 
 def rng_step(h, l):
@@ -142,7 +142,7 @@ class Game:
     def __init__(g):
         g.state, g.prev, g.h, g.l = TITLE, 0, 0xAC, 0xE1
         g.balls = [Ball(i) for i in range(N)]
-        g.round = g.score = g.left = g.tleft = g.fr = g.wait = 0
+        g.round = g.score = g.left = g.tleft = g.fr = g.wait = g.hi = 0
 
     def rng(g):
         g.h, g.l = rng_step(g.h, g.l)
@@ -196,15 +196,15 @@ class Game:
         g.fr -= 1
         if not g.fr: g.fr = FPS; g.tleft -= 1
         if not g.left: g.state, g.wait = CLEAR, INTRO
-        elif not g.tleft: g.state = OVER
+        elif not g.tleft: g.state, g.hi = OVER, max(g.hi, g.score)
         return img
 
     def screen(g, st):
         img = M.frame_bg()
         for band, s in SCREENS[st]:
-            x = centre(s.replace("{r}", "rr").replace("{m}", "mm").replace("{s}", "sss"))
+            x = centre(s.replace("{r}", "rr").replace("{m}", "mm").replace("{s}", "sss").replace("{h}", "hhh"))
             for k, w in NUMW.items():
-                s = s.replace("{" + k + "}", num({"r": g.round, "m": 9 + g.round, "s": g.score}[k], w))
+                s = s.replace("{" + k + "}", num({"r": g.round, "m": 9 + g.round, "s": g.score, "h": g.hi}[k], w))
             text(img, band, x, s)
         return img
 

@@ -27,7 +27,8 @@ SPH, SPL = 0x26, 0x27                                # the script pointer (test 
 RH, RL = 0x74, 0x75
 ADDR = {}
 BIT = NB.BIT
-NUMCODE = {"r": 0xF0, "m": 0xF1, "s": 0xF2}
+NUMCODE = {"r": 0xF0, "m": 0xF1, "s": 0xF2, "h": 0xF3}
+HI = 0x30                                            # the best score since power-on
 
 
 def code4(ch): return 4 * G.CHARS.index(ch)
@@ -47,7 +48,7 @@ def blast_data(k, s):
 def screen_items(st):
     out = []
     for band, s in G.SCREENS[st]:
-        x = G.centre(s.replace("{r}", "rr").replace("{m}", "mm").replace("{s}", "sss"))
+        x = G.centre(s.replace("{r}", "rr").replace("{m}", "mm").replace("{s}", "sss").replace("{h}", "hhh"))
         codes, k = [], 0
         while k < len(s):
             if s[k] == "{": codes.append(NUMCODE[s[k + 1]]); k += 3
@@ -139,7 +140,7 @@ def emit(a, scripted, delay, tdelay):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
     a.ld(RH, 0xAC); a.ld(RL, 0xE1)
-    set0(a, STATE, 0); set0(a, PREV, 0 if scripted else 1)      # a key still down from the launch is no shot
+    set0(a, STATE, 0); set0(a, HI, 0); set0(a, PREV, 0 if scripted else 1)      # a key still down from the launch is no shot
     if scripted: set0(a, SPL, ADDR["KEYS"] & 255); set0(a, SPH, ADDR["KEYS"] >> 8)
     a.label("F")
     # --- EXE, and a shot when it goes down
@@ -246,6 +247,8 @@ def emit(a, scripted, delay, tdelay):
     jnz0(a, LEFT, nt + "b"); set0(a, STATE, G.CLEAR); set0(a, WAIT, G.INTRO); a.jmp(done)
     a.label(nt + "b")
     jnz0(a, TLEFT, done); set0(a, STATE, G.OVER)
+    a.movrr(0x4F, HI); a.movrr0(0x18, 0x4F); a.movrr(0x4F, SCORE); a.subrr(0x4F, 0x18)   # score - best
+    a.jmp(done, cc="C"); a.movrr(0x4F, SCORE); a.movrr0(HI, 0x4F)
     a.label(done)
     a.ld(0x5B, (delay % 256) + 1); a.ld(0x5C, delay // 256)
 
@@ -368,7 +371,9 @@ def emit_subs(a):
     nr, nm = L(), L()
     a.an(0x4F, 0xFF); a.jmp(nr, cc="NZ"); a.movrr(0x57, ROUND); a.cal("pnum2"); a.jmp("sc_n")
     a.label(nr); a.sb(0x4F, 1); a.jmp(nm, cc="NZ"); a.movrr(0x57, ROUND); a.sb(0x57, 0xF7); a.cal("pnum2"); a.jmp("sc_n")
-    a.label(nm); a.movrr(0x57, SCORE); a.cal("pnum3"); a.jmp("sc_n")
+    nh = L()
+    a.label(nm); a.sb(0x4F, 1); a.jmp(nh, cc="NZ"); a.movrr(0x57, SCORE); a.cal("pnum3"); a.jmp("sc_n")
+    a.label(nh); a.movrr(0x57, HI); a.cal("pnum3"); a.jmp("sc_n")
     a.label("sc_g"); a.cal("putc")
     a.label("sc_n"); a.sb(0x5C, 1); a.jmp("sc_c", cc="NZ")
     a.sb(0x5E, 1); a.jmp("sc_i", cc="NZ")
@@ -456,7 +461,7 @@ def shoot(keys):
     from PIL import Image
     dst, *_ = build("rom-baubleblast-test", keys=keys, delay=1, tdelay=1)
     shot = os.path.join(ROOT, "out", "baubleblast.pgm")
-    bench(dst, f"wait 2500\npress AC\nwait {800 + 40 * len(keys)}\nscale 1\nshot {shot}\n")
+    bench(dst, f"wait 2500\npress AC\nwait {800 + 60 * len(keys)}\nscale 1\nshot {shot}\n")
     return np.array(Image.open(shot))[:64, :96] < 128
 
 
