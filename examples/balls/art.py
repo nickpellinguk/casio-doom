@@ -1,4 +1,4 @@
-"""Bauble Blast's backdrops, one per round in turn: a Christmas tree, Santa with his sack, a candle.
+"""Bauble Blast's backdrops, one per round in turn: a Christmas tree, Santa (waist up), a candle.
 
 Each is a 96 x 64 one-bit PNG in art/ (rows 8-59 only: band 0 holds the counters, the floor starts at row 60),
 made from Pixabay pictures with the CLD converter (examples/onebit/cld_reduce.py): the tree cut out of its
