@@ -2,7 +2,7 @@
 
 A crosshair sits in the middle of the screen; EXE fires. A shot that hits a ball (the frontmost under the
 crosshair's centre pixel) blows it up; once the blast is over the ball comes back at the left or right edge at a
-random point of its bounce, and every ball gets 1/64 faster. Round n: shoot 9 + n balls in 20 seconds, in front of a line drawing
+random point of its bounce, and every ball gets 1/64 faster. Round n: shoot 8 + 2n balls in 20 seconds, in front of a line drawing
 (a different one each round, in turn; art.py).
 The speed carries over from round to round; a new game starts slow again.
 
@@ -166,7 +166,7 @@ class Game:
             if not g.wait:
                 if st == CLEAR: g.round += 1; g.state, g.wait = INTRO_S, INTRO
                 else:
-                    g.state, g.left, g.tleft, g.fr = PLAY, 9 + g.round, SECONDS, FPS
+                    g.state, g.left, g.tleft, g.fr = PLAY, 8 + 2 * g.round, SECONDS, FPS
                     for b in g.balls: b.reset()
             return img
         if st == OVER:
@@ -204,7 +204,7 @@ class Game:
         for band, s in SCREENS[st]:
             x = centre(s.replace("{r}", "rr").replace("{m}", "mm").replace("{s}", "sss").replace("{h}", "hhh"))
             for k, w in NUMW.items():
-                s = s.replace("{" + k + "}", num({"r": g.round, "m": 9 + g.round, "s": g.score, "h": g.hi}[k], w))
+                s = s.replace("{" + k + "}", num({"r": g.round, "m": 8 + 2 * g.round, "s": g.score, "h": g.hi}[k], w))
             text(img, band, x, s)
         return img
 

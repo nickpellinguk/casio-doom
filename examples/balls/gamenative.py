@@ -179,7 +179,7 @@ def emit(a, scripted, delay, tdelay):
     a.label("s_intro")
     a.ldw(1, ADDR[f"SCR{G.INTRO_S}"]); a.cal("screen")
     a.ad(WAIT, 0xFF); jnz0(a, WAIT, "tend")
-    set0(a, STATE, G.PLAY); a.movrr(0x4F, ROUND); a.sb(0x4F, 0xF7); a.movrr0(LEFT, 0x4F)   # 9 + round
+    set0(a, STATE, G.PLAY); a.movrr(0x4F, ROUND); a.shl(0x4F, 1); a.sb(0x4F, 0xF8); a.movrr0(LEFT, 0x4F)   # 8 + 2 round
     set0(a, TLEFT, G.SECONDS); set0(a, FR, M.FPS)
     a.movrr(0x4F, ROUND); a.sb(0x4F, 1)                # (round - 1) mod the backdrops
     a.label("art3"); a.sb(0x4F, len(A.ARTS)); a.jmp("art3", cc="C", neg=True); a.sb(0x4F, (-len(A.ARTS)) & 255); a.movrr0(ART, 0x4F)
@@ -373,7 +373,7 @@ def emit_subs(a):
     a.movrr(0x4F, 0x13); a.sb(0x4F, 0xF0); a.jmp("sc_g", cc="C")
     nr, nm = L(), L()
     a.an(0x4F, 0xFF); a.jmp(nr, cc="NZ"); a.movrr(0x57, ROUND); a.cal("pnum2"); a.jmp("sc_n")
-    a.label(nr); a.sb(0x4F, 1); a.jmp(nm, cc="NZ"); a.movrr(0x57, ROUND); a.sb(0x57, 0xF7); a.cal("pnum2"); a.jmp("sc_n")
+    a.label(nr); a.sb(0x4F, 1); a.jmp(nm, cc="NZ"); a.movrr(0x57, ROUND); a.shl(0x57, 1); a.sb(0x57, 0xF8); a.cal("pnum2"); a.jmp("sc_n")
     nh = L()
     a.label(nm); a.sb(0x4F, 1); a.jmp(nh, cc="NZ"); a.movrr(0x57, SCORE); a.cal("pnum3"); a.jmp("sc_n")
     a.label(nh); a.movrr(0x57, HI); a.cal("pnum3"); a.jmp("sc_n")
