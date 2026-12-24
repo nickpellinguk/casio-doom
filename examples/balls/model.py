@@ -2,7 +2,7 @@
 
 Every ball is the same lit sphere, ordered-dithered at its own brightness, with a black rim. The dither is fixed
 to the ball, so a ball keeps its pattern as it moves (on the calculator: a pre-drawn sprite per brightness).
-Each ball has a dithered shadow on the floor that shrinks as the ball rises. The loop is LOOP frames long: every
+Each ball has a shadow, one dotted row on the floor, that shrinks as the ball rises. The loop is LOOP frames long: every
 bounce and every crossing divides it, so it repeats seamlessly.
 
     python3 examples/balls/model.py [balls.gif]
@@ -63,17 +63,28 @@ def place(i, t):
     return x, y, h
 
 
-def frame(t):
+def shadow_w(h):
+    return max(2, round(R * (1 - h / 60)))
+
+
+ORDER = sorted(range(len(BALLS)), key=lambda i: BALLS[i][0])     # dark balls behind, bright in front
+
+
+def frame_bg():
     img = np.zeros((H, W), bool)
     img[FLOOR + 1] = True                                    # the floor: a line, then a checker below
     img[FLOOR + 2:] = (np.indices((H - FLOOR - 2, W)).sum(0) % 2 == 0)
+    return img
+
+
+def frame(t):
+    img = frame_bg()
     for i in range(len(BALLS)):                              # shadows first
         x, y, h = place(i, t)
-        w = max(2, round(R * (1 - h / 60)))
+        w = shadow_w(h)
         cx = x + R
-        img[FLOOR - 1, max(0, cx - w):cx + w + 1:2] = True
-        img[FLOOR, max(0, cx - w + 1):cx + w:2] = True
-    for i in sorted(range(len(BALLS)), key=lambda i: BALLS[i][0]):   # dark balls behind, bright in front
+        img[FLOOR, cx - w:cx + w + 1:2] = True                  # one dotted row on the floor
+    for i in ORDER:
         x, y, _ = place(i, t)
         ink, m = SPRITES[i]
         n = ink.shape[0]
