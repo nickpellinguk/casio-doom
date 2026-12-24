@@ -1,113 +1,178 @@
-"""Step maze: a grid maze seen from the middle of a cell, facing one of four ways, drawn from pre-rendered pieces.
+"""Step maze: a grid maze seen from a cell's middle (or half a step on), facing one of four ways, drawn from
+pre-rendered pieces.
 
-Because the viewer only ever stands at a cell's centre and faces north, east, south or west, every wall it can see
-sits in one of a few fixed places on the screen (a "slot"): the face across the corridor dz cells ahead and dx to
-the side, or a side wall k cells out at depth dz. Each slot is rendered once, lit by a lantern at the viewer and
-fading into the dark, then turned to 1 bit with one screen-wide dither so pieces join without seams. A view is the
-floor and ceiling backdrop with the slots that have a wall painted from far to near.
+The viewer only stands at a cell's centre or halfway to the next, and faces north, east, south or west, so every
+wall it can see sits in one of a few fixed places on the screen (a "slot"): the face across the corridor dz cells
+ahead and dx to the side, or a side wall k cells out at depth dz. Each slot is rendered once at 6x the screen
+size, as carved Aztec stone lit by a lantern at the viewer and fading into the dark, and turned to 1 bit with the
+CLD converter (examples/onebit/cld_reduce.py). A view is the floor-and-ceiling backdrop with the slots that have a
+wall painted from far to near. Two sets of pieces: standing (c = 0) and half a step on (c = 0.5).
 
-    python3 examples/maze/model.py [walk.gif]
+    python3 examples/maze/model.py [walk.gif] [--force]    (pieces are cached in out/maze_pieces.npz)
 """
 import os, sys
 import numpy as np
+import cv2
 from PIL import Image
 
-W, H = 96, 64
-F = 48.0                    # focal length in px: a 90 degree view, the cell's own corners on the screen edges
-HW = 1 / 3                  # half the wall height (cell = 1): the face ahead fills the screen
-DEPTH = 5                   # cells ahead that can be seen
-SS = 4                      # supersampling per axis
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, os.pardir, "onebit"))
+W, H = 95, 63
+UP = 6                      # render scale: the converter works from a ~512 px wide picture
+F = W / 2                   # focal length in px: a 90 degree view, the cell's own corners on the screen edges
+HW = (H / 2) * 0.5 / F      # half the wall height (cell = 1): the face just ahead fills the screen
+DEPTH = 5                   # cells ahead that can be seen
+STEPS = (0.0, 0.5)          # standing, and half a step on
+CACHE = os.path.join(HERE, os.pardir, os.pardir, "out", "maze_pieces.npz")
 
-_ys, _xs = np.mgrid[0:H * SS, 0:W * SS]
-RX = ((_xs + 0.5) / SS - W / 2) / F
-RY = (H / 2 - (_ys + 0.5) / SS) / F
+_ys, _xs = np.mgrid[0:H * UP, 0:W * UP]
+RX = ((_xs + 0.5) / UP - W / 2) / F
+RY = (H / 2 - (_ys + 0.5) / UP) / F
 RN = np.sqrt(RX * RX + RY * RY + 1)
 
-BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16 + 1 / 32
-THRESH = np.tile(BAYER, (H // 4, W // 4))
-LEVELS = 17                 # tones the dither is posterised to: black, three clean patterns, white
+
+# ---------------------------------------------------------------- the carving
+def _tile(rows):
+    return np.array([[c == "#" for c in r] for r in rows], float)
+
+FRET = _tile([                       # stepped fret (xicalcoliuhqui), one repeat; '#' stands proud
+    "################",
+    "#..............#",
+    "#.######.......#",
+    "#.#....#.......#",
+    "#.#.##.#..######",
+    "#.#..#.#..#....#",
+    "#.####.#..#.##.#",
+    "#......#..#..#.#",
+    "########..####.#",
+    "#..............#",
+    "################",
+])
 
 
-def light(d, cosi):
-    return (0.45 + 0.55 * cosi) * np.exp(-(d / 3.2) ** 2)
+def carving(n=240):
+    """Relief height (1 proud, 0 cut back) over a face, n px wide, 2/3 n tall: a stepped-fret frieze along the
+    top, a stepped diamond on a panel in the middle, stepped teeth along the foot, pillars at the edges."""
+    h = n * 2 // 3
+    v, u = np.mgrid[0:h, 0:n] / n                    # u across 0..1, v down 0..2/3
+    rel = np.ones((h, n))
+    fh = int(h * 0.2)                                # frieze
+    t = FRET.shape[0]
+    reps = 4
+    fy = (np.arange(fh) * t // fh)[:, None]
+    fx = (np.arange(n) * reps * FRET.shape[1] // n) % FRET.shape[1]
+    rel[:fh] = FRET[fy, fx[None, :]]
+    bh = int(h * 0.14)                               # stepped teeth at the foot
+    by, bx = np.mgrid[0:bh, 0:n]
+    k = n // 8
+    tooth = np.abs((bx % k) - k / 2) // (k / 8)      # stairs up and down
+    rel[h - bh:] = ((bh - by) * 8 / bh > tooth).astype(float)
+    pw = int(n * 0.08)                               # pillars
+    ph = slice(fh + 2, h - bh - 2)
+    rel[ph, :pw] = 1; rel[ph, -pw:] = 1
+    rel[ph, pw:pw + 3] = 0; rel[ph, -pw - 3:-pw] = 0
+    cy, cx = (fh + h - bh) / 2, n / 2                # the panel: concentric stepped diamonds
+    s = n / 22
+    d = np.floor(np.abs(u * n - cx) / s) + np.floor(np.abs(v * n - cy) / s)
+    panel = (d % 3 != 0).astype(float)
+    panel[d < 1] = 0
+    inside = (np.abs(v * n - cy) < (h - bh - fh) / 2 - 4) & (np.abs(u * n - cx) < n / 2 - pw - 6)
+    rel = np.where(inside, panel, rel)
+    rel[fh:fh + 2] = 0; rel[h - bh - 2:h - bh] = 0     # cut lines above and below the panel
+    return cv2.GaussianBlur(rel, (0, 0), 1.2)
 
 
-def stone(u, v, seed):
-    """Wall albedo at face coordinates u (along, 0..1) and v (up, -HW..HW): three courses of blocks, mortar."""
-    rows = 3
-    r = np.floor((v + HW) / (2 * HW) * rows)
-    fr = (v + HW) / (2 * HW) * rows - r
-    uu = u * 2 + 0.5 * (r % 2)
-    c = np.floor(uu)
-    fc = uu - c
-    tone = 0.75 + 0.2 * np.sin(c * 12.9898 + r * 78.233 + seed * 3.7) ** 2
-    mort = (fr < 0.09) | (fr > 0.97) | (fc < 0.04) | (fc > 0.98) | (u < 0.025) | (u > 0.975)
-    bevel = np.clip(np.minimum(np.minimum(fr, 1 - fr) * 6, np.minimum(fc, 1 - fc) * 10), 0, 1)
-    return np.where(mort, 0.12, tone * (0.6 + 0.4 * bevel))
+REL = carving()
+GV, GU = np.gradient(REL)
 
 
-def backdrop():
+def stone(u, v):
+    """At face coordinates u (0..1 along) and v (-HW..HW up): albedo, and the relief's slopes along u and v."""
+    hh, ww = REL.shape
+    j = np.clip((u * ww).astype(int), 0, ww - 1)
+    i = np.clip(((HW - v) / (2 * HW) * hh).astype(int), 0, hh - 1)
+    return 0.45 + 0.55 * REL[i, j], GU[i, j] * 6, -GV[i, j] * 6
+
+
+def light(d):
+    return np.exp(-(d / 3.0) ** 2)
+
+
+# ---------------------------------------------------------------- rendering
+def backdrop(c):
     t = np.where(RY < 0, -HW / np.minimum(RY, -1e-9), HW / np.maximum(RY, 1e-9))
-    x, z = t * RX, t
+    x, z = t * RX, t + c
     d = t * RN
-    fx, fz = (2 * x + 0.5) % 1, (2 * z + 1) % 1                # flagstones half a cell square
+    fx, fz = (2 * x + 0.5) % 1, (2 * z + 1) % 1                 # flagstones half a cell square
     grid = np.minimum(np.minimum(fx, 1 - fx), np.minimum(fz, 1 - fz))
-    px = t / F                                          # one screen pixel in floor units here
-    line = grid < 1.2 * px
-    fade = np.exp(-(d / 3.2) ** 2)
-    return np.where(RY < 0, line * 0.9 * fade, 0.0)       # floor: lit joints on black; ceiling lost in the dark
+    cosi = HW / np.sqrt(x * x + t * t + HW * HW)
+    floor = np.where(grid < 0.04, 0.15, 0.6) * (0.3 + 0.7 * cosi) * light(d)
+    return np.where(RY < 0, floor, 0.0)                           # the vault is lost in the dark
 
 
 def slots():
     """Every place a wall can be: ('f', dx, dz) the face ahead of cell (dx, dz); ('s', k, dz) the side wall
-    between cells (k, dz) and (k + 1, dz), k >= 0 on the right; negative k marks the mirror on the left."""
+    between cells (k, dz) and (k + 1, dz) for k >= 0 on the right, or between (k + 1, dz) and (k, dz) for k < 0
+    on the left. Listed far to near, so painting in order hides what should be hidden."""
     out = []
     for dz in range(DEPTH, -1, -1):
         for dx in sorted(range(-dz - 1, dz + 2), key=abs, reverse=True):
             out.append(("f", dx, dz))
-        for k in range(dz - 1, -1, -1):
+        for k in range(dz, -1, -1):
             out += [("s", k, dz), ("s", -k - 1, dz)]
     return out
 
 
-def render_slot(s):
+def render_slot(s, c):
+    """Grey picture (0..1, black off the wall) and hit mask of a slot's wall, at UP x the screen size."""
     kind, a, dz = s
-    if kind == "f":
-        t = np.full(RX.shape, dz + 0.5)
-        x, y = t * RX, t * RY
-        hit = (np.abs(x - a) <= 0.5) & (np.abs(y) <= HW)
-        u, cosi = x - a + 0.5, 1 / RN
-    else:
-        sx = a + 0.5 if a >= 0 else a + 0.5         # right: x = k + .5; left (a = -k-1): x = -k - .5
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t = sx / RX
-        y = t * RY
-        hit = (t > 0) & (np.abs(t - dz) <= 0.5) & (np.abs(y) <= HW)
-        u, cosi = (t - dz + 0.5) if a >= 0 else (dz + 0.5 - t), np.abs(RX) / RN
-    t = np.where(hit, t, 1)
-    lit = light(t * RN, cosi)
-    g = stone(u, np.where(hit, y, 0), hash(s) % 97) * lit
-    px = 1 / (F / t)                                    # one screen pixel in face units here
-    edge = (np.minimum(u, 1 - u) < 0.9 * px) | (HW - np.abs(y) < 0.9 * px)
-    g = np.where(edge, np.maximum(g, 1.4 * lit / (0.45 + 0.55 * cosi)), g)
-    cov = hit.reshape(H, SS, W, SS).mean((1, 3))
-    grey = (g * hit).reshape(H, SS, W, SS).sum((1, 3)) / np.maximum(hit.reshape(H, SS, W, SS).sum((1, 3)), 1)
-    return cov >= 0.5, grey
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if kind == "f":
+            t = np.full(RX.shape, dz + 0.5 - c)
+            x, y = t * RX, t * RY
+            hit = (t > 0.05) & (np.abs(x - a) <= 0.5) & (np.abs(y) <= HW)
+            u = x - a + 0.5
+            n0, tu = (0.0, 0.0, -1.0), (1.0, 0.0, 0.0)
+        else:
+            t = (a + 0.5) / RX
+            y = t * RY
+            z = t + c
+            hit = (t > 0.05) & (np.abs(z - dz) <= 0.5) & (np.abs(y) <= HW)
+            u = (z - dz + 0.5) if a >= 0 else (dz + 0.5 - z)
+            n0, tu = ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)) if a >= 0 else ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0))
+    t = np.where(hit, t, 1.0); u = np.where(hit, u, 0.5); y = np.where(hit, y, 0.0)
+    alb, du, dv = stone(u, y)
+    nx, ny, nz = n0[0] - du * tu[0], -dv, n0[2] - du * tu[2]
+    nn = np.sqrt(nx * nx + ny * ny + nz * nz)
+    cosi = np.clip(-(nx * RX + ny * RY + nz) / (nn * RN), 0, 1)       # lantern at the eye
+    g = alb * (0.25 + 0.75 * cosi) * light(t * RN)
+    return np.where(hit, g, 0.0), hit
 
 
-def ink(grey):
-    q = np.floor(np.clip(grey, 0, 1) ** 0.8 * (LEVELS - 1)) / (LEVELS - 1)
-    return q < THRESH          # True = dark pixel
+def to_bits(grey):
+    import cld_reduce as R
+    rgb = np.repeat((np.clip(grey, 0, 1) ** 0.8 * 255).astype(np.uint8)[:, :, None], 3, 2)
+    return R.convert(rgb)
 
 
-def build():
-    bg = ink(backdrop().reshape(H, SS, W, SS).mean((1, 3)))
-    pieces = {}
-    for s in slots():
-        m, g = render_slot(s)
-        if m.any():
-            pieces[s] = (m, ink(g))
+def cover(hit):
+    return hit.reshape(H, UP, W, UP).mean((1, 3)) >= 0.5
+
+
+def build(force=False):
+    """{c: backdrop bits}, {(c, slot): (mask, bits)}; True = ink."""
+    if os.path.exists(CACHE) and not force:
+        z = np.load(CACHE, allow_pickle=True)
+        return z["bg"].item(), z["pieces"].item()
+    bg, pieces = {}, {}
+    for c in STEPS:
+        bg[c] = to_bits(backdrop(c))
+        for s in slots():
+            g, hit = render_slot(s, c)
+            m = cover(hit)
+            if m.any():
+                pieces[(c, s)] = (m, to_bits(g))
+    np.savez_compressed(CACHE, bg=np.array(bg, dtype=object), pieces=np.array(pieces, dtype=object))
     return bg, pieces
 
 
@@ -138,22 +203,25 @@ def wall(mz, a, b):
     return not (0 <= b[0] < w and 0 <= b[1] < h) or frozenset((a, b)) not in open_
 
 
-def view(mz, pos, facing, bg, pieces):
+def view(mz, pos, facing, c, bg, pieces):
     fx, fy = DIRS[facing]; rx, ry = DIRS[(facing + 1) % 4]
     cell = lambda dx, dz: (pos[0] + fx * dz + rx * dx, pos[1] + fy * dz + ry * dx)
-    img = bg.copy()
-    for s, (m, p) in pieces.items():
+    img = bg[c].copy()
+    for s in slots():
+        if (c, s) not in pieces: continue
         kind, a, dz = s
         if kind == "f": on = wall(mz, cell(a, dz), cell(a, dz + 1))
         elif a >= 0: on = wall(mz, cell(a, dz), cell(a + 1, dz))
         else: on = wall(mz, cell(a + 1, dz), cell(a, dz))
-        if on: img = np.where(m, p, img)
+        if on:
+            m, p = pieces[(c, s)]
+            img = np.where(m, p, img)
     return img
 
 
-def walk(mz, start=(0, 0), facing=2, steps=60):
-    """Follow the left wall: the frames as (pos, facing)."""
-    pos, out = start, [(start, facing)]
+def walk(mz, start=(0, 0), facing=2, steps=40):
+    """Follow the left wall: the frames as (pos, facing, c), with a half step between cells."""
+    pos, out = start, [(start, facing, 0.0)]
     for _ in range(steps):
         left = (facing + 3) % 4
         for turn in (left, facing, (facing + 1) % 4, (facing + 2) % 4):
@@ -161,20 +229,22 @@ def walk(mz, start=(0, 0), facing=2, steps=60):
             if not wall(mz, pos, (pos[0] + dx, pos[1] + dy)): break
         while facing != turn:
             facing = (facing + (1 if (turn - facing) % 4 != 3 else 3)) % 4
-            out.append((pos, facing))
-        dx, dy = DIRS[facing]; pos = (pos[0] + dx, pos[1] + dy); out.append((pos, facing))
+            out.append((pos, facing, 0.0))
+        out.append((pos, facing, 0.5))
+        dx, dy = DIRS[facing]; pos = (pos[0] + dx, pos[1] + dy); out.append((pos, facing, 0.0))
     return out
 
 
-def gif(frames, path, k=4, ms=250):
+def gif(frames, path, k=4, ms=160):
     ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((W * k, H * k), Image.NEAREST) for f in frames]
     ims[0].save(path, save_all=True, append_images=ims[1:], duration=ms, loop=0)
 
 
 if __name__ == "__main__":
-    bg, pieces = build()
+    bg, pieces = build(force="--force" in sys.argv)
     mz = make_maze()
-    fr = [view(mz, p, f, bg, pieces) for p, f in walk(mz)]
-    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "walk.gif")
+    fr = [view(mz, p, f, c, bg, pieces) for p, f, c in walk(mz)]
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    out = args[0] if args else os.path.join(HERE, "walk.gif")
     gif(fr, out)
     print(f"{len(pieces)} pieces; wrote {out}: {len(fr)} frames")
