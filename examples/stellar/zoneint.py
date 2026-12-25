@@ -27,6 +27,9 @@ W, H = 96, 64
 SIN = [round(256 * math.sin(2 * math.pi * a / 1024)) for a in range(1024)]
 LOGM = [min(255, round(256 * math.log2(1 + m / 256))) for m in range(256)]
 EXPM = [round(256 * 2 ** (f / 256)) for f in range(256)]            # 256..511
+LOB, HIB = -64 * 256, 127 * 256          # Y256 band of the column loop: 16-bit
+SMAX = 32767
+YR = [0]
 NEAR = 51                                     # 0.05 cell, 1/1024 cell
 KN, KD = 49, 60                               # view sides: |c| <= 49/60 z (screen +- 1 pixel)
 LX = round(256 * math.log2(960))              # X16 = 960 c / z
@@ -156,7 +159,7 @@ def render(px, pz, a, eyh, stats=None):
                 for sl, sh in share:
                     cuts = [p for (u, v) in cuts for p in ((u, min(v, sl)), (max(u, sh), v)) if p[1] > p[0]]
                 rngs += cuts
-            if rngs: corner[col] = [(Yat(e, h), Yat(e, l)) for l, h in rngs]
+            if rngs: corner[col] = [(min(HIB, max(LOB, Yat(e, h))), min(HIB, max(LOB, Yat(e, l)))) for l, h in rngs]
         for col, spans in corner.items():
             if top[col] >= bot[col]: continue
             for ya, yb in spans:
@@ -170,20 +173,41 @@ def render(px, pz, a, eyh, stats=None):
         # per height: Y at column c0's centre and the step a column
         # log of the width once, and of the first column's offset from the left end; then per height one
         # log (its rise) and two antilogs: the step (rise * 16 / width) and the start (step * offset / 16)
-        Y, S = {}, {}
-        lw = ilog(Xb - Xa); lo = ilog(16 * c0 + 8 - Xa) if 16 * c0 + 8 > Xa else None
+        # Each height's line is clamped to the band LOB..HIB (well outside the screen), so the column loop
+        # is 16-bit: [first column on the band, column past it, Y there, step, Y before, Y after]. Off the
+        # band the line is a constant; where it crosses the band's edge, one more product finds where.
+        lw = ilog(Xb - Xa)
+        LN = {}
         for k, h in hs.items():
             ya_, yb_ = Yat(ea, h), Yat(eb, h); dy = yb_ - ya_
-            if dy == 0: S[k] = 0; Y[k] = ya_; continue
-            ls = ilog(abs(dy)) + 1024 - lw
-            st = iexp(ls); S[k] = -st if dy < 0 else st
-            o = iexp(ls + lo - 1024) if lo is not None else 0
-            Y[k] = ya_ - o if dy < 0 else ya_ + o
+            if dy == 0:
+                v = min(HIB, max(LOB, ya_)); LN[k] = [c1, c1, v, 0, v, v]; continue
+            ldy = ilog(abs(dy)); ls = ldy + 1024 - lw; up = dy > 0
+            st = min(SMAX, iexp(ls)); st = st if up else -st
+            e_in, e_out = (LOB, HIB) if up else (HIB, LOB)        # the band edges it enters and leaves by
+            def cross(e):                                          # X16 where the line meets Y = e
+                return Xa + iexp(ilog(abs(e - ya_)) + lw - ldy)
+            outside = ya_ < LOB if up else ya_ > HIB
+            rx, ry = (cross(e_in), e_in) if outside else (Xa, ya_)
+            beyond = yb_ > HIB if up else yb_ < LOB
+            xo = cross(e_out) if beyond else Xb
+            cs = max(c0, (rx - 8 + 15) // 16); ce = min(c1, (xo - 8 + 15) // 16)
+            if ce <= cs:                                            # crosses the band within a column
+                LN[k] = [cs, cs, e_out, 0, e_in, e_out]; continue
+            off = 16 * cs + 8 - rx
+            o = iexp(ls + ilog(off) - 1024) if off > 0 else 0
+            LN[k] = [cs, ce, ry + o if up else ry - o, st, e_in, e_out]
+        Y = {}
         wrk = [(k_of(hs, h), k_of(hs, l)) for l, h in wr]
         for c in range(c0, c1):
-            if c > c0:
-                for k in Y: Y[k] += S[k]
-                op("add", len(Y))
+            for k, (cs, ce, y0, st, vb, va) in LN.items():
+                if c < cs: Y[k] = vb
+                elif c >= ce: Y[k] = va
+                else:
+                    # saturating at the band (the crossing found by logs can be a little off on steep lines)
+                    Y[k] = min(HIB, max(LOB, y0 if c == cs else Y[k] + st)); op("add")
+                    assert -32768 <= Y[k] < 32768, (k, Y[k])
+                    YR[0] = max(YR[0], abs(Y[k]))
             tp, bt = top[c], bot[c]
             if tp >= bt: continue
             ncols += 1
@@ -239,7 +263,7 @@ if __name__ == "__main__":
     avg = lambda k: sum(s[3].get(k, 0) for s in st) / n
     print(f"differs from zonewalk.py (floats) by {np.mean(diff):.1f} pixels a frame (max {max(diff)} at {int(np.argmax(diff))})")
     print(f"items {np.mean([s[0] for s in st]):.1f}, item columns {np.mean([s[1] for s in st]):.0f} (max {max(s[1] for s in st)}); "
-          f"largest |y| {max(s[2] for s in st) / 256:.0f} px")
+          f"largest |y| at an end {max(s[2] for s in st) / 256:.0f} px, in the column loop {YR[0] / 256:.0f} px (16-bit)")
     print(f"a frame: log {avg('log'):.0f}, exp {avg('exp'):.0f}, adds {avg('add'):.0f}, products {avg('mul'):.0f}, columns scanned {avg('scan'):.0f}")
     worst = max(range(n), key=lambda i: st[i][3].get('log', 0) + st[i][3].get('exp', 0))
     print(f"busiest frame {worst}: log {st[worst][3].get('log')}, exp {st[worst][3].get('exp')}, columns {st[worst][1]}")
