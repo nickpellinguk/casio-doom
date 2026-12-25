@@ -37,7 +37,7 @@ button[aria-pressed="true"] { background: var(--accent); color: var(--case); bor
 .spacer { flex: 1; }
 .status { font-family: var(--mono); font-size: .8rem; color: var(--dim); }
 .status.err { color: #f08a72; }
-.keypad { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; user-select: none; -webkit-user-select: none; touch-action: none; }
+.keypad { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
 .keypad .gap { grid-column: span 6; height: 4px; }
 .k { font-family: var(--mono); font-size: .8rem; padding: 8px 2px; border-radius: 5px; background: #3b3e43; border: 1px solid #4a4e54; border-bottom-width: 3px; color: var(--ink); text-align: center; cursor: pointer; }
 #softkb { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0; }
@@ -411,6 +411,7 @@ pad.addEventListener("pointerdown", e => {
 });
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"])
   pad.addEventListener(ev, e => { up("p:" + e.pointerId); pad.querySelectorAll(".k.down").forEach(b => b.classList.remove("down")); });
+pad.addEventListener("contextmenu", e => e.preventDefault());   // a long press: no menu (and no buzz), the key stays held
 pad.addEventListener("keydown", e => {   // keyboard users: Enter/Space on a focused key taps it
   const b = e.target.closest(".k"); if (!b || !api || (e.key !== "Enter" && e.key !== " ")) return;
   e.preventDefault(); if (!e.repeat) tapSeq([Number(b.dataset.code)]);
