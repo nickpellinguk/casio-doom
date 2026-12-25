@@ -9,6 +9,7 @@ the LCD and clears the buffer.
 
     python3 examples/stellar/player.py            # check frames on the emulator, build out/rom-stellar
     python3 examples/stellar/player.py gif        # also record examples/stellar/stellar.gif
+    python3 examples/stellar/player.py dungeon [gif]   # the dungeon walk: out/rom-dungeon, dungeon.gif
 """
 import os, subprocess, sys
 import numpy as np
@@ -197,10 +198,13 @@ def lcd_of(img):
 
 
 if __name__ == "__main__":
-    fr = M.frames(); blobs = S.encode(fr)
+    DUN = "dungeon" in sys.argv[1:]                      # the dungeon walk (dungeon.py) instead of the polyhedron
+    if DUN: import dungeon
+    NAME = "dungeon" if DUN else "stellar"
+    fr = dungeon.frames() if DUN else M.frames(); blobs = S.encode(fr)
     want = [M.rasterise(*f) for f in fr]
-    dst, labels, ncode, spare = build(blobs)
-    shots, t = record(dst, labels, 30, os.path.join(ROOT, "out", "stellar-frames"))
+    dst, labels, ncode, spare = build(blobs, name=f"rom-{NAME}")
+    shots, t = record(dst, labels, 30, os.path.join(ROOT, "out", f"{NAME}-frames"))
     k0 = int(np.argmin([(lcd_of(shots[0]) != w).sum() for w in want]))     # where the recording came in
     bad = [k for k, im in enumerate(shots) if not (lcd_of(im) == want[(k0 + k) % len(fr)]).all()]
     dt = np.diff(t) / MHZ_K
@@ -209,12 +213,12 @@ if __name__ == "__main__":
           f"code {ncode} B, stream {sum(map(len, blobs))} B, ROM left {spare} B")
     if "gif" in sys.argv[1:]:                          # one loop at the calculator's own speed
         from PIL import Image
-        n = len(fr); shots, t = record(dst, labels, 52, os.path.join(ROOT, "out", "stellar-frames"))
+        n = len(fr); shots, t = record(dst, labels, int(n * 0.45) + 25, os.path.join(ROOT, "out", f"{NAME}-frames"))
         k0 = int(np.argmin([(lcd_of(shots[0]) != w).sum() for w in want]))
         s0 = (n - k0) % n                              # the shot of frame 0
         ims = [Image.fromarray(np.where(lcd_of(shots[s0 + k]), 40, 200).astype(np.uint8)).resize((288, 192), Image.NEAREST)
                for k in range(n)]
         ms = [round((t[s0 + k + 1] - t[s0 + k]) / MHZ_K / 10) * 10 for k in range(n)]
-        out = os.path.join(HERE, "stellar.gif")
+        out = os.path.join(HERE, f"{NAME}.gif")
         ims[0].save(out, save_all=True, append_images=ims[1:], duration=ms, loop=0, optimize=True)
         print(f"{out}: {n} frames, {sum(ms) / 1000:.1f} s")
