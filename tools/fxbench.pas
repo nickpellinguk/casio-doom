@@ -136,6 +136,7 @@ var
   RecEvery: integer = 100;  { emulated ms between recorded frames }
   RecElapsed: integer = 0;
   RecFrame: integer = 0;
+  ShotPC: integer = -1;      { BENCH_SHOT: record a frame each time the CPU reaches this address instead }
 
 procedure Shot (const fname: string); forward;
 
@@ -158,6 +159,12 @@ begin
     if (savepc = benchA) and (ca < 0) then ca := tot;
     if (savepc = benchB) and (ca >= 0) and (cb < 0) then cb := tot;
     if marklog and (savepc = benchM) then Writeln (StdErr, 'MARK ', tot);
+    if (ShotPC >= 0) and (savepc = ShotPC) and (RecDir <> '') then
+    begin
+      Writeln (StdErr, 'SHOT ', RecFrame, ' ', tot);
+      Shot (IncludeTrailingPathDelimiter (RecDir) + Format ('frame%.5d.pgm', [RecFrame]));
+      Inc (RecFrame);
+    end;
     Dec (acycles, x);
 
     { INT1 interrupt from the LCD controller }
@@ -203,7 +210,7 @@ begin
     RunCycles (1);
     Dec (ms);
     Inc (RecElapsed);
-    if RecElapsed >= RecEvery then
+    if (ShotPC < 0) and (RecElapsed >= RecEvery) then
     begin
       RecElapsed := 0;
       Shot (IncludeTrailingPathDelimiter (RecDir) + Format ('frame%.5d.pgm', [RecFrame]));
@@ -542,6 +549,7 @@ begin
   if GetEnvironmentVariable('BENCH_RAM2K') <> '' then ramMask := $07FF;
   marklog := GetEnvironmentVariable('BENCH_M') <> '';
   if marklog then benchM := StrToInt('$'+GetEnvironmentVariable('BENCH_M'));
+  if GetEnvironmentVariable('BENCH_SHOT') <> '' then ShotPC := StrToInt('$'+GetEnvironmentVariable('BENCH_SHOT'));
   FillChar (prof, SizeOf(prof), 0);
   LcdInit;
   ResetAll;
