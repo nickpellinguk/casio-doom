@@ -142,10 +142,20 @@ def emit_corner(a):
 
 def emit_toward(a):
     """TWA: (CA, ZA) moved toward (CB, ZB) by NUM / DEN of the way, each coordinate by logs."""
-    a.label("TWA")
+    emit_tw(a, "TWA", CA, ZA, CB, ZB)
+    a.label("SWAP")
+    for r0, r1 in ((CA, CB), (ZA, ZB), (LZA, LZB), (MZA, MZB), (SA, SB)):
+        mov16(a, TMP, r0); mov16(a, r0, r1); mov16(a, r1, TMP)
+    a.movrr0(0x1C, TRUA); a.movrr0(0x1D, TRUB); a.movrr(TRUA, 0x1D); a.movrr(TRUB, 0x1C)
+    a.rtn()
+    emit_lzp(a, "", CA, ZA, LZA, MZA)
+
+
+def emit_tw(a, name, CP, ZP, CQ, ZQ):
+    a.label(name)
     mov16(a, 0x00, NUM); a.cal("LOG"); mov16(a, LT, 0x02)
     mov16(a, 0x00, DEN); a.cal("LOG"); sub16(a, LT, 0x02)
-    for p, q in ((CA, CB), (ZA, ZB)):
+    for p, q in ((CP, CQ), (ZP, ZQ)):
         sk = L("tw"); mov16(a, TMP, q); sub16(a, TMP, p); jzero(a, TMP, sk)
         a.ld(0x64, 0); ps = L("tp"); isneg(a, TMP); a.jmp(ps, cc="NZ", neg=True); a.ld(0x64, 1); neg16(a, TMP)
         a.label(ps); mov16(a, 0x00, TMP); a.cal("LOG"); add16(a, 0x02, LT); a.cal("EXP")
@@ -153,15 +163,13 @@ def emit_toward(a):
         a.label(pd); add16(a, p, 0x00)
         a.label(sk)
     a.rtn()
-    a.label("SWAP")
-    for r0, r1 in ((CA, CB), (ZA, ZB), (LZA, LZB), (MZA, MZB), (SA, SB)):
-        mov16(a, TMP, r0); mov16(a, r0, r1); mov16(a, r1, TMP)
-    a.movrr0(0x1C, TRUA); a.movrr0(0x1D, TRUB); a.movrr(TRUA, 0x1D); a.movrr(TRUB, 0x1C)
-    a.rtn()
-    a.label("LZM")                                                    # LZA = LOG(ZA), MZA = EXP(LZA + LM)
+
+
+def emit_lzp(a, sfx, CA, ZA, LZA, MZA):
+    a.label("LZM" + sfx)                                              # LZA = LOG(ZA), MZA = EXP(LZA + LM)
     mov16(a, 0x00, ZA); a.cal("LOG"); mov16(a, LZA, 0x02)
     addi16(a, 0x02, M.LM); a.cal("EXP"); mov16(a, MZA, 0x00); a.rtn()
-    a.label("PROJ")                                                   # TMP = X of (CA, LZA)
+    a.label("PROJ" + sfx)                                             # TMP = X of (CA, LZA)
     ld16(a, TMP, M.X0); z = L("pz"); jzero(a, CA, z)
     mov16(a, 0x00, CA); a.ld(0x64, 0); ps = L("pp"); isneg(a, 0x00); a.jmp(ps, cc="NZ", neg=True); a.ld(0x64, 1); neg16(a, 0x00)
     a.label(ps); a.cal("LOG"); sub16(a, 0x02, LZA); addi16(a, 0x02, M.LX); a.cal("EXP")
@@ -225,16 +233,14 @@ def emit_items(a, log=False, columns=False):
     a.label(n1)
     a.ld(TRUA, 1); a.ld(TRUB, 1)
     # the near plane
-    for k in (0, 1):
+    for zp, zq, tw, tr in ((ZA, ZB, "TWA", TRUA), (ZB, ZA, "TWB", TRUB)):
         sk = L("nr")
-        if k: a.cal("SWAP")
-        jbelow_near(a, ZA, sk + "y"); a.jmp(sk)
+        jbelow_near(a, zp, sk + "y"); a.jmp(sk)
         a.label(sk + "y")
-        ld16(a, NUM, M.NEAR); sub16(a, NUM, ZA); mov16(a, DEN, ZB); sub16(a, DEN, ZA)
-        a.cal("TWA"); ld16(a, ZA, M.NEAR); a.ld(TRUA, 0)
+        ld16(a, NUM, M.NEAR); sub16(a, NUM, zp); mov16(a, DEN, zq); sub16(a, DEN, zp)
+        a.cal(tw); ld16(a, zp, M.NEAR); a.ld(tr, 0)
         a.label(sk)
-        if k: a.cal("SWAP")
-    a.cal("LZM"); a.cal("SWAP"); a.cal("LZM"); a.cal("SWAP")
+    a.cal("LZM"); a.cal("LZMB")
     # the view's sides
     for sg in (1, -1):
         for c, mz, dst in ((CA, MZA, SA), (CB, MZB, SB)):
@@ -246,12 +252,12 @@ def emit_items(a, log=False, columns=False):
         a.label(p0); jpos(a, SB, "IT_end")
         mov16(a, NUM, SA); mov16(a, DEN, SA); sub16(a, DEN, SB)
         a.cal("TWA"); a.ld(TRUA, 0); a.cal("LZM"); a.jmp(dn)
-        a.label(p1); a.cal("SWAP")
-        mov16(a, NUM, SA); mov16(a, DEN, SA); sub16(a, DEN, SB)
-        a.cal("TWA"); a.ld(TRUA, 0); a.cal("LZM"); a.cal("SWAP")
+        a.label(p1)
+        mov16(a, NUM, SB); mov16(a, DEN, SB); sub16(a, DEN, SA)
+        a.cal("TWB"); a.ld(TRUB, 0); a.cal("LZMB")
         a.label(dn)
     # projection
-    a.cal("PROJ"); mov16(a, XA, TMP); a.cal("SWAP"); a.cal("PROJ"); mov16(a, XB, TMP); a.cal("SWAP")
+    a.cal("PROJ"); mov16(a, XA, TMP); a.cal("PROJB"); mov16(a, XB, TMP)
     a.ld(STAT, 3)
     if columns: emit_columns(a)
     a.label("IT_end")
@@ -324,6 +330,12 @@ def emit_m3_subs(a):
     a.label(ng); sub24(a, YW, V24); a.rtn()
     # CLAMP: bank-0 pair $00 = YW clamped to LOB..HIB
     a.label("CLAMP")
+    slow, t1 = L("cs"), L("ct")
+    a.movrr(0x57, YW + 2); a.an(0x57, 0xFF); a.jmp(t1, cc="NZ")
+    a.movrr(0x57, YW + 1); a.sb(0x57, 0x7F); a.jmp(slow, cc="C", neg=True); mov16(a, 0x00, YW); a.rtn()
+    a.label(t1); a.xr(0x57, 0xFF); a.jmp(slow, cc="NZ")
+    a.movrr(0x57, YW + 1); a.sb(0x57, 0xC0); a.jmp(slow, cc="C"); mov16(a, 0x00, YW); a.rtn()
+    a.label(slow)
     mov24(a, T24, YW); ld24(a, V24, M.LOB & 0xFFFFFF); sub24(a, T24, V24)
     lo_ = L("cl"); jneg24(a, T24, lo_)
     ld24(a, T24, M.HIB); sub24(a, T24, YW); hi_ = L("ch"); jneg24(a, T24, hi_)
@@ -500,34 +512,29 @@ def emit_columns(a):
     a.label(fd)
     a.label("P_loop")
     # the column loop: I1 at the column's record, I2 at its open byte
-    ldv8(a, 0x57, C0V); a.movrr0(XR, 0x57); colptr(a, 1, 0x57)
-    a.movrr0(0x3A, 0x57); a.ld(0x7A, OPENA >> 8)
-    ldv8(a, 0x72, C1V); a.movrr0(0x1D, 0x72); a.movrr(0x72, 0x1D)
-    a.movrr(0x57, XR); a.movrr0(0x1C, 0x57); a.subrr(0x72, 0x1C)                 # columns to go
+    ldv8(a, 0x71, C0V); colptr(a, 1, 0x71)
+    a.movrr0(0x3A, 0x71); a.ld(0x7A, OPENA >> 8)
+    ldv8(a, 0x72, C1V); a.movrr0(0x1C, 0x71); a.subrr(0x72, 0x1C)                 # columns to go
+    ldv8(a, 0x70, OPNV)
     a.label("CL")
     a.ld_io(0x07, 2, 0); a.movrr(0x57, 0x07); a.an(0x57, 0xFF); a.jmp("CLn", cc="NZ", neg=True)
-    a.ldm_io(TP, YFC + 1, 1, 0); a.ldm_io(YBF, YBC + 1, 1, 8)
+    a.ldm_io(TP, YFC + 1, 1, 0)
     por = L("po")
-    a.movrr(0x57, 0x07) if False else None
-    a.ld(0x57, 0); a.movrr0(0x1D, 0x73) if False else None
     def flag(bit, no): a.bit_i(0x73, bit); a.jmp(no, cc="NZ")     # (BIT: flags of ~reg & bit)
     flag(1, por + "n"); a.jmp(por)
     a.label(por + "n"); span(a, YFC, YFF)
     a.jmp("CLc")
-    a.label(por)
+    a.label(por); a.ldm_io(YBF, YBC + 1, 1, 8)
     n1 = L("p1"); flag(2, n1); span(a, YBF, YFF); a.label(n1)
     n2 = L("p2"); flag(4, n2); span(a, YFC, YBC); a.label(n2)
     def dot_if(y, bit):
         sk = L("dt"); flag(bit, sk)
         jult16(a, y, TP, sk); jult16(a, y, BT, sk + "y"); a.jmp(sk)
         a.label(sk + "y")
-        a.movrr(0x57, XR); a.movrr0(0x1D, 0x57); a.movrr(0x5C, 0x1D)
+        a.movrr0(0x1D, 0x71); a.movrr(0x5C, 0x1D)
         ld16(a, 0x04, BIAS); a.movrr(0x44, y); a.movrr(0x45, y + 1); a.subm(0x44, 0x04, 2)
         a.movrr0(0x1D, 0x45); a.movrr(0x5D, 0x1D); a.movrr(0x5E, 0x1D); a.sb(0x5E, 0xFF)
-        a.movrr(0x57, 0x39); a.movrr0(0x1D, 0x57); a.movrr(0x40, 0x1D); a.movrr0(0x1D, 0x79); a.movrr(0x41, 0x1D)
-        a.movrr(0x57, 0x3A); a.movrr0(0x1D, 0x57); a.movrr(0x42, 0x1D)
         a.cal("BLKP")
-        a.movrr0(0x39, 0x40); a.movrr0(0x1D, 0x41); a.movrr(0x79, 0x1D); a.movrr0(0x3A, 0x42); a.ld(0x7A, OPENA >> 8)
         a.label(sk)
     t1 = L("w1")
     flag(4, t1); umax16(a, NT, TP, YBC); dot_if(YBC, 8); a.jmp(t1 + "d")
@@ -539,22 +546,20 @@ def emit_columns(a):
     a.label(t2 + "d")
     a.stm_io(NT, NBT + 1, 1, 0)
     jult16(a, NT, NBT, "CLn"); a.jmp("CLx")
-    a.label("CLc")                                   # a solid wall closes the column
-    mov16(a, NT, BT); mov16(a, NBT, BT); a.stm_io(NT, NBT + 1, 1, 0)
+    a.label("CLc")                                   # a solid wall closes the column (its window is never read again)
     a.label("CLx")
-    a.ld0(0x07, 0); a.st_io(0x07, 2, 0)
-    ldv8(a, 0x57, OPNV); a.sb(0x57, 1); stv8(a, 0x57, OPNV)
+    a.ld0(0x07, 0); a.st_io(0x07, 2, 0); a.sb(0x70, 1)
     a.label("CLn")
-    a.movrr(0x57, XR); a.sb(0x57, 0xFF); a.movrr0(XR, 0x57)
-    a.adw(1, 16); a.adw(2, 1)
+    a.sb(0x71, 0xFF); a.adw(1, 16); a.adw(2, 1)
     a.sb(0x72, 1); a.jmp("CL", cc="NZ")
+    stv8(a, 0x70, OPNV)
     a.jmp("IT_end")
 
 
 def toggle(a, row):
     """Flip bitmap row (bank-0 row + 64) of the column in XR (I0 free)."""
     a.ldw(0, ROWBIT - 64); a.ld_ro(0x5E, row); a.ldw(0, ROWPG - 64); a.ld_ro(0x78, row)
-    a.movrr(0x57, XR); a.movrr0(0x38, 0x57)
+    a.movrr0(0x38, 0x71)
     a.ld_io(0x1C, 0, 0); a.xorrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
 
 
@@ -606,8 +611,8 @@ def emit_fill(a):
     # before cs: vb
     def run(cnt, lo, lbl):                   # store bank-1 pair lo cnt times
         a.movrr0(0x1D, lo); a.movrr(0x40, 0x1D); a.movrr0(0x1D, lo + 1); a.movrr(0x41, 0x1D)
-        a.label(lbl); a.an(cnt, 0xFF); a.jmp(lbl + "x", cc="NZ", neg=True)
-        a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(cnt, 1); a.jmp(lbl)
+        a.an(cnt, 0xFF); a.jmp(lbl + "x", cc="NZ", neg=True)
+        a.label(lbl); a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(cnt, 1); a.jmp(lbl, cc="NZ")
         a.label(lbl + "x")
     a.movrr0(0x1D, 0x48); a.movrr(0x46, 0x1D); a.movrr0(0x1C, 0x43); a.subrr(0x46, 0x1C)
     run(0x46, 0x4E, L("fv"))
@@ -619,15 +624,16 @@ def emit_fill(a):
     a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(0x46, 1)
     ld16(a, 0x08, (M.HIB + BIAS + 1) & 0xFFFF)
     up, dl, cu, cd = L("fu"), L("fl"), L("fcu"), L("fcd")
-    a.an(0x4D, 0x80); a.jmp(up, cc="NZ", neg=True)
-    ld16(a, 0x08, (M.LOB + BIAS) & 0xFFFF); a.jmp(dl)
-    a.label(dl + "s"); a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(0x46, 1)
-    a.label(dl); a.an(0x46, 0xFF); a.jmp(dn, cc="NZ", neg=True)
-    a.addm(0x40, 0x00, 2); a.jmp(cd, cc="C", neg=True); a.tsbm(0x40, 0x08, 2); a.jmp(dl + "s", cc="C", neg=True)
+    a.an(0x4D, 0x80); a.jmp(up + "e", cc="NZ", neg=True)
+    ld16(a, 0x08, (M.LOB + BIAS) & 0xFFFF); a.an(0x46, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    a.label(dl)
+    a.addm(0x40, 0x00, 2); a.jmp(cd, cc="C", neg=True); a.tsbm(0x40, 0x08, 2); a.jmp(cd, cc="C")
+    a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(0x46, 1); a.jmp(dl, cc="NZ"); a.jmp(dn)
     a.label(cd); a.ld(0x40, (M.LOB + BIAS) & 0xFF); a.ld(0x41, ((M.LOB + BIAS) >> 8) & 0xFF); a.jmp(cu + "r")
-    a.label(up); a.an(0x46, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    a.label(up + "e"); a.an(0x46, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    a.label(up)
     a.addm(0x40, 0x00, 2); a.jmp(cu, cc="C"); a.tsbm(0x40, 0x08, 2); a.jmp(cu, cc="C", neg=True)
-    a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(0x46, 1); a.jmp(up)
+    a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(0x46, 1); a.jmp(up, cc="NZ"); a.jmp(dn)
     a.label(cu); ld16(a, 0x2E, (M.HIB + BIAS) & 0xFFFF); a.movrr(0x40, 0x2E); a.movrr(0x41, 0x2F)
     a.label(cu + "r")
     a.stm(0x40, 0x41, ireg=1); a.adw(1, 14); a.sb(0x46, 1); a.jmp(cu + "r", cc="NZ")
@@ -783,16 +789,15 @@ def emit_finish(a):
     a.sb(0x5F, 0xFF); a.movrr0(0x1D, 0x5F); a.movrr(0x57, 0x1D); a.xr(0x57, 96); a.jmp("FP", cc="NZ")
     a.label("P_crease")
     # creases
-    ldv8(a, 0x60, BLKN); a.ld(0x61, 0)
+    ldv8(a, 0x60, BLKN); a.ld(0x61, 0); a.ldw(1, ROWBIT); a.ldw(2, ROWPG)
     a.label("FB"); a.movrr0(0x1D, 0x61); a.movrr(0x57, 0x1D); a.movrr0(0x1C, 0x60); a.subrr(0x57, 0x1C)
     a.jmp("FB_done", cc="C", neg=True)
     for k, r in enumerate((0x62, 0x63, 0x64)):
         a.movrr0(0x38, 0x61); a.ld(0x78, (BLK >> 8) + k); a.ldm(r, r, ireg=0, bank1=True)
     a.label("FBr"); a.movrr0(0x1D, 0x63); a.movrr(0x57, 0x1D); a.movrr0(0x1C, 0x64); a.subrr(0x57, 0x1C)
     a.jmp("FBn", cc="C", neg=True)
-    a.movrr0(0x07, 0x63); a.ldw(0, ROWBIT); a.ld_ro(0x5E, 0x07); a.ldw(0, ROWPG); a.ld_ro(0x5F, 0x07)
-    a.movrr0(0x38, 0x62); a.movrr0(0x1D, 0x5F); a.movrr(0x78, 0x1D)
-    a.ld_io(0x1C, 0, 0); a.movrr(0x57, 0x1C); a.movrr0(0x1D, 0x5E); a.orrr(0x57, 0x1D); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, 0)
+    a.movrr0(0x07, 0x63); a.ld_ro(0x5E, 0x07, ireg=1); a.ld_ro(0x78, 0x07, ireg=2); a.movrr0(0x38, 0x62)
+    a.ld_io(0x1C, 0, 0); a.orrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
     a.sb(0x63, 0xFF); a.jmp("FBr")
     a.label("FBn"); a.sb(0x61, 0xFF); a.jmp("FB")
     a.label("FB_done")
@@ -807,9 +812,14 @@ def emit_finish(a):
         a.sb(0x47, 1); a.jmp(g, cc="NZ")
 
 
-def emit_subs(a):
+def emit_subs_b(a):
+    emit_tw(a, "TWB", CB, ZB, CA, ZA); emit_lzp(a, "B", CB, ZB, LZB, MZB); emit_fill(a)
+
+
+def emit_subs(a, split=False):
+    if not split: emit_subs_b(a)
     N.emit_log(a); N.emit_exp(a); N.emit_mul(a); emit_corner(a); emit_toward(a)
-    emit_m3_subs(a); emit_m3_subs2(a); emit_line(a); emit_fill(a)
+    emit_m3_subs(a); emit_m3_subs2(a); emit_line(a)
 
 
 def build_data():
@@ -959,7 +969,8 @@ def build_frame(poses, name="rom-zonetest", loop=False):
         ldv8(a, 0x57, VARS + 2); a.sb(0x57, 1); stv8(a, 0x57, VARS + 2); a.jmp("A", cc="NZ")
         a.ld0(0x2E, POSE & 0xFF); a.ld0(0x2F, POSE >> 8); stv(a, 0x2E, VARS); a.ld(0x57, len(poses)); stv8(a, 0x57, VARS + 2); a.jmp("A")
     a.label("B"); a.jmp("B")
-    b = Asm(CODE2); emit_subs(b)
+    emit_subs_b(a)
+    b = Asm(CODE2); emit_subs(b, split=True)
     a.labels.update(b.labels); b.labels.update(a.labels)
     code, code2 = a.assemble(), b.assemble()
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
