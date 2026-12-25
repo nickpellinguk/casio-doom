@@ -148,7 +148,7 @@ def toward(P, Q, num, den):
     return tuple(out)
 
 
-def render(px, pz, a, eyh, stats=None, trace=None):
+def render(px, pz, a, eyh, stats=None, trace=None, out=None):
     """px, pz (1/256 cell), heading a (1/1024 turn), eye height eyh (1/256 cell): the screen, True = black."""
     tabs = frame_tables(px, pz, a)
     LDH = []
@@ -283,6 +283,7 @@ def render(px, pz, a, eyh, stats=None, trace=None):
             run ^= tog[c][r]
             img[r, c] = (not run) or dots[c][r]
     if stats is not None: stats.append((nitems, ncols))
+    if out is not None: out.update(top=top, bot=bot, tog=tog, dots=dots, open=open_cols)
     return img
 
 
