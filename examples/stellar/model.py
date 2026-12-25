@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""A tumbling small stellated dodecahedron as a recorded vector XOR-fill animation: the model.
+
+Per frame, offline:
+  - the 32 points (20 dodecahedron corners, 12 spike tips) rotated and projected;
+  - hidden lines, exactly: every edge with a front face is split where it crosses another such edge
+    (the crossing is a point named by the two edges), and each piece is kept if its midpoint is not
+    behind a nearer face;
+  - each kept piece looks a little to either side to see which face (or the background) is there:
+    black against white -> a SINGLE edge (a fill boundary), the same colour both sides -> a DOUBLE
+    edge (a 1-pixel line that leaves the fill alone: it shows as the opposite colour).
+Positions are in half pixels (bytes): x 0..191, y 0..127.
+
+The calculator's side (rasterise(), integer, as the native player will do it):
+  - a flag buffer, cleared; a SINGLE edge toggles one flag per pixel row it crosses (row r's centre,
+    2r + 1 half pixels, in [ytop, ybottom)), at the column nearest the edge there;
+  - a DOUBLE edge toggles, per row it touches, the flags at both ends of its run in that row, so the
+    row's pixels between invert;
+  - then a running XOR along each row: the fill.
+
+    python3 examples/stellar/model.py [sheet.png] [anim.gif]
+"""
+import math, os, sys
+import numpy as np
+
+W, H = 96, 64
+SINGLE, DOUBLE = 1, 2
+NF = 120                                   # frames in the loop
+PHI = (1 + 5 ** 0.5) / 2
+
+
+# ---------------------------------------------------------------- the solid
+def solid():
+    """Small stellated dodecahedron: a pentagonal pyramid on each dodecahedron face, tips on the
+    great-stellation icosahedron (|tip| = phi^2 times the face centre's distance... set by eye below)."""
+    v = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        for s in (-1, 1):
+            for t in (-1, 1):
+                p = [0, 0, 0]; p[a] = s / PHI; p[b] = t * PHI; v.append(tuple(p))
+    V = np.array(v, float)                                         # 20 corners, |v| = sqrt 3
+    D = np.linalg.norm(V[0] - V[8]) if False else min(np.linalg.norm(V[i] - V[j]) for i in range(20) for j in range(i))
+    adj = {i: [j for j in range(20) if j != i and abs(np.linalg.norm(V[i] - V[j]) - D) < 1e-6] for i in range(20)}
+    faces = set()                                                  # pentagons: 5-cycles of corners
+    for i in range(20):
+        for j in adj[i]:
+            for k in adj[j]:
+                if k == i: continue
+                c = (V[i] + V[k]) / 2
+                for l in adj[k]:
+                    if l in (i, j): continue
+                    for m in adj[l]:
+                        if m in (i, j, k) or i not in adj[m]: continue
+                        faces.add(tuple(sorted((i, j, k, l, m))))
+    pent = []
+    for f in faces:
+        P = V[list(f)]; c = P.mean(0); n = c / np.linalg.norm(c)
+        e1 = P[0] - c; e1 /= np.linalg.norm(e1); e2 = np.cross(n, e1)
+        order = sorted(f, key=lambda i: math.atan2((V[i] - c) @ e2, (V[i] - c) @ e1))
+        pent.append((order, c))
+    pts = list(V); tris = []
+    ns = [c / np.linalg.norm(c) for _, c in pent]
+    def err(h):                                   # the true stellation: each spike face's plane holds another tip
+        o, c = pent[0]; a_, b_ = V[o[0]], V[o[1]]; T = ns[0] * h
+        nrm = np.cross(b_ - a_, T - a_); nrm /= np.linalg.norm(nrm)
+        return min(abs((ns[k] * h - a_) @ nrm) for k in range(1, 12))
+    hs = np.linspace(1.6, 6, 4401); tipr = hs[np.argmin([err(h) for h in hs])]
+    for (order, c), n in zip(pent, ns):
+        t = len(pts); pts.append(n * tipr)
+        for a in range(5):
+            tris.append((order[a], order[(a + 1) % 5], t))                # counter-clockwise from outside
+    P = np.array(pts); P /= np.linalg.norm(P, axis=1).max()
+    return P, tris
+
+
+PTS, TRIS = solid()
+EDGES = sorted({tuple(sorted((t[a], t[(a + 1) % 3]))) for t in TRIS for a in range(3)})
+EFACES = {e: [f for f, t in enumerate(TRIS) if e[0] in t and e[1] in t] for e in EDGES}
+LIGHT = np.array([-0.45, -0.6, -0.66]); LIGHT /= np.linalg.norm(LIGHT)
+DARK = 0.35                             # faces turned less than this to the light are black
+
+
+def rot(t):
+    """The tumble at loop phase t (0..1): two rotations with whole turns over the loop."""
+    a, b = 2 * math.pi * t, 2 * math.pi * 2 * t
+    Ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
+    Rx = np.array([[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]])
+    Rz = np.array([[math.cos(0.4), -math.sin(0.4), 0], [math.sin(0.4), math.cos(0.4), 0], [0, 0, 1]])
+    return Rz @ Rx @ Ry
+
+
+CAM, SCALE = 4.2, 190.0                 # camera distance (radii), half pixels per unit at the centre
+CX, CY = W, H                           # the screen centre, half pixels
+
+
+def project(R):
+    Q = PTS @ R.T
+    z = CAM + Q[:, 2]
+    return np.stack([CX + SCALE * Q[:, 0] / z * CAM / CAM, CY + SCALE * Q[:, 1] / z], 1), Q, z
+
+
+# ---------------------------------------------------------------- one frame's scene, offline
+def seg_x(p, q, r, s):
+    """Segments pq, rs: (t, u) of a proper crossing, else None."""
+    d = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0])
+    if abs(d) < 1e-12: return None
+    t = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / d
+    u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d
+    return (t, u) if 1e-9 < t < 1 - 1e-9 and 1e-9 < u < 1 - 1e-9 else None
+
+
+def scene(t):
+    """-> points {name: (x, y) float half pixels}, edges [(name_a, name_b, style)] for phase t."""
+    R = rot(t); S, Q, Z = project(R)
+    N = [np.cross(Q[b] - Q[a], Q[c] - Q[a]) for a, b, c in TRIS]
+    front = [N[f] @ ((Q[a] + Q[b] + Q[c]) / 3 - np.array([0, 0, -CAM])) < 0 for f, (a, b, c) in enumerate(TRIS)]
+    colour = [int((N[f] / np.linalg.norm(N[f])) @ LIGHT < DARK) for f in range(len(TRIS))]   # 1 = black
+    ff = [f for f in range(len(TRIS)) if front[f]]
+    tri2 = {f: S[list(TRIS[f])] for f in ff}
+
+    def depth_at(f, x, y):
+        """1/z of face f at screen (x, y) (perspective-correct interpolation), or None if outside."""
+        A, B, C = tri2[f]
+        d = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1])
+        if abs(d) < 1e-12: return None
+        l1 = ((B[1] - C[1]) * (x - C[0]) + (C[0] - B[0]) * (y - C[1])) / d
+        l2 = ((C[1] - A[1]) * (x - C[0]) + (A[0] - C[0]) * (y - C[1])) / d
+        l3 = 1 - l1 - l2
+        if min(l1, l2, l3) < -1e-9: return None
+        a, b, c = TRIS[f]
+        return l1 / Z[a] + l2 / Z[b] + l3 / Z[c]
+
+    def nearest(x, y, skip=()):
+        best, bf = -1, None
+        for f in ff:
+            if f in skip: continue
+            w = depth_at(f, x, y)
+            if w is not None and w > best: best, bf = w, f
+        return bf, best
+
+    cand = [e for e in EDGES if any(front[f] for f in EFACES[e])]
+    cuts = {e: [] for e in cand}
+    for i, e in enumerate(cand):
+        for g in cand[i + 1:]:
+            if set(e) & set(g): continue
+            r = seg_x(S[e[0]], S[e[1]], S[g[0]], S[g[1]])
+            if r:
+                name = ("x",) + tuple(sorted((e, g)))
+                cuts[e].append((r[0], name)); cuts[g].append((r[1], name))
+    points, edges = {}, []
+    for e in cand:
+        p, q = S[e[0]], S[e[1]]
+        stops = [(0.0, ("v", e[0]))] + sorted(cuts[e]) + [(1.0, ("v", e[1]))]
+        for (t0, n0), (t1, n1) in zip(stops, stops[1:]):
+            tm = (t0 + t1) / 2; mx, my = p + tm * (q - p)
+            wm = 1 / ((1 - tm) * Z[e[0]] + tm * Z[e[1]]) if False else None
+            zm_inv = ((1 - tm) / Z[e[0]] + tm / Z[e[1]])                  # (screen-linear: close enough here)
+            f, w = nearest(mx, my, skip=EFACES[e])
+            if f is not None and w > zm_inv * (1 + 1e-6): continue        # hidden behind a nearer face
+            dx, dy = q - p; L = math.hypot(dx, dy) or 1; nx, ny = -dy / L * 0.6, dx / L * 0.6
+            c1 = nearest(mx + nx, my + ny)[0]; c2 = nearest(mx - nx, my - ny)[0]
+            k1 = colour[c1] if c1 is not None else 0; k2 = colour[c2] if c2 is not None else 0
+            if c1 == c2: continue                                         # the same face both sides
+            for t_, n_ in ((t0, n0), (t1, n1)):
+                points[n_] = tuple(p + t_ * (q - p))
+            edges.append((n0, n1, SINGLE if k1 != k2 else DOUBLE))
+    return points, edges
+
+
+# ---------------------------------------------------------------- the calculator's side
+def quant(points):
+    return {k: (min(2 * W - 1, max(0, int(round(x)))), min(2 * H - 1, max(0, int(round(y))))) for k, (x, y) in points.items()}
+
+
+def rasterise(points, edges):
+    """Integer, as the player: flags, then the XOR fill along each row. points: half-pixel ints."""
+    fl = np.zeros((H, W + 1), np.uint8)
+    for a, b, style in edges:
+        (x0, y0), (x1, y1) = points[a], points[b]
+        if y0 > y1: x0, y0, x1, y1 = x1, y1, x0, y0
+        if style == SINGLE:
+            for r in range((y0 + 1) // 2, (y1 + 1) // 2):           # rows whose centre 2r+1 is in [y0, y1)
+                yc = 2 * r + 1
+                x = x0 + ((x1 - x0) * (yc - y0) * 2 + (y1 - y0)) // (2 * (y1 - y0))   # nearest, half pixels
+                c = min(W, max(0, (x + 1) // 2))                        # the column whose left side is nearest
+                fl[r, c] ^= 1
+        else:
+            for r in range((y0 + 1) // 2, (y1 + 1) // 2):           # the same rows as a single edge (half open)
+                ya, yb = max(y0, 2 * r), min(y1, 2 * r + 2)
+                xa = x0 + (x1 - x0) * (ya - y0) // (y1 - y0); xb = x0 + (x1 - x0) * (yb - y0) // (y1 - y0)
+                c0, c1 = sorted((xa // 2, xb // 2))
+                fl[r, max(0, min(W, c0))] ^= 1; fl[r, max(0, min(W, c1 + 1))] ^= 1
+    return (np.cumsum(fl, 1)[:, :W] & 1).astype(bool)
+
+
+def frames(n=NF):
+    out = []
+    for i in range(n):
+        pts, ed = scene(i / n)
+        out.append((quant(pts), ed))
+    return out
+
+
+def reference(t, k=8):
+    """A z-buffered render at k x resolution, reduced: what the frame should look like (for checks)."""
+    R = rot(t); S, Q, Z = project(R)
+    N = [np.cross(Q[b] - Q[a], Q[c] - Q[a]) for a, b, c in TRIS]
+    img = np.zeros((H * k, W * k), np.uint8); zb = np.zeros((H * k, W * k))
+    ys, xs = np.mgrid[0:H * k, 0:W * k]; X = (xs + 0.5) * 2 / k; Y = (ys + 0.5) * 2 / k
+    for f, (a, b, c) in enumerate(TRIS):
+        A, B, C = S[a], S[b], S[c]
+        d = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1])
+        if abs(d) < 1e-12: continue
+        l1 = ((B[1] - C[1]) * (X - C[0]) + (C[0] - B[0]) * (Y - C[1])) / d
+        l2 = ((C[1] - A[1]) * (X - C[0]) + (A[0] - C[0]) * (Y - C[1])) / d
+        l3 = 1 - l1 - l2; m = (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
+        w = l1 / Z[a] + l2 / Z[b] + l3 / Z[c]; m &= w > zb
+        zb[m] = w[m]; img[m] = 1 + int((N[f] / np.linalg.norm(N[f])) @ LIGHT < DARK)
+    return img.reshape(H, k, W, k).mean((1, 3))
+
+
+if __name__ == "__main__":
+    from PIL import Image
+    fr = frames()
+    imgs = [rasterise(p, e) for p, e in fr]
+    print("points/frame %.1f, edges/frame %.1f (single %.1f)" % (np.mean([len(p) for p, _ in fr]), np.mean([len(e) for _, e in fr]),
+          np.mean([sum(s == SINGLE for *_, s in e) for _, e in fr])))
+    if len(sys.argv) > 1:
+        tiles = []
+        for i in range(0, NF, NF // 8):
+            ref = reference(i / NF)
+            refimg = np.where(ref == 0, 215, np.where(ref < 1.5, 140, 30)).astype(np.uint8)
+            tiles.append(np.vstack([np.pad(np.where(imgs[i], 30, 215).astype(np.uint8), 2, constant_values=255),
+                                    np.pad(refimg, 2, constant_values=255)]))
+        sheet = np.hstack(tiles)
+        Image.fromarray(sheet).resize((sheet.shape[1] * 3, sheet.shape[0] * 3), Image.NEAREST).save(sys.argv[1])
+    if len(sys.argv) > 2:
+        g = [Image.fromarray(np.where(m, 35, 215).astype(np.uint8)).resize((288, 192), Image.NEAREST) for m in imgs]
+        g[0].save(sys.argv[2], save_all=True, append_images=g[1:], duration=50, loop=0)
