@@ -32,6 +32,7 @@ LNB = 0x5300                            # per line (ff, fc, bf, bc) 16 bytes: cs
 IV = 0x52C0                             # item vars: c0, c1, flags
 C0V, C1V, NLV, SWPV, OPNV, BLKN = IV, IV + 1, IV + 2, IV + 3, IV + 4, IV + 5
 YAV, YBV = 0x52D0, 0x52D4               # a line's ends, 24-bit
+FLV = IV + 15                           # the item's flags
 COLS, OPENA = 0x5400, 0x5D00            # per column 16 bytes: top, bottom, Y ff, fc, bf, bc (+0x4000); open (c)
 BIAS = 0x407F                           # stored Y + BIAS: its top byte is the row (+64) of (Y + 127) >> 8
 BLK = 0x5A00                            # crease list: columns, first rows, rows after (a page each), up to 255
@@ -473,24 +474,6 @@ def emit_columns(a):
     a.jmp("IT_end", cc="C"); a.jmp("IT_end", cc="NZ", neg=True)
     stv8(a, 0x70, C0V); stv8(a, 0x71, C1V)
     mov16(a, 0x00, XB); sub16(a, 0x00, XA); a.cal("LOG"); mov16(a, LW, 0x02)
-    # the lines
-    a.ld(0x73, 2)
-    a.movrr0(0x1D, HBF); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); t2 = L("nl"); a.jmp(t2, cc="NZ", neg=True); a.ld(0x73, 4)
-    a.label(t2); stv8(a, 0x73, NLV)
-    for k, hr in enumerate((HFF, HFC, HBF, HBC)):
-        if k == 2: ldv8(a, 0x57, NLV); a.xr(0x57, 2); a.jmp("ln_done", cc="NZ", neg=True)
-        a.movrr0(0x1D, hr); a.movrr(0x5D, 0x1D); a.ld(0x77, (LNB & 0xFF) + 16 * k); a.cal("LINE")
-    a.label("ln_done")
-    if PROF.get("noloop"): a.jmp("IT_end")
-    if PROF.get("noloop"): a.jmp("IT_end")
-    a.label("P_fill")
-    # each line's Y for every column, into the column records
-    for k in range(4):
-        if k == 2: ldv8(a, 0x57, NLV); a.xr(0x57, 2); a.jmp("fl_done", cc="NZ", neg=True)
-        a.ld(0x77, (LNB & 0xFF) + 16 * k); a.ld(0x76 if False else 0x5D, 4 + 2 * k); a.cal("FILL")
-    a.label("fl_done")
-    if PROF.get("stop1"):
-        a.ldw(0, 0x5E00); a.movrr0(0x00, 0x79); a.st_io(0x39, 0, 0); a.st_io(0x00, 0, 1); a.jmp("B")
     # item flags ($47): 1 portal, 2 riser, 4 lintel, 8 dot at the new top, 16 dot at the new bottom
     def hcmp(x, y):                                  # carry: bank-1 x < bank-1 y
         a.movrr0(0x1D, y); a.movrr0(0x1C, x); a.movrr(0x57, 0x1C); a.subrr(0x57, 0x1D)
@@ -510,6 +493,27 @@ def emit_columns(a):
     a.label(n2); hcmp(HFC, HBC); a.jmp(n2 + "b", cc="C", neg=True); a.xr(0x73, 8)
     a.label(n2 + "b")
     a.label(fd)
+    stv8(a, 0x73, FLV)
+    # the lines (bf only under a riser, bc only over a lintel: otherwise never read)
+    for k, hr in enumerate((HFF, HFC, HBF, HBC)):
+        sk = L("lk")
+        if k >= 2: ldv8(a, 0x57, FLV); a.an(0x57, 2 * (k - 1)); a.jmp(sk, cc="NZ", neg=True)
+        a.movrr0(0x1D, hr); a.movrr(0x5D, 0x1D); a.ld(0x77, (LNB & 0xFF) + 16 * k); a.cal("LINE")
+        a.label(sk)
+    a.label("ln_done")
+    if PROF.get("noloop"): a.jmp("IT_end")
+    if PROF.get("noloop"): a.jmp("IT_end")
+    a.label("P_fill")
+    # each line's Y for every column, into the column records
+    for k in range(4):
+        sk = L("fk")
+        if k >= 2: ldv8(a, 0x57, FLV); a.an(0x57, 2 * (k - 1)); a.jmp(sk, cc="NZ", neg=True)
+        a.ld(0x77, (LNB & 0xFF) + 16 * k); a.ld(0x5D, 4 + 2 * k); a.cal("FILL")
+        a.label(sk)
+    a.label("fl_done")
+    if PROF.get("stop1"):
+        a.ldw(0, 0x5E00); a.movrr0(0x00, 0x79); a.st_io(0x39, 0, 0); a.st_io(0x00, 0, 1); a.jmp("B")
+    ldv8(a, 0x73, FLV)
     a.label("P_loop")
     # the column loop: I1 at the column's record, I2 at its open byte
     ldv8(a, 0x71, C0V); colptr(a, 1, 0x71)
