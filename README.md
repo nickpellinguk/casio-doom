@@ -119,7 +119,7 @@ native code without physically replacing the external ROM chip.
 
 `doom/` is a native (external-ROM) renderer for a small grid map: textured walls, a chequered
 floor, ceiling lights, a Doom-style status panel (ammo, health, a face, armour) and an original
-hand and pistol, drawn at about 3.3 frames a second on the emulated fx-7000G. The view is 7 bands
+hand and pistol, drawn at about 4 frames a second on the emulated fx-7000G. The view is 7 bands
 (56 rows) over the panel. The walls come
 from a span caster (`doom/nspan.py`): a ray cast in the log domain at the ends of each span of
 columns, then the columns between filled from the face they share, without casting each one.
@@ -128,8 +128,11 @@ is built from shared sprite pieces per view direction (`doom/nfloor8.py`). Most 
 the CPU's 8-register run instructions: 8 columns are rendered at a time into registers and
 transposed into bands, spans are filled with block copies (`BUP`), the light sprites and the gun
 are masked in with 8-byte AND/OR runs, and the one multiply uses a quarter-square table. `doom/ngame.py` puts
-them together into the game. The GIF above is recorded at the calculator's real speed
-(one frame every 100 ms of emulated time).
+them together into the game. The GIF above is recorded at the calculator's real speed: one GIF
+frame per game frame, captured as the frame starts and shown for as long as it took to draw.
+
+[**Play it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-doom&title=Doom-style%20map)
+(the emulator's keys: arrow keys to turn and walk, 7 and 9 to walk forward turning).
 
 Controls: **LEFT** and **RIGHT** turn 22.5 degrees a tap, **UP** and **DOWN** walk forward
 and back while held, and **7** and **9** walk forward turning left or right (22.5 degrees a
