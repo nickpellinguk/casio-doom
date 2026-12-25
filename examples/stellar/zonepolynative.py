@@ -37,6 +37,7 @@ def build_data():
     for (i, j), z in ZP.ZONE_OF.items(): zmap[256 * (j >> 3) + 32 * (j & 7) + i] = z
     sidept, srec = bytearray(), bytearray()
     for b in F.SIDEB:
+        if ((SREC + len(srec)) & 0xFF) + 16 > 256: srec += bytes(256 - ((SREC + len(srec)) & 0xFF))   # (a header within a page)
         sidept += bytes([(SREC + len(srec)) & 0xFF, (SREC + len(srec)) >> 8]); srec += b
     treept = bytearray()
     regions = [[SREC + len(srec), 0x9FD0, bytearray()], [0xB140, 0xBA00, bytearray()], [0x1000, 0x1800, bytearray()]]
@@ -77,7 +78,7 @@ def emit_proj(a):
     a.label("SPROJ")
     a.movrr0(0x38, GID); a.ld(0x78, SIDXH >> 8); a.ldm(0x5F, 0x5F, ireg=0, bank1=True)
     a.an(0x5F, 0xFF); new = L("pn"); a.jmp(new, cc="NZ", neg=True)
-    a.ld(0x78, SIDXL >> 8); a.ldm(0x5E, 0x5E, ireg=0, bank1=True); a.rtn()
+    a.movrr0(0x38, GID); a.ld(0x78, SIDXL >> 8); a.ldm(0x5E, 0x5E, ireg=0, bank1=True); a.rtn()
     a.label(new)
     b1(a, 0x57, GID); a.addrr(0x57, 0x1D); a.sb(0x57, (-(SIDEPT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
     a.ld(0x78, SIDEPT >> 8); a.ldm(0x48, 0x49, ireg=0, bank1=True)
@@ -144,13 +145,27 @@ def emit_proj(a):
     for k, r in enumerate((0x64, 0x65, TRUA, TRUB)): a.movrr0(0x1D, r); a.st_io(0x1D, 0, k)
     for k, r in enumerate((XA, XA + 1, XB, XB + 1, LZA, LZA + 1, LZB, LZB + 1)): a.st_io(r, 0, 4 + k)
     for k, r in enumerate((0x6C, 0x76, 0x77)): a.movrr0(0x1D, r); a.st_io(0x1D, 0, 12 + k)
-    a.ld0(0x1D, 0); a.st_io(0x1D, 0, 15)
+    a.ld0(0x1D, 0)
+    for k in range(4): a.st_io(0x1D, 0, 23 + 8 * k)
     ZN.addi16(a, 0x04, SLOT); ZN.stv(a, 0x04, NXT); a.rtn()
     a.label("PJ_none")
     a.movrr0(0x38, GID); a.ld(0x78, SIDXH >> 8); a.ld0(0x1D, 0xFF); a.st_io(0x1D, 0, 0); a.ld(0x5F, 0xFF); a.rtn()
 
 
-def emit_walk_all(a):
+def mklines(a):
+    """(tests) after SPROJ: every line of the side."""
+    dn = L("ml"); a.movrr(0x57, 0x57) if False else None
+    b1(a, 0x57, 0x5F); a.xr(0x57, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    a.movrr0(0x26, 0x5E); a.movrr0(0x27, 0x5F); ZN.stv(a, 0x26, CURS)
+    a.movrr0(0x38, 0x5E); a.movrr0(0x1D, 0x5F); a.movrr(0x78, 0x1D); a.ld_io(0x26, 0, 13); a.ld_io(0x27, 0, 14)
+    a.movrr(0x57, 0x26); a.movrr0(0x38, 0x57); a.movrr(0x57, 0x27); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
+    a.ld_io(0x26, 0, 8); a.movrr(0x75, 0x26); a.ld(0x66, 0)
+    lp = L("mk"); a.label(lp); a.an(0x75, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    a.cal("MKLINE"); a.sb(0x66, 0xFF); a.sb(0x75, 1); a.jmp(lp)
+    a.label(dn)
+
+
+def emit_walk_all(a, lines=False):
     """Stage 1: every node of the tree, its opening and its sides projected."""
     emit_zone(a)
     a.label("ND")
@@ -158,10 +173,13 @@ def emit_walk_all(a):
     b1(a, 0x57, NDEP); a.xr(0x57, 0xFF); a.jmp("ND_done", cc="NZ", neg=True)
     a.an(NDEP, 0xFF); sk = L("op"); a.jmp(sk, cc="NZ", neg=True)
     b1(a, GID, NGOP); a.cal("SPROJ")
+    if lines: mklines(a)
     a.label(sk)
     lp, dn = L("sd"), L("se")
     a.label(lp); a.an(NCNT, 0xFF); a.jmp(dn, cc="NZ", neg=True)
-    a.ldm(GID, GID, ireg=1, bank1=True); a.cal("SPROJ"); a.sb(NCNT, 1); a.jmp(lp)
+    a.ldm(GID, GID, ireg=1, bank1=True); a.cal("SPROJ")
+    if lines: mklines(a)
+    a.sb(NCNT, 1); a.jmp(lp)
     a.label(dn); a.jmp("ND")
     a.label("ND_done")
 
@@ -179,8 +197,9 @@ def test_walk(ts):
         a = Asm(CODE); a.pst("IE", 0)
         a.label("A")
         a.ldw(1, POSE); a.ldm(PX, EYH + 1, ireg=1, bank1=False)
-        ZN.emit_setup(a); emit_frame_start(a); emit_walk_all(a)
+        ZN.emit_setup(a); emit_frame_start(a); emit_walk_all(a, lines=True)
         a.label("B"); a.jmp("B")
+        emit_clip_subs(a); ZN.emit_m3_subs(a)
         b = Asm(CODE2); emit_proj(b); emit_subs(b)
         a.labels.update(b.labels); b.labels.update(a.labels)
         code, code2 = a.assemble(), b.assemble()
@@ -208,6 +227,18 @@ def test_walk(ts):
                 e = ram[(hi << 8 | lo) - POOL:][:16]
                 got = dict(c0=s8(e[0]), c1=s8(e[1]), X=[s16(e, 4), s16(e, 6)], lz=[s16(e, 8), s16(e, 10)],
                            true=[bool(e[2]), bool(e[3])], orig=(1, 0) if e[12] else (0, 1))
+            if isinstance(got, dict):
+                LDH = {}
+                for k_, h in enumerate(M.HEIGHTS):
+                    d_ = pose[3] - h; LDH[k_] = (M.LOG(abs(d_)), d_ < 0, d_ == 0)
+                hs = F.SIDEP[g][6]; lw, lg = [], []
+                for k_ in range(len(hs)):
+                    Ld = LDH[hs[k_]]; c0, y0, st = PI.make_line(want, PI.y_end(want, 0, Ld), PI.y_end(want, 1, Ld))
+                    lw.append((c0 - 2, y0 - 2 * st, st))
+                    e = ram[(hi << 8 | lo) - POOL + 16 + 8 * k_:][:8]
+                    def s24(o): v = e[o] | e[o + 1] << 8 | e[o + 2] << 16; return v - (1 << 24) if v & 0x800000 else v
+                    lg.append((s8(e[0]), s24(1), s24(4)))
+                want = dict(want, lines=lw); got = dict(got, lines=lg)
             if got != want:
                 bad += 1
                 if bad <= 3: print("  side", g, "\n   want", want, "\n   got ", got)
@@ -216,8 +247,6 @@ def test_walk(ts):
     print("walk exact:", ok)
 
 
-if __name__ == "__main__" and sys.argv[1:2] == ["walk"]:
-    test_walk([0.0, 0.3, 0.37, 0.5, 0.52, 0.85])
 
 
 # ---------------------------------------------------------------- stage 2: line values, division, two-line clipping
@@ -358,8 +387,75 @@ def emit_inside(a):
     a.label(nb); a.jmp("IN_lp")
 
 
+CURS = VARS + 2                                  # RAM: the current side's slot address
+
+
+def exp24(a):
+    """bank-0 V24 ($04..$06) = EXP24 of $02:$03."""
+    big, dn = L("eb"), L("ed")
+    test8(a, 0x03, 0x80); a.jmp(big + "n", cc="NZ")
+    a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp(big, cc="C", neg=True)
+    a.label(big + "n"); a.cal("EXP"); mov16(a, 0x04, 0x00); a.ld0(0x06, 0); a.jmp(dn)
+    a.label(big); ZN.addi16(a, 0x02, -2048); a.cal("EXP"); a.ld0(0x04, 0); mov16(a, 0x05, 0x00)
+    a.label(dn)
+
+
+def emit_mkline(a):
+    """MKLINE: line k (bank-1 $66) of the side whose slot is at CURS -> bank-1 $6E:$6F = its record
+    (made now if not yet): c0 - 2, y0 - 2 st (24), st (24), made."""
+    a.label("MKLINE")
+    ZN.ldv(a, 0x26, CURS)
+    b1(a, 0x57, 0x66); a.shl(0x57, 3); a.sb(0x57, 0xF0)                           # 16 + 8k
+    a.movrr0(0x28, 0x57); a.ld0(0x29, 0); add16(a, 0x28, 0x26)
+    a.movrr(0x6E, 0x28); a.movrr(0x6F, 0x29)
+    a.movrr(0x57, 0x28); a.movrr0(0x38, 0x57); a.movrr(0x57, 0x29); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
+    a.ld_io(0x2A, 0, 7); test8(a, 0x2A); a.jmp("MK_go", cc="NZ", neg=True); a.rtn()
+    a.label("MK_go")
+    a.ld0(0x2A, 1); a.st_io(0x2A, 0, 7)
+    # the slot: X0, X1, lz0, lz1, record address; the height's LDH offset
+    a.movrr(0x57, 0x26); a.movrr0(0x38, 0x57); a.movrr(0x57, 0x27); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
+    a.ld_io(0x14, 0, 4); a.ld_io(0x15, 0, 5); a.ld_io(0x16, 0, 6); a.ld_io(0x17, 0, 7)
+    a.ld_io(0x18, 0, 8); a.ld_io(0x19, 0, 9); a.ld_io(0x1A, 0, 10); a.ld_io(0x1B, 0, 11)
+    a.ld_io(0x2C, 0, 13); a.ld_io(0x2D, 0, 14)
+    a.movrr(0x57, 0x2C); a.movrr0(0x1D, 0x66); a.addrr(0x57, 0x1D); a.movrr0(0x38, 0x57)
+    a.movrr(0x57, 0x2D); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)               # (records don't cross a page at +9..+12)
+    a.ld_io(0x2C, 0, 9); a.movrr(0x57, 0x2C); a.shl(0x57, 2); b1(a, 0x5D, 0x57)
+    b1(a, 0x63, 0x5D)                                                              # (kept)
+    mov16(a, ZN.LZC, 0x18); a.cal("YAT"); mov24(a, 0x08, ZN.YW)                    # ya
+    b1(a, 0x5D, 0x63); mov16(a, ZN.LZC, 0x1A); a.cal("YAT"); mov24(a, 0x0C, ZN.YW) # yb
+    mov24(a, 0x10, 0x0C); sub24(a, 0x10, 0x08)                                     # dy
+    flat, fin = L("mf"), L("mn")
+    jzero24(a, 0x10, flat)
+    mov16(a, 0x26, 0x16); sub16(a, 0x26, 0x14); jzero(a, 0x26, flat)
+    a.ld(0x64, 0); pos_ = L("mp"); jneg24(a, 0x10, pos_ + "n"); a.jmp(pos_)
+    a.label(pos_ + "n"); a.ld(0x64, 1); neg24(a, 0x10)
+    a.label(pos_)
+    mov24(a, ZN.V24, 0x10); a.cal("LOG24"); mov16(a, 0x2C, 0x02); ZN.addi16(a, 0x2C, 1024)
+    mov16(a, 0x00, 0x26); a.cal("LOG"); sub16(a, 0x2C, 0x02)                     # ls
+    mov16(a, 0x02, 0x2C); exp24(a); mov24(a, 0x28, 0x04)                          # |st|
+    # off = ((X0 + 7) & ~15) + 8 - X0
+    mov16(a, 0x26, 0x14); ZN.addi16(a, 0x26, 7); a.movrr(0x57, 0x26); a.an(0x57, 0xF0); a.movrr0(0x26, 0x57)
+    ZN.addi16(a, 0x26, 8); sub16(a, 0x26, 0x14)
+    no = L("mo"); jpos(a, 0x26, no + "p"); a.jmp(no)
+    a.label(no + "p")
+    mov16(a, 0x00, 0x26); a.cal("LOG"); add16(a, 0x02, 0x2C); ZN.addi16(a, 0x02, -1024); exp24(a)
+    sg = L("ms"); a.an(0x64, 0xFF); a.jmp(sg, cc="NZ"); add24(a, 0x08, 0x04); a.jmp(no)
+    a.label(sg); sub24(a, 0x08, 0x04)
+    a.label(no)
+    sg2 = L("mt"); a.an(0x64, 0xFF); a.jmp(sg2, cc="NZ", neg=True); neg24(a, 0x28)
+    a.label(sg2); a.jmp(fin)
+    a.label(flat); ld24(a, 0x28, 0)
+    a.label(fin)                                                                   # y0 - 2 st; c0 - 2
+    sub24(a, 0x08, 0x28); sub24(a, 0x08, 0x28)
+    ZN.ldv(a, 0x26, CURS); a.movrr(0x57, 0x26); a.movrr0(0x38, 0x57); a.movrr(0x57, 0x27); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
+    a.ld_io(0x2C, 0, 0); a.movrr(0x57, 0x2C); a.sb(0x57, 2); a.movrr0(0x2C, 0x57)
+    a.movrr0(0x38, 0x6E); a.movrr0(0x1D, 0x6F); a.movrr(0x78, 0x1D)
+    for k, r in enumerate((0x2C, 0x08, 0x09, 0x0A, 0x28, 0x29, 0x2A)): a.st_io(r, 0, k)
+    a.rtn()
+
+
 def emit_clip_subs(a):
-    emit_val(a); emit_div(a); emit_best(a, True); emit_best(a, False); emit_piece(a); emit_inside(a)
+    emit_mkline(a); emit_val(a); emit_div(a); emit_best(a, True); emit_best(a, False); emit_piece(a); emit_inside(a)
 
 
 def test_inside(n=32, seed=1):
@@ -420,3 +516,7 @@ def test_inside(n=32, seed=1):
 
 if __name__ == "__main__" and sys.argv[1:2] == ["inside"]:
     test_inside(32, 1); test_inside(32, 2); test_inside(32, 3)
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["walk"]:
+    test_walk([0.0, 0.3, 0.37, 0.5, 0.52, 0.85])
