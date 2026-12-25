@@ -159,7 +159,7 @@ def scene(t):
             zm_inv = ((1 - tm) / Z[e[0]] + tm / Z[e[1]])                  # (screen-linear: close enough here)
             f, w = nearest(mx, my, skip=EFACES[e])
             if f is not None and w > zm_inv * (1 + 1e-6): continue        # hidden behind a nearer face
-            dx, dy = q - p; L = math.hypot(dx, dy) or 1; nx, ny = -dy / L * 0.6, dx / L * 0.6
+            dx, dy = q - p; L = math.hypot(dx, dy) or 1; nx, ny = -dy / L * 0.02, dx / L * 0.02
             c1 = nearest(mx + nx, my + ny)[0]; c2 = nearest(mx - nx, my - ny)[0]
             k1 = colour[c1] if c1 is not None else 0; k2 = colour[c2] if c2 is not None else 0
             if c1 == c2: continue                                         # the same face both sides
