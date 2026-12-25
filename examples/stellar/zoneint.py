@@ -148,7 +148,7 @@ def toward(P, Q, num, den):
     return tuple(out)
 
 
-def render(px, pz, a, eyh, stats=None):
+def render(px, pz, a, eyh, stats=None, trace=None):
     """px, pz (1/256 cell), heading a (1/1024 turn), eye height eyh (1/256 cell): the screen, True = black."""
     tabs = frame_tables(px, pz, a)
     LDH = []
@@ -163,15 +163,18 @@ def render(px, pz, a, eyh, stats=None):
         if open_cols == 0: break
         ax, pos, e0, e1, sides = RECS[it]
         side = sides[0 if ((px >> 8) < pos if ax == "x" else (pz >> 8) < pos) else 1]
-        if side is None: continue
+        if side is None:
+            if trace is not None: trace.append((it, 1))
+            continue
         (iff, ifc, ibf, ibc), corners = side
         nitems += 1
         A, B = corner(tabs, *e0), corner(tabs, *e1)
         # quick reject: both ends beyond one side of the wedge |c| < z - z/8 (a little wider than the view)
         def wv(P): return P[1] - (P[1] >> 3)
-        if A[0] - wv(A) > 0 and B[0] - wv(B) > 0: continue
-        if -A[0] - wv(A) > 0 and -B[0] - wv(B) > 0: continue
-        if A[1] < NEAR and B[1] < NEAR: continue
+        if (A[0] - wv(A) > 0 and B[0] - wv(B) > 0 or -A[0] - wv(A) > 0 and -B[0] - wv(B) > 0
+                or A[1] < NEAR and B[1] < NEAR):
+            if trace is not None: trace.append((it, 2))
+            continue
         true = [True, True]; P = [A, B]
         for k in (0, 1):                      # the near plane
             if P[k][1] < NEAR:
@@ -186,12 +189,15 @@ def render(px, pz, a, eyh, stats=None):
                 if S[k] > 0:
                     P[k] = toward(P[k], P[1 - k], S[k], (S[k] - S[1 - k]) & 0xFFFF); true[k] = False
                     lz[k] = LOG(P[k][1]); mz[k] = EXP(lz[k] + LM)
-        if gone: continue
+        if gone:
+            if trace is not None: trace.append((it, 2))
+            continue
         X = []
         for k in (0, 1):
             c = P[k][0]
             v = EXP(LOG(abs(c)) - lz[k] + LX) if c else 0
             X.append(X0 - v if c < 0 else X0 + v)
+        if trace is not None: trace.append((it, 3, tuple(true), tuple(P), tuple(X)))
         ea, eb = (0, 1) if X[0] <= X[1] else (1, 0)
         Xa, Xb = X[ea], X[eb]
         lo_, hi_ = max(0, Xa >> 4), min(W, (Xb >> 4) + 1)
