@@ -120,7 +120,11 @@ def render(px, pz, a, eyh, stats=None):
             z = max(z, 1); lz = ilog(z)
             xv = iexp(ilog(abs(c)) - lz + LX) if c else 0
             ends.append([X0 - xv if c < 0 else X0 + xv, lz, tr])
-        def Yat(e, h):                         # Y256 of height h at end e
+        YC = {}
+        def Yat(e, h):                         # Y256 of height h at end e (once per end and height)
+            if (e, h) not in YC: YC[(e, h)] = Yat1(e, h)
+            return YC[(e, h)]
+        def Yat1(e, h):
             L, neg, zero = ldh(hq(h))
             if zero: return Y0
             v = iexp(L - ends[e][1] + LY); ymax_note(v)
@@ -133,6 +137,9 @@ def render(px, pz, a, eyh, stats=None):
         # left to right
         order = (0, 1) if ends[0][0] <= ends[1][0] else (1, 0)
         ea, eb = order; Xa, Xb = ends[ea][0], ends[eb][0]
+        # anything still open where it lands (its columns, and its corner lines' columns)? else skip it
+        lo_, hi_ = max(0, Xa >> 4), min(W, (Xb >> 4) + 1); op("scan", max(0, hi_ - lo_))
+        if not any(top[c] < bot[c] for c in range(lo_, hi_)): continue
         # corner lines at true ends
         corner = {}
         for e, endi in ((ea, ea), (eb, eb)):
@@ -161,11 +168,17 @@ def render(px, pz, a, eyh, stats=None):
         c1 = min(W, (Xb - 8 + 15) // 16)                      # columns whose centre < Xb
         if c1 <= c0: continue
         # per height: Y at column c0's centre and the step a column
+        # log of the width once, and of the first column's offset from the left end; then per height one
+        # log (its rise) and two antilogs: the step (rise * 16 / width) and the start (step * offset / 16)
         Y, S = {}, {}
+        lw = ilog(Xb - Xa); lo = ilog(16 * c0 + 8 - Xa) if 16 * c0 + 8 > Xa else None
         for k, h in hs.items():
-            ya_, yb_ = Yat(ea, h), Yat(eb, h)
-            S[k] = mul_div(yb_ - ya_, 16, Xb - Xa)
-            Y[k] = ya_ + mul_div(yb_ - ya_, 16 * c0 + 8 - Xa, Xb - Xa)
+            ya_, yb_ = Yat(ea, h), Yat(eb, h); dy = yb_ - ya_
+            if dy == 0: S[k] = 0; Y[k] = ya_; continue
+            ls = ilog(abs(dy)) + 1024 - lw
+            st = iexp(ls); S[k] = -st if dy < 0 else st
+            o = iexp(ls + lo - 1024) if lo is not None else 0
+            Y[k] = ya_ - o if dy < 0 else ya_ + o
         wrk = [(k_of(hs, h), k_of(hs, l)) for l, h in wr]
         for c in range(c0, c1):
             if c > c0:
@@ -227,7 +240,7 @@ if __name__ == "__main__":
     print(f"differs from zonewalk.py (floats) by {np.mean(diff):.1f} pixels a frame (max {max(diff)} at {int(np.argmax(diff))})")
     print(f"items {np.mean([s[0] for s in st]):.1f}, item columns {np.mean([s[1] for s in st]):.0f} (max {max(s[1] for s in st)}); "
           f"largest |y| {max(s[2] for s in st) / 256:.0f} px")
-    print(f"a frame: log {avg('log'):.0f}, exp {avg('exp'):.0f}, adds {avg('add'):.0f}, products {avg('mul'):.0f}")
+    print(f"a frame: log {avg('log'):.0f}, exp {avg('exp'):.0f}, adds {avg('add'):.0f}, products {avg('mul'):.0f}, columns scanned {avg('scan'):.0f}")
     worst = max(range(n), key=lambda i: st[i][3].get('log', 0) + st[i][3].get('exp', 0))
     print(f"busiest frame {worst}: log {st[worst][3].get('log')}, exp {st[worst][3].get('exp')}, columns {st[worst][1]}")
     if len(sys.argv) > 1:
