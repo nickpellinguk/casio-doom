@@ -2,7 +2,8 @@
 """zonescreencol.py with the dots toggled into the image (no dot layer).
 
 A dot at row r is two toggles (r, r + 1); a corner line's run of rows a..b is two (a, b + 1). Corners
-shared by walls of one zone are drawn once, by an owner (the lowest side id) with all their spans merged.
+shared by walls of one zone are drawn once, by an owner (the lowest side id), with all their spans merged
+offline (in height: at one corner y only falls as height rises).
 Otherwise as zonescreencol.py:
 
 
@@ -28,14 +29,23 @@ from zoneint import W, H
 
 
 def owners():
-    """{(g, end): members [(g2, end2)] to draw} for owners; (g, end) of a non-owner -> []."""
+    """{(g, end): its corner line's spans as (top, bottom) height ids, merged in height}: the owner (lowest side
+    id of the walls of one zone meeting at that corner) has all their spans; the others none."""
     at = {}
     for (z, si), g in PF.GID.items():
         E = SIDEP[g][2:4]
         for e in (0, 1): at.setdefault((z, E[e]), []).append((g, e))
     own = {}
     for ms in at.values():
-        ms.sort(); own[ms[0]] = ms
+        ms.sort()
+        iv = sorted((M.HEIGHTS[SIDEP[g][6][lt]], M.HEIGHTS[SIDEP[g][6][ht]], SIDEP[g][6][lt], SIDEP[g][6][ht])
+                    for g, e in ms for ht, lt in SIDEP[g][10][e])
+        mg = []
+        for lo, hi, li, hix in iv:
+            if mg and lo <= mg[-1][1]:
+                if hi > mg[-1][1]: mg[-1] = [mg[-1][0], hi, mg[-1][2], hix]
+            else: mg.append([lo, hi, li, hix])
+        own[ms[0]] = [(hix, li) for lo, hi, li, hix in mg]
         for m in ms[1:]: own[m] = []
     return own
 
@@ -82,6 +92,8 @@ def render(px, pz, a, eyh, stats=None):
             op("vertex"); p["Y"][(k, slot)] = y4(PI.y_end(p, k, LDH[p["hs"][slot]]))
         return p["Y"][(k, slot)]
 
+    def yh(p, k, h): return y4(PI.y_end(p, k, LDH[h]))        # a height id's y at end k (uncached)
+
     def quad(p, lo, hi):
         xa, xb = p["X"]
         return [(xa, y(p, 0, hi)), (xb, y(p, 1, hi)), (xb, y(p, 1, lo)), (xa, y(p, 0, lo))]
@@ -126,21 +138,10 @@ def render(px, pz, a, eyh, stats=None):
                 col = p["X"][k] >> 4
                 if col not in win: continue
                 rg = win[col]
-                runs = []
-                for g2, e2 in OWN[(g, p["orig"][k])]:
-                    p2 = project(g2)
-                    if p2 is None: continue
-                    k2 = p2["orig"].index(e2)
-                    if not p2["true"][k2]: continue
-                    for ht, lt in SIDEP[g2][10][e2]:
-                        ya, yb = max(rg[0], y(p2, k2, ht)), min(rg[1], y(p2, k2, lt))
-                        a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
-                        if b_ > a_: runs.append((a_, b_))
-                runs.sort(); merged = []
-                for a_, b_ in runs:
-                    if merged and a_ <= merged[-1][1]: merged[-1] = (merged[-1][0], max(merged[-1][1], b_))
-                    else: merged.append((a_, b_))
-                for a_, b_ in merged: T(col, 4 * a_); T(col, 4 * b_)
+                for ht, lt in OWN[(g, p["orig"][k])]:
+                    ya, yb = max(rg[0], yh(p, k, ht)), min(rg[1], yh(p, k, lt))
+                    a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
+                    if b_ > a_: T(col, 4 * a_); T(col, 4 * b_)
         o += 4 + n
     img = ~np.logical_xor.accumulate(tog[:H], axis=0)
     if stats is not None: stats.append(dict(OPS))
