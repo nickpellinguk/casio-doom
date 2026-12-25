@@ -91,6 +91,16 @@ def rot(t):
     return Rz @ Rx @ Ry
 
 
+
+def _painted():
+    """Each face's fixed colour: on every spike, faces 0 and 2 of the five (counter-clockwise from
+    outside) black, so each spike shows a pinwheel of black and white from any side."""
+    return [int(f % 5 in (0, 2)) for f in range(len(TRIS))]
+
+
+COLOUR = _painted()
+
+
 CAM, SCALE = 4.2, 190.0                 # camera distance (radii), half pixels per unit at the centre
 CX, CY = W, H                           # the screen centre, half pixels
 
@@ -116,7 +126,7 @@ def scene(t):
     R = rot(t); S, Q, Z = project(R)
     N = [np.cross(Q[b] - Q[a], Q[c] - Q[a]) for a, b, c in TRIS]
     front = [N[f] @ ((Q[a] + Q[b] + Q[c]) / 3 - np.array([0, 0, -CAM])) < 0 for f, (a, b, c) in enumerate(TRIS)]
-    colour = [int((N[f] / np.linalg.norm(N[f])) @ LIGHT < DARK) for f in range(len(TRIS))]   # 1 = black
+    colour = COLOUR                                                  # 1 = black
     ff = [f for f in range(len(TRIS)) if front[f]]
     tri2 = {f: S[list(TRIS[f])] for f in ff}
 
@@ -224,7 +234,7 @@ def reference(t, k=8):
         l2 = ((C[1] - A[1]) * (X - C[0]) + (A[0] - C[0]) * (Y - C[1])) / d
         l3 = 1 - l1 - l2; m = (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
         w = l1 / Z[a] + l2 / Z[b] + l3 / Z[c]; m &= w > zb
-        zb[m] = w[m]; img[m] = 1 + int((N[f] / np.linalg.norm(N[f])) @ LIGHT < DARK)
+        zb[m] = w[m]; img[m] = 1 + COLOUR[f]
     return img.reshape(H, k, W, k).mean((1, 3))
 
 
