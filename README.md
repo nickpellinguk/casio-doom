@@ -134,7 +134,7 @@ frame per game frame, captured as the frame starts and shown for as long as it t
 [**Play it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-doom&title=Doom-style%20map)
 (the emulator's keys: arrow keys to turn and walk, 7 and 9 to walk forward turning).
 
-Controls: **LEFT** and **RIGHT** turn 22.5 degrees a tap, **UP** and **DOWN** walk forward
+Controls: **LEFT** and **RIGHT** turn 22.5 degrees a frame while held (a quick tap is one step), **UP** and **DOWN** walk forward
 and back while held, and **7** and **9** walk forward turning left or right (22.5 degrees a
 frame) while held, for rounding corners. You slide along walls rather than stopping dead.
 The GIF's route is planned by `doom/tour.py`, which simulates the game's own movement and

@@ -316,8 +316,8 @@ def poll_keys(a):
 
 
 def emit_input(a, demo=False):
-    """LEFT/RIGHT turn 22.5 degrees a tap, UP/DOWN step forward/back, 7/9 turn and step forward every
-    frame while held; sliding along walls. demo: the keys come from the DEMO table, one byte a frame."""
+    """LEFT/RIGHT turn 22.5 degrees a frame while held, UP/DOWN step forward/back, 7/9 turn and step
+    forward every frame while held; sliding along walls. demo: the keys come from the DEMO table, one byte a frame."""
     if demo:                                                           # (the last byte repeats)
         a.movrr0(0x38, PPLO); a.movrr0(0x1D, PPHI); a.movrr(0x78, 0x1D); a.ldm(KLATCH, KLATCH, ireg=0, bank1=True)
         a.movrr0(0x1D, KLATCH); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF); de = L("de"); a.jmp(de, cc="NZ", neg=True)
@@ -326,11 +326,8 @@ def emit_input(a, demo=False):
         a.label(de + "x")
     else: poll_keys(a)                                                 # now, or any time last frame
     a.movrr0(0x1D, KLATCH); a.movrr(0x6E, 0x1D); a.ld(KLATCH, 0)           # held
-    a.movrr(0x6F, 0x1D); a.movrr0(0x1D, KPREV); a.movrr(0x57, 0x1D); a.inv(0x57)
-    a.movrr0(0x1D, 0x57); a.andrr(0x6F, 0x1D)                            # newly pressed (turns: one step a tap)
-    a.movrr0(0x1D, 0x6E); a.movrr(KPREV, 0x1D)
-    a.an(0x6F, 0x18); a.movrr0(0x1D, 0x6E); a.movrr(0x57, 0x1D); a.an(0x57, 0x05)   # turns: arrows newly pressed,
-    a.movrr0(0x1D, 0x57); a.orrr(0x6F, 0x1D)                             # 7/9 held ($01 left, $04 right)
+    a.movrr(0x6F, 0x1D); a.movrr(KPREV, 0x1D)
+    a.an(0x6F, 0x1D)                                                     # turns: arrows and 7/9, every frame held
     def key(bit, no, reg=0x6E):
         a.movrr0(0x1D, reg); a.movrr(0x57, 0x1D); a.an(0x57, bit); a.jmp(no, cc="NZ", neg=True)
     nl, nr = L("kl"), L("kr")
