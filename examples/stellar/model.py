@@ -100,8 +100,39 @@ def escher():
     return P, tris
 
 
-SHAPE = "escher"                                       # or "dodecahedron": the small stellated one
-PTS, TRIS = escher() if SHAPE == "escher" else solid()
+def triacontahedron(spike=None):
+    """A rhombic triacontahedron with a square pyramid on each of its 30 rhombi, apex at spike times
+    the face centre's distance. A rhombus per icosahedron edge: its ends and the centres of the two
+    faces on it, pushed out until the four lie in a plane. Valences 4 (tips), 6, 10: all even."""
+    I = [np.array(p, float) for k in range(3) for p in
+         [np.roll([0, a, b * PHI], k) for a in (-1, 1) for b in (-1, 1)]]
+    L = min(np.linalg.norm(I[i] - I[j]) for i in range(12) for j in range(i))
+    adj = [[j for j in range(12) if j != i and np.isclose(np.linalg.norm(I[i] - I[j]), L)] for i in range(12)]
+    tri = sorted({tuple(sorted((i, j, k))) for i in range(12) for j in adj[i] for k in adj[j] if k in adj[i]})
+    C = [sum(I[v] for v in t) / 3 for t in tri]
+    e0 = (0, adj[0][0]); f0 = [f for f, t in enumerate(tri) if set(e0) <= set(t)]
+    m = (I[e0[0]] + I[e0[1]]) / 2; d = (C[f0[0]] + C[f0[1]]) / 2
+    sc = (m @ d) / (d @ d)                               # the face centres pushed out: the rhombus is flat
+    spike = spike or SPIKE_RT
+    pts = I + [c * sc for c in C]; tris = []
+    for i in range(12):
+        for j in adj[i]:
+            if j < i: continue
+            fa, fb = [12 + f for f, t in enumerate(tri) if i in t and j in t]
+            ring = [i, fa, j, fb]; c = sum(pts[v] for v in ring) / 4
+            t_ = len(pts); pts.append(c * spike)
+            for a in range(4):
+                tr = (ring[a], ring[(a + 1) % 4], t_)
+                n = np.cross(pts[tr[1]] - pts[tr[0]], pts[t_] - pts[tr[0]])
+                if n @ (pts[tr[0]] + pts[tr[1]] + pts[t_]) < 0: tr = (tr[1], tr[0], t_)
+                tris.append(tr)
+    P = np.array(pts); P /= np.linalg.norm(P, axis=1).max()
+    return P, tris
+
+
+SPIKE_RT = 1.35                                        # the triacontahedron's spikes: apex / face centre distance
+SHAPE = "triacontahedron"                              # or "escher", or "dodecahedron": the small stellated one
+PTS, TRIS = {"escher": escher, "triacontahedron": triacontahedron, "dodecahedron": solid}[SHAPE]()
 EDGES = sorted({tuple(sorted((t[a], t[(a + 1) % 3]))) for t in TRIS for a in range(3)})
 EFACES = {e: [f for f, t in enumerate(TRIS) if e[0] in t and e[1] in t] for e in EDGES}
 LIGHT = np.array([-0.45, -0.6, -0.66]); LIGHT /= np.linalg.norm(LIGHT)
@@ -109,6 +140,11 @@ DARK = 0.35                             # faces turned less than this to the lig
 
 
 def rot(t):
+    if SHAPE == "triacontahedron": return SPIN_VIEW @ _axis_rot(SPIN_AXIS, 2 * math.pi / 5 * (t + 0.5 / NF))   # (half a step: off the mirror views)
+    return tumble(t)
+
+
+def tumble(t):
     """The tumble at loop phase t (0..1): two rotations with whole turns over the loop."""
     a, b = 2 * math.pi * t, 2 * math.pi * 2 * t
     Ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
@@ -122,14 +158,24 @@ def _axis_rot(n, ang):
     return np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
 
 
-TILT = _axis_rot((1, 2, 0), 0.6) if SHAPE == "escher" else np.eye(3)   # its axes off the turns' axes, so views don't repeat
+TILT = _axis_rot((1, 2, 0), 0.6) if SHAPE != "dodecahedron" else np.eye(3)   # its axes off the turns' axes, so views don't repeat
+
+
+if SHAPE == "triacontahedron":                     # a fifth of a turn about a five-fold axis is a seamless loop
+    NF = 60
+    SPIN_AXIS = np.array([0, 1, PHI]) / np.linalg.norm([0, 1, PHI])
+    _up = np.array([0.0, -math.cos(0.6), -math.sin(0.6)])           # the axis on screen: up, leaning at the viewer
+    _v = np.cross(SPIN_AXIS, _up); _c = SPIN_AXIS @ _up
+    _K = np.array([[0, -_v[2], _v[1]], [_v[2], 0, -_v[0]], [-_v[1], _v[0], 0]])
+    SPIN_VIEW = _axis_rot((0, 0, 1), 0.3) @ (np.eye(3) + _K + _K @ _K / (1 + _c))   # SPIN_AXIS -> _up, then a lean
+
 
 
 
 def _painted():
     """Each face's fixed colour. Escher's solid: a checkerboard (every vertex has even valence, so
-    neighbouring faces can always differ). The dodecahedron: faces 0 and 2 of each spike's five."""
-    if SHAPE != "escher": return [int(f % 5 in (0, 2)) for f in range(len(TRIS))]
+    neighbouring faces can always differ), as the triacontahedron's. The dodecahedron: faces 0 and 2 of each spike's five."""
+    if SHAPE == "dodecahedron": return [int(f % 5 in (0, 2)) for f in range(len(TRIS))]
     col, todo = {0: 1}, [0]
     while todo:
         f = todo.pop()
@@ -145,7 +191,7 @@ def _painted():
 COLOUR = _painted()
 
 
-CAM, SCALE = 4.2, (240.0 if SHAPE == "escher" else 190.0)                # camera distance (radii), half pixels per unit at the centre
+CAM, SCALE = 4.2, {"escher": 240.0, "triacontahedron": 235.0}.get(SHAPE, 190.0)                # camera distance (radii), half pixels per unit at the centre
 CX, CY = W, H                           # the screen centre, half pixels
 
 
@@ -156,13 +202,16 @@ def project(R):
 
 
 # ---------------------------------------------------------------- one frame's scene, offline
+TJ = 1e-6                                   # crossings this near an end are T-junctions (a corner on an edge)
+
+
 def seg_x(p, q, r, s):
     """Segments pq, rs: (t, u) of a proper crossing, else None."""
     d = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0])
     if abs(d) < 1e-12: return None
     t = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / d
     u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d
-    return (t, u) if 1e-9 < t < 1 - 1e-9 and 1e-9 < u < 1 - 1e-9 else None
+    return (t, u) if TJ < t < 1 - TJ and TJ < u < 1 - TJ else None      # (near an end: a T-junction's)
 
 
 def scene(t):
@@ -196,6 +245,13 @@ def scene(t):
 
     cand = [e for e in EDGES if any(front[f] for f in EFACES[e])]
     cuts = {e: [] for e in cand}
+    ends = sorted({v for e in cand for v in e})
+    for e in cand:                                     # T-junctions: a corner lying on another edge on screen
+        p, q = S[e[0]], S[e[1]]; d = q - p; L2 = d @ d
+        for v in ends:
+            if v in e or L2 == 0: continue
+            t = (S[v] - p) @ d / L2
+            if TJ < t < 1 - TJ and abs(d[0] * (S[v][1] - p[1]) - d[1] * (S[v][0] - p[0])) / math.sqrt(L2) < 1e-6: cuts[e].append((t, ("v", v)))
     for i, e in enumerate(cand):
         for g in cand[i + 1:]:
             if set(e) & set(g): continue
@@ -213,7 +269,7 @@ def scene(t):
             zm_inv = ((1 - tm) / Z[e[0]] + tm / Z[e[1]])                  # (screen-linear: close enough here)
             f, w = nearest(mx, my, skip=EFACES[e])
             if f is not None and w > zm_inv * (1 + 1e-6): continue        # hidden behind a nearer face
-            dx, dy = q - p; L = math.hypot(dx, dy) or 1; nx, ny = -dy / L * 0.02, dx / L * 0.02
+            dx, dy = q - p; L = math.hypot(dx, dy) or 1; nx, ny = -dy / L * 1e-4, dx / L * 1e-4
             c1 = nearest(mx + nx, my + ny)[0]; c2 = nearest(mx - nx, my - ny)[0]
             k1 = colour[c1] if c1 is not None else 0; k2 = colour[c2] if c2 is not None else 0
             if c1 == c2: continue                                         # the same face both sides
@@ -300,3 +356,4 @@ if __name__ == "__main__":
     if len(sys.argv) > 2:
         g = [Image.fromarray(np.where(m, 35, 215).astype(np.uint8)).resize((288, 192), Image.NEAREST) for m in imgs]
         g[0].save(sys.argv[2], save_all=True, append_images=g[1:], duration=50, loop=0)
+
