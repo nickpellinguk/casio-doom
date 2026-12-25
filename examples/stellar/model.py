@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A tumbling small stellated dodecahedron as a recorded vector XOR-fill animation: the model.
+"""A tumbling stellated polyhedron (Escher's solid; SHAPE = "dodecahedron" for the small stellated dodecahedron) as a recorded vector XOR-fill animation: the model.
 
 Per frame, offline:
   - the 32 points (20 dodecahedron corners, 12 spike tips) rotated and projected;
@@ -20,7 +20,7 @@ The calculator's side (rasterise(), integer, as the native player will do it):
 
     python3 examples/stellar/model.py [sheet.png] [anim.gif]
 """
-import math, os, sys
+import itertools, math, os, sys
 import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "space"))
 import solid as SD                        # the docking game's edge-flag rasteriser
@@ -75,7 +75,33 @@ def solid():
     return P, tris
 
 
-PTS, TRIS = solid()
+def escher():
+    """Escher's solid: a rhombic dodecahedron (corners (+-1, +-1, +-1) and the axis points 2 e) with a
+    pyramid on each rhombus, its apex at twice the face centre: each pyramid triangle then lies in a
+    neighbouring face's plane (the first stellation). 48 triangles; valences 4, 6, 8: all even."""
+    cube = [np.array(v, float) for v in itertools.product((-1, 1), repeat=3)]
+    axis = [s * np.eye(3)[k] * 2 for k in range(3) for s in (-1, 1)]
+    pts = cube + axis; tris = []
+    for k in range(3):                                  # a face per pair of axis points: centre (a + b) / 2
+        for kk in range(k + 1, 3):
+            for sa in (-1, 1):
+                for sb in (-1, 1):
+                    A = sa * np.eye(3)[k] * 2; B = sb * np.eye(3)[kk] * 2; c = (A + B) / 2
+                    cs = [v for v in cube if np.isclose(np.linalg.norm(v - c), 1.0)]
+                    ring = [A, cs[0], B, cs[1]]
+                    t = len(pts); pts.append(2 * c)
+                    idx = [next(i for i, q in enumerate(pts) if np.allclose(q, v)) for v in ring]
+                    for a in range(4):
+                        tri = (idx[a], idx[(a + 1) % 4], t)
+                        n = np.cross(pts[tri[1]] - pts[tri[0]], pts[t] - pts[tri[0]])
+                        if n @ (pts[tri[0]] + pts[tri[1]] + pts[t]) < 0: tri = (tri[1], tri[0], t)
+                        tris.append(tri)
+    P = np.array(pts); P /= np.linalg.norm(P, axis=1).max()
+    return P, tris
+
+
+SHAPE = "escher"                                       # or "dodecahedron": the small stellated one
+PTS, TRIS = escher() if SHAPE == "escher" else solid()
 EDGES = sorted({tuple(sorted((t[a], t[(a + 1) % 3]))) for t in TRIS for a in range(3)})
 EFACES = {e: [f for f, t in enumerate(TRIS) if e[0] in t and e[1] in t] for e in EDGES}
 LIGHT = np.array([-0.45, -0.6, -0.66]); LIGHT /= np.linalg.norm(LIGHT)
@@ -88,20 +114,38 @@ def rot(t):
     Ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
     Rx = np.array([[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]])
     Rz = np.array([[math.cos(0.4), -math.sin(0.4), 0], [math.sin(0.4), math.cos(0.4), 0], [0, 0, 1]])
-    return Rz @ Rx @ Ry
+    return Rz @ Rx @ Ry @ TILT
+
+
+def _axis_rot(n, ang):
+    n = np.array(n, float) / np.linalg.norm(n); K = np.array([[0, -n[2], n[1]], [n[2], 0, -n[0]], [-n[1], n[0], 0]])
+    return np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
+
+
+TILT = _axis_rot((1, 2, 0), 0.6) if SHAPE == "escher" else np.eye(3)   # its axes off the turns' axes, so views don't repeat
 
 
 
 def _painted():
-    """Each face's fixed colour: on every spike, faces 0 and 2 of the five (counter-clockwise from
-    outside) black, so each spike shows a pinwheel of black and white from any side."""
-    return [int(f % 5 in (0, 2)) for f in range(len(TRIS))]
+    """Each face's fixed colour. Escher's solid: a checkerboard (every vertex has even valence, so
+    neighbouring faces can always differ). The dodecahedron: faces 0 and 2 of each spike's five."""
+    if SHAPE != "escher": return [int(f % 5 in (0, 2)) for f in range(len(TRIS))]
+    col, todo = {0: 1}, [0]
+    while todo:
+        f = todo.pop()
+        for e in EDGES:
+            if e[0] in TRIS[f] and e[1] in TRIS[f]:
+                for g in EFACES[e]:
+                    if g == f: continue
+                    if g not in col: col[g] = 1 - col[f]; todo.append(g)
+                    assert col[g] != col[f], "not two-colourable"
+    return [col[f] for f in range(len(TRIS))]
 
 
 COLOUR = _painted()
 
 
-CAM, SCALE = 4.2, 190.0                 # camera distance (radii), half pixels per unit at the centre
+CAM, SCALE = 4.2, (240.0 if SHAPE == "escher" else 190.0)                # camera distance (radii), half pixels per unit at the centre
 CX, CY = W, H                           # the screen centre, half pixels
 
 
