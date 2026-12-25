@@ -88,6 +88,53 @@ def inside(tops, bots, a, b):
     return out
 
 
+# ---------------------------------------------------------------- projection and lines (shared with zonepolyflat.py)
+def project_ends(A, B):
+    """A side's camera-space ends -> dict(c0, c1, X, lz, true, orig) left end first, or None."""
+    op("project")
+    def wv(P): return P[1] - (P[1] >> 3)
+    if (A[0] - wv(A) > 0 and B[0] - wv(B) > 0 or -A[0] - wv(A) > 0 and -B[0] - wv(B) > 0
+            or A[1] < NEAR and B[1] < NEAR): return None
+    true = [True, True]; P = [A, B]
+    for k in (0, 1):
+        if P[k][1] < NEAR:
+            o = P[1 - k]; P[k] = M.toward(P[k], o, NEAR - P[k][1], o[1] - P[k][1]); P[k] = (P[k][0], NEAR); true[k] = False
+    lz = [LOG(P[k][1]) for k in (0, 1)]
+    mz = [EXP(lz[k] + LM) for k in (0, 1)]
+    for sg in (1, -1):
+        S = [s16(sg * P[k][0] - mz[k]) for k in (0, 1)]
+        if S[0] > 0 and S[1] > 0: return None
+        for k in (0, 1):
+            if S[k] > 0:
+                P[k] = M.toward(P[k], P[1 - k], S[k], (S[k] - S[1 - k]) & 0xFFFF); true[k] = False
+                lz[k] = LOG(P[k][1]); mz[k] = EXP(lz[k] + LM)
+    X = []
+    for k in (0, 1):
+        c = P[k][0]
+        v = EXP(LOG(abs(c)) - lz[k] + LX) if c else 0
+        X.append(X0 - v if c < 0 else X0 + v)
+    o = (0, 1) if X[0] <= X[1] else (1, 0)
+    X = [X[k] for k in o]
+    return dict(c0=(X[0] + 7) >> 4, c1=(X[1] + 7) >> 4, X=X, lz=[lz[k] for k in o], true=[true[k] for k in o], orig=o)
+
+
+def y_end(p, e, Ld):
+    """Y256 of a height (its (log |eye - h|, eye below, eye at)) at end e of projected side p."""
+    L, neg, zero = Ld
+    if zero: return Y0
+    v = EXP24(L - p["lz"][e] + LY); return Y0 - v if neg else Y0 + v
+
+
+def make_line(p, ya, yb):
+    Xa, Xb = p["X"]; c0 = p["c0"]; dy = yb - ya
+    if Xb == Xa or dy == 0: return (c0, ya, 0)
+    op("line")
+    ls = LOG24(abs(dy)) + 1024 - LOG(Xb - Xa)
+    st = sexp24(dy < 0, ls)
+    off = 16 * c0 + 8 - Xa
+    return (c0, ya + (sexp24(dy < 0, ls + LOG(off) - 1024) if off > 0 else 0), st)
+
+
 # ---------------------------------------------------------------- one frame
 def render(px, pz, a, eyh, stats=None):
     OPS.clear()
@@ -102,65 +149,18 @@ def render(px, pz, a, eyh, stats=None):
 
     proj = {}
     def project(z, s):
-        """(c0, c1, X, lz, true, ends' (i, j)) of zone z's side s, left end first; or None."""
-        if (z, s) in proj: return proj[(z, s)]
-        ax, pos, a0, a1 = ZP.SIDES[z][s][:4]
-        e = [(pos, a0), (pos, a1)] if ax == "x" else [(a0, pos), (a1, pos)]
-        op("project")
-        A, B = M.corner(tabs, *e[0]), M.corner(tabs, *e[1])
-        def wv(P): return P[1] - (P[1] >> 3)
-        r = None
-        if not (A[0] - wv(A) > 0 and B[0] - wv(B) > 0 or -A[0] - wv(A) > 0 and -B[0] - wv(B) > 0
-                or A[1] < NEAR and B[1] < NEAR):
-            true = [True, True]; P = [A, B]
-            for k in (0, 1):
-                if P[k][1] < NEAR:
-                    o = P[1 - k]; P[k] = M.toward(P[k], o, NEAR - P[k][1], o[1] - P[k][1]); P[k] = (P[k][0], NEAR); true[k] = False
-            lz = [LOG(P[k][1]) for k in (0, 1)]
-            mz = [EXP(lz[k] + LM) for k in (0, 1)]
-            gone = False
-            for sg in (1, -1):
-                S = [s16(sg * P[k][0] - mz[k]) for k in (0, 1)]
-                if S[0] > 0 and S[1] > 0: gone = True; break
-                for k in (0, 1):
-                    if S[k] > 0:
-                        P[k] = M.toward(P[k], P[1 - k], S[k], (S[k] - S[1 - k]) & 0xFFFF); true[k] = False
-                        lz[k] = LOG(P[k][1]); mz[k] = EXP(lz[k] + LM)
-            if not gone:
-                X = []
-                for k in (0, 1):
-                    c = P[k][0]
-                    v = EXP(LOG(abs(c)) - lz[k] + LX) if c else 0
-                    X.append(X0 - v if c < 0 else X0 + v)
-                o = (0, 1) if X[0] <= X[1] else (1, 0)
-                X = [X[k] for k in o]; lz = [lz[k] for k in o]; true = [true[k] for k in o]
-                c0, c1 = max(0, (X[0] + 7) >> 4), min(W, (X[1] + 7) >> 4)
-                r = dict(c0=(X[0] + 7) >> 4, c1=(X[1] + 7) >> 4, cc0=c0, cc1=c1, X=X, lz=lz, true=true, ends=[e[k] for k in o],
-                         lines={}, Y={})
-        proj[(z, s)] = r
-        return r
+        if (z, s) not in proj:
+            ax, pos, a0, a1 = ZP.SIDES[z][s][:4]
+            e = [(pos, a0), (pos, a1)] if ax == "x" else [(a0, pos), (a1, pos)]
+            r = project_ends(M.corner(tabs, *e[0]), M.corner(tabs, *e[1]))
+            if r is not None: r.update(ends=[e[k] for k in r["orig"]], lines={})
+            proj[(z, s)] = r
+        return proj[(z, s)]
 
-    def Yat(p, e, h):
-        if (e, h) not in p["Y"]:
-            L, neg, zero = LDH[h]
-            if zero: p["Y"][(e, h)] = Y0
-            else: v = EXP24(L - p["lz"][e] + LY); p["Y"][(e, h)] = Y0 - v if neg else Y0 + v
-        return p["Y"][(e, h)]
+    def Yat(p, e, h): return y_end(p, e, LDH[h])
 
     def line(p, h):
-        """The column line of height h on projected side p: (c0, y at c0, step)."""
-        if h not in p["lines"]:
-            ya, yb = Yat(p, 0, h), Yat(p, 1, h)
-            Xa, Xb = p["X"]
-            c0 = p["c0"]; dy = yb - ya
-            if Xb == Xa or dy == 0: L = (c0, ya, 0)
-            else:
-                op("line")
-                ls = LOG24(abs(dy)) + 1024 - LOG(Xb - Xa)
-                st = sexp24(dy < 0, ls)
-                off = 16 * c0 + 8 - Xa
-                L = (c0, ya + (sexp24(dy < 0, ls + LOG(off) - 1024) if off > 0 else 0), st)
-            p["lines"][h] = L
+        if h not in p["lines"]: p["lines"][h] = make_line(p, Yat(p, 0, h), Yat(p, 1, h))
         return p["lines"][h]
 
     def toggles(pieces):
