@@ -67,7 +67,7 @@ def render(px, pz, a, eyh, stats=None):
     def T(c, v): tog[min(max((v + 2) >> 2, 0), H), c] ^= True; op("toggle")
 
     tb = TREEB[z0]
-    screen = {c: (0, 4 * H) for c in range(W)}
+    screen = {c: (0, 4 * H - 1) for c in range(W)}                  # (255: the same rows as 256, and a byte)
     stack = []
     o = 0
     while o < len(tb):
