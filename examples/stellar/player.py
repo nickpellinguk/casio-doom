@@ -26,8 +26,8 @@ from asm import Asm, CMD, DAT
 FB, ROWHI, BITY, MODE_ = FL.FB, FL.ROWHI, FL.BITY, FL.MODE_
 CODE = 0x8000
 FTAB = 0xA800                    # frame addresses: low bytes, then high bytes a page later
-PT = 0x4800                      # the slots: x, 0, y, 0 each
-EL, ELN, FRN = 0x4900, 0x4A00, 0x4A01   # the edge list (2 bytes each); its length; the frame number
+PT = 0x4800                      # the slots: x, 0, y, 0 each (128: two pages)
+EL, ELN, FRN = 0x4A00, 0x4C00, 0x4C01   # the edge list (2 bytes each, two pages); its length; the frame number
 DELAY = 0                        # extra wait per frame (units of 256 short loops)
 
 
@@ -42,16 +42,17 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.sb(0x47, 1); a.jmp("clr", cc="NZ")
     a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp("clb", cc="NZ")
     a.ldw(2, PT - 1)                                          # the slots' zero bytes
-    for _ in range(32): a.stm(0x70, 0x77, ireg=2)
+    for _ in range(64): a.stm(0x70, 0x77, ireg=2)
     a.ldw(2, ELN); a.st_imm(2, 0, "w")
     a.ldw(2, FRN); a.st_imm(2, first, "w")                  # the frame number (RAM: the screen pass uses $31)
     a.label("A")
     a.ldw(2, FRN); a.ld_io(0x31, 2, 0)
     a.ldw(0, FTAB); a.ld_ro(0x40, 0x31); a.ld(0x78, (FTAB >> 8) + 1); a.ld_ro(0x41, 0x31)
     a.movrr0(0x39, 0x40); a.movrr0(0x21, 0x41); a.movrr(0x79, 0x21)          # I1 = the frame's bytes
-    # points: 8 mask bytes, then per set slot a delta byte or x, y
-    a.ldm(0x60, 0x67, ireg=1)
-    a.ld(0x70, 0); a.ld(0x7A, PT >> 8)                         # $70: 4 x the slot; I2 hi: the slots' page
+    # points: 16 mask bytes (two halves of 64 slots, a page each), then per set slot a delta byte or x, y
+    a.ld(0x7A, PT >> 8); a.ld(0x76, 2)                        # I2 hi: the half's page; $76: halves to go
+    a.label("ph"); a.ldm(0x60, 0x67, ireg=1)
+    a.ld(0x70, 0)                                             # $70: 4 x the slot in this half
     a.ld(0x71, 8)
     a.label("pm"); a.movrr0(0x10, 0x60); a.movrr(0x68, 0x10)  # the next mask byte -> $68, the rest down
     for k in range(7): a.movrr0(0x10, 0x61 + k); a.movrr(0x60 + k, 0x10)
@@ -71,6 +72,7 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.label("pn"); a.sb(0x70, -4 & 0xFF)
     a.sb(0x72, 1); a.jmp("pb", cc="NZ")
     a.sb(0x71, 1); a.jmp("pm", cc="NZ")
+    a.sb(0x7A, -1 & 0xFF); a.sb(0x76, 1); a.jmp("ph", cc="NZ")
     # edges: keep the masked ones (compacted in place), then append the new ones
     a.ldw(0, EL); a.ldw(2, EL - 1); a.ld(0x73, 0)             # $73: the new count
     a.ldw(2, ELN); a.ld_io(0x12, 2, 0); a.movrr(0x74, 0x12)   # $74: the old count
@@ -86,19 +88,22 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.sb(0x73, -1 & 0xFF); a.sb(0x74, 1); a.jmp("enl", cc="NZ")
     a.label("ed"); a.movrr0(0x33, 0x73); a.ldw(2, ELN); a.st_io(0x33, 2, 0)
     # draw: per edge its ends, then the walker (it keeps bank-0 $30-$37)
-    a.ld0(0x32, 0); a.an0(0x33, 0xFF); a.jmp("fill", cc="NZ", neg=True)
-    a.label("dl")                                             # the edge: (4 a | double, 4 b)
-    a.movrr(0x59, 0x32); a.movrr0(0x39, 0x59); a.ld(0x79, EL >> 8); a.ldm_io(0x34, 0x35, 1, 0)
+    a.ld0(0x32, 0); a.ld0(0x37, EL >> 8); a.an0(0x33, 0xFF); a.jmp("fill", cc="NZ", neg=True)
+    a.label("dl")                                             # the edge (bank 0 $37:$32): (2 a | double, 2 b)
+    a.movrr(0x59, 0x32); a.movrr0(0x39, 0x59); a.movrr(0x79, 0x37); a.ldm_io(0x34, 0x35, 1, 0)
     a.movrr(MODE_, 0x34); a.an(MODE_, 1)                      # 1: a line
-    a.movrr(0x59, 0x34); a.an(0x59, 0xFC); a.movrr0(0x39, 0x59); a.ld(0x79, PT >> 8)
-    a.ldm_io(0x18, 0x1B, 1, 0)                                # A: x, 0, y, 0
-    a.movrr(0x59, 0x35); a.movrr0(0x39, 0x59); a.ldm_io(0x1C, 0x1F, 1, 0)   # B
+    def slot(src, dst, k):                                    # I1 = PT + 4 slot: 2 slot doubled, its top bit the page
+        a.movrr(0x59, src); a.an(0x59, 0xFE); a.ld(0x79, PT >> 8); a.biu(0x59)
+        a.jmp(f"dp{k}", cc="C", neg=True); a.ld(0x79, (PT >> 8) + 1)
+        a.label(f"dp{k}"); a.movrr0(0x39, 0x59); a.ldm_io(dst, dst + 3, 1, 0)
+    slot(0x34, 0x18, 0)                                       # A: x, 0, y, 0
+    slot(0x35, 0x1C, 1)                                       # B
     a.an(MODE_, 0xFF); a.jmp("dw", cc="NZ")                   # a boundary: B below A -> one column right
     a.movrr(0x46, 0x1A); a.subrr(0x46, 0x1E); a.jmp("dw", cc="C", neg=True)
     a.ad(0x18, 1); a.ad(0x1C, 1)
     a.label("dw"); a.label("dsw"); a.cal("sw"); a.label("dr")
-    a.ad(0x32, 2)
-    a.movrr(0x59, 0x33); a.sb(0x59, 1); a.movrr0(0x33, 0x59); a.jmp("dl", cc="NZ")
+    a.ad(0x32, 2); a.an0(0x32, 0xFF); a.jmp("dq", cc="NZ"); a.ad(0x37, 1)
+    a.label("dq"); a.movrr(0x59, 0x33); a.sb(0x59, 1); a.movrr0(0x33, 0x59); a.jmp("dl", cc="NZ")
     # the screen: the docking game's pass (fill by a running xor, write, clear)
     a.label("fill")
     a.ldm_fill(0x70, 0x77, 0)

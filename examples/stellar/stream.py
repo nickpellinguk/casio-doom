@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The stellated dodecahedron's recording: model.py's frames as a stream of point and edge changes.
+"""The stellar demo's recording: model.py's frames as a stream of point and edge changes.
 
-The player keeps 64 point slots (4 bytes each: x, 0, y, 0, as the edge walker takes an end) and a
-list of edges (two bytes each: 4 slot a, plus 1 for a double edge, then 4 slot b). A frame is:
-  8 bytes   a mask of the slots that change, slot 0 in the top bit of the first byte;
-            per set slot: 1sss dddd = a delta (dx = sss - 4, dy = dddd - 8), else x, y absolute;
+The player keeps 128 point slots (4 bytes each: x, 0, y, 0, as the edge walker takes an end) and a
+list of up to 255 edges (two bytes each: 2 slot a, plus 1 for a double edge, then 2 slot b). A frame is:
+  per half of the slots (0-63, then 64-127): 8 bytes, a mask of its slots that change (its first
+            slot in the top bit of the first byte); then per set slot: 1sss dddd = a delta
+            (dx = sss - 4, dy = dddd - 8), else x, y absolute;
   k bytes   a mask over the last frame's edges (k = ceil(edges / 8)): the ones kept, in order;
   1 byte    n, the new edges; then n edges, appended.
 Slots are given to point names as they appear and freed when they go. The loop: frames 0 .. NF - 1
@@ -16,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model as M
 
-NSLOT = 64
+NSLOT = 128
 
 
 def slots_for(frames):
@@ -38,7 +39,7 @@ def encode(frames):
     val, prev_edges, blobs = [None] * NSLOT, [], []
     for n, i in enumerate(order):
         pts, edges = frames[i]; s = sl[i]
-        mask, body = [0] * 8, bytearray()
+        mask, body = [0] * 16, [bytearray(), bytearray()]   # per half of the slots
         for k, slot in sorted(s.items(), key=lambda t: t[1]):
             x, y = pts[k]
             if val[slot] == (x, y): continue
@@ -47,18 +48,18 @@ def encode(frames):
             if not mask[slot >> 3] & (0x80 >> (slot & 7)): continue
             k = next(k for k, v in s.items() if v == slot); x, y = pts[k]
             if val[slot] is not None and -4 <= x - val[slot][0] <= 3 and -8 <= y - val[slot][1] <= 7:
-                body.append(0x80 | (x - val[slot][0] + 4) << 4 | (y - val[slot][1] + 8))
-            else: body += bytes([x, y])
+                body[slot >> 6].append(0x80 | (x - val[slot][0] + 4) << 4 | (y - val[slot][1] + 8))
+            else: body[slot >> 6] += bytes([x, y])
             val[slot] = (x, y)
         edges = [e for e in edges if e[2] == M.DOUBLE or pts[e[0]][1] != pts[e[1]][1]]   # a level boundary toggles nothing
-        es = [(4 * s[a] | (1 if st == M.DOUBLE else 0), 4 * s[b]) for a, b, st in edges]
+        es = [(2 * s[a] | (1 if st == M.DOUBLE else 0), 2 * s[b]) for a, b, st in edges]
         keep = set(es) if n < len(frames) else set()       # the loop's frame 0: every edge new, in order
         km = bytearray((len(prev_edges) + 7) // 8); kept = []
         for j, e in enumerate(prev_edges):
             if e in keep and e not in kept: km[j >> 3] |= 0x80 >> (j & 7); kept.append(e)
         new = [e for e in es if e not in kept]
-        assert len(new) < 256 and len(kept) + len(new) <= 128
-        blobs.append(bytes(mask) + bytes(body) + bytes(km) + bytes([len(new)]) + b"".join(bytes(e) for e in new))
+        assert len(kept) + len(new) <= 255
+        blobs.append(bytes(mask[:8]) + body[0] + bytes(mask[8:]) + body[1] + bytes(km) + bytes([len(new)]) + b"".join(bytes(e) for e in new))
         prev_edges = kept + new
     return blobs
 
@@ -67,12 +68,14 @@ def decode(blobs, loop_to=1):
     """The player's arithmetic: per blob, ({slot: (x, y)}, [(slot a, slot b, style)]), as it draws."""
     val, edges, out = [(0, 0)] * NSLOT, [], []
     for d in blobs:
-        p = 8
-        for slot in range(NSLOT):
-            if d[slot >> 3] & (0x80 >> (slot & 7)):
-                b = d[p]; p += 1
-                if b & 0x80: val[slot] = (val[slot][0] + (b >> 4 & 7) - 4, val[slot][1] + (b & 15) - 8)
-                else: val[slot] = (b, d[p]); p += 1
+        p = 0
+        for half in (0, 1):                            # 8 mask bytes, then that half's slots
+            m = d[p:p + 8]; p += 8
+            for slot in range(64 * half, 64 * half + 64):
+                if m[(slot & 63) >> 3] & (0x80 >> (slot & 7)):
+                    b = d[p]; p += 1
+                    if b & 0x80: val[slot] = (val[slot][0] + (b >> 4 & 7) - 4, val[slot][1] + (b & 15) - 8)
+                    else: val[slot] = (b, d[p]); p += 1
         kept = []
         for j, e in enumerate(edges):
             if d[p + (j >> 3)] & (0x80 >> (j & 7)): kept.append(e)
@@ -81,7 +84,7 @@ def decode(blobs, loop_to=1):
         edges = kept + [(d[p + 2 * k], d[p + 2 * k + 1]) for k in range(n)]
         assert p + 2 * n == len(d)
         pts = dict(enumerate(val))
-        out.append((pts, [(a >> 2, b >> 2, M.DOUBLE if a & 1 else M.SINGLE) for a, b in edges]))
+        out.append((pts, [(a >> 1, b >> 1, M.DOUBLE if a & 1 else M.SINGLE) for a, b in edges]))
     return out
 
 
