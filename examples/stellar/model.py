@@ -22,6 +22,8 @@ The calculator's side (rasterise(), integer, as the native player will do it):
 """
 import math, os, sys
 import numpy as np
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "space"))
+import solid as SD                        # the docking game's edge-flag rasteriser
 
 W, H = 96, 64
 SINGLE, DOUBLE = 1, 2
@@ -163,34 +165,41 @@ def scene(t):
             if c1 == c2: continue                                         # the same face both sides
             for t_, n_ in ((t0, n0), (t1, n1)):
                 points[n_] = tuple(p + t_ * (q - p))
-            edges.append((n0, n1, SINGLE if k1 != k2 else DOUBLE))
+            if k1 == k2: edges.append((n0, n1, DOUBLE))
+            elif k1: edges.append((n0, n1, SINGLE))                      # oriented: black on the left normal's side
+            else: edges.append((n1, n0, SINGLE))
     return points, edges
 
 
 # ---------------------------------------------------------------- the calculator's side
 def quant(points):
-    return {k: (min(2 * W - 1, max(0, int(round(x)))), min(2 * H - 1, max(0, int(round(y))))) for k, (x, y) in points.items()}
+    """Whole pixels (the half-pixel scene rounded), on screen."""
+    return {k: (min(W - 1, max(0, int(round(x / 2 - 0.5)))), min(H - 1, max(0, int(round(y / 2 - 0.5)))))
+            for k, (x, y) in points.items()}
+
+
+class Flags:
+    """The flag buffer, as the docking game's (solid.py): tog(r, x); col0 for runs off the left."""
+    def __init__(self): self.f = np.zeros((H, W + 2), np.uint8)
+    def tog(self, r, x):
+        if 0 <= r < H and x <= W - 1: self.f[r, max(0, x)] ^= 1
+    def col0(self, r0, r1): self.f[r0:r1, 0] ^= 1
 
 
 def rasterise(points, edges):
-    """Integer, as the player: flags, then the XOR fill along each row. points: half-pixel ints."""
-    fl = np.zeros((H, W + 1), np.uint8)
+    """The docking game's edge rasteriser (examples/space/solid.py, Bresenham rows from the top
+    vertex): SINGLE = a black face's boundary, A -> B with the face on the left normal's side, so it
+    moves one column right when the face is to its left (the fill then covers the edge's pixels);
+    DOUBLE = a one-pixel line. Then the row XOR."""
+    fl = Flags()
     for a, b, style in edges:
-        (x0, y0), (x1, y1) = points[a], points[b]
-        if y0 > y1: x0, y0, x1, y1 = x1, y1, x0, y0
+        A, B = points[a], points[b]
         if style == SINGLE:
-            for r in range((y0 + 1) // 2, (y1 + 1) // 2):           # rows whose centre 2r+1 is in [y0, y1)
-                yc = 2 * r + 1
-                x = x0 + ((x1 - x0) * (yc - y0) * 2 + (y1 - y0)) // (2 * (y1 - y0))   # nearest, half pixels
-                c = min(W, max(0, (x + 1) // 2))                        # the column whose left side is nearest
-                fl[r, c] ^= 1
-        else:
-            for r in range((y0 + 1) // 2, (y1 + 1) // 2):           # the same rows as a single edge (half open)
-                ya, yb = max(y0, 2 * r), min(y1, 2 * r + 2)
-                xa = x0 + (x1 - x0) * (ya - y0) // (y1 - y0); xb = x0 + (x1 - x0) * (yb - y0) // (y1 - y0)
-                c0, c1 = sorted((xa // 2, xb // 2))
-                fl[r, max(0, min(W, c0))] ^= 1; fl[r, max(0, min(W, c1 + 1))] ^= 1
-    return (np.cumsum(fl, 1)[:, :W] & 1).astype(bool)
+            if B[1] > A[1]: A, B = (A[0] + 1, A[1]), (B[0] + 1, B[1])
+            SD.boundary(fl, A, B)
+        else: SD.line(fl, A, B)
+    f = fl.f
+    return (np.cumsum(f, 1)[:, :W] & 1).astype(bool)
 
 
 def frames(n=NF):
