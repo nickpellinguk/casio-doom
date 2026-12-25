@@ -94,9 +94,10 @@ def render(px, pz, a, eyh, stats=None):
 
     def yh(p, k, h): return y4(PI.y_end(p, k, LDH[h]))        # a height id's y at end k (uncached)
 
-    def quad(p, lo, hi):
+    def quad(p, lo, hi, lo1=None, hi1=None):          # (a ramp's faces: other slots at end 1)
         xa, xb = p["X"]
-        return [(xa, y(p, 0, hi)), (xb, y(p, 1, hi)), (xb, y(p, 1, lo)), (xa, y(p, 0, lo))]
+        if lo1 is None: lo1, hi1 = lo, hi
+        return [(xa, y(p, 0, hi)), (xb, y(p, 1, hi1)), (xb, y(p, 1, lo1)), (xa, y(p, 0, lo))]
 
     def T(c, v): tog[min(max((v + 2) >> 2, 0), H), c] ^= True; op("toggle")
 
@@ -126,8 +127,8 @@ def render(px, pz, a, eyh, stats=None):
             if p is None: continue
             ax, pos, E0, E1, a0, a1, hs, opn, faces, creases, ends = SIDEP[g]
             if p["X"][1] > p["X"][0]:
-                for l, h in faces:
-                    for c, (lo, hi) in cut(to_byte(quad(p, l, h)), win).items(): T(c, lo); T(c, hi)
+                for f in faces:
+                    for c, (lo, hi) in cut(to_byte(quad(p, *f)), win).items(): T(c, lo); T(c, hi)
                 for sl, cond in creases:
                     hgt = M.HEIGHTS[hs[sl]]
                     if cond == 1 and not hgt >= eyh or cond == 2 and not hgt <= eyh: continue

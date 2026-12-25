@@ -60,15 +60,24 @@ def sides_of(z):
 SIDES = [sides_of(z) for z in range(len(ZONES))]
 
 
-def heights(z):
-    i0, j0 = ZONES[z][:2]; return CELLS[(i0, j0)]
+def heights(z, pt=None):
+    """Zone z's (floor, ceiling); a ramp's at the point pt (x, z), else at its middle."""
+    i0, j0, i1, j1 = ZONES[z]
+    if pt is None: pt = ((i0 + i1 + 1) / 2, (j0 + j1 + 1) / 2)
+    return D.hat(CELLS[(i0, j0)], *pt)
 
 
-def faces(z, far):
-    """White height ranges of a side, and its opening (lo, hi) or None."""
-    fl, ce = heights(z)
+def side_pt(sd, k):
+    """A side's end 0 (a0), end 1 (a1) or middle (k = 0.5) as a point (x, z)."""
+    ax, pos, a0, a1 = sd[:4]; a = a0 + k * (a1 - a0)
+    return (pos, a) if ax == "x" else (a, pos)
+
+
+def faces(z, far, pt=None):
+    """White height ranges of a side (at the point pt for ramps), and its opening (lo, hi) or None."""
+    fl, ce = heights(z, pt)
     if far is None: return [(fl, ce)], None
-    bf, bc = heights(far)
+    bf, bc = heights(far, pt)
     lo, hi = max(fl, bf), min(ce, bc)
     if lo >= hi: return [(fl, ce)], None
     out = []
@@ -104,14 +113,14 @@ def build_tree(z, step=0.5, rays=360):
                     s, t = exit_side(zz, x, y, dx, dz)
                     tree[chain].add(s)
                     far = SIDES[zz][s][5]
-                    if faces(zz, far)[1] is None: break
+                    if faces(zz, far, side_pt(SIDES[zz][s], 0.5))[1] is None: break
                     chain += (s,); x, y = x + dx * t, y + dz * t
                     x += dx * 1e-9; y += dz * 1e-9; zz = far
     return dict(tree)
 
 
 def trees():
-    path = os.path.join(HERE, "__pycache__", "zoneportal_trees.npy")
+    path = os.path.join(HERE, "__pycache__", "zoneportal_trees%s.npy" % ("_ramps" if D.RAMPS else ""))
     if not hasattr(trees, "T"):
         if os.path.exists(path) and os.path.getmtime(path) > os.path.getmtime(__file__):
             trees.T = list(np.load(path, allow_pickle=True))

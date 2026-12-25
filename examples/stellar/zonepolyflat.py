@@ -42,28 +42,34 @@ for z in range(len(ZP.SIDES)):
 
 def side_bytes(z, s):
     ax, pos, a0, a1, sgn, far = ZP.SIDES[z][s]
-    wr, opening = ZP.faces(z, far)
-    fl, ce = ZP.heights(z)
+    sd = ZP.SIDES[z][s]
+    P0, P1 = ZP.side_pt(sd, 0), ZP.side_pt(sd, 1)
+    (wr, opening), (wr1, op1) = ZP.faces(z, far, P0), ZP.faces(z, far, P1)
+    assert len(wr) == len(wr1) and (opening is None) == (op1 is None), (z, s)
+    assert opening is None or [hq(v) for v in opening] == [hq(v) for v in op1], (z, s)
+    fl, ce = ZP.heights(z, P0)
     hs = []
     def slot(h):
         k = HID[hq(h)]
         if k not in hs: hs.append(k)
         return hs.index(k)
     e = [(pos, a0), (pos, a1)] if ax == "x" else [(a0, pos), (a1, pos)]
-    faces = [(slot(l), slot(h)) for l, h in wr]
+    if D.RAMPS: faces = [(slot(l), slot(h), slot(l1), slot(h1)) for (l, h), (l1, h1) in zip(wr, wr1)]
+    else: faces = [(slot(l), slot(h)) for l, h in wr]
     op_ = (slot(opening[0]), slot(opening[1])) if opening else (0xFF, 0xFF)
     cr = []
     if opening is not None:
-        bf, bc = ZP.heights(far)
+        bf, bc = ZP.heights(far, P0)
         for c, h, k in ((bf > fl, bf, 1), (bf < fl, fl, 0), (bc < ce, bc, 2), (bc > ce, ce, 0)):
             if c: cr.append((slot(h), k))
     ends = []
-    for lo_end in (True, False):
+    for lo_end, wre, Pe in ((True, wr, P0), (False, wr1, P1)):
         aend = a0 - 1 if lo_end else a1
         fr, bk = ZP.unit_front_back(ax, pos, aend, sgn)
+        fr, bk = D.hat(fr, *Pe), D.hat(bk, *Pe)
         share = ZW.white_ranges(fr, bk) if fr is not None and fr != bk else []
         cuts = []
-        for l, h in wr:
+        for l, h in wre:
             cc = [(l, h)]
             for sl, sh in share:
                 cc = [q for (u, v) in cc for q in ((u, min(v, sl)), (max(u, sh), v)) if q[1] > q[0]]
@@ -167,7 +173,10 @@ def parse_side(b):
     def pairs():
         nonlocal o
         n = b[o]; o += 1; r = [(b[o + 2 * k], b[o + 2 * k + 1]) for k in range(n)]; o += 2 * n; return r
-    faces, creases = pairs(), pairs()
+    if D.RAMPS:
+        n = b[o]; o += 1; faces = [tuple(b[o + 4 * k:o + 4 * k + 4]) for k in range(n)]; o += 4 * n
+        creases = pairs()
+    else: faces, creases = pairs(), pairs()
     ends = [pairs(), pairs()]
     return ax, pos, (i0 // 3, j0 // 3), (i1 // 3, j1 // 3), a0, a1, hs, opn, faces, creases, ends
 

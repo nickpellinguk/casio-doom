@@ -80,7 +80,7 @@ def sexp(neg, L): v = EXP(L); return -v if neg else v
 
 
 # ---------------------------------------------------------------- offline data
-HEIGHTS = sorted({round(256 * h) for fc in D.CELLS.values() for h in fc})
+HEIGHTS = sorted({round(256 * h) for h in D.all_heights(D.CELLS)})
 HID = {h: k for k, h in enumerate(HEIGHTS)}
 
 
@@ -119,7 +119,7 @@ def item_records():
     return recs
 
 
-RECS = item_records()
+RECS = item_records() if not D.RAMPS else []     # (the column renderer: steps only)
 
 
 # ---------------------------------------------------------------- one frame
