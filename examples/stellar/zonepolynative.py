@@ -218,3 +218,205 @@ def test_walk(ts):
 
 if __name__ == "__main__" and sys.argv[1:2] == ["walk"]:
     test_walk([0.0, 0.3, 0.37, 0.5, 0.52, 0.85])
+
+
+# ---------------------------------------------------------------- stage 2: line values, division, two-line clipping
+EV = 0x5290                      # RAM: +0 P, +2 Q, +4 best (BEST); +8 T1, +10 T2, +12 B1, +14 B2, +16 U, +18 LO, +20 OUTP
+EP, EQ, EB, ET1, ET2, EB1, EB2, EU, ELO, EOUT = (EV + k for k in (0, 2, 4, 8, 10, 12, 14, 16, 18, 20))
+CA_, CB_, NU, NL, CE_, XC = 0x68, 0x69, 0x6B, 0x6C, 0x67, 0x6D     # bank 1: a, b, next top/bottom change, e, c
+PS, PE = 0x4E, 0x4F                                                # bank 1: a piece's start, end
+from zonenative import add24, sub24, mov24, ld24, neg24, jneg24, jzero24
+
+
+def ld_ptr(a, r, adr): a.ldw(0, adr); a.ldm(r, r + 1, ireg=0, bank1=True)        # bank-1 pair <- RAM
+def st_ptr(a, r, adr): a.ldw(0, adr - 1); a.stm(r, r + 1, ireg=0, bank1=True)    # RAM <- bank-1 pair
+def cp_ptr(a, dst, src): ld_ptr(a, 0x6E, src); st_ptr(a, 0x6E, dst)
+def b1add(a, d, s_): a.movrr0(0x1C, s_); a.addrr(d, 0x1C)                         # bank-1 d += bank-1 s
+def b1sub(a, d, s_): a.movrr0(0x1C, s_); a.subrr(d, 0x1C)
+
+
+def b1min_(a, d, s_):                            # bank-1 d = min(d, s) (unsigned)
+    t = L("mi"); b1(a, 0x57, s_); a.movrr0(0x1C, d); a.subrr(0x57, 0x1C); a.jmp(t, cc="C", neg=True)
+    b1(a, d, s_); a.label(t)                    # (s - d borrows: s < d)
+
+
+def jpos24(a, r, yes):                           # r > 0 (signed 24)
+    no = L("p3"); jneg24(a, r, no); jzero24(a, r, no); a.jmp(yes); a.label(no)
+
+
+def emit_val(a):
+    """VAL: bank-0 $00..$02 = y0 + k st of the line at bank-1 $6E:$6F, k = c ($6D) - c0;
+    $04..$06 = st. (Uses $08..$0E, $44..$46, $5E, I0.)"""
+    a.label("VAL")
+    a.movrr0(0x38, 0x6E); a.movrr0(0x1D, 0x6F); a.movrr(0x78, 0x1D); a.ldm(0x08, 0x0E, ireg=0, bank1=False)
+    mov24(a, 0x04, 0x0C)
+    b1(a, 0x5E, XC); a.subrr(0x5E, 0x08)
+    for r in range(3): a.movrr(0x44 + r, 0x09 + r)
+    for i in range(7):
+        sk = L("vb"); a.bit_i(0x5E, 1 << i); a.jmp(sk, cc="NZ"); a.addm(0x44, 0x0C, 3); a.label(sk)
+        if i < 6: a.clc(); a.roum(0x0C, 0x0E)
+    for r in range(3): a.movrr0(r, 0x44 + r)
+    a.rtn()
+
+
+def emit_div(a):
+    """DIV: bank-1 $4C = min(d // g, cap): d bank-1 $48..$4A (>= 0), g bank-0 $09..$0B (> 0), cap $4D."""
+    a.label("DIV")
+    a.ld(0x4B, 0); a.ld0(0x08, 0); a.ld(0x4C, 0xFF)
+    big = L("dv"); a.tsbm(0x48, 0x08, 4); a.jmp(big, cc="C", neg=True)              # d >= 256 g
+    a.ld(0x4C, 0)
+    for i in range(8):
+        sk = L("db"); a.clc(); a.rodm(0x0B, 0x08); a.biu(0x4C)
+        a.tsbm(0x48, 0x08, 4); a.jmp(sk, cc="C"); a.subm(0x48, 0x08, 4); a.sb(0x4C, 0xFF); a.label(sk)
+    a.label(big); b1min_(a, 0x4C, 0x4D); a.rtn()
+
+
+def div_q1(a, dreg, greg, cap_end):
+    """bank-1 $57 = c + min(d // g, cap_end - c) + 1 (d bank-0 24-bit dreg >= 0, g greg > 0)."""
+    for r in range(3): a.movrr(0x48 + r, dreg + r)
+    for r in range(3): a.movrr(0x57, greg + r); a.movrr0(0x09 + r, 0x57)
+    b1(a, 0x4D, cap_end); b1sub(a, 0x4D, XC); a.cal("DIV")
+    b1(a, 0x57, 0x4C); b1add(a, 0x57, XC); a.sb(0x57, 0xFF)
+
+
+def emit_best(a, upper):
+    """BESTU / BESTL: of lines P, Q (Q's high byte 0: none) at column c, the highest (lowest) by value, then
+    by slope -> EB; bank-1 $6A = the first column where the other passes it, or b."""
+    a.label("BESTU" if upper else "BESTL")
+    def load(ptr, v, st):
+        ld_ptr(a, 0x6E, ptr); a.cal("VAL"); mov24(a, v, 0x00); mov24(a, st, 0x04)
+        if not upper: neg24(a, v); neg24(a, st)
+    never = L("nv")
+    load(EP, 0x10, 0x14)
+    ld_ptr(a, 0x6E, EQ); a.an(0x6F, 0xFF); a.jmp(never, cc="NZ", neg=True)
+    load(EQ, 0x18, 0x20)
+    qb, keep, tie = L("qb"), L("kp"), L("ti")
+    mov24(a, 0x24, 0x18); sub24(a, 0x24, 0x10); jneg24(a, 0x24, keep); jzero24(a, 0x24, tie); a.jmp(qb)
+    a.label(tie); mov24(a, 0x24, 0x20); sub24(a, 0x24, 0x14); jpos24(a, 0x24, qb); a.jmp(keep)
+    a.label(qb)                                                                    # Q is the best: swap
+    for x, y in ((0x10, 0x18), (0x14, 0x20)): mov24(a, 0x28, x); mov24(a, x, y); mov24(a, y, 0x28)
+    ld_ptr(a, 0x60, EP); ld_ptr(a, 0x62, EQ); st_ptr(a, 0x62, EP); st_ptr(a, 0x60, EQ)
+    a.label(keep)
+    mov24(a, 0x24, 0x20); sub24(a, 0x24, 0x14); pas = L("ps"); jpos24(a, 0x24, pas); a.jmp(never)
+    a.label(pas)                                                                   # g > 0: d = vbest - vother
+    mov24(a, 0x28, 0x10); sub24(a, 0x28, 0x18)
+    div_q1(a, 0x28, 0x24, CB_); b1(a, 0x6A, 0x57); b1min_(a, 0x6A, CB_)
+    cp_ptr(a, EB, EP); a.rtn()
+    a.label(never); cp_ptr(a, EB, EP); b1(a, 0x6A, CB_); a.rtn()
+
+
+def emit_piece(a):
+    """PIECE: of columns [c, e) ($6D, $67) with top line U and bottom line LO, the columns where U < LO,
+    appended (s, e, U, LO) at OUTP (within one page)."""
+    a.label("PIECE")
+    ld_ptr(a, 0x6E, ELO); a.cal("VAL"); mov24(a, 0x10, 0x00); mov24(a, 0x14, 0x04)
+    ld_ptr(a, 0x6E, EU); a.cal("VAL")
+    mov24(a, 0x18, 0x10); sub24(a, 0x18, 0x00)                                     # d = lo - u at c
+    mov24(a, 0x20, 0x14); sub24(a, 0x20, 0x04)                                     # g = st lo - st u
+    b1(a, PS, XC); b1(a, PE, CE_)
+    gz, gn, put = L("gz"), L("gn"), L("pu")
+    jzero24(a, 0x20, gz); jneg24(a, 0x20, gn)
+    jpos24(a, 0x18, put)                                                           # g > 0, d <= 0: s moves
+    neg24(a, 0x18); div_q1(a, 0x18, 0x20, CE_); b1(a, PS, 0x57); a.jmp(put)
+    a.label(gn); jpos24(a, 0x18, gn + "d"); a.rtn()                                # g < 0: e moves
+    a.label(gn + "d"); ld24(a, 0x28, 1); sub24(a, 0x18, 0x28); neg24(a, 0x20)
+    div_q1(a, 0x18, 0x20, CE_); b1(a, PE, 0x57); b1min_(a, PE, CE_); a.jmp(put)
+    a.label(gz); jpos24(a, 0x18, put); a.rtn()
+    a.label(put)                                                                   # e > s?
+    b1(a, 0x57, PS); a.movrr0(0x1C, PE); a.subrr(0x57, 0x1C); a.jmp(put + "y", cc="C"); a.rtn()
+    a.label(put + "y")
+    ld_ptr(a, 0x60, EOUT); ld_ptr(a, 0x62, EU); ld_ptr(a, 0x64, ELO)
+    a.movrr0(0x38, 0x60); a.movrr0(0x1D, 0x61); a.movrr(0x78, 0x1D)
+    for k, r in enumerate((PS, PE, 0x62, 0x63, 0x64, 0x65)): a.movrr0(0x1D, r); a.st_io(0x1D, 0, k)
+    a.sb(0x60, 0xFA); st_ptr(a, 0x60, EOUT); a.rtn()
+
+
+def emit_inside(a):
+    """INSIDE: the columns of [a, b) ($68, $69) where the higher of T1, T2 is above the lower of B1, B2,
+    as pieces appended at OUTP."""
+    a.label("INSIDE")
+    b1(a, 0x57, CA_); a.movrr0(0x1C, CB_); a.subrr(0x57, 0x1C); a.jmp("IN_go", cc="C"); a.rtn()
+    a.label("IN_go"); b1(a, XC, CA_)
+    a.label("IN_t"); cp_ptr(a, EP, ET1); cp_ptr(a, EQ, ET2); a.cal("BESTU"); cp_ptr(a, EU, EB); b1(a, NU, 0x6A)
+    a.jmp("IN_bq")
+    a.label("IN_b"); cp_ptr(a, EP, EB1); cp_ptr(a, EQ, EB2); a.cal("BESTL"); cp_ptr(a, ELO, EB); b1(a, NL, 0x6A)
+    a.jmp("IN_lp")
+    a.label("IN_bq"); a.jmp("IN_b") if False else None
+    # (first time through: after the top, do the bottom)
+    a.jmp("IN_b")
+    a.label("IN_lp")
+    b1(a, CE_, NU); b1min_(a, CE_, NL)
+    a.cal("PIECE")
+    b1(a, XC, CE_)
+    b1(a, 0x57, XC); a.movrr0(0x1C, CB_); a.subrr(0x57, 0x1C); a.jmp("IN_c", cc="C"); a.rtn()   # c >= b: done
+    a.label("IN_c")
+    nt = L("nt"); b1(a, 0x57, NU); a.movrr0(0x1C, XC); a.subrr(0x57, 0x1C); a.jmp(nt, cc="NZ")
+    cp_ptr(a, EP, ET1); cp_ptr(a, EQ, ET2); a.cal("BESTU"); cp_ptr(a, EU, EB); b1(a, NU, 0x6A)
+    a.label(nt)
+    nb = L("nb"); b1(a, 0x57, NL); a.movrr0(0x1C, XC); a.subrr(0x57, 0x1C); a.jmp(nb, cc="NZ")
+    cp_ptr(a, EP, EB1); cp_ptr(a, EQ, EB2); a.cal("BESTL"); cp_ptr(a, ELO, EB); b1(a, NL, 0x6A)
+    a.label(nb); a.jmp("IN_lp")
+
+
+def emit_clip_subs(a):
+    emit_val(a); emit_div(a); emit_best(a, True); emit_best(a, False); emit_piece(a); emit_inside(a)
+
+
+def test_inside(n=32, seed=1):
+    """INSIDE on random lines against the model's inside()."""
+    import random
+    rng = random.Random(seed)
+    lines, cases, want = [], [], []
+    LADR = 0x8400
+    def mk():
+        c0 = rng.randrange(-2, 30); st = rng.choice([0, rng.randrange(-3000, 3000), rng.randrange(-60000, 60000)])
+        y0 = rng.randrange(-200000, 200000)
+        lines.append((c0, y0, st)); return LADR + 7 * (len(lines) - 1)
+    for _ in range(n):
+        t = [mk(), mk() if rng.random() < .7 else None]; b = [mk(), mk() if rng.random() < .7 else None]
+        lo = rng.randrange(30, 60); hi = rng.randrange(lo - 3, 99)
+        cases.append((lo, hi, t, b))
+        L_ = lambda p: lines[(p - LADR) // 7]
+        ins = F.inside([L_(p) for p in t if p], [L_(p) for p in b if p], lo, hi)
+        want.append([(s_, e_, u, l_) for s_, e_, u, l_ in ins])
+    blob = bytearray()
+    for c0, y0, st in lines: blob += bytes([c0 & 0xFF]) + (y0 & 0xFFFFFF).to_bytes(3, "little") + (st & 0xFFFFFF).to_bytes(3, "little")
+    cb = bytearray()
+    for lo, hi, t, b in cases:
+        for p in t + b: cb += bytes([0, 0]) if p is None else bytes([p & 0xFF, p >> 8])
+        cb += bytes([lo, hi])
+    a = Asm(CODE); a.pst("IE", 0)
+    a.label("A"); a.ldw(1, 0x8000); a.ld(0x77, n); a.ld(0x76, 0x55); a.ld(0x75, 0)
+    a.label("T")
+    a.ldm(0x70, 0x74, ireg=1, bank1=True); a.ldm(0x60, 0x62, ireg=1, bank1=True)  # T1, T2, B1 lo..; (8 bytes + a, b)
+    st_ptr(a, 0x70, ET1); st_ptr(a, 0x72, ET2)
+    b1(a, 0x6E, 0x74); b1(a, 0x6F, 0x60); st_ptr(a, 0x6E, EB1)
+    b1(a, 0x6E, 0x61); b1(a, 0x6F, 0x62); st_ptr(a, 0x6E, EB2)
+    a.ldm(CA_, CB_, ireg=1, bank1=True)
+    b1(a, 0x6E, 0x75); a.sb(0x6E, 0xFF); b1(a, 0x6F, 0x76); st_ptr(a, 0x6E, EOUT)
+    a.cal("INSIDE")
+    ld_ptr(a, 0x6E, EOUT); b1(a, 0x60, 0x75); a.movrr0(0x38, 0x60); a.movrr0(0x1D, 0x76); a.movrr(0x78, 0x1D)
+    a.movrr0(0x1D, 0x6E); a.st_io(0x1D, 0, 0)
+    a.sb(0x75, 0xC0); nc = L("nc"); a.an(0x75, 0xFF); a.jmp(nc, cc="NZ"); a.sb(0x76, 0xFF)
+    a.label(nc); a.sb(0x77, 1); a.jmp("T", cc="NZ")
+    a.label("B"); a.jmp("B")
+    emit_clip_subs(a)
+    code = a.assemble()
+    dst = ZN.make_rom([(CODE, code), (0x8000, bytes(cb)), (LADR, bytes(blob))], "rom-zonetest")
+    cyc, ram = N.run(dst, a.labels, ram=(0x5500, 64 * n))
+    bad = 0
+    for k in range(n):
+        blk = ram[64 * k:64 * k + 64]; m = ((blk[0] - 64 * k - 1) & 0xFF) // 6
+        got = []
+        for j in range(max(m, 0)):
+            e = blk[1 + 6 * j:7 + 6 * j]
+            pu, pl = ((e[2] | e[3] << 8) - LADR) // 7, ((e[4] | e[5] << 8) - LADR) // 7
+            got.append((e[0], e[1], lines[pu] if 0 <= pu < len(lines) else hex(e[2] | e[3] << 8), lines[pl] if 0 <= pl < len(lines) else hex(e[4] | e[5] << 8)))
+        if got != want[k]:
+            bad += 1
+            if bad <= 3: print("case", k, cases[k][:2], "\n  want", want[k], "\n  got ", got, blk[0])
+    print(f"inside: {n} cases, {bad} differ, {cyc} cycles")
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["inside"]:
+    test_inside(32, 1); test_inside(32, 2); test_inside(32, 3)
