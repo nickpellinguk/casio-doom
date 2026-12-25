@@ -203,54 +203,61 @@ def render(px, pz, a, eyh, stats=None):
         return p["lines"][slot]
 
     def toggles(pieces):
-        for ca, cb, u, lo in pieces:
+        for ca, cb, u, lo in pieces:                 # (one 24-bit addition per line per column)
+            vu, vl = val(u, ca), val(lo, ca)
             for c in range(ca, cb):
-                tog[(val(u, c) + 127) >> 8, c] ^= True; tog[(val(lo, c) + 127) >> 8, c] ^= True
+                tog[(vu + 127) >> 8, c] ^= True; tog[(vl + 127) >> 8, c] ^= True
+                vu += u[2]; vl += lo[2]
+
+    def clip(win, T, B, a, b):
+        """The window's pieces (u, lo) cut to [a, b) and to below line T and above line B (None: no cut)."""
+        out = []
+        for ca, cb, u, lo in win:
+            ca, cb = max(ca, a), min(cb, b)
+            if cb > ca: out += inside([u] + ([T] if T else []), [lo] + ([B] if B else []), ca, cb)
+        return out
 
     tb = TREEB[z0]
-    stack = [(0, 96, [(0, 0, 0)], [(0, H * 256, 0)])]
+    root = [(0, 96, (0, 0, 0), (0, H * 256, 0))]
+    stack = []
     o = 0
     while o < len(tb):
         depth, skip, g_op, n = tb[o:o + 4]
         sides = tb[o + 4:o + 4 + n]
         del stack[depth:]
-        w0, w1, tops, bots = stack[depth - 1] if depth else (0, 96, [(0, 0, 0)], [(0, H * 256, 0)])
+        win = stack[depth - 1] if depth else root
         if depth:
             ax, pos, E0, E1, a0, a1, hs, opn = SIDEP[g_op][:8]
             d, along = (2 * px - 512 * pos, pz) if ax == 0 else (2 * pz - 512 * pos, px)
             if not (abs(d) < M.NEAR and 256 * a0 <= along <= 256 * a1):
                 p = project(g_op)
-                ok = p is not None
-                if ok:
-                    if p["true"][0]: w0 = max(w0, p["c0"])
-                    if p["true"][1]: w1 = min(w1, p["c1"])
-                    tops, bots = tops + [line(p, opn[1])], bots + [line(p, opn[0])]
-                    ins = inside(tops, bots, w0, w1)
-                    ok = bool(ins)
-                    if ok: w0, w1 = ins[0][0], ins[-1][1]
-                if not ok: o += skip; continue
-        stack.append((w0, w1, tops, bots))
+                if p is not None:
+                    w0 = p["c0"] if p["true"][0] else 0
+                    w1 = p["c1"] if p["true"][1] else 96
+                    win = clip(win, line(p, opn[1]), line(p, opn[0]), w0, w1)
+                if p is None or not win: o += skip; continue
+        stack.append(win)
         for g in sides:
             p = project(g)
             if p is None: continue
             ax, pos, E0, E1, a0, a1, hs, opn, faces, creases, ends = SIDEP[g]
-            a_, b_ = max(w0, p["c0"]), min(w1, p["c1"])
             for l, h in faces:
-                pieces = inside(tops + [line(p, h)], bots + [line(p, l)], a_, b_)
-                if pieces: toggles(pieces)
+                toggles(clip(win, line(p, h), line(p, l), p["c0"], p["c1"]))
             for sl, cond in creases:
                 hgt = M.HEIGHTS[hs[sl]]
                 if cond == 1 and not hgt >= eyh or cond == 2 and not hgt <= eyh: continue
                 L = line(p, sl); L1 = (L[0], L[1] + 1, L[2])
-                i1 = inside(tops, [L1], a_, b_)
-                if not i1: continue
-                for ca, cb, _, _ in inside([L], bots, i1[0][0], i1[-1][1]):
-                    for c in range(ca, cb): dots.append((c, val(L, c) >> 8))
+                for ca, cb, u, lo in clip(win, None, None, p["c0"], p["c1"]):
+                    for s1, e1, _, _ in inside([u], [L1], ca, cb):
+                        for s2, e2, _, _ in inside([L], [lo], s1, e1):
+                            v = val(L, s2)
+                            for c in range(s2, e2): dots.append((c, v >> 8)); v += L[2]
             for k in (0, 1):
                 if not p["true"][k]: continue
                 col = p["X"][k] >> 4
-                if not (0 <= col < W and w0 <= col < w1): continue
-                U = max(val(Lt, col) for Lt in tops); Lw = min(val(Lb, col) for Lb in bots)
+                pc = [q for q in win if q[0] <= col < q[1]]
+                if not (0 <= col < W and pc): continue
+                U, Lw = val(pc[0][2], col), val(pc[0][3], col)
                 for ht, lt in ends[p["orig"][k]]:
                     ya, yb = max(U, PI.y_end(p, k, LDH[hs[ht]])), min(Lw, PI.y_end(p, k, LDH[hs[lt]]))
                     if yb > ya:
