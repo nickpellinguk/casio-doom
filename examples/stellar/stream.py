@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The stellated dodecahedron's recording: model.py's frames as a stream of point and edge changes.
 
-The player keeps 64 point slots (x, y bytes) and a list of edges (two bytes each: slot a, with
-0x80 for a double edge, then slot b). A frame is:
+The player keeps 64 point slots (4 bytes each: x, 0, y, 0, as the edge walker takes an end) and a
+list of edges (two bytes each: 4 slot a, plus 1 for a double edge, then 4 slot b). A frame is:
   8 bytes   a mask of the slots that change, slot 0 in the top bit of the first byte;
             per set slot: 1sss dddd = a delta (dx = sss - 4, dy = dddd - 8), else x, y absolute;
   k bytes   a mask over the last frame's edges (k = ceil(edges / 8)): the ones kept, in order;
@@ -50,7 +50,8 @@ def encode(frames):
                 body.append(0x80 | (x - val[slot][0] + 4) << 4 | (y - val[slot][1] + 8))
             else: body += bytes([x, y])
             val[slot] = (x, y)
-        es = [(s[a] | (0x80 if st == M.DOUBLE else 0), s[b]) for a, b, st in edges]
+        edges = [e for e in edges if e[2] == M.DOUBLE or pts[e[0]][1] != pts[e[1]][1]]   # a level boundary toggles nothing
+        es = [(4 * s[a] | (1 if st == M.DOUBLE else 0), 4 * s[b]) for a, b, st in edges]
         keep = set(es) if n < len(frames) else set()       # the loop's frame 0: every edge new, in order
         km = bytearray((len(prev_edges) + 7) // 8); kept = []
         for j, e in enumerate(prev_edges):
@@ -80,7 +81,7 @@ def decode(blobs, loop_to=1):
         edges = kept + [(d[p + 2 * k], d[p + 2 * k + 1]) for k in range(n)]
         assert p + 2 * n == len(d)
         pts = dict(enumerate(val))
-        out.append((pts, [(a & 0x3F, b, M.DOUBLE if a & 0x80 else M.SINGLE) for a, b in edges]))
+        out.append((pts, [(a >> 2, b >> 2, M.DOUBLE if a & 1 else M.SINGLE) for a, b in edges]))
     return out
 
 

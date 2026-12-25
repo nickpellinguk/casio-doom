@@ -26,7 +26,7 @@ from asm import Asm, CMD, DAT
 FB, ROWHI, BITY, MODE_ = FL.FB, FL.ROWHI, FL.BITY, FL.MODE_
 CODE = 0x8000
 FTAB = 0xA800                    # frame addresses: low bytes, then high bytes a page later
-PTX, PTY = 0x4800, 0x4840        # the slots' x and y
+PT = 0x4800                      # the slots: x, 0, y, 0 each
 EL, ELN, FRN = 0x4900, 0x4A00, 0x4A01   # the edge list (2 bytes each); its length; the frame number
 DELAY = 0                        # extra wait per frame (units of 256 short loops)
 
@@ -41,6 +41,8 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.label("clr"); a.stm(0x70, 0x73, ireg=2); a.stm(0x74, 0x77, ireg=2)
     a.sb(0x47, 1); a.jmp("clr", cc="NZ")
     a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp("clb", cc="NZ")
+    a.ldw(2, PT - 1)                                          # the slots' zero bytes
+    for _ in range(32): a.stm(0x70, 0x77, ireg=2)
     a.ldw(2, ELN); a.st_imm(2, 0, "w")
     a.ldw(2, FRN); a.st_imm(2, first, "w")                  # the frame number (RAM: the screen pass uses $31)
     a.label("A")
@@ -49,7 +51,7 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.movrr0(0x39, 0x40); a.movrr0(0x21, 0x41); a.movrr(0x79, 0x21)          # I1 = the frame's bytes
     # points: 8 mask bytes, then per set slot a delta byte or x, y
     a.ldm(0x60, 0x67, ireg=1)
-    a.ld(0x70, 0); a.ld(0x7A, PTX >> 8)                        # $70: the slot; I2 hi: the slots' page
+    a.ld(0x70, 0); a.ld(0x7A, PT >> 8)                         # $70: 4 x the slot; I2 hi: the slots' page
     a.ld(0x71, 8)
     a.label("pm"); a.movrr0(0x10, 0x60); a.movrr(0x68, 0x10)  # the next mask byte -> $68, the rest down
     for k in range(7): a.movrr0(0x10, 0x61 + k); a.movrr(0x60 + k, 0x10)
@@ -58,15 +60,15 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.movrr0(0x3A, 0x70)                                      # I2 = the slot's x
     a.ldm(0x69, 0x69, ireg=1)
     a.bit_i(0x69, 0x80); a.jmp("pa", cc="NZ")                 # top bit clear: absolute
-    a.ld_io(0x10, 2, 0); a.ld_io(0x11, 2, 0x40)               # x, y now
+    a.ld_io(0x10, 2, 0); a.ld_io(0x11, 2, 2)                  # x, y now
     a.movrr0(0x12, 0x69); a.movrr(0x6B, 0x12); a.did(0x6B); a.an(0x6B, 7)
     a.addrr(0x6B, 0x10); a.sb(0x6B, 4); a.movrr0(0x10, 0x6B)  # x += sss - 4
     a.movrr(0x6B, 0x12); a.an(0x6B, 15)
     a.addrr(0x6B, 0x11); a.sb(0x6B, 8); a.movrr0(0x11, 0x6B)  # y += dddd - 8
     a.jmp("ps")
     a.label("pa"); a.movrr0(0x10, 0x69); a.ldm(0x11, 0x11, ireg=1, bank1=False)
-    a.label("ps"); a.st_io(0x10, 2, 0); a.st_io(0x11, 2, 0x40)
-    a.label("pn"); a.sb(0x70, -1 & 0xFF)
+    a.label("ps"); a.st_io(0x10, 2, 0); a.st_io(0x11, 2, 2)
+    a.label("pn"); a.sb(0x70, -4 & 0xFF)
     a.sb(0x72, 1); a.jmp("pb", cc="NZ")
     a.sb(0x71, 1); a.jmp("pm", cc="NZ")
     # edges: keep the masked ones (compacted in place), then append the new ones
@@ -85,20 +87,14 @@ def build_code(nblobs, first=0, loop=True, delay=DELAY):
     a.label("ed"); a.movrr0(0x33, 0x73); a.ldw(2, ELN); a.st_io(0x33, 2, 0)
     # draw: per edge its ends, then the walker (it keeps bank-0 $30-$37)
     a.ld0(0x32, 0); a.an0(0x33, 0xFF); a.jmp("fill", cc="NZ", neg=True)
-    a.label("dl")
-    a.ldw(1, EL); a.movrr(0x59, 0x32); a.movrr0(0x34, 0x59); a.ld_ro(0x40, 0x34, ireg=1)
-    a.ad(0x34, 1); a.ld_ro(0x41, 0x34, ireg=1)
-    a.ld(MODE_, 0); a.bit_i(0x40, 0x80); a.jmp("dm", cc="NZ"); a.ld(MODE_, 1)
-    a.label("dm"); a.an(0x40, 0x3F)
-    a.movrr0(0x35, 0x40); a.movrr0(0x36, 0x41)
-    a.ldw(1, PTX)
-    a.ld_ro(0x42, 0x35, ireg=1); a.ld_ro(0x43, 0x36, ireg=1)
-    a.ldw(1, PTY)
-    a.ld_ro(0x44, 0x35, ireg=1); a.ld_ro(0x45, 0x36, ireg=1)
-    a.ldm_fill(0x18, 0x1F, 0)
-    a.movrr0(0x18, 0x42); a.movrr0(0x1A, 0x44); a.movrr0(0x1C, 0x43); a.movrr0(0x1E, 0x45)
+    a.label("dl")                                             # the edge: (4 a | double, 4 b)
+    a.movrr(0x59, 0x32); a.movrr0(0x39, 0x59); a.ld(0x79, EL >> 8); a.ldm_io(0x34, 0x35, 1, 0)
+    a.movrr(MODE_, 0x34); a.an(MODE_, 1)                      # 1: a line
+    a.movrr(0x59, 0x34); a.an(0x59, 0xFC); a.movrr0(0x39, 0x59); a.ld(0x79, PT >> 8)
+    a.ldm_io(0x18, 0x1B, 1, 0)                                # A: x, 0, y, 0
+    a.movrr(0x59, 0x35); a.movrr0(0x39, 0x59); a.ldm_io(0x1C, 0x1F, 1, 0)   # B
     a.an(MODE_, 0xFF); a.jmp("dw", cc="NZ")                   # a boundary: B below A -> one column right
-    a.movrr(0x46, 0x1A); a.movrr0(0x10, 0x45); a.subrr(0x46, 0x10); a.jmp("dw", cc="C", neg=True)
+    a.movrr(0x46, 0x1A); a.subrr(0x46, 0x1E); a.jmp("dw", cc="C", neg=True)
     a.ad(0x18, 1); a.ad(0x1C, 1)
     a.label("dw"); a.label("dsw"); a.cal("sw"); a.label("dr")
     a.ad(0x32, 2)
