@@ -298,6 +298,141 @@ def render(px, pz, a, eyh, SEC, stats=None):
     return img
 
 
+def render_lines(px, pz, a, eyh, SEC, stats=None):
+    """render() with line-defined windows: a window is pieces (x0, x1, top line, bottom line), a line a
+    stepped edge ({column: y}) or a constant. A cut picks, per end, the binding line from the two lines' values
+    at the range's end columns; where they disagree, the lines cross: split there."""
+    OPS.clear()
+    tabs = M.frame_tables(px, pz, a); op("setup")
+    z0 = ZP.ZONE_OF[(px >> 8, pz >> 8)]
+    tog = np.zeros((H + 1, W), bool)
+    V, proj = {}, {}
+
+    def vertex(E):
+        if E not in V:
+            op("vertex"); V[E] = vertex_of(tabs, E)
+            if V[E]["clean"]: op("vertex_clean")
+        return V[E]
+
+    def project(g):
+        if g not in proj: proj[g] = project_side(tabs, g, vertex)
+        return proj[g]
+
+    YC = {}                                       # a clean vertex's y per height (zonestepnative.py: 4 slots, enough)
+
+    def y8(p, k, h, h1=None):
+        op("height")
+        if not p["clean"]: return yq(p["V"][k], eyh, h, h1)
+        key = (id(p["V"][k]), h)
+        if key not in YC: YC[key] = yq(p["V"][k], eyh, h, h1)
+        return YC[key]
+
+    def col(Xv): return (Xv + 8) >> 4
+
+    def quad_cols(p, lo, hi, lo1=None, hi1=None):
+        if lo1 is None: lo1, hi1 = lo, hi
+        if p["orig"][0] == 1: lo, hi, lo1, hi1 = lo1, hi1, lo, hi      # (a ramp's end-1 slots belong to the side's end 1)
+        ca, cb = col(p["X"][0]), col(p["X"][1])
+        if cb <= ca or cb <= 0 or ca >= W: return {}, {}
+        H_ = M.HEIGHTS; hs = p["hs"]
+        t = edge((ca, y8(p, 0, H_[hs[hi]], H_[hs[hi1]])), (cb, y8(p, 1, H_[hs[hi1]], H_[hs[hi]])))
+        b = edge((ca, y8(p, 0, H_[hs[lo]], H_[hs[lo1]])), (cb, y8(p, 1, H_[hs[lo1]], H_[hs[lo]])))
+        return t, b
+
+    def val(L, c): return L if isinstance(L, int) else L[c]
+
+    def bind(A, B, x0, x1, top):                 # [(x0, x1, line)]: the binding one of A, B (top: the larger)
+        def win_(c):                             # 1: A binds, -1: B, 0: either
+            d = val(A, c) - val(B, c); return 0 if d == 0 else ((d > 0) == top) * 2 - 1
+        out = []
+        while x0 < x1:
+            op("lend"); e0, e1 = win_(x0), win_(x1 - 1)
+            if e0 * e1 >= 0:                     # the ends agree: one line the whole way
+                w = e0 or e1
+                if any(win_(c) == -w for c in range(x0, x1)) and w: op("lend_wrong")
+                out.append((x0, x1, A if w >= 0 else B)); break
+            op("split"); c = x0                  # they cross: the first column the other line binds
+            while win_(c) != e1: c += 1
+            out.append((x0, c, A if e0 > 0 else B)); x0 = c
+        return out
+
+    def cut(t, b, win):
+        if not t: return []
+        lo_, hi_ = min(t), max(t) + 1; out = []
+        for x0, x1, tl, bl in win:
+            xs, xe = max(x0, lo_), min(x1, hi_)
+            if xs >= xe: continue
+            tops, bots = bind(t, tl, xs, xe, True), bind(b, bl, xs, xe, False)
+            cuts = sorted({xs, xe} | {u for u, _, _ in tops} | {u for u, _, _ in bots})
+            for u, v in zip(cuts, cuts[1:]):
+                T_ = next(L for a_, b_, L in tops if a_ <= u < b_); B_ = next(L for a_, b_, L in bots if a_ <= u < b_)
+                op("piece"); out.append((u, v, T_, B_))
+        if not any(val(tl, c) < val(bl, c) for x0, x1, tl, bl in out for c in range(x0, x1)): return []
+        return out
+
+    def cols(win):                               # {column: (top, bottom)}, for faces, creases, corners
+        return {c: (val(tl, c), val(bl, c)) for x0, x1, tl, bl in win for c in range(x0, x1)}
+
+    def face(t, b, win):
+        out = {}
+        for c, (wt, wb) in cols(win).items():
+            if c in t:
+                op("column"); lo, hi = max(t[c], wt), min(b[c], wb)
+                if lo < hi: out[c] = (lo, hi)
+        return out
+
+    def T(c, v): tog[min(max((v + 2) >> 2, 0), H), c] ^= True; op("toggle")
+
+    tb = SEC[(z0, sector(a))]
+    screen = [(0, W, 0, 4 * H - 1)]
+    stack, o = [], 0
+    while o < len(tb):
+        depth, skip, g_op, n = tb[o:o + 4]; op("node")
+        sides = tb[o + 4:o + 4 + n]
+        del stack[depth:]
+        win = stack[depth - 1] if depth else screen
+        if depth:
+            ax, pos, E0, E1, a0, a1, hs, opn = SIDEP[g_op][:8]
+            d, along = (2 * px - 512 * pos, pz) if ax == 0 else (2 * pz - 512 * pos, px)
+            if not (abs(d) < M.NEAR and 256 * a0 <= along <= 256 * a1):
+                p = project(g_op)
+                if p is None or p["X"][1] <= p["X"][0]: o += skip; continue
+                win = cut(*quad_cols(p, opn[0], opn[1]), win)
+                if not win: o += skip; continue
+        stack.append(win)
+        for g in sides:
+            p = project(g)
+            if p is None: continue
+            ax, pos, E0, E1, a0, a1, hs, opn, faces, creases, ends = SIDEP[g]
+            wc = cols(win)
+            if p["X"][1] > p["X"][0]:
+                for f in faces:
+                    for c, (lo, hi) in face(*quad_cols(p, *f), win).items(): T(c, lo); T(c, hi)
+                for sl, cond in creases:
+                    hgt = M.HEIGHTS[hs[sl]]
+                    if cond == 1 and not hgt >= eyh or cond == 2 and not hgt <= eyh: continue
+                    ca, cb = col(p["X"][0]), col(p["X"][1])
+                    if cb <= ca: continue
+                    for c, v in edge((ca, y8(p, 0, hgt)), (cb, y8(p, 1, hgt))).items():
+                        if c in wc and wc[c][0] <= v <= wc[c][1]: T(c, 4 * (v >> 2)); T(c, 4 * (v >> 2) + 4)
+            for k in (0, 1):
+                if not p["true"][k]: continue
+                cc = p["X"][k] >> 4
+                if cc not in wc: continue
+                rg = wc[cc]; op("corner")
+                for ht, lt in X.OWN[(g, p["orig"][k])]:
+                    ya = max(rg[0], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[ht]))))
+                    yb = min(rg[1], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[lt]))))
+                    a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
+                    if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)
+        o += 4 + n
+    img = ~np.logical_xor.accumulate(tog[:H], axis=0)
+    if stats is not None: stats.append(dict(OPS))
+    return img
+
+
+
+
 # ---------------------------------------------------------------- cost model (NM-320 cycles)
 # Measured (zonestepnative.py, fxbench and its per-address profile) where marked; the rest are estimates
 # of tight code (instructions x 10).
@@ -325,6 +460,19 @@ def price(st):
     return {k: st.get(k, 0) * COST[k] for k in COST if k != "fill"} | {"fill": COST["fill"]}
 
 
+def test_lines(n=80):
+    """render_lines against render over the walk: pixels, and the window work."""
+    SEC = sectors(); bad = 0; tot = {}
+    for i in range(n):
+        p = M.pose(i / n); want = render(*p, SEC); ops0 = dict(OPS)
+        got = render_lines(*p, SEC); bad += int((got != want).sum())
+        for k, v in OPS.items(): tot[k] = tot.get(k, 0) + v
+        tot["columns before"] = tot.get("columns before", 0) + ops0.get("column", 0)
+    print("pixels differ:", bad); print({k: tot[k] for k in sorted(tot)})
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["lines"]:
+    test_lines(); sys.exit()
 if __name__ == "__main__":
     SEC = sectors()
     st, d, dsec, cyc = [], [], [], []
