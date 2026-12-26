@@ -456,7 +456,7 @@ def emit_walk(a, secp=None, o=None):
     a.label("SD_x"); a.rtn()
 
     # WALK: the sector list at SECL
-    a.label("WALK")
+    a.label("WALK"); a.cal("HEB")
     if secp is None: a.ld(0x40, SECL & 0xFF); a.ld(0x41, SECL >> 8)
     else: ld_ptr(a, 0x40, secp)
     st_ptr(a, 0x40, NO); a.ld(0x48, 0); st8(0x48, CSP); st8(0x48, BASE)

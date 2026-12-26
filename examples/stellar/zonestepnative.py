@@ -38,6 +38,7 @@ VREC = 0x5601                                     # RAM: 16 bytes a vertex (from
 TRA, TRB = 0x5B01, 0x5B11                         # RAM: a clipped side's two end records
 JP, OPV = 0x5A90, 0x5A92                          # RAM: (test) the job pointer, the output pointer
 JOBS, OUT = 0x8100, 0x4000                        # (test) ROM jobs; RAM output
+HE = 0x5970                                       # RAM: per height e = eye - h (2 bytes each; HEB, once a frame)
 HT = 0x15C0                                       # ROM: the heights (2 bytes each)
 VDN = 0x5E80                                      # RAM: per vertex id, 1 once it is projected this frame ($5F00: the bitmap's dummy page)
 VYC, VYC2 = 0x5C00, 0x5300                        # RAM: per vertex id 8 bytes each: two (height index, y) slots, index $FF empty
@@ -125,8 +126,8 @@ def emit_yqc(a):
     def yq_args_for(rp, h, h1):
         def f():
             if rp != 0x6E: b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1)
-            for i, r in ((h, 0x20), (h1, 0x22)):                                        # h, h1 from HT
-                b1(a, 0x57, i); a.shl(0x57, 1); a.sb(0x57, (-(HT & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HT >> 8)
+            for i, r in ((h, 0x20), (h1, 0x22)):                                        # e, e1 from HE
+                b1(a, 0x57, i); a.shl(0x57, 1); a.sb(0x57, (-(HE & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HE >> 8)
                 a.ldm(r, r + 1, ireg=0, bank1=False)
         return f
     for name, rp, h, h1, v in (("YQC", 0x6E, 0x6C, 0x6D, 0x60), ("YQE0", 0x68, 0x64, 0x65, 0x70), ("YQE1", 0x6A, 0x65, 0x64, 0x71)):
@@ -213,8 +214,9 @@ def emit_lrp(a):
 
 
 def emit_yq(a):
-    """YQ: record at bank-1 $6E:$6F, h bank-0 $20:$21, h1 $22:$23 -> bank-0 $24:$25 = y = 128 +- min(YQ,
-    round(P >> n)), P = (256 + SM) |eye - h|: two MUL88s and a byte move; h first moved by t (LRP). (Uses bank 0
+    """YQ: record at bank-1 $6E:$6F, e = eye - h bank-0 $20:$21, e1 $22:$23 (HE) -> bank-0 $24:$25 = y = 128 +-
+    min(YQ, round(P >> n)), P = (256 + SM) |e|: one MUL88 (SM e0), |e| >> 8 (0..4) adds of SM << 8, a byte move;
+    e first moved by t (LRP: lerp8 rounds toward 0, so eye - lerp8(h, d, t) = lerp8(e, -d, t)). (Uses bank 0
     $00..$2C, bank 1 $40..$5F, I0.)"""
     emit_lrp(a); a.label("YQ")
     set_ireg(a, 0, 0x6E, 0x6F); a.ld_io(0x0E, 0, 11); a.ld_io(0x2A, 0, 7); a.ld_io(0x2B, 0, 8)
@@ -222,13 +224,15 @@ def emit_yq(a):
     test8(a, 0x0E); a.jmp(dn, cc="NZ", neg=True)
     mov16(a, 0x10, 0x22); sub16(a, 0x10, 0x20); mov16(a, 0x0C, 0x20); a.cal("LRP"); mov16(a, 0x20, 0x0C)
     a.label(dn)
-    mov16(a, 0x10, EYH); sub16(a, 0x10, 0x20); a.ld0(0x2C, 0)
+    mov16(a, 0x10, 0x20); a.ld0(0x2C, 0)
     ps = L("ys"); test8(a, 0x11, 0x80); a.jmp(ps, cc="NZ", neg=True); neg16(a, 0x10); a.ld0(0x2C, 1)
     a.label(ps)
     # P ($50..$53) = SM e0 + (SM e1 + e) << 8
     a.movrr(0x5C, 0x2A); a.movrr(0x5D, 0x10); a.cal("MUL88"); b1(a, 0x50, 0x5E); b1(a, 0x51, 0x5F); a.ld(0x52, 0); a.ld(0x53, 0)
-    a.movrr(0x5C, 0x2A); a.movrr(0x5D, 0x11); a.cal("MUL88")
-    a.ld0(0x18, 0); a.movrr0(0x19, 0x5E); a.movrr0(0x1A, 0x5F); a.ld0(0x1B, 0); a.addm(0x50, 0x18, 4)
+    a.ld0(0x18, 0); a.movrr(0x57, 0x2A); a.movrr0(0x19, 0x57); a.ld0(0x1A, 0); a.ld0(0x1B, 0)   # + (SM e1) << 8: e1 adds
+    ml, md = L("ym"), L("yM"); a.movrr(0x40, 0x11); a.an(0x40, 0xFF); a.jmp(md, cc="NZ", neg=True)
+    a.label(ml); a.addm(0x50, 0x18, 4); a.sb(0x40, 1); a.jmp(ml, cc="NZ")
+    a.label(md)
     a.movrr(0x40, 0x10); a.movrr0(0x19, 0x40); a.movrr(0x40, 0x11); a.movrr0(0x1A, 0x40); a.addm(0x50, 0x18, 4)
     # >> (n - 1), + 1, >> 1: n - 1 < 16 by its bits (a byte move, a nibble shift, two rotates, one)
     zr = L("yz")
@@ -252,6 +256,14 @@ def emit_yq(a):
     ng = L("yn"); test8(a, 0x2C); a.jmp(ng, cc="NZ"); a.addm(0x44, 0x04, 2); a.jmp(ng + "d")
     a.label(ng); a.subm(0x44, 0x04, 2)
     a.label(ng + "d"); a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45); a.rtn()
+
+
+def emit_heb(a):
+    """HEB: HE[i] = eye - HT[i] for every height (once a frame, before the walk)."""
+    a.label("HEB"); lp = L("hb")
+    a.ldw(1, HT); a.ldw(2, HE - 1); a.ld(0x44, len(M.HEIGHTS))
+    a.label(lp); a.ldm(0x02, 0x03, ireg=1, bank1=False); a.movrr(0x42, EYH); a.movrr(0x43, EYH + 1); a.subm(0x42, 0x02, 2)
+    a.stm(0x42, 0x43, ireg=2, bank1=True); a.sb(0x44, 1); a.jmp(lp, cc="NZ"); a.rtn()
 
 
 def emit_clip(a):
@@ -374,6 +386,7 @@ def emit_cells(c, c2):
     c.label(ng + "e"); c.addrr(0x57, 0x10); c.movrr0(0x10, 0x57); c.jmp("CELLEc")
     c.label(fl); test8(c, 0x10); c.jmp("EOLD0", cc="NZ", neg=True); c.jmp("EOLD1")
     c = c0
+    emit_heb(c)
     # the entry: bank-0 $10 = NCELL chain; $04 = q + 1 (or |q| - 1)
     c.label("CELLE"); c.movrr(0x58, 0x02); c.sb(0x58, 0xFF)
     c.label("CELLEc"); c.movrr0(0x04, 0x58)
