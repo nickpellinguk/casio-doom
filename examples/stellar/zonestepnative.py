@@ -97,31 +97,40 @@ def vyc_ptr(a, v):                                # I0 = VYC + 8 (bank-1 v). (Us
 
 def emit_yqc(a):
     """YQC: record bank-1 $6E:$6F, its vertex id bank-1 $60 ($FF: none, so no cache), height indices bank-1
-    $6C (h), $6D (h1) -> bank-0 $24:$25 = y. A vertex's y for a height is kept in its two slots."""
-    a.label("YQC")
-    nc, miss = L("qn"), L("qm")
-    b1(a, 0x57, 0x60); a.xr(0x57, 0xFF); a.jmp(nc, cc="NZ", neg=True)
-    vyc_ptr(a, 0x60)
-    for tb in (0, 1):
-        if tb: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)                    # the second table
-        for k in (0, 3):
-            nx = L("qs"); a.ld_io(0x1C, 0, k); b1(a, 0x57, 0x6C); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ")
+    $6C (h), $6D (h1) -> bank-0 $24:$25 = y. YQE0, YQE1: the same for a side's end 0 (record $68, h $64, h1 $65,
+    vertex $70), end 1 ($6A, $65, $64, $71). A vertex's y per height: 4 slots (two in VYC, two in VYC2), filled
+    in order (VTX1 empties them once a frame), so the first empty slot ends the search: a miss, stored there
+    (all full: the last). (YQ keeps bank-0 $2D..$2F: the slot's pointer.)"""
+    def gen(name, rp, h, h1, v):
+        a.label(name)
+        nc = L("qn")
+        b1(a, 0x57, v); a.xr(0x57, 0xFF); a.jmp(nc, cc="NZ", neg=True)
+        vyc_ptr(a, v)
+        stubs = []
+        for s_, (tb, k) in enumerate(((0, 0), (0, 3), (1, 0), (1, 3))):
+            if s_ == 2: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)                # the second table
+            nx, ms = L("qs"), L("qm")
+            a.ld_io(0x1C, 0, k); b1(a, 0x57, h); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ")
             a.ld_io(0x24, 0, k + 1); a.ld_io(0x25, 0, k + 2); a.rtn()
             a.label(nx)
-    a.cal(nc)
-    vyc_ptr(a, 0x60); dn = L("qd")
-    for tb in (0, 1):
-        if tb: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)
-        for k in (0, 3):
-            if (tb, k) != (1, 3):
-                nx = L("qf"); a.ld_io(0x1C, 0, k); test8(a, 0x1C, 0x80); a.jmp(nx, cc="NZ", neg=True)
-            b1(a, 0x57, 0x6C); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, k); a.st_io(0x24, 0, k + 1); a.st_io(0x25, 0, k + 2); a.rtn()
-            if (tb, k) != (1, 3): a.label(nx)
-    a.label(nc)                                                                  # h, h1 from HT, then YQ
-    for i, r in ((0x6C, 0x20), (0x6D, 0x22)):
-        b1(a, 0x57, i); a.shl(0x57, 1); a.sb(0x57, (-(HT & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HT >> 8)
-        a.ldm(r, r + 1, ireg=0, bank1=False)
-    a.jmp("YQ")
+            if s_ < 3: test8(a, 0x1C, 0x80); a.jmp(ms, cc="NZ")                       # empty: a miss, here
+            stubs.append((ms, k))
+        for s_, (ms, k) in enumerate(reversed(stubs)):                                 # (all full: the last, falling through)
+            if s_: a.label(ms)
+            a.movrr(0x57, 0x38); a.movrr0(0x2D, 0x57); a.movrr0(0x2E, 0x78)            # keep the slot's pointer
+            yq_args(); a.cal("YQ")
+            a.movrr(0x57, 0x2D); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x2E)
+            b1(a, 0x57, h); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, k); a.st_io(0x24, 0, k + 1); a.st_io(0x25, 0, k + 2); a.rtn()
+        a.label(nc); yq_args(); a.jmp("YQ")
+    def yq_args_for(rp, h, h1):
+        def f():
+            if rp != 0x6E: b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1)
+            for i, r in ((h, 0x20), (h1, 0x22)):                                        # h, h1 from HT
+                b1(a, 0x57, i); a.shl(0x57, 1); a.sb(0x57, (-(HT & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HT >> 8)
+                a.ldm(r, r + 1, ireg=0, bank1=False)
+        return f
+    for name, rp, h, h1, v in (("YQC", 0x6E, 0x6C, 0x6D, 0x60), ("YQE0", 0x68, 0x64, 0x65, 0x70), ("YQE1", 0x6A, 0x65, 0x64, 0x71)):
+        yq_args = yq_args_for(rp, h, h1); gen(name, rp, h, h1, v)
 
 
 def emit_vtx(a):
