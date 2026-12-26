@@ -332,6 +332,49 @@ def emit_eside(a):
     a.stm(0x1B, 0x1B, ireg=2, bank1=False); a.stm(0x1D, 0x1D, ireg=2, bank1=False); a.rtn()
 
 
+CELLS, NCELL = 0xBD10, 8                          # ROM: the column cells (emit_cells): per chain its entry table, then the cells
+
+
+def emit_cells(c):
+    """The column cells (as space/lines2.py's): an edge on the screen with 2 dc < 256 is walked with no count or
+    compare per column. Bank-1 $62 y, $60 D = 2 dc - 1 - f; bank-0 $02 q, $00 2 r, $08 2 dc; bank-1 $6C the
+    blocks of NCELL. A G cell adds q to y, stores it, takes 2 r from D: a borrow (f + 2 r >= 2 dc) goes to the H
+    chain, whose cell adds q + 1 and stores, then adds 2 dc - 2 r to D: a carry (no step) goes back to G. Two chains (left to right, right to left: I2 4 a column up or
+    down); a line enters its chain NCELL - (n mod NCELL) in (Duff), each chain's end counts the blocks."""
+    c.label("CELLT"); tb = c.org
+    c.raw(*([0] * (4 * NCELL)))                                                    # (filled in by cell_table)
+    # the entry: bank-0 $10 = 2 NCELL d
+    c.label("CELLE")
+    c.movrr(0x57, 0x08); c.sb(0x57, 1); c.movrr0(0x1C, 0x60); c.subrr(0x57, 0x1C); b1(c, 0x60, 0x57)   # D
+    c.ld(0x57, 0); c.movrr0(0x1C, 0x6C); c.subrr(0x57, 0x1C); c.an(0x57, NCELL - 1)              # s
+    c.sb(0x6C, (-(NCELL - 1)) & 0xFF); c.shr(0x6C, NCELL.bit_length() - 1)                      # blocks
+    c.movrr(0x58, 0x02); c.sb(0x58, 0xFF); c.movrr0(0x04, 0x58)                   # q + 1
+    c.movrr(0x58, 0x08); c.subrr(0x58, 0x00); c.movrr0(0x05, 0x58)                 # 2 dc - 2 r
+    c.subrr(0x62, 0x02)                                                            # y - q: a G cell adds q first
+    c.movrr0(0x1C, 0x57)
+    c.movrr(0x58, 0x10); c.addrr(0x58, 0x1C); c.movrr0(0x10, 0x58)
+    c.ldw(1, CELLS); c.ld_ro(0x58, 0x10, ireg=1); c.movrr0(0x15, 0x58)
+    c.ldw(1, CELLS + NCELL); c.ld_ro(0x58, 0x10, ireg=1); c.ijmp(0x15, 0x58)
+    for d in (0, 1):
+        nxt = (lambda: c.adw(2, 2)) if d == 0 else (lambda: c.sbw(2, 6))
+        G, H = (lambda k: f"CG{d}_{k}"), (lambda k: f"CH{d}_{k}")
+        for k in range(NCELL):
+            c.label(G(k)); c.addrr(0x62, 0x02); c.stm(0x62, 0x63, ireg=2); nxt(); c.subrr(0x60, 0x00); c.jmp(H(k + 1), cc="C")
+        c.label(G(NCELL)); c.sb(0x6C, 1); c.jmp(G(0), cc="NZ"); c.jmp("EDGE_z")
+        for k in range(NCELL):
+            c.label(H(k)); c.addrr(0x62, 0x04); c.stm(0x62, 0x63, ireg=2); nxt(); c.addrr(0x60, 0x05); c.jmp(G(k + 1), cc="C")
+        c.label(H(NCELL)); c.sb(0x6C, 1); c.jmp(H(0), cc="NZ"); c.jmp("EDGE_z")
+
+
+def cell_table(c, labels):
+    """CELLT: per chain d and entry s (0..NCELL-1) G_s's address: lo at 2 NCELL d + s, hi at + NCELL."""
+    t = labels["CELLT"] - c.org; b = bytearray()
+    for d in (0, 1):
+        ad = [labels[f"CG{d}_{k}"] for k in range(NCELL)]
+        b += bytes(x & 0xFF for x in ad) + bytes(x >> 8 for x in ad)
+    c.buf[t:t + len(b)] = b
+
+
 def emit_edge(a, stream=True):
     """EDGE: the side's CAB, bank-0 $22:$23 ya, $26:$27 yb -> at OPV: n, the first column, then each column's
     y as 2 bytes (col_bytes: the screen's byte and 0, or off it): y0, f = divmod((2 k0 + 1) dy, 2 dc), then y += q, f += 2 r (q, r = divmod(dy, dc)), past 2 dc
@@ -427,10 +470,12 @@ def emit_edge(a, stream=True):
     if stream: a.stm(0x6C, 0x6D, ireg=2)
     done = L("ez")
     st = 2 if stream else 4                                                        # bytes a column
-    def loops(nxt):
+    def loops(nxt, d):
         lp, st_, nx = L("el"), L("ew"), L("ex")
         fl, fn = L("ef"), L("eh")
         test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
+        if not stream:                                                           # the cells, when 2 dc < 256
+            test8(a, 0x09); a.jmp(fl, cc="NZ"); a.ld0(0x10, 2 * NCELL * d); a.jmp("CELLE")
         a.label(fl)
         a.stm(0x62, 0x63, ireg=2); nxt()                                         # (on the screen: y a byte, $63 = 0)
         a.addrr(0x62, 0x02); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
@@ -451,7 +496,7 @@ def emit_edge(a, stream=True):
         a.label(nx); a.sb(0x6C, 1); a.jmp(lp, cc="NZ"); a.jmp(done)
     bk = L("eb")
     test8(a, 0x1C); a.jmp(bk, cc="NZ")
-    loops((lambda: None) if stream else (lambda: a.adw(2, 2)))
+    loops((lambda: None) if stream else (lambda: a.adw(2, 2)), 0)
     # from the right end: I2 += st (n - 1), then back st a column; (stream) the end kept in bank 1 $5C:$5D
     a.label(bk)
     b1(a, 0x40, 0x6C); a.sb(0x40, 1); a.ld(0x41, 0); a.shl16(0x40, 0x41, st.bit_length() - 1)
@@ -460,7 +505,7 @@ def emit_edge(a, stream=True):
         b1(a, 0x40, 0x6C); a.ld(0x41, 0); a.shl16(0x40, 0x41, 1); a.movrr0(0x04, 0x40); a.movrr0(0x05, 0x41)
         a.movrr(0x5C, 0x3A); b1(a, 0x5D, 0x7A); a.addm(0x5C, 0x04, 2)
     set_ireg(a, 2, 0x44, 0x45)
-    loops(lambda: a.sbw(2, st + 2))
+    loops(lambda: a.sbw(2, st + 2), 1)
     a.label(done); a.label("EDGE_z")
     if stream:
         fw = L("eF"); test8(a, 0x1C); a.jmp(fw, cc="NZ", neg=True); set_ireg(a, 2, 0x5C, 0x5D); a.label(fw)
