@@ -652,7 +652,15 @@ def bytept(a, i, dst):
 
 
 CWP, CHLD, BSV = 0x5A80, 0x5A82, 0x5A84
-CT = 0x3680                                       # ROM: corner spans: address lo, hi per side for end 0, then end 1; data
+TPG, TBT = 0x1500, 0x1600                         # ROM: per byte y, its toggle row's bitmap page and bit (row 64: dummy)
+
+
+def tog_tables():
+    rows = [min((v + 2) >> 2, 64) for v in range(256)]
+    pg = bytes(ZN.BM + (r >> 3) if r < 64 else ZN.DUMMY for r in rows)
+    bt = bytes(((0x8 >> (r % 4)) << (4 * ((r % 8) // 4))) if r < 64 else 1 for r in rows)
+    return [(TPG, pg), (TBT, bt)]
+CT = 0x3740                                       # ROM: corner spans: address lo, hi per side for end 0, then end 1; data
 NG = len(F.SIDEP) if hasattr(F, "SIDEP") else 0
 
 
@@ -755,7 +763,7 @@ def emit_cols(a):
     o1 = L("o1"); a.an(0x50, 0xFF); a.jmp(o1, cc="NZ", neg=True)
     ZN.ldv8(a, 0x5C, CHLD); ZN.ldv8(a, 0x5D, CHLD + 1); a.sb(0x5C, 0xFF); a.jmp(o1 + "c", cc="C"); a.sb(0x5D, 0xFF)
     a.label(o1 + "c"); set_ireg(a, 0, 0x5C, 0x5D); a.jmp("CO_l")
-    a.label(o1); a.ldw(2, ZN.ROWPG)
+    a.label(o1); a.jmp("CF_s")
     a.label("CO_l")
     a.ldm(0x5C, 0x5D, ireg=1, bank1=True)
     sat(0x58, 0x48); sat(0x59, 0x4C)
@@ -778,6 +786,35 @@ def emit_cols(a):
     a.sb(0x54, 0xFF); a.sb(0x51, 1); a.jmp("CO_l", cc="NZ")
     a.movrr0(0x39, 0x52); b1(a, 0x79, 0x53)
     a.label("CO_x"); a.rtn()
+
+    # the face loop: per column, top lo = max(y_top, wt), bottom hi = min(y_bot, wb) (bank 0 $06, $07),
+    # toggles at both if lo < hi, through the byte-y tables TPG (page) and TBT (bit)
+    a.label("CF_s"); a.ldw(2, TPG)
+    a.label("CF_l")
+    a.ldm(0x5C, 0x5D, ireg=1, bank1=True); a.movrr0(0x38, 0x54)
+    a.an(0x49, 0xFF); a.jmp("CF_r1", cc="NZ")
+    a.movrr0(0x06, 0x48); a.subrr(0x5C, 0x06); a.jmp("CF_d1", cc="C")                # wt < y: lo = y
+    a.addrr(0x5C, 0x06); a.movrr0(0x06, 0x5C)                                       # lo = wt
+    a.label("CF_d1")
+    a.an(0x4D, 0xFF); a.jmp("CF_r2", cc="NZ")
+    a.movrr0(0x07, 0x4C); a.subrr(0x5D, 0x07); a.jmp("CF_d2", cc="C", neg=True)       # y <= wb: hi = y
+    a.addrr(0x5D, 0x07); a.movrr0(0x07, 0x5D)                                       # hi = wb
+    a.label("CF_d2")
+    a.movrr(0x57, 0x06); a.subrr(0x57, 0x07); a.jmp("CF_n", cc="C", neg=True)
+    a.ld_ro(0x78, 0x06, ireg=2); a.ld(0x7A, TBT >> 8); a.ld_ro(0x5E, 0x06, ireg=2)
+    a.ld_io(0x1C, 0, 0); a.xorrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
+    a.ld_ro(0x5E, 0x07, ireg=2); a.ld(0x7A, TPG >> 8); a.ld_ro(0x78, 0x07, ireg=2)
+    a.ld_io(0x1C, 0, 0); a.xorrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
+    a.label("CF_n")
+    step(0x48, 0x4A, 0x12, L("s6")); step(0x4C, 0x4E, 0x16, L("s7"))
+    a.sb(0x54, 0xFF); a.sb(0x51, 1); a.jmp("CF_l", cc="NZ")
+    a.movrr0(0x39, 0x52); b1(a, 0x79, 0x53); a.rtn()
+    a.label("CF_r1")                                                                # top off the screen
+    k = L("r1"); a.bit_i(0x49, 0x80); a.jmp(k, cc="NZ"); a.movrr0(0x06, 0x5C); a.jmp("CF_d1")
+    a.label(k); a.ld0(0x06, 0xFF); a.jmp("CF_d1")
+    a.label("CF_r2")                                                                # bottom off the screen
+    k = L("r2"); a.bit_i(0x4D, 0x80); a.jmp(k, cc="NZ"); a.ld0(0x07, 0); a.jmp("CF_d2")
+    a.label(k); a.movrr0(0x07, 0x5D); a.jmp("CF_d2")
 
     a.label("CRS")
     a.movrr(0x5A, PX_); a.movrr(0x5B, QX_)
@@ -1246,7 +1283,7 @@ WPP = 0x5A90                                     # RAM: the walk's next pose's a
 def build_frame(poses, name="rom-zonescreen", walk=False):
     """One frame per pose at POSE (the tests: stops at B); walk: every pose at WPOSE in turn, round and round."""
     WPOSE = corner_tables()[0][0] + len(corner_tables()[0][1])
-    data = build_data() + corner_tables() + [(SCRW, bytes([0, 96] + [0, 255] * 96)), (QSQ, qsq_bytes())]
+    data = build_data() + corner_tables() + tog_tables() + [(SCRW, bytes([0, 96] + [0, 255] * 96)), (QSQ, qsq_bytes())]
     a = Asm(CODE); a.pst("IE", 0); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, ZN.CMD)
     if walk: a.ld(0x60, WPOSE & 0xFF); a.ld(0x61, WPOSE >> 8); st_ptr(a, 0x60, WPP)
     a.label("A")
