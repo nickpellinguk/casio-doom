@@ -30,17 +30,20 @@ import zoneportal as ZP
 import zonestep as S
 import zonestepnative as Z
 from zonestepnative import VREC, TRA, TRB, CAB, VID
-CODE3 = 0xB140                                    # ROM: free past the kept firmware at $B120..$B13F
+CODE3, CODE4, CODE5 = 0xB140, 0xB5A0, 0x8010                                    # ROM: free past the kept firmware at $B120..$B13F
 from zonescreenbyte import SIDEP
 
 TPG, TBT = 0x1600, 0x1700                         # ROM: per byte y, its toggle row's bitmap page and bit (row 64: dummy)
-SECL = 0x8100                                     # ROM: (test) the pose's sector list, $FF after
+SECL = 0x9200                                     # ROM: (test) the pose's sector list, $FF after
 SIDT = 0x8400                                     # ROM: per side its record's address (lo: SIDT, hi: SIDT + $80); records
 EB = 0x4000                                       # RAM: the column buffer: per column the top edge's y, the bottom's (+ $8000)
 ARENA, ARENA_END = 0x4180, 0x4800                 # RAM: windows
 WPT = 0x5A30                                      # RAM: per depth its window's address
 NO, SG, SNN, WD, CW, SR, NW, FP, FN = 0x5A50, 0x5A52, 0x5A54, 0x5A56, 0x5A5A, 0x5A5C, 0x5A5E, 0x5A60, 0x5A62
 CC, RG, CK = 0x5A63, 0x5A64, 0x5A66               # a corner: its column, its window pair; the end
+OSLOT, SLT, PLT = 0x9100, 0x9180, 0x9040           # ROM: per side its cache slot ($FF: none); slot addresses (lo, hi + $40); pool (lo, hi + $10)
+VAL, POOLN, GSIDE = 0x5DA0, 0x5A88, 0x5A89         # RAM: per slot 1 once cached this frame; clipped records used; the side
+NPOOL = 8
 HDR = 15                                          # side record: id0, id1, ax, 512 pos, 256 a0, 256 a1, opening top, bottom,
                                                   # creases' offset, owners' offsets (end 0, 1), faces; then the lists
 
@@ -50,6 +53,59 @@ def tog_tables():
     pg = bytes(ZN.BM + (r >> 3) if r < 64 else ZN.DUMMY for r in rows)
     bt = bytes(((0x8 >> (r % 4)) << (4 * ((r % 8) // 4))) if r < 64 else 1 for r in rows)
     return [(TPG, pg), (TBT, bt)]
+
+
+def cache_tables():
+    """Projection cache: a slot (17 bytes in the bitmap pages' unused columns $60..) per side that is an opening."""
+    SEC = S.sectors(); ops = sorted({g for tb in SEC.values() for o, d, g, sd in S.parse(tb) if d})
+    assert len(ops) <= 45
+    osl = bytearray([0xFF] * 128)
+    for k, g in enumerate(ops): osl[g] = k
+    sl = [((ZN.BM + k // 9) << 8) + 0x60 + 17 * (k % 9) for k in range(len(ops))]
+    pl = [((ZN.BM + 5 + j // 4) << 8) + 0x61 + 0x20 * (j % 4) for j in range(NPOOL)]
+    st = bytearray(0x80); pt = bytearray(0x20)
+    for k, v in enumerate(sl): st[k], st[0x40 + k] = v & 0xFF, v >> 8
+    for j, v in enumerate(pl): pt[j], pt[0x10 + j] = v & 0xFF, v >> 8
+    return [(OSLOT, bytes(osl)), (SLT, bytes(st)), (PLT, bytes(pt))]
+
+
+def emit_sprojc(a):
+    """SPROJC: SPROJ for side GSIDE, kept for the frame when the side is an opening (its parent node draws it first)."""
+    def ld8(r, adr): a.ldw(0, adr); a.ldm(r, r, ireg=0, bank1=True)
+    def st8(r, adr): a.ldw(0, adr - 1); a.stm(r, r, ireg=0, bank1=True)
+    def slot_k():                                # bank-1 $4E = the side's slot
+        ld8(0x4F, GSIDE); a.movrr0(0x38, 0x4F); a.ld(0x78, OSLOT >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x4E, 0x1C)
+    def val_i0():                                # I0 = VAL + k
+        b1(a, 0x57, 0x4E); a.sb(0x57, (-(VAL & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, VAL >> 8)
+    def slot_ptr():                              # bank-1 $40:$41 = the slot's address
+        b1(a, 0x57, 0x4E); a.sb(0x57, (-(SLT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, SLT >> 8); a.ld_io(0x1C, 0, 0); a.ld_io(0x1D, 0, 0x40); a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D)
+    a.label("SPROJC")
+    slot_k(); b1(a, 0x57, 0x4E); a.xr(0x57, 0xFF); a.jmp("SPROJ", cc="NZ", neg=True)
+    val_i0(); a.ld_io(0x1C, 0, 0); a.movrr(0x57, 0x1C); a.an(0x57, 0xFF); a.jmp("SC_m", cc="NZ", neg=True)
+    slot_ptr(); set_ireg(a, 1, 0x40, 0x41)
+    a.ldm(0x68, 0x6B, ireg=1, bank1=True); a.ldm(0x70, 0x73, ireg=1, bank1=True)
+    a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.ldm(0x10, 0x10, ireg=1, bank1=False)
+    a.ldw(2, CAB - 1); a.stm(0x08, 0x0F, ireg=2, bank1=False); a.stm(0x10, 0x10, ireg=2, bank1=False); a.rtn()
+    a.label("SC_m")
+    a.cal("SPROJ"); slot_k()
+    nc = L("sc")
+    b1(a, 0x57, 0x70); a.xr(0x57, 0xFF); a.jmp(nc, cc="NZ")
+    # clipped: its end records (TRA, TRB) to the pool
+    ld8(0x4D, POOLN); b1(a, 0x57, 0x4D); a.xr(0x57, NPOOL); a.jmp("SC_x", cc="NZ", neg=True)
+    b1(a, 0x4C, 0x4D); a.sb(0x4D, 0xFF); st8(0x4D, POOLN)
+    b1(a, 0x57, 0x4C); a.sb(0x57, (-(PLT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, PLT >> 8); a.ld_io(0x1C, 0, 0); a.ld_io(0x1D, 0, 0x10); a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D)
+    b1(a, 0x42, 0x40); b1(a, 0x43, 0x41); a.sb(0x42, 1); set_ireg(a, 2, 0x42, 0x43)        # (stm pre-increments)
+    a.ldw(1, TRA)
+    for _ in range(4): a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.stm(0x08, 0x0F, ireg=2, bank1=False)
+    b1(a, 0x57, 0x40); a.sb(0x57, 1); a.movrr0(0x1C, 0x57)                              # records: - TRA + the entry
+    for rp in (0x68, 0x6A): a.addrr(rp, 0x1C); b1(a, rp + 1, 0x41)
+    a.label(nc)
+    slot_ptr(); a.sb(0x40, 1); set_ireg(a, 2, 0x40, 0x41)                                # (no carry: slots don't start at $00)
+    a.stm(0x68, 0x6B, ireg=2, bank1=True); a.stm(0x70, 0x73, ireg=2, bank1=True)
+    a.ldw(1, CAB); a.ldm(0x08, 0x0F, ireg=1, bank1=False); a.ldm(0x10, 0x10, ireg=1, bank1=False)
+    a.stm(0x08, 0x0F, ireg=2, bank1=False); a.stm(0x10, 0x10, ireg=2, bank1=False)
+    val_i0(); a.ld0(0x1C, 1); a.st_io(0x1C, 0, 0)
+    a.label("SC_x"); a.rtn()
 
 
 def side_records():
@@ -214,8 +270,14 @@ def emit_walk(a, secp=None):
         ld_ptr(a, 0x40, SR); a.ld0(0x00, off); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); set_ireg(a, 1, 0x40, 0x41)
         a.ldm(r0, r0 + n - 1, ireg=1, bank1=bank1)
     a.label("SIDE")
-    a.cal("SPROJ"); a.an(0x72, 0xFF); a.jmp("SD_x", cc="NZ", neg=True)
+    a.cal("SPROJC"); a.an(0x72, 0xFF); a.jmp("SD_x", cc="NZ", neg=True)
     a.ldw(0, CAB); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.an(0x57, 0xFF); a.jmp("SD_c", cc="NZ", neg=True)
+    # no column in the window: no faces, no creases (corners: their own column test)
+    ld_ptr(a, 0x44, CW); set_ireg(a, 0, 0x44, 0x45); a.ldm(0x46, 0x47, ireg=0, bank1=True)       # the window's x0, x1
+    a.ldw(0, CAB + 7); a.ldm(0x44, 0x45, ireg=0, bank1=True)                                       # the side's n, start
+    a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x45); a.subrr(0x57, 0x1C); a.jmp("SD_c", cc="C", neg=True)  # start >= x1
+    b1(a, 0x57, 0x45); a.movrr0(0x1C, 0x44); a.addrr(0x57, 0x1C); a.movrr0(0x1C, 0x57)
+    b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp("SD_c", cc="C", neg=True)                        # start + n <= x0
     # faces
     rd_sr(0x74, HDR - 1); st8(0x74, FN)
     ld_ptr(a, 0x40, SR); a.ld0(0x00, HDR); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); st_ptr(a, 0x40, FP)
@@ -313,7 +375,7 @@ def emit_walk(a, secp=None):
     b1(a, 0x57, 0x44); a.shl(0x57, 1); a.sb(0x57, (-((WPT - 2) & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, WPT >> 8)
     a.ldm(0x40, 0x41, ireg=0, bank1=True); st_ptr(a, 0x40, CW)
     # the opening's side record
-    b1(a, 0x57, 0x46); a.ld(0x41, SIDT >> 8); b1(a, 0x40, 0x57)
+    b1(a, 0x57, 0x46); a.ld(0x41, SIDT >> 8); b1(a, 0x40, 0x57); st8(0x46, GSIDE)
     set_ireg(a, 0, 0x40, 0x41); a.ld_io(0x08, 0, 0); a.ld_io(0x09, 0, 0x80)
     a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); st_ptr(a, 0x40, SR)
     # the camera in the opening: |d| < NEAR and a0 <= along <= a1 (d = 2 px - 512 pos, along = pz; or z, x)
@@ -329,8 +391,14 @@ def emit_walk(a, secp=None):
     mov16(a, 0x0C, 0x15); sub16(a, 0x0C, 0x0A); test8(a, 0x0D, 0x80); a.jmp(out, cc="NZ")
     a.jmp(st_)                                                                      # in it: the parent's window
     a.label(out)
-    a.cal("SPROJ"); a.an(0x72, 0xFF); a.jmp("WK_s", cc="NZ", neg=True)
+    a.cal("SPROJC"); a.an(0x72, 0xFF); a.jmp("WK_s", cc="NZ", neg=True)
     a.ldw(0, CAB); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.an(0x57, 0xFF); a.jmp("WK_s", cc="NZ", neg=True)
+    # no column in the parent's window: nothing through it
+    ld_ptr(a, 0x44, CW); set_ireg(a, 0, 0x44, 0x45); a.ldm(0x46, 0x47, ireg=0, bank1=True)       # the window's x0, x1
+    a.ldw(0, CAB + 7); a.ldm(0x44, 0x45, ireg=0, bank1=True)                                       # the side's n, start
+    a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x45); a.subrr(0x57, 0x1C); a.jmp("WK_s", cc="C", neg=True)  # start >= x1
+    b1(a, 0x57, 0x45); a.movrr0(0x1C, 0x44); a.addrr(0x57, 0x1C); a.movrr0(0x1C, 0x57)
+    b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp("WK_s", cc="C", neg=True)                        # start + n <= x0
     rd_sr(0x64, 9); b1(a, 0x65, 0x64); a.cal("EY"); a.cal("EDS0")
     rd_sr(0x64, 10); b1(a, 0x65, 0x64); a.cal("EY"); a.cal("EDS1")
     a.cal("OPEN"); a.an(0x72, 0xFF); a.jmp("WK_s", cc="NZ", neg=True)
@@ -347,6 +415,7 @@ def emit_walk(a, secp=None):
     ld_ptr(a, 0x40, SG); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x46, 0x46, ireg=1, bank1=True)
     a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, SG)
     b1(a, 0x40, 0x46); a.ld(0x41, SIDT >> 8); set_ireg(a, 0, 0x40, 0x41); a.ld_io(0x08, 0, 0); a.ld_io(0x09, 0, 0x80)
+    st8(0x46, GSIDE)
     a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); st_ptr(a, 0x40, SR)
     a.cal("SIDE"); a.jmp("WK_g")
     a.label("WK_e")                                                                # the next node: + 4 + n
@@ -365,6 +434,9 @@ def emit_frame_start(a):
         for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
     a.ldw(2, Z.VDN - 1)
     for _ in range((len(Z.VERTS) + 7) // 8): a.stm(0x48, 0x4F, ireg=2)
+    a.ldw(2, VAL - 1)
+    for _ in range(6): a.stm(0x48, 0x4F, ireg=2)
+    a.ldw(2, POOLN - 1); a.stm(0x48, 0x48, ireg=2)
     a.ldw(2, ARENA - 1); a.ld(0x48, 0); a.ld(0x49, 96); a.stm(0x48, 0x49, ireg=2)
     a.ld(0x48, 0); a.ld(0x49, 255)
     for k in range(2, 8): b1(a, 0x48 + k, 0x48 + (k & 1))
@@ -379,19 +451,22 @@ def build(pose, sec, name="rom-zonewalkv"):
     emit_frame_start(a)
     a.cal("WALK")
     a.label("B"); a.jmp("B")
-    Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a); Z.emit_eside(a)
-    Z.emit_edge(a, stream=False); emit_walk(a)
+    Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
+    emit_walk(a)
     b = Asm(CODE2); B.emit_subs(b)
+    d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
     c = Asm(CODE3); SN.emit_arith(c)                                             # (the multiplies and divides)
-    a.labels.update(b.labels); a.labels.update(c.labels); b.labels.update(a.labels); c.labels.update(a.labels)
-    code, code2, code3 = a.assemble(), b.assemble(), c.assemble()
+    for x in (b, c, d, e): a.labels.update(x.labels)
+    for x in (b, c, d, e): x.labels.update(a.labels)
+    code, code2, code3, code4, code5 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble()
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
-                      + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + side_records(), name)
+    assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
+                      + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, (len(code), CODE2 + len(code2))
 
 
-WDAT = 0x9100                                     # ROM (the walk ROM): per pose its 8 bytes and its sector list's address; the lists
+WDAT = 0x9200                                     # ROM (the walk ROM): per pose its 8 bytes and its sector list's address; the lists
 WPP, WSL = 0x5A70, 0x5A72                         # RAM: the next pose's entry; its sector list
 
 
@@ -417,15 +492,18 @@ def build_walk(n=80, name="rom-zoneramps"):
     Z.emit_vsetup(a); emit_frame_start(a); a.cal("WALK"); a.label("FW"); SN.emit_finish(a)
     a.label("FD"); a.jmp("A")
     a.label("B"); a.jmp("B")
-    Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a); Z.emit_eside(a)
-    Z.emit_edge(a, stream=False); emit_walk(a, secp=WSL)
+    Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
+    emit_walk(a, secp=WSL)
     b = Asm(CODE2); B.emit_subs(b)
+    d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
     c = Asm(CODE3); SN.emit_arith(c)
-    a.labels.update(b.labels); a.labels.update(c.labels); b.labels.update(a.labels); c.labels.update(a.labels)
-    code, code2, code3 = a.assemble(), b.assemble(), c.assemble()
+    for x in (b, c, d, e): a.labels.update(x.labels)
+    for x in (b, c, d, e): x.labels.update(a.labels)
+    code, code2, code3, code4, code5 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble()
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
-                      + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + side_records(), name)
+    assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
+                      + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, poses
 
 
