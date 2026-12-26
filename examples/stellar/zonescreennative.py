@@ -551,10 +551,49 @@ from zonepolynative import (SLOT, NXT, CA, ZA, CB, ZB, SA, SB, NUM, DEN, TMP, TM
                             LZA, LZB, sar3, jbelow_near)
 
 
+VIDT0, VIDT1 = 0x0F00, 0x1700                    # ROM: per side, its ends' vertex ids
+VCUR = 0x5A94                                     # RAM: the current side's two vertex ids
+VFLG, VLZL, VLZH, VMZL, VMZH, VXL, VXH = 0x5C00, 0x5C80, 0x5D00, 0x5D80, 0x5E00, 0x5E80, 0x5B80   # RAM: per vertex
+                                                  # (flag 1: lz, mz made this frame; 3: X too)
+
+
+def vid_tables():
+    vs = sorted({e for sp in F.SIDEP for e in sp[2:4]}); vid = {v: k for k, v in enumerate(vs)}
+    assert len(vs) <= 128 and len(F.SIDEP) <= 256
+    return [(VIDT0, bytes(vid[sp[2]] for sp in F.SIDEP)), (VIDT1, bytes(vid[sp[3]] for sp in F.SIDEP))]
+
+
 # SPROJ (zonepolynative.py's, with a tighter tail: column bytes by nibble shift, the slot by block stores)
 def emit_proj_s(a):
     """SPROJ: side bank-1 GID -> its slot (made now if not yet); bank-1 $5E:$5F = the slot's address
     (high byte $FF: not seen). Keeps I1, I2 and $70..$77."""
+    def vid(k): a.ldw(0, VCUR); a.ld_io(0x1F, 0, k)
+    def rd(arr, dst0): a.ldw(0, arr); a.ld_ro(0x57, 0x1F, ireg=0); a.movrr0(dst0, 0x57)
+    def at(arr):
+        a.movrr(0x57, 0x1F)
+        if arr & 0xFF: a.xr(0x57, arr & 0xFF)
+        a.movrr0(0x38, 0x57); a.ld(0x78, arr >> 8)
+    def flag(v): at(VFLG); a.ld0(0x1C, v); a.st_io(0x1C, 0, 0)
+    def lzm(k, tr, lz, mz, sub):
+        miss, done, plain = L("vm"), L("vd"), L("vp")
+        a.an(tr, 0xFF); a.jmp(plain, cc="NZ", neg=True)
+        vid(k); a.ldw(0, VFLG); a.ld_ro(0x57, 0x1F, ireg=0); a.an(0x57, 0xFF); a.jmp(miss, cc="NZ", neg=True)
+        for arr, r in ((VLZL, lz), (VLZH, lz + 1), (VMZL, mz), (VMZH, mz + 1)): rd(arr, r)
+        a.jmp(done)
+        a.label(miss); a.cal(sub)
+        for arr, r in ((VLZL, lz), (VLZH, lz + 1), (VMZL, mz), (VMZH, mz + 1)): at(arr); a.st_io(r, 0, 0)
+        flag(1); a.jmp(done)
+        a.label(plain); a.cal(sub)
+        a.label(done)
+    def proj(k, tr, x, sub):
+        miss, done, plain = L("xm"), L("xd"), L("xp")
+        a.an(tr, 0xFF); a.jmp(plain, cc="NZ", neg=True)
+        vid(k); a.ldw(0, VFLG); a.ld_ro(0x57, 0x1F, ireg=0); a.xr(0x57, 3); a.jmp(miss, cc="NZ")
+        rd(VXL, x); rd(VXH, x + 1); a.jmp(done)
+        a.label(miss); a.cal(sub); mov16(a, x, TMP)
+        at(VXL); a.st_io(x, 0, 0); at(VXH); a.st_io(x + 1, 0, 0); flag(3); a.jmp(done)
+        a.label(plain); a.cal(sub); mov16(a, x, TMP)
+        a.label(done)
     a.label("SPROJ")
     a.movrr0(0x38, GID); a.ld(0x78, SIDXH >> 8); a.ldm(0x5F, 0x5F, ireg=0, bank1=True)
     a.an(0x5F, 0xFF); new = L("pn"); a.jmp(new, cc="NZ", neg=True)
@@ -565,6 +604,8 @@ def emit_proj_s(a):
     b1(a, 0x76, 0x48); b1(a, 0x77, 0x49)                                         # the record address
     a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
     a.ldm(0x68, 0x6F, ireg=0, bank1=True)
+    a.movrr0(0x38, GID); a.ld(0x78, VIDT0 >> 8); a.ldm(0x58, 0x58, ireg=0, bank1=True)
+    a.movrr0(0x38, GID); a.ld(0x78, VIDT1 >> 8); a.ldm(0x59, 0x59, ireg=0, bank1=True); st_ptr(a, 0x58, VCUR)
     for k in range(4): b1(a, 0x60 + k, 0x6A + k)
     for ci, cj, c, z in ((0x60, 0x61, CA, ZA), (0x62, 0x63, CB, ZB)):
         a.movrr0(0x1D, ci); a.movrr(0x5C, 0x1D); a.movrr0(0x1D, cj); a.movrr(0x5D, 0x1D)
@@ -592,7 +633,7 @@ def emit_proj_s(a):
         ld16(a, NUM, M.NEAR); sub16(a, NUM, zp); mov16(a, DEN, zq); sub16(a, DEN, zp)
         a.cal(tw); ld16(a, zp, M.NEAR); a.ld(tr, 0)
         a.label(sk)
-    a.cal("LZM"); a.cal("LZMB")
+    lzm(0, TRUA, LZA, MZA, "LZM"); lzm(1, TRUB, LZB, MZB, "LZMB")
     for sg in (1, -1):
         for c, mz, dst in ((CA, MZA, SA), (CB, MZB, SB)):
             mov16(a, dst, c)
@@ -607,7 +648,7 @@ def emit_proj_s(a):
         mov16(a, NUM, SB); mov16(a, DEN, SB); sub16(a, DEN, SA)
         a.cal("TWB"); a.ld(TRUB, 0); a.cal("LZMB")
         a.label(dn)
-    a.cal("PROJ"); mov16(a, XA, TMP); a.cal("PROJB"); mov16(a, XB, TMP)
+    proj(0, TRUA, XA, "PROJ"); proj(1, TRUB, XB, "PROJB")
     # left end first
     a.ld(0x6C, 0); ok = L("sw")
     jlt16(a, XB, XA, ok + "y"); a.jmp(ok)
@@ -1396,6 +1437,8 @@ def emit_finish(a):
 
 def frame_start(a):
     emit_frame_start(a)
+    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, VFLG - 1)
+    for _ in range(16): a.stm(0x48, 0x4F, ireg=2)
     a.ldm_fill(0x48, 0x4F, 0)
     for b in range(8):
         for o in (0,):
@@ -1409,7 +1452,7 @@ WPP = 0x5A90                                     # RAM: the walk's next pose's a
 def build_frame(poses, name="rom-zonescreen", walk=False):
     """One frame per pose at POSE (the tests: stops at B); walk: every pose at WPOSE in turn, round and round."""
     WPOSE = corner_tables()[0][0] + len(corner_tables()[0][1])
-    data = build_data() + corner_tables() + tog_tables() + [(SCRW, bytes([0, 96] + [0, 255] * 96)), (QSQ, qsq_bytes())]
+    data = build_data() + corner_tables() + tog_tables() + vid_tables() + [(SCRW, bytes([0, 96] + [0, 255] * 96)), (QSQ, qsq_bytes())]
     a = Asm(CODE); a.pst("IE", 0); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, ZN.CMD)
     if walk: a.ld(0x60, WPOSE & 0xFF); a.ld(0x61, WPOSE >> 8); st_ptr(a, 0x60, WPP)
     a.label("A")
