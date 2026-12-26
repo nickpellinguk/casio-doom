@@ -13,6 +13,7 @@ A node: its opening's camera test, else the opening's quad cut to the parent win
 Toggles: the byte y's bitmap page and bit (TPG, TBT), XOR into the bitmap (the fill as zonescreennative.py's).
 
     python3 examples/stellar/zonewalknative.py       # the walk's poses: the toggle bitmap against zonestep.py
+    RAMPS=1 python3 examples/stellar/zonewalknative.py walk  # the looping walk ROM (out/rom-zoneramps), frame 0's cycles, the LCD checked
 """
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,7 +75,7 @@ def side_records():
     return [(SIDT, bytes(lo + hi) + bytes(data))]
 
 
-def emit_walk(a):
+def emit_walk(a, secp=None):
     def ld8(r, adr): a.ldw(0, adr); a.ldm(r, r, ireg=0, bank1=True)
     def st8(r, adr): a.ldw(0, adr - 1); a.stm(r, r, ireg=0, bank1=True)
 
@@ -298,7 +299,9 @@ def emit_walk(a):
 
     # WALK: the sector list at SECL
     a.label("WALK")
-    a.ld(0x40, SECL & 0xFF); a.ld(0x41, SECL >> 8); st_ptr(a, 0x40, NO)
+    if secp is None: a.ld(0x40, SECL & 0xFF); a.ld(0x41, SECL >> 8)
+    else: ld_ptr(a, 0x40, secp)
+    st_ptr(a, 0x40, NO)
     a.label("WK_n")
     ld_ptr(a, 0x40, NO); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x44, 0x47, ireg=1, bank1=True)    # depth, skip, g, n
     a.ldw(0, WD - 1); a.stm(0x44, 0x47, ireg=0, bank1=True)
@@ -388,6 +391,57 @@ def build(pose, sec, name="rom-zonewalkv"):
     return dst, a.labels, (len(code), CODE2 + len(code2))
 
 
+WDAT = 0x9100                                     # ROM (the walk ROM): per pose its 8 bytes and its sector list's address; the lists
+WPP, WSL = 0x5A70, 0x5A72                         # RAM: the next pose's entry; its sector list
+
+
+def build_walk(n=80, name="rom-zoneramps"):
+    """The whole walk, n poses round and round, drawn to the LCD (fill and LCD as zonescreennative.py's)."""
+    SEC = S.sectors(); poses = [M.pose(i / n) for i in range(n)]
+    keys = [(ZP.ZONE_OF[(p[0] >> 8, p[1] >> 8)], S.sector(p[2])) for p in poses]
+    lists, at, adr = bytearray(), {}, WDAT + 10 * n
+    for k in keys:
+        if k not in at: at[k] = adr + len(lists); lists += SEC[k] + b"\xFF"
+    tab = b"".join(ZN.pose_bytes([p]) + bytes([at[k] & 0xFF, at[k] >> 8]) for p, k in zip(poses, keys))
+    end = WDAT + 10 * n
+    assert adr + len(lists) <= CODE2, hex(adr + len(lists))
+    a = Asm(CODE); a.pst("IE", 0); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, ZN.CMD)
+    a.ld(0x60, WDAT & 0xFF); a.ld(0x61, WDAT >> 8); st_ptr(a, 0x60, WPP)
+    a.label("A")
+    ld_ptr(a, 0x60, WPP); set_ireg(a, 1, 0x60, 0x61)
+    a.ldm(PX, EYH + 1, ireg=1, bank1=False); a.ldm(0x40, 0x41, ireg=1, bank1=True); st_ptr(a, 0x40, WSL)
+    a.movrr(0x60, 0x39); b1(a, 0x61, 0x79); w = L("ww")
+    b1(a, 0x57, 0x60); a.xr(0x57, end & 0xFF); a.jmp(w, cc="NZ"); b1(a, 0x57, 0x61); a.xr(0x57, end >> 8); a.jmp(w, cc="NZ")
+    a.ld(0x60, WDAT & 0xFF); a.ld(0x61, WDAT >> 8)
+    a.label(w); st_ptr(a, 0x60, WPP)
+    Z.emit_vsetup(a); emit_frame_start(a); a.cal("WALK"); a.label("FW"); SN.emit_finish(a)
+    a.label("FD"); a.jmp("A")
+    a.label("B"); a.jmp("B")
+    Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a); Z.emit_eside(a)
+    Z.emit_edge(a, stream=False); emit_walk(a, secp=WSL)
+    b = Asm(CODE2); B.emit_subs(b)
+    c = Asm(CODE3); SN.emit_arith(c)
+    a.labels.update(b.labels); a.labels.update(c.labels); b.labels.update(a.labels); c.labels.update(a.labels)
+    code, code2, code3 = a.assemble(), b.assemble(), c.assemble()
+    assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
+                      + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + side_records(), name)
+    return dst, a.labels, poses
+
+
+def test_walk():
+    """The walk ROM: frame 0's cycles; the LCD (a few frames on) against zonestep.py's pictures."""
+    from PIL import Image
+    dst, lab, poses = build_walk()
+    lab = dict(lab, B=lab["FD"])
+    shot = "/tmp/claude-0/zw.pgm"
+    cyc, _ = N.run(dst, lab, shot=shot, script="wait 2500\npress AC\nwait 1200\n")
+    img = np.array(Image.open(shot).convert("L"))
+    if img.shape != (64, 96): img = np.array(Image.fromarray(img).resize((96, 64), Image.NEAREST))
+    SEC = S.sectors(); d = [int(((img < 128) != S.render(*p, SEC)).sum()) for p in poses]
+    print(f"frame 0: {cyc} cycles; the LCD shows pose {int(np.argmin(d))} of the loop, {min(d)} pixels differ"); return dst
+
+
 def want_toggles(pose):
     SEC = S.sectors(); S.render(*pose, SEC)
     return S.LAST_TOG[:64]
@@ -414,5 +468,7 @@ def test(ts):
     print("toggles exact:", ok)
 
 
+if __name__ == "__main__" and sys.argv[1:2] == ["walk"]:
+    test_walk(); sys.exit()
 if __name__ == "__main__":
     test([float(x) for x in sys.argv[1:]] or [i / 10 for i in range(10)])
