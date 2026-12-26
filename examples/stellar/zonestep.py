@@ -23,7 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import dungeon as D, zoneint as M, zonepolyint as PI, zoneportal as ZP
 import zonescreenxor as X
-from zonescreenbyte import TREEB, SIDEP, XW, YMIN, YMAX
+from zonescreenbyte import TREEB, SIDEP, XW
+YMIN, YMAX = -1, 256                              # edge y clamps: on the screen (0..255), or just above / below it
 from zoneint import W, H
 
 NS = 16                                           # view sectors

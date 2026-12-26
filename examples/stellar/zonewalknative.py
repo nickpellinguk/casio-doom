@@ -92,7 +92,7 @@ def emit_walk(a):
         a.movrr0(0x38, c); a.ld_io(0x1C, 0, 0); a.xorrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
 
     def lohi():                                  # $40..$43 the edges, $44, $45 the window -> $46 lo, $47 hi; C clear: lo < hi
-        sat(0x46, 0x40, 0x41); sat(0x47, 0x42, 0x43)
+        b1(a, 0x46, 0x40); b1(a, 0x47, 0x42)                                    # (EDGE's screen bytes)
         m1, m2 = L("m1"), L("m2")
         a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(m1, cc="C", neg=True); b1(a, 0x46, 0x44)
         a.label(m1)
@@ -199,7 +199,7 @@ def emit_walk(a):
     a.label("CR_l")
     a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
     nx = L("cn")
-    b1(a, 0x57, 0x41); a.xr(0x57, 0x80); a.jmp(nx, cc="NZ")
+    b1(a, 0x57, 0x41); a.an(0x57, 0xFF); a.jmp(nx, cc="NZ")                              # off the screen
     a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x40); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C")      # y < top
     a.movrr0(0x1C, 0x40); b1(a, 0x57, 0x45); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C")      # bottom < y
     b1(a, 0x46, 0x40); a.an(0x46, 0xFC); tog(0x46)
