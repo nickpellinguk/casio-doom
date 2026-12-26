@@ -594,7 +594,7 @@ def emit_quad(a):
     """QUAD: WA = the current side's quad of slots bank-1 $6C (lo), $6D (hi); $6B = 1: an opening (ends not
     true taken to the screen's sides). Cut to the screen's sides while X16, then bytes."""
     a.label("QUAD")
-    for i, (k, sl) in enumerate(((0, 0x6D), (1, 0x6D), (1, 0x6C), (0, 0x6C))):
+    for i, (k, sl) in enumerate(((0, 0x6D), (1, 0x65), (1, 0x64), (0, 0x6C))):     # (end 1: $64 lo, $65 hi)
         a.ld(0x6E, k); b1(a, 0x6F, sl); a.cal("VY")
         slot_i0(a); a.ld_io(0x0E, 0, 4 + 2 * k); a.ld_io(0x0F, 0, 5 + 2 * k)
         a.ldw(0, Q16 + 4 * i); a.st_io(0x0E, 0, 0); a.st_io(0x0F, 0, 1); a.st_io(0x0C, 0, 2); a.st_io(0x0D, 0, 3)
@@ -1051,6 +1051,8 @@ def emit_side(a):
     fl = L("fa"); a.label(fl)
     ZN.ldv8(a, 0x67, FCNT); a.an(0x67, 0xFF); a.jmp(fl + "d", cc="NZ", neg=True); a.sb(0x67, 1); ZN.stv8(a, 0x67, FCNT)
     rd(a, 0x6C); rd(a, 0x6D)
+    if F.D.RAMPS: rd(a, 0x64); rd(a, 0x65)                                          # a ramp's: end 1's slots
+    else: b1(a, 0x64, 0x6C); b1(a, 0x65, 0x6D)
     ZN.ldv8(a, 0x57, DRAWN); a.an(0x57, 0xFF); a.jmp(fl, cc="NZ", neg=True)
     a.ld(0x6B, 0); a.cal("QUAD")
     if DBG.get("log"): a.cal("LOGWA")
@@ -1173,7 +1175,7 @@ def emit_frame(a):
     b1(a, 0x57, 0x59); a.movrr0(0x1C, 0x58); a.subrr(0x57, 0x1C); a.shl(0x57, 1); a.sb(0x57, 0xFE)
     b1(a, 0x5C, WLO); b1(a, 0x5D, WHI); a.movrr0(0x1C, 0x57); a.addrr(0x5C, 0x1C); a.jmp(cp, cc="C", neg=True); a.sb(0x5D, 0xFF)
     a.label(cp); ZN.stv8(a, 0x5C, CHLD); ZN.stv8(a, 0x5D, CHLD + 1)
-    a.ld(0x6B, 1); a.cal("QUAD")
+    b1(a, 0x64, 0x6C); b1(a, 0x65, 0x6D); a.ld(0x6B, 1); a.cal("QUAD")
     b1(a, 0x57, NDEP); a.movrr0(0x1C, 0x57); a.addrr(0x57, 0x1C); a.sb(0x57, (-((WPT - 2) & 0xFF)) & 0xFF)
     a.movrr0(0x38, 0x57); a.ld(0x78, WPT >> 8); a.ldm(WLO, WHI, ireg=0, bank1=True)
     a.ld(0x50, 1); a.cal("COLS")
