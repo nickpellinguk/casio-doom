@@ -133,9 +133,9 @@ def side_records():
         cb = [len(creases)] + [v for sl, cond in creases for v in (hs[sl], cond)]
         ow = [[len(X.OWN.get((g, e), []))] + [v for t in X.OWN.get((g, e), []) for v in t] for e in (0, 1)]
         oc = HDR + len(fb); o0 = oc + len(cb); o1 = o0 + len(ow[0])
-        r = bytes([VID[E0], VID[E1], ax] + w(512 * pos) + w(256 * a0) + w(256 * a1) + [ot, ob, oc, o0, o1, len(faces) | (0x80 if ow[0][0] or ow[1][0] else 0)]
+        r = bytes([VID[E0], VID[E1], ax] + w(512 * pos) + w(256 * a0) + w(256 * a1) + [ot, ob, oc, o0, o1, len(faces) | (0x40 if creases else 0) | (0x80 if ow[0][0] or ow[1][0] else 0)]
                   + fb + cb + ow[0] + ow[1])
-        assert len(r) < 256
+        assert len(r) < 256 and len(faces) <= 1
         recs.append(r)
     adr, data = SIDT + 0x100, bytearray()
     lo, hi = bytearray(0x80), bytearray(0x80)
@@ -374,18 +374,18 @@ def emit_walk(a, secp=None, o=None):
     b1(a, 0x57, 0x45); a.movrr0(0x1C, 0x44); a.addrr(0x57, 0x1C); a.movrr0(0x1C, 0x57)
     b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp("SD_c", cc="C", neg=True)                        # start + n <= x0
     # faces
-    rd_sr(0x74, HDR - 1); a.an(0x74, 0x7F); st8(0x74, FN)
-    ld_ptr(a, 0x40, SR); a.ld0(0x00, HDR); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); st_ptr(a, 0x40, FP)
+    # the header's flags byte (+14): bit 0 a face (at most one), bit 6 creases, bit 7 corner owners
+    rd_sr(0x74, HDR - 1); st8(0x74, FN)                                         # (I1: the face, at HDR)
     a.label("SD_f")
-    ld8(0x74, FN); a.an(0x74, 0xFF); a.jmp("SD_r", cc="NZ", neg=True); a.sb(0x74, 1); st8(0x74, FN)
-    ld_ptr(a, 0x40, FP); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x64, 0x65, ireg=1, bank1=True); a.ldm(0x66, 0x67, ireg=1, bank1=True)
-    a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, FP)
+    b1(a, 0x57, 0x74); a.an(0x57, 1); a.jmp("SD_r", cc="NZ", neg=True)
+    a.ldm(0x64, 0x65, ireg=1, bank1=True); a.ldm(0x66, 0x67, ireg=1, bank1=True)
     a.ldw(0, WD - 1); a.stm(0x66, 0x67, ireg=0, bank1=True)                          # (the bottom's indices)
     a.cal("EY"); a.cal("EDS0")
     a.ldw(0, WD); a.ldm(0x64, 0x65, ireg=0, bank1=True); a.cal("EY"); a.cal("EDS1")
-    a.cal("FACE"); a.jmp("SD_f")
+    a.cal("FACE")
     # creases
     a.label("SD_r")
+    ld8(0x57, FN); a.an(0x57, 0x40); a.jmp("SD_c", cc="NZ", neg=True)
     rd_sr(0x74, 11); ld_ptr(a, 0x40, SR); a.movrr0(0x00, 0x74); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
     set_ireg(a, 1, 0x40, 0x41); a.ldm(0x74, 0x74, ireg=1, bank1=True); st8(0x74, FN)
     a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, FP)
