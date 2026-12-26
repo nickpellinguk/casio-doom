@@ -12,7 +12,7 @@ YQ: a record, a height h and the edge's other-end height h1 -> y (quarter rows):
   y = 128 +- min(YQ, round((256 + SM) |eye - h| >> SN)): two MUL88s and a byte move, the shift
   straight-line by SN - 1's bits.
 EDGE: (ca, ya), (cb, yb) -> the screen's columns: Bresenham (DIV for the step: as many steps as q has bits),
-  y clamped to YMIN..YMAX. Starting left of the screen and ending on it: drawn from the right end, backwards
+  y as a screen byte and an off-screen flag (col_bytes). Starting left of the screen and ending on it: drawn from the right end, backwards
   (dy negated, q and r by complements: no multiply or divide, exact). Off both sides: (2 k0 + 1) q and
   (2 k0 + 1) r by MULS on small operands and a short DIV for the first column.
 
@@ -30,7 +30,7 @@ import zonescreennative as SN
 import zonescreenflat as F
 import zoneportal as ZP
 import zonestep as S
-from zonescreenbyte import SIDEP, YMIN, YMAX
+from zonescreenbyte import SIDEP
 
 VIJ = 0x1500                                      # ROM: per vertex id, 8 i and 8 j
 VTI, VTJ, VST = 0x5000, 0x5100, 0x5200            # RAM: corner tables (30 x 8 bytes: c lane, z lane); their starts, steps
@@ -325,15 +325,13 @@ def emit_eside(a):
 
 def emit_edge(a, stream=True):
     """EDGE: the side's CAB, bank-0 $22:$23 ya, $26:$27 yb -> at OPV: n, the first column, then each column's
-    y + $8000 (2 bytes): y0, f = divmod((2 k0 + 1) dy, 2 dc), then y += q, f += 2 r (q, r = divmod(dy, dc)), past 2 dc
-    one more. Clamps to YMIN..YMAX only when an end is outside them."""
+    y as 2 bytes (col_bytes: the screen's byte and 0, or off it): y0, f = divmod((2 k0 + 1) dy, 2 dc), then y += q, f += 2 r (q, r = divmod(dy, dc)), past 2 dc
+    one more. Clamps only when an end is off the screen."""
     a.label("EDGE")
     if stream: ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F)                      # (else I2: the column buffer - 1, 4 bytes a column)
-    # both ends' y within YMIN..YMAX: no clamps (bank-0 $1B = 1)
-    ld16(a, 0x04, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x0C, YMAX + 1 + 0x8000); a.ld0(0x1B, 0); cl = L("eq")
-    for y in (0x22, 0x26):
-        a.movrr(0x44, y); a.movrr(0x45, y + 1); a.xr(0x45, 0x80)
-        a.tsbm(0x44, 0x04, 2); a.jmp(cl, cc="C"); a.tsbm(0x44, 0x0C, 2); a.jmp(cl, cc="C", neg=True)
+    # both ends on the screen (y 0..255): no clamps (bank-0 $1B = 1)
+    a.ld0(0x1B, 0); cl = L("eq")
+    for y in (0x23, 0x27): test8(a, y); a.jmp(cl, cc="NZ")
     a.ld0(0x1B, 1)
     a.label(cl)
     # dy (bank 0 $26); the side: dc $18, 2 dc $16, k0 $2A, n, start (bank 1 $6C, $6D)
@@ -387,7 +385,7 @@ def emit_edge(a, stream=True):
     a.label(fd + "d")
     mov16(a, 0x0A, 0x10); a.addm(0x62, 0x0A, 2); a.movrr(0x60, 0x12); a.movrr(0x61, 0x13)
     a.label(dn)
-    a.addm(0x62, 0x22, 2); a.xr(0x63, 0x80)                                         # + ya, + $8000
+    a.addm(0x62, 0x22, 2)                                                           # + ya
     # loop registers (bank 0): 2 r $00:$01, q $02:$03, 2 dc $08:$09
     a.movrr0(0x02, 0x64); a.movrr0(0x03, 0x65); a.biu(0x66); a.rou(0x67); a.movrr0(0x00, 0x66); a.movrr0(0x01, 0x67)
     a.movrr0(0x08, 0x6E); a.movrr0(0x09, 0x6F)
@@ -399,17 +397,17 @@ def emit_edge(a, stream=True):
         fl, fn = L("ef"), L("eh")
         test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
         a.label(fl)
-        a.stm(0x62, 0x63, ireg=2); nxt()
-        a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
-        a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(fn, cc="C"); a.sb(0x63, 0xFF)
+        a.stm(0x62, 0x63, ireg=2); nxt()                                         # (on the screen: y a byte, $63 = 0)
+        a.addrr(0x62, 0x02); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
+        a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF)
         a.label(fn); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp(done)
-        # with clamps: YMIN $0A:$0B, YMAX + 1 $12:$13, YMAX $14:$15 (+ $8000)
+        # with clamps, by y's high byte: above the screen (0, $FF) $0A:$0B, below ($FF, 1) $14:$15
         a.label(lp + "s")
-        ld16(a, 0x0A, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x12, YMAX + 1 + 0x8000); ld16(a, 0x14, YMAX + 0x8000)
+        ld16(a, 0x0A, 0xFF00); ld16(a, 0x14, 0x01FF)
         a.label(lp)
-        a.tsbm(0x62, 0x0A, 2); lo = L("elo"); a.jmp(lo, cc="C")
-        a.tsbm(0x62, 0x12, 2); hi = L("ehi"); a.jmp(hi, cc="C", neg=True)
-        a.stm(0x62, 0x63, ireg=2); a.jmp(st_)
+        lo, hi = L("elo"), L("ehi")
+        a.an(0x63, 0xFF); a.jmp(hi + "t", cc="NZ"); a.stm(0x62, 0x63, ireg=2); a.jmp(st_)
+        a.label(hi + "t"); a.bit_i(0x63, 0x80); a.jmp(hi, cc="NZ")
         a.label(lo); a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(st_)
         a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)
         a.label(st_); nxt()
@@ -499,6 +497,11 @@ def emit_jobs(a):
     a.label("JD")
 
 
+def col_bytes(y):
+    """An edge column as EDGE stores it: y on the screen (0..255) and 0, or just above it (0, $FF), or below ($FF, 1)."""
+    return bytes([0, 0xFF]) if y < 0 else bytes([0xFF, 1]) if y > 255 else bytes([y, 0])
+
+
 def jobs_of(pose):
     """The pose's sector list: every side (and opening) as a job; and zonestep's expected output stream."""
     tabs = M.frame_tables(*pose[:3]); eyh = pose[3]; Hh = M.HEIGHTS
@@ -532,7 +535,7 @@ def jobs_of(pose):
             if cb <= ca: want.append(0); continue
             e = S.edge((ca, yL), (cb, yR))
             if not e: want.append(0); continue
-            want += bytes([len(e), min(e)]) + b"".join(bytes([(y + 0x8000) & 255, (y + 0x8000) >> 8]) for c, y in sorted(e.items()))
+            want += bytes([len(e), min(e)]) + b"".join(col_bytes(y) for c, y in sorted(e.items()))
     chunks, cj, cw = [], b"", b""                                      # (the output buffer: 4 KB)
     for j, w in out:
         if len(cw) + len(w) > 3800: chunks.append((cj + b"\xFF", cw)); cj, cw = b"", b""
