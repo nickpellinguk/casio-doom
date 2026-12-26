@@ -114,6 +114,30 @@ L_A = round(256 * np.log2(480 * 256))             # A = eye * 480 / z, 8 fractio
 RECIP = [0] + [round(65536 / d) for d in range(1, 512)]               # (ends may lie off the screen: up to ~480 columns)
 
 
+def vertex_cz(c, z, LEA):
+    """A camera-space point (z >= NEAR, |c| <= 4 z) -> log z, X, S, A."""
+    lz = M.LOG(z)
+    xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
+    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP24(L_S - lz), A=M.EXP24(LEA - lz))
+
+
+def clip_side(va, vb, LEA):
+    """A side with an end not clean: the part with z >= NEAR and |c| <= 4 z, or None. Its ends as points,
+    each with t (16 fractional bits): how far it moved toward the other end (its heights move as far)."""
+    (ca, za), (cb, zb) = (va["c"], va["z"]), (vb["c"], vb["z"])
+    t0, t1 = 0, 65536
+    for f in (lambda c, z: z - M.NEAR, lambda c, z: 4 * z - c, lambda c, z: 4 * z + c):
+        fa, fb = f(ca, za), f(cb, zb)
+        if fa < 0 and fb < 0: return None
+        if fa < 0: t0 = max(t0, -((fa << 16) // (fb - fa)))           # (rounded inward: up)
+        if fb < 0: t1 = min(t1, (fa << 16) // (fa - fb))
+    if t0 >= t1: return None
+    def at(t): return ca + (((cb - ca) * t) >> 16), max(M.NEAR, za + (((zb - za) * t) >> 16))
+    pa, pb = vertex_cz(*at(t0), LEA), vertex_cz(*at(t1), LEA)
+    pa["t"], pb["t"] = t0, 65536 - t1
+    return pa, pb
+
+
 def vertex_of(tabs, LEA, E):
     """Grid vertex E -> its camera c, z; clean (z >= NEAR, |c| >> 2 < z): log z, X, S, A as well."""
     c, z = M.corner(tabs, *E)
@@ -160,26 +184,27 @@ def render(px, pz, a, eyh, SEC, stats=None):
             o = (0, 1) if va["X"] <= vb["X"] else (1, 0); vs = [(va, vb)[k] for k in o]
             r = dict(X=[v["X"] for v in vs], true=[True, True], orig=o, V=vs, hs=SIDEP[g][6])
         else:
-            op("side_clip"); r = PI.project_ends((va["c"], va["z"]), (vb["c"], vb["z"]))
-            if r is not None: r.update(V=None, hs=SIDEP[g][6])
+            op("side_clip"); cl = clip_side(va, vb, LEA); r = None
+            if cl is not None:
+                o = (0, 1) if cl[0]["X"] <= cl[1]["X"] else (1, 0); vs = [cl[k] for k in o]
+                r = dict(X=[v["X"] for v in vs], true=[v["t"] == 0 for v in vs], orig=o, V=vs, hs=SIDEP[g][6])
         proj[g] = r; return r
 
-    def y8(p, k, h):                                   # a height's y, 8 fractional bits (before the +128)
-        if p["V"] is not None:
-            v = p["V"][k]; op("height")
-            return 32768 + v["A"] - ((h + 8) >> 4) * v["S"]
-        op("height_clip")
-        return 256 * X.ybyte(p, k, (M.LOG(abs(eyh - h)), eyh - h < 0, eyh == h))
+    def y8(p, k, h, h1=None):                          # a height's y, 8 fractional bits (before the +128);
+        v = p["V"][k]; op("height")                    # h1: the same edge's height at the other end
+        if v.get("t") and h1 is not None and h1 != h: h += ((h1 - h) * v["t"]) >> 16; op("height_clip")
+        return 32768 + v["A"] - ((h + 8) >> 4) * v["S"]
 
     def col(Xv): return (Xv + 8) >> 4
 
     def quad_cols(p, lo, hi, lo1=None, hi1=None):
         if lo1 is None: lo1, hi1 = lo, hi
+        if p["orig"][0] == 1: lo, hi, lo1, hi1 = lo1, hi1, lo, hi      # (a ramp's end-1 slots belong to the side's end 1)
         ca, cb = col(p["X"][0]), col(p["X"][1])
         if cb <= ca or cb <= 0 or ca >= W: return {}, {}
         H_ = M.HEIGHTS; hs = p["hs"]
-        t = edge((ca, y8(p, 0, H_[hs[hi]])), (cb, y8(p, 1, H_[hs[hi1]])))
-        b = edge((ca, y8(p, 0, H_[hs[lo]])), (cb, y8(p, 1, H_[hs[lo1]])))
+        t = edge((ca, y8(p, 0, H_[hs[hi]], H_[hs[hi1]])), (cb, y8(p, 1, H_[hs[hi1]], H_[hs[hi]])))
+        b = edge((ca, y8(p, 0, H_[hs[lo]], H_[hs[lo1]])), (cb, y8(p, 1, H_[hs[lo1]], H_[hs[lo]])))
         return t, b
 
     def cut(t, b, win):
@@ -249,9 +274,9 @@ COST = dict(
     vertex=540,           # measured (zonestepnative.py VTX): c, z by one 8-byte add of two-lane tables, the clean test
     vertex_clean=2010,    # measured: + LOG z, LOG |c|, EXP (X), EXP24 (S), EXP24 (A)
     side=250,             # record, the two vertex entries, order, cache the slot (~25 instructions)
-    side_clip=7000,       # today's SPROJ on a side that needs clipping (measured ~7k)
+    side_clip=4000,       # clipping (3 planes, a divide an end clipped) and the clipped ends' vertex maths
     height=200,           # 128 + A - h16 * S: a byte x 16 multiply by nibble dispatch, clamp
-    height_clip=1000,     # today's VY on a clipped side (measured ~1.9k with its cache; ~1k bare)
+    height_clip=300,      # a clipped end's height moved by t: a 16 x 16 multiply
     edge=500,             # R[dc] lookup, a 16 x 16 multiply, the half step, setup (~25 instructions)
     skip=150,             # an edge's start off the screen: one byte x 16 multiply
     column=200,           # per column: one 24-bit add an edge, the window clamp; toggles below
