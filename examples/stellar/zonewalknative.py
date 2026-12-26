@@ -47,6 +47,7 @@ OSLOT, SLT, PLT = 0x9100, 0x9180, 0x9040           # ROM: per side its cache slo
 VAL, POOLN, GSIDE = 0x5DA0, 0x5A88, 0x5A89         # RAM: per slot 1 once cached this frame; clipped records used; the side
 NPOOL = 8
 CSP, BASE, CST = 0x5930, 0x5931, 0x5940            # RAM: shared subtrees: calls in progress; the depth added; per call (return lo, hi, depth)
+WX = 0x5932                                       # RAM: the node's window x0, x1 (set with its CW)
 HDR = 15                                          # side record: id0, id1, ax, 512 pos, 256 a0, 256 a1, opening top, bottom,
                                                   # creases' offset, owners' offsets (end 0, 1), faces; then the lists
 
@@ -132,7 +133,7 @@ def side_records():
         cb = [len(creases)] + [v for sl, cond in creases for v in (hs[sl], cond)]
         ow = [[len(X.OWN.get((g, e), []))] + [v for t in X.OWN.get((g, e), []) for v in t] for e in (0, 1)]
         oc = HDR + len(fb); o0 = oc + len(cb); o1 = o0 + len(ow[0])
-        r = bytes([VID[E0], VID[E1], ax] + w(512 * pos) + w(256 * a0) + w(256 * a1) + [ot, ob, oc, o0, o1, len(faces)]
+        r = bytes([VID[E0], VID[E1], ax] + w(512 * pos) + w(256 * a0) + w(256 * a1) + [ot, ob, oc, o0, o1, len(faces) | (0x80 if ow[0][0] or ow[1][0] else 0)]
                   + fb + cb + ow[0] + ow[1])
         assert len(r) < 256
         recs.append(r)
@@ -352,13 +353,13 @@ def emit_walk(a, secp=None, o=None):
     a.cal("SPROJC"); a.an(0x72, 0xFF); a.jmp("SD_x", cc="NZ", neg=True)
     a.ldw(0, CAB); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.an(0x57, 0xFF); a.jmp("SD_c", cc="NZ", neg=True)
     # no column in the window: no faces, no creases (corners: their own column test)
-    ld_ptr(a, 0x44, CW); set_ireg(a, 0, 0x44, 0x45); a.ldm(0x46, 0x47, ireg=0, bank1=True)       # the window's x0, x1
-    a.ldw(0, CAB + 7); a.ldm(0x44, 0x45, ireg=0, bank1=True)                                       # the side's n, start
+    a.ldw(0, WX); a.ldm(0x46, 0x47, ireg=0, bank1=True)                                            # the window's x0, x1
+    a.ldw(0, CAB + 7); a.ldm(0x44, 0x45, ireg=0, bank1=True)   # the side's n, start
     a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x45); a.subrr(0x57, 0x1C); a.jmp("SD_c", cc="C", neg=True)  # start >= x1
     b1(a, 0x57, 0x45); a.movrr0(0x1C, 0x44); a.addrr(0x57, 0x1C); a.movrr0(0x1C, 0x57)
     b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp("SD_c", cc="C", neg=True)                        # start + n <= x0
     # faces
-    rd_sr(0x74, HDR - 1); st8(0x74, FN)
+    rd_sr(0x74, HDR - 1); a.an(0x74, 0x7F); st8(0x74, FN)
     ld_ptr(a, 0x40, SR); a.ld0(0x00, HDR); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); st_ptr(a, 0x40, FP)
     a.label("SD_f")
     ld8(0x74, FN); a.an(0x74, 0xFF); a.jmp("SD_r", cc="NZ", neg=True); a.sb(0x74, 1); st8(0x74, FN)
@@ -390,6 +391,7 @@ def emit_walk(a, secp=None, o=None):
     b1(a, 0x65, 0x64); a.cal("EY"); a.cal("EDS0"); a.cal("CREASE"); a.jmp("SD_k")
     # corners: per end k (left, right) that is true, its column in the window: the owners' spans
     a.label("SD_c")
+    rd_sr(0x57, HDR - 1); a.an(0x57, 0x80); a.jmp("SD_x", cc="NZ", neg=True)     # (the faces byte's bit 7: an end has owners)
     for k, rp, vid in ((0, 0x68, 0x70), (1, 0x6A, 0x71)):
         nk = L("ck")
         # the owners first (most ends have none): the side's end orig = k ^ swapped
@@ -485,8 +487,9 @@ def emit_walk(a, secp=None, o=None):
     a.cal("OPEN"); a.an(0x72, 0xFF); a.jmp("WK_s", cc="NZ", neg=True)
     ld_ptr(a, 0x40, NW); st_ptr(a, 0x40, CW)
     a.label(st_)
-    # WPT[depth] = CW; the sides
-    ld_ptr(a, 0x40, CW); ld8(0x44, WD)
+    # WPT[depth] = CW, WX its x0, x1; the sides
+    ld_ptr(a, 0x40, CW); set_ireg(a, 0, 0x40, 0x41); a.ldm(0x46, 0x47, ireg=0, bank1=True); st_ptr(a, 0x46, WX)
+    ld8(0x44, WD)
     b1(a, 0x57, 0x44); a.shl(0x57, 1); a.sb(0x57, (-((WPT - 1) & 0xFF)) & 0xFF); a.movrr0(0x3A, 0x57); a.ld(0x7A, WPT >> 8)
     a.stm(0x40, 0x41, ireg=2, bank1=True)
     ld_ptr(a, 0x40, NO); a.ld0(0x00, 4); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); st_ptr(a, 0x40, SG)
