@@ -9,6 +9,7 @@ A side (PROJ, zonestepnative.py's vertices, clipping and ESIDE) draws:
     lo = max(top, window top), hi = min(bottom, window bottom), toggles at both when lo < hi (FACE);
   - creases: one edge, per column a dot (two toggles) where window top <= y <= bottom (CREASE);
   - corners: at a true end's column X >> 4, per owner pair the window-clamped span's two toggles.
+Sector lists share subtrees (share): a call [$80 + depth, address] walks a subtree stored once, its depths from 0.
 A node: its opening's camera test, else the opening's quad cut to the parent window (empty: skip the subtree).
 Toggles: the byte y's bitmap page and bit (TPG, TBT), XOR into the bitmap (the fill as zonescreennative.py's).
 
@@ -45,6 +46,7 @@ CC, RG, CK = 0x5A63, 0x5A64, 0x5A66               # a corner: its column, its wi
 OSLOT, SLT, PLT = 0x9100, 0x9180, 0x9040           # ROM: per side its cache slot ($FF: none); slot addresses (lo, hi + $40); pool (lo, hi + $10)
 VAL, POOLN, GSIDE = 0x5DA0, 0x5A88, 0x5A89         # RAM: per slot 1 once cached this frame; clipped records used; the side
 NPOOL = 8
+CSP, BASE, CST = 0x5930, 0x5931, 0x5940            # RAM: shared subtrees: calls in progress; the depth added; per call (return lo, hi, depth)
 HDR = 15                                          # side record: id0, id1, ax, 512 pos, 256 a0, 256 a1, opening top, bottom,
                                                   # creases' offset, owners' offsets (end 0, 1), faces; then the lists
 
@@ -440,11 +442,13 @@ def emit_walk(a, secp=None, o=None):
     a.label("WALK")
     if secp is None: a.ld(0x40, SECL & 0xFF); a.ld(0x41, SECL >> 8)
     else: ld_ptr(a, 0x40, secp)
-    st_ptr(a, 0x40, NO)
+    st_ptr(a, 0x40, NO); a.ld(0x48, 0); st8(0x48, CSP); st8(0x48, BASE)
     a.label("WK_n")
     ld_ptr(a, 0x40, NO); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x44, 0x47, ireg=1, bank1=True)    # depth, skip, g, n
+    b1(a, 0x57, 0x44); a.xr(0x57, 0xFF); a.jmp("WK_r", cc="NZ", neg=True)
+    b1(a, 0x57, 0x44); a.an(0x57, 0x80); a.jmp("WK_c", cc="NZ")
+    ld8(0x48, BASE); a.movrr0(0x1C, 0x48); a.addrr(0x44, 0x1C)                          # (a shared subtree's depths: from its root's)
     a.ldw(0, WD - 1); a.stm(0x44, 0x47, ireg=0, bank1=True)
-    b1(a, 0x57, 0x44); a.xr(0x57, 0xFF); a.jmp("WK_d", cc="NZ", neg=True)
     st_ = L("ws")
     a.ld(0x40, ARENA & 0xFF); a.ld(0x41, ARENA >> 8); st_ptr(a, 0x40, CW)
     a.an(0x44, 0xFF); a.jmp(st_, cc="NZ", neg=True)
@@ -500,6 +504,19 @@ def emit_walk(a, secp=None, o=None):
     a.label("WK_s")                                                                # skip the subtree
     ld_ptr(a, 0x40, NO); ld8(0x46, WD + 1); a.movrr0(0x00, 0x46); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); st_ptr(a, 0x40, NO)
     a.jmp("WK_n")
+    # a shared subtree's end ($FF): back to after its call, or the list's end
+    a.label("WK_r")
+    ld8(0x48, CSP); a.an(0x48, 0xFF); a.jmp("WK_d", cc="NZ", neg=True); a.sb(0x48, 1); st8(0x48, CSP)
+    b1(a, 0x57, 0x48); a.shl(0x57, 2); a.sb(0x57, (-(CST & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, CST >> 8)
+    a.ldm(0x40, 0x42, ireg=0, bank1=True); st_ptr(a, 0x40, NO); st8(0x42, BASE); a.jmp("WK_n")
+    # a call [$80 + depth, address]: a shared subtree, its root at this depth
+    a.label("WK_c")
+    ld_ptr(a, 0x40, NO); a.ld0(0x00, 3); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); ld8(0x42, BASE)
+    b1(a, 0x43, 0x44); a.an(0x43, 0x7F); a.movrr0(0x1C, 0x42); a.addrr(0x43, 0x1C); st8(0x43, BASE)
+    st_ptr(a, 0x45, NO)
+    ld8(0x48, CSP); b1(a, 0x57, 0x48); a.sb(0x48, 0xFF); st8(0x48, CSP)
+    a.shl(0x57, 2); a.sb(0x57, (-((CST - 1) & 0xFF)) & 0xFF); a.movrr0(0x3A, 0x57); a.ld(0x7A, CST >> 8)
+    a.stm(0x40, 0x42, ireg=2, bank1=True); a.jmp("WK_n")
     a.label("WK_d"); a.rtn()
 
 
@@ -521,16 +538,59 @@ def emit_frame_start(a):
     a.stm(0x48, 0x49, ireg=2)                                                      # its bounds
 
 
-def build(pose, sec, name="rom-zonewalkv"):
+def share(lists, base):
+    """Sector lists (key -> zonestep.py's bytes) -> (bytes at base, key -> address): a subtree that appears in more
+    than one place is stored once, its root at depth 0 and $FF after it, and called by [$80 + depth, lo, hi]."""
+    def tree(tb):
+        ns, i = S.parse(tb), [0]
+        def rec():
+            o, d, g, sd = ns[i[0]]; i[0] += 1; ch = []
+            while i[0] < len(ns) and ns[i[0]][1] > d: ch.append(rec())
+            return (g, tuple(sd), tuple(ch))
+        out = []
+        while i[0] < len(ns): out.append(rec())
+        return tuple(out)
+    forest = {k: tree(v) for k, v in lists.items()}
+    uses, seen = {}, set()
+    def count(n):
+        uses[n] = uses.get(n, 0) + 1
+        if n not in seen:
+            seen.add(n)
+            for c in n[2]: count(c)
+    for r in dict.fromkeys(forest.values()):
+        for n in r: count(n)
+    def size(n, root=False):                     # inline bytes (a shared node is a 3-byte call unless it's the root)
+        if not root and shared(n): return 3
+        return 4 + len(n[1]) + sum(size(c) for c in n[2])
+    SH = set()
+    def shared(n): return n in SH
+    for n in sorted(seen, key=lambda n: len(str(n))):                           # innermost first
+        if uses[n] > 1 and (uses[n] - 1) * size(n, True) > 3 * uses[n] + 1: SH.add(n)
+    adr, out = {}, bytearray()
+    def emit(n, d, root=False):
+        if not root and shared(n): return bytes([0x80 + d, adr[n] & 0xFF, adr[n] >> 8])
+        body = b"".join(emit(c, d + 1) for c in n[2])
+        return bytes([d, 4 + len(n[1]) + len(body), n[0], len(n[1])] + list(n[1])) + body
+    blocks = sorted(SH, key=lambda n: str(n)); at = base
+    for n in blocks: adr[n] = at; at += size(n, True) + 1
+    for n in blocks: out += emit(n, 0, True) + b"\xFF"
+    keys, done = {}, {}
+    for k, r in forest.items():
+        if r not in done: done[r] = base + len(out); out += b"".join(emit(n, 0) for n in r) + b"\xFF"
+        keys[k] = done[r]
+    return bytes(out), keys
+
+
+def build(pose, blob, at, name="rom-zonewalkv"):
     a = Asm(CODE); a.pst("IE", 0)
     a.label("A")
     a.ldw(1, POSE); a.ldm(PX, EYH + 1, ireg=1, bank1=False)
     Z.emit_vsetup(a)
     emit_frame_start(a)
-    a.cal("WALK")
+    a.ld(0x40, at & 0xFF); a.ld(0x41, at >> 8); st_ptr(a, 0x40, WSL); a.cal("WALK")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
-    f = Asm(CODE6); emit_walk(a, o=f)
+    f = Asm(CODE6); emit_walk(a, secp=WSL, o=f)
     b = Asm(CODE2); B.emit_subs(b)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
     c = Asm(CODE3); SN.emit_arith(c)                                             # (the multiplies and divides)
@@ -540,7 +600,7 @@ def build(pose, sec, name="rom-zonewalkv"):
     assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (POSE, ZN.pose_bytes([pose])), (SECL, blob), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, (len(code), CODE2 + len(code2))
 
@@ -553,9 +613,7 @@ def build_walk(n=80, name="rom-zoneramps"):
     """The whole walk, n poses round and round, drawn to the LCD (fill and LCD as zonescreennative.py's)."""
     SEC = S.sectors(); poses = [M.pose(i / n) for i in range(n)]
     keys = [(ZP.ZONE_OF[(p[0] >> 8, p[1] >> 8)], S.sector(p[2])) for p in poses]
-    lists, at, adr = bytearray(), {}, WDAT + 10 * n
-    for k in keys:
-        if k not in at: at[k] = adr + len(lists); lists += SEC[k] + b"\xFF"
+    adr = WDAT + 10 * n; lists, at = share({k: SEC[k] for k in keys}, adr)
     tab = b"".join(ZN.pose_bytes([p]) + bytes([at[k] & 0xFF, at[k] >> 8]) for p, k in zip(poses, keys))
     end = WDAT + 10 * n
     assert adr + len(lists) <= CODE2, hex(adr + len(lists))
@@ -614,11 +672,12 @@ def bitmap(ram):
 
 
 def test(ts):
-    ok = True
+    ok, SEC = True, S.sectors()
+    def key(p): return (ZP.ZONE_OF[(p[0] >> 8, p[1] >> 8)], S.sector(p[2]))
+    blob, at = share({key(M.pose(t)): SEC[key(M.pose(t))] for t in ts}, SECL)   # (the poses' lists, shared as the walk ROM's)
     for t in ts:
-        pose = M.pose(t)
-        SEC = S.sectors(); z0 = ZP.ZONE_OF[(pose[0] >> 8, pose[1] >> 8)]
-        dst, lab, sz = build(pose, SEC[(z0, S.sector(pose[2]))])
+        pose = M.pose(t); k = key(pose)
+        dst, lab, sz = build(pose, blob, at[k])
         cyc, d = N.run(dst, lab, ram=(ZN.BM << 8, 0x800))
         got, want = bitmap(d), want_toggles(pose)
         bad = int((got != want).sum()); ok &= bad == 0
