@@ -365,8 +365,19 @@ def emit_edge(a, stream=True):
     a.ldw(0, CAB + 1); a.ldm(0x18, 0x19, ireg=0, bank1=False); a.ldm(0x2C, 0x2D, ireg=0, bank1=False)
     a.ldm(0x2A, 0x2B, ireg=0, bank1=False); a.ldm(0x6C, 0x6D, ireg=0, bank1=True)
     a.movrr(0x6E, 0x2C); a.movrr(0x6F, 0x2D)                                         # 2 dc (bank 1 $6E: I2 holds OPV)
-    a.cal("DIV")
-    for k in range(4): a.movrr(0x64 + k, 0x10 + k)                                 # q $64:$65, r $66:$67
+    # q $64:$65, r $66:$67 (and bank 0 $10..$13): a shallow edge (-dc <= dy < dc) needs no divide (q 0, r dy; or q -1, r dy + dc)
+    dv, ng, sh = L("eD"), L("eN"), L("eS")
+    b1(a, 0x40, 0x42); b1(a, 0x41, 0x43); b1(a, 0x57, 0x43); a.an(0x57, 0x80); a.jmp(ng, cc="NZ")
+    a.tsbm(0x40, 0x18, 2); a.jmp(dv, cc="C", neg=True)
+    a.ld(0x64, 0); a.ld(0x65, 0); a.jmp(sh)
+    a.label(ng); a.addm(0x40, 0x18, 2); b1(a, 0x57, 0x41); a.an(0x57, 0x80); a.jmp(dv, cc="NZ")
+    a.ld(0x64, 0xFF); a.ld(0x65, 0xFF)
+    a.label(sh); b1(a, 0x66, 0x40); b1(a, 0x67, 0x41)
+    for k in range(4): a.movrr0(0x10 + k, 0x64 + k)
+    a.jmp(dv + "x")
+    a.label(dv); a.cal("DIV")
+    for k in range(4): a.movrr(0x64 + k, 0x10 + k)
+    a.label(dv + "x")
     # the first column: y bank 1 $62:$63 (+ $8000), f $60:$61
     k0, dn, z0, rv = L("ek"), L("ed"), L("e0"), L("er")
     a.ld0(0x1C, 0)                                                                 # 1: drawn from the right end
