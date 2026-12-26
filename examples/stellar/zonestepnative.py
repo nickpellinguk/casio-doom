@@ -332,47 +332,92 @@ def emit_eside(a):
     a.stm(0x1B, 0x1B, ireg=2, bank1=False); a.stm(0x1D, 0x1D, ireg=2, bank1=False); a.rtn()
 
 
-CELLS, NCELL = 0xBD10, 8                          # ROM: the column cells (emit_cells): per chain its entry table, then the cells
+CELLS2 = 0x8CF4                                   # ROM: the clamped chains (emit_cells' second part)
+CELLS, NCELL = 0xBD10, 4                          # ROM: the column cells (emit_cells): per chain its entry table, then the cells
 
 
-def emit_cells(c):
-    """The column cells (as space/lines2.py's): an edge on the screen with 2 dc < 256 is walked with no count or
-    compare per column. Bank-1 $62 y, $60 D = 2 dc - 1 - f; bank-0 $02 q, $00 2 r, $08 2 dc; bank-1 $6C the
-    blocks of NCELL. A G cell adds q to y, stores it, takes 2 r from D: a borrow (f + 2 r >= 2 dc) goes to the H
-    chain, whose cell adds q + 1 and stores, then adds 2 dc - 2 r to D: a carry (no step) goes back to G. Two chains (left to right, right to left: I2 4 a column up or
-    down); a line enters its chain NCELL - (n mod NCELL) in (Duff), each chain's end counts the blocks."""
-    c.label("CELLT"); tb = c.org
-    c.raw(*([0] * (4 * NCELL)))                                                    # (filled in by cell_table)
-    # the entry: bank-0 $10 = 2 NCELL d
-    c.label("CELLE")
+def emit_cells(c, c2):
+    """The column cells (as space/lines2.py's): an edge with 2 dc < 256 whose first column is on the screen is walked
+    with no count or compare per column. Bank-1 $62 y, $60 D = 2 dc - 1 - f; bank-0 $02 q, $00 2 r, $08 2 dc; bank-1
+    $6C the blocks of NCELL. A G cell adds q to y, stores it, takes 2 r from D: a borrow (f + 2 r >= 2 dc) goes to
+    the H chain, whose cell adds q + 1 and stores, then adds 2 dc - 2 r to D: a carry (no step) goes back to G.
+    A line enters its chain NCELL - (n mod NCELL) in (Duff), after that cell's add; each chain's end counts blocks.
+    Chains: (both ends on the screen, clamped with q >= 0, clamped with q < 0) x (left to right, right to left:
+    I2 4 a column up or down). y is monotone, so a clamped edge leaves the screen once: q >= 0 by the add's carry
+    (past 255), q < 0 by a borrow (the chain takes |q|, |q| - 1); every column from there is the clamp (XF)."""
+    c.label("CELLT")
+    c.raw(*([0] * (2 * 6 * NCELL)))                                                # (filled in by cell_table)
+    # a steep edge (|dy| >= dc) with dy, dc in a byte: q, r by subtracting dc (q is small: 5 on average), as the
+    # shallow test's registers: bank-1 $40:$41 dy (SDP) or dy + dc < 0 (SDN), bank-0 $18:$19 dc -> $64:$65 q, $40:$41 r
+    c.label("SDP"); lp = L("sp")
+    b1(c, 0x57, 0x41); c.an(0x57, 0xFF); c.jmp("EDV", cc="NZ"); test8(c, 0x19); c.jmp("EDV", cc="NZ")
+    c.ld(0x64, 0)
+    c.label(lp); c.sb(0x64, 0xFF); c.subrr(0x40, 0x18); c.jmp(lp, cc="C", neg=True)
+    c.sb(0x64, 1); c.addrr(0x40, 0x18); c.ld(0x65, 0); c.ld(0x41, 0); c.jmp("ESH")
+    c.label("SDN"); lp = L("sn")                                                  # dy = q dc + x: q = -1, x = dy + dc
+    b1(c, 0x57, 0x41); c.xr(0x57, 0xFF); c.jmp("EDV", cc="NZ"); test8(c, 0x19); c.jmp("EDV", cc="NZ")
+    c.ld(0x64, 0xFF)
+    c.label(lp); c.sb(0x64, 1); c.addrr(0x40, 0x18); c.jmp(lp, cc="C", neg=True)
+    c.ld(0x65, 0xFF); c.ld(0x41, 0); c.jmp("ESH")
+    # clamped: q's range and sign; the clamp; bank-0 $10 = NCELL chain
+    c0 = c; c = c2
+    c.label("CELLC"); ng, fl = L("cn"), L("cf")                                  # (bank-0 $10 = NCELL d)
+    c.movrr(0x57, 0x03); c.an(0x57, 0x80); c.jmp(ng, cc="NZ")
+    c.movrr(0x57, 0x03); c.an(0x57, 0xFF); c.jmp(fl, cc="NZ")
+    c.movrr(0x57, 0x02); c.xr(0x57, 0xFF); c.jmp(fl, cc="NZ", neg=True)                           # q < 255
+    c.ld0(0x0A, 0xFF); c.ld0(0x0B, 0x01); c.movrr(0x58, 0x02); c.sb(0x58, 0xFF); c.ld(0x57, 2 * NCELL); c.jmp(ng + "e")   # below; q + 1
+    c.label(ng)
+    c.movrr(0x57, 0x03); c.xr(0x57, 0xFF); c.jmp(fl, cc="NZ")
+    c.movrr(0x57, 0x02); c.an(0x57, 0xFF); c.jmp(fl, cc="NZ", neg=True)                           # q > -256
+    c.ld0(0x0A, 0x00); c.ld0(0x0B, 0xFF)                                                           # above
+    c.ld(0x58, 0); c.subrr(0x58, 0x02); c.movrr0(0x02, 0x58); c.sb(0x58, 1); c.ld(0x57, 4 * NCELL)   # |q|, |q| - 1
+    c.label(ng + "e"); c.addrr(0x57, 0x10); c.movrr0(0x10, 0x57); c.jmp("CELLEc")
+    c.label(fl); test8(c, 0x10); c.jmp("EOLD0", cc="NZ", neg=True); c.jmp("EOLD1")
+    c = c0
+    # the entry: bank-0 $10 = NCELL chain; $04 = q + 1 (or |q| - 1)
+    c.label("CELLE"); c.movrr(0x58, 0x02); c.sb(0x58, 0xFF)
+    c.label("CELLEc"); c.movrr0(0x04, 0x58)
     c.movrr(0x57, 0x08); c.sb(0x57, 1); c.movrr0(0x1C, 0x60); c.subrr(0x57, 0x1C); b1(c, 0x60, 0x57)   # D
     c.ld(0x57, 0); c.movrr0(0x1C, 0x6C); c.subrr(0x57, 0x1C); c.an(0x57, NCELL - 1)              # s
     c.sb(0x6C, (-(NCELL - 1)) & 0xFF); c.shr(0x6C, NCELL.bit_length() - 1)                      # blocks
-    c.movrr(0x58, 0x02); c.sb(0x58, 0xFF); c.movrr0(0x04, 0x58)                   # q + 1
     c.movrr(0x58, 0x08); c.subrr(0x58, 0x00); c.movrr0(0x05, 0x58)                 # 2 dc - 2 r
-    c.subrr(0x62, 0x02)                                                            # y - q: a G cell adds q first
     c.movrr0(0x1C, 0x57)
     c.movrr(0x58, 0x10); c.addrr(0x58, 0x1C); c.movrr0(0x10, 0x58)
     c.ldw(1, CELLS); c.ld_ro(0x58, 0x10, ireg=1); c.movrr0(0x15, 0x58)
-    c.ldw(1, CELLS + NCELL); c.ld_ro(0x58, 0x10, ireg=1); c.ijmp(0x15, 0x58)
+    c.ldw(1, CELLS + 6 * NCELL); c.ld_ro(0x58, 0x10, ireg=1); c.ijmp(0x15, 0x58)
     for d in (0, 1):
         nxt = (lambda: c.adw(2, 2)) if d == 0 else (lambda: c.sbw(2, 6))
-        G, H = (lambda k: f"CG{d}_{k}"), (lambda k: f"CH{d}_{k}")
-        for k in range(NCELL):
-            c.label(G(k)); c.addrr(0x62, 0x02); c.stm(0x62, 0x63, ireg=2); nxt(); c.subrr(0x60, 0x00); c.jmp(H(k + 1), cc="C")
-        c.label(G(NCELL)); c.sb(0x6C, 1); c.jmp(G(0), cc="NZ"); c.jmp("EDGE_z")
-        for k in range(NCELL):
-            c.label(H(k)); c.addrr(0x62, 0x04); c.stm(0x62, 0x63, ireg=2); nxt(); c.addrr(0x60, 0x05); c.jmp(G(k + 1), cc="C")
-        c.label(H(NCELL)); c.sb(0x6C, 1); c.jmp(H(0), cc="NZ"); c.jmp("EDGE_z")
+        X = lambda k: f"CX{d}_{k}"
+        for m in (0, 1, 2):
+            c = c0 if m == 0 else c2
+            G, H, E = (lambda k: f"CG{m}{d}_{k}"), (lambda k: f"CH{m}{d}_{k}"), (lambda k: f"CE{m}{d}_{k}")
+            op = c.subrr if m == 2 else c.addrr
+            for k in range(NCELL):
+                c.label(G(k)); op(0x62, 0x02)
+                if m: c.jmp(X(k), cc="C")
+                c.label(E(k)); c.stm(0x62, 0x63, ireg=2); nxt(); c.subrr(0x60, 0x00); c.jmp(H(k + 1), cc="C")
+            c.label(G(NCELL)); c.sb(0x6C, 1); c.jmp(G(0), cc="NZ"); c.jmp("EDGE_z")
+            for k in range(NCELL):
+                c.label(H(k)); op(0x62, 0x04)
+                if m: c.jmp(X(k), cc="C")
+                c.stm(0x62, 0x63, ireg=2); nxt(); c.addrr(0x60, 0x05); c.jmp(G(k + 1), cc="C")
+            c.label(H(NCELL)); c.sb(0x6C, 1); c.jmp(H(0), cc="NZ"); c.jmp("EDGE_z")
+        c = c2
+        # off the screen at cell k: the rest, NCELL - k + NCELL (blocks - 1) columns, the clamp
+        for k in range(NCELL): c.label(X(k)); c.ld(0x57, NCELL - k); c.jmp(f"XF{d}")
+        c.label(f"XF{d}"); b1(c, 0x58, 0x6C); c.sb(0x58, 1); c.shl(0x58, NCELL.bit_length() - 1); c.movrr0(0x1C, 0x57); c.addrr(0x58, 0x1C)
+        c.label(f"XF{d}l"); c.stm(0x0A, 0x0B, ireg=2, bank1=False); nxt(); c.sb(0x58, 1); c.jmp(f"XF{d}l", cc="NZ"); c.jmp("EDGE_z")
+        c = c0
 
 
 def cell_table(c, labels):
-    """CELLT: per chain d and entry s (0..NCELL-1) G_s's address: lo at 2 NCELL d + s, hi at + NCELL."""
-    t = labels["CELLT"] - c.org; b = bytearray()
-    for d in (0, 1):
-        ad = [labels[f"CG{d}_{k}"] for k in range(NCELL)]
-        b += bytes(x & 0xFF for x in ad) + bytes(x >> 8 for x in ad)
-    c.buf[t:t + len(b)] = b
+    """CELLT: per chain (NCELL m + 2 d... as CELLC's $10) and entry s the address past its first add: lo at
+    NCELL chain + s, hi at + 6 NCELL."""
+    t = labels["CELLT"] - c.org; lo, hi = bytearray(), bytearray()
+    for ch in range(6):
+        m, d = ch >> 1, ch & 1
+        ad = [labels[f"CE{m}{d}_{k}"] for k in range(NCELL)]; lo += bytes(x & 0xFF for x in ad); hi += bytes(x >> 8 for x in ad)
+    c.buf[t:t + 12 * NCELL] = lo + hi
 
 
 def emit_edge(a, stream=True):
@@ -382,8 +427,8 @@ def emit_edge(a, stream=True):
     a.label("EDGE")
     if stream: ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F)                      # (else I2: the column buffer - 1, 4 bytes a column)
     # both ends on the screen (y 0..255): no clamps (bank-0 $1B = 1)
-    a.ld0(0x1B, 0); cl = L("eq")
-    for y in (0x23, 0x27): test8(a, y); a.jmp(cl, cc="NZ")
+    a.ld0(0x1B, 0); cl = L("eq")                                                 # (2: only the right end is)
+    test8(a, 0x27); a.jmp(cl, cc="NZ"); a.ld0(0x1B, 2); test8(a, 0x23); a.jmp(cl, cc="NZ")
     a.ld0(0x1B, 1)
     a.label(cl)
     # wholly above the screen (both ends' y < 0) or below it (both > 255): every column the same, no Bresenham
@@ -411,20 +456,28 @@ def emit_edge(a, stream=True):
     # q $64:$65, r $66:$67 (and bank 0 $10..$13): a shallow edge (-dc <= dy < dc) needs no divide (q 0, r dy; or q -1, r dy + dc)
     dv, ng, sh = L("eD"), L("eN"), L("eS")
     b1(a, 0x40, 0x42); b1(a, 0x41, 0x43); b1(a, 0x57, 0x43); a.an(0x57, 0x80); a.jmp(ng, cc="NZ")
-    a.tsbm(0x40, 0x18, 2); a.jmp(dv, cc="C", neg=True)
+    a.tsbm(0x40, 0x18, 2); a.jmp("SDP" if not stream else dv, cc="C", neg=True)
     a.ld(0x64, 0); a.ld(0x65, 0); a.jmp(sh)
-    a.label(ng); a.addm(0x40, 0x18, 2); b1(a, 0x57, 0x41); a.an(0x57, 0x80); a.jmp(dv, cc="NZ")
+    a.label(ng); a.addm(0x40, 0x18, 2); b1(a, 0x57, 0x41); a.an(0x57, 0x80); a.jmp("SDN" if not stream else dv, cc="NZ")
     a.ld(0x64, 0xFF); a.ld(0x65, 0xFF)
-    a.label(sh); b1(a, 0x66, 0x40); b1(a, 0x67, 0x41)
+    a.label(sh)
+    if not stream: a.label("ESH")
+    b1(a, 0x66, 0x40); b1(a, 0x67, 0x41)
     for k in range(4): a.movrr0(0x10 + k, 0x64 + k)
     a.jmp(dv + "x")
-    a.label(dv); a.cal("DIV")
+    a.label(dv)
+    if not stream: a.label("EDV")
+    a.cal("DIV")
     for k in range(4): a.movrr(0x64 + k, 0x10 + k)
     a.label(dv + "x")
     # the first column: y bank 1 $62:$63 (+ $8000), f $60:$61
     k0, dn, z0, rv = L("ek"), L("ed"), L("e0"), L("er")
     a.ld0(0x1C, 0)                                                                 # 1: drawn from the right end
     test8(a, 0x2A); a.jmp(k0, cc="NZ"); test8(a, 0x2B); a.jmp(k0, cc="NZ")
+    if not stream:                                                                 # from the right end: its y and column on the screen
+        test8(a, 0x1B, 2); a.jmp(z0, cc="NZ", neg=True); test8(a, 0x19); a.jmp(z0, cc="NZ")
+        a.ldw(0, CAB + 7); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.movrr0(0x1E, 0x57)              # n (CAB: DIV takes $6C)
+        a.movrr(0x57, 0x18); a.subrr(0x57, 0x1E); a.jmp(rv + "f", cc="NZ", neg=True)
     a.label(z0)
     # k0 = 0: dy = q dc + r, so y0 = q >> 1, f = r (+ dc when q is odd)
     a.movrr(0x60, 0x12); a.movrr(0x61, 0x13); ev = L("eo"); test8(a, 0x10, 1); a.jmp(ev, cc="NZ", neg=True); a.addm(0x60, 0x18, 2)
@@ -434,6 +487,7 @@ def emit_edge(a, stream=True):
     # starting left of the screen and ending on it: from the right end, dy -> -dy (y at column cb - 1 - j is
     # yb + floor((2 j + 1) (-dy) / 2 dc): the same Bresenham), q, r -> -q - (r > 0), dc - r (r > 0)
     a.ldw(0, CAB); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.xr(0x57, 2); a.jmp(rv + "x", cc="NZ")
+    a.label(rv + "f")
     a.movrr(0x46, 0x22); a.movrr(0x47, 0x23); a.addm(0x46, 0x26, 2); a.movrr0(0x22, 0x46); a.movrr0(0x23, 0x47)
     a.inv(0x64); a.inv(0x65)
     a.an(0x66, 0xFF); a.jmp(rv + "z", cc="NZ"); a.an(0x67, 0xFF); a.jmp(rv + "z", cc="NZ")
@@ -473,9 +527,9 @@ def emit_edge(a, stream=True):
     def loops(nxt, d):
         lp, st_, nx = L("el"), L("ew"), L("ex")
         fl, fn = L("ef"), L("eh")
-        test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
+        test8(a, 0x1B, 1); a.jmp(lp + "s", cc="NZ", neg=True)
         if not stream:                                                           # the cells, when 2 dc < 256
-            test8(a, 0x09); a.jmp(fl, cc="NZ"); a.ld0(0x10, 2 * NCELL * d); a.jmp("CELLE")
+            test8(a, 0x09); a.jmp(fl, cc="NZ"); a.ld0(0x10, NCELL * d); a.jmp("CELLE")
         a.label(fl)
         a.stm(0x62, 0x63, ireg=2); nxt()                                         # (on the screen: y a byte, $63 = 0)
         a.addrr(0x62, 0x02); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
@@ -483,6 +537,10 @@ def emit_edge(a, stream=True):
         a.label(fn); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp(done)
         # with clamps, by y's high byte: above the screen (0, $FF) $0A:$0B, below ($FF, 1) $14:$15
         a.label(lp + "s")
+        if not stream:                                                           # clamped cells: the first column on the screen
+            test8(a, 0x09); a.jmp(f"EOLD{d}", cc="NZ"); b1(a, 0x57, 0x63); a.an(0x57, 0xFF); a.jmp(f"EOLD{d}", cc="NZ")
+            a.ld0(0x10, NCELL * d); a.jmp("CELLC")
+            a.label(f"EOLD{d}")
         ld16(a, 0x0A, 0xFF00); ld16(a, 0x14, 0x01FF)
         a.label(lp)
         lo, hi = L("elo"), L("ehi")
