@@ -347,6 +347,18 @@ def emit_cells(c, c2):
     (past 255), q < 0 by a borrow (the chain takes |q|, |q| - 1); every column from there is the clamp (XF)."""
     c.label("CELLT")
     c.raw(*([0] * (2 * 6 * NCELL)))                                                # (filled in by cell_table)
+    # a steep edge (|dy| >= dc) with dy, dc in a byte: q, r by subtracting dc (q is small: 5 on average), as the
+    # shallow test's registers: bank-1 $40:$41 dy (SDP) or dy + dc < 0 (SDN), bank-0 $18:$19 dc -> $64:$65 q, $40:$41 r
+    c.label("SDP"); lp = L("sp")
+    b1(c, 0x57, 0x41); c.an(0x57, 0xFF); c.jmp("EDV", cc="NZ"); test8(c, 0x19); c.jmp("EDV", cc="NZ")
+    c.ld(0x64, 0)
+    c.label(lp); c.sb(0x64, 0xFF); c.subrr(0x40, 0x18); c.jmp(lp, cc="C", neg=True)
+    c.sb(0x64, 1); c.addrr(0x40, 0x18); c.ld(0x65, 0); c.ld(0x41, 0); c.jmp("ESH")
+    c.label("SDN"); lp = L("sn")                                                  # dy = q dc + x: q = -1, x = dy + dc
+    b1(c, 0x57, 0x41); c.xr(0x57, 0xFF); c.jmp("EDV", cc="NZ"); test8(c, 0x19); c.jmp("EDV", cc="NZ")
+    c.ld(0x64, 0xFF)
+    c.label(lp); c.sb(0x64, 1); c.addrr(0x40, 0x18); c.jmp(lp, cc="C", neg=True)
+    c.ld(0x65, 0xFF); c.ld(0x41, 0); c.jmp("ESH")
     # clamped: q's range and sign; the clamp; bank-0 $10 = NCELL chain
     c0 = c; c = c2
     c.label("CELLC"); ng, fl = L("cn"), L("cf")                                  # (bank-0 $10 = NCELL d)
@@ -444,14 +456,18 @@ def emit_edge(a, stream=True):
     # q $64:$65, r $66:$67 (and bank 0 $10..$13): a shallow edge (-dc <= dy < dc) needs no divide (q 0, r dy; or q -1, r dy + dc)
     dv, ng, sh = L("eD"), L("eN"), L("eS")
     b1(a, 0x40, 0x42); b1(a, 0x41, 0x43); b1(a, 0x57, 0x43); a.an(0x57, 0x80); a.jmp(ng, cc="NZ")
-    a.tsbm(0x40, 0x18, 2); a.jmp(dv, cc="C", neg=True)
+    a.tsbm(0x40, 0x18, 2); a.jmp("SDP" if not stream else dv, cc="C", neg=True)
     a.ld(0x64, 0); a.ld(0x65, 0); a.jmp(sh)
-    a.label(ng); a.addm(0x40, 0x18, 2); b1(a, 0x57, 0x41); a.an(0x57, 0x80); a.jmp(dv, cc="NZ")
+    a.label(ng); a.addm(0x40, 0x18, 2); b1(a, 0x57, 0x41); a.an(0x57, 0x80); a.jmp("SDN" if not stream else dv, cc="NZ")
     a.ld(0x64, 0xFF); a.ld(0x65, 0xFF)
-    a.label(sh); b1(a, 0x66, 0x40); b1(a, 0x67, 0x41)
+    a.label(sh)
+    if not stream: a.label("ESH")
+    b1(a, 0x66, 0x40); b1(a, 0x67, 0x41)
     for k in range(4): a.movrr0(0x10 + k, 0x64 + k)
     a.jmp(dv + "x")
-    a.label(dv); a.cal("DIV")
+    a.label(dv)
+    if not stream: a.label("EDV")
+    a.cal("DIV")
     for k in range(4): a.movrr(0x64 + k, 0x10 + k)
     a.label(dv + "x")
     # the first column: y bank 1 $62:$63 (+ $8000), f $60:$61
