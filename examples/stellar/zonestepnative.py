@@ -192,6 +192,10 @@ def emit_vtx(a):
     # S as EXP's mantissa (EXPM byte) and shift 18 - int, straight from its log
     a.movrr0(0x02, 0x52); a.ldw(0, N.EXPM); a.ld_ro(0x58, 0x02)
     a.ld(0x57, 18); a.movrr0(0x1C, 0x53); a.subrr(0x57, 0x1C); a.movrr0(0x04, 0x58); a.movrr0(0x05, 0x57); st(0x04, 7); st(0x05, 8)
+    # the column (X + 8) >> 4 (signed) at +13, +14: once a vertex, not per side end (SPROJ)
+    a.ld0(0x00, 8); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
+    ps = L("vc"); a.didm(0x41, 0x40); a.bit_i(0x41, 0x08); a.jmp(ps, cc="NZ"); a.sb(0x41, 0x10)
+    a.label(ps); a.movrr0(0x04, 0x40); a.movrr0(0x05, 0x41); st(0x04, 13); st(0x05, 14)
     a.ld0(0x1C, 1); st(0x1C, 4); a.rtn()
 
 
@@ -324,19 +328,28 @@ def emit_eside(a):
     k0 = max(0, -ca), n (its screen columns), the first."""
     a.label("ESIDE")
     no, st_ = L("sn"), L("ss")
-    jneg = lambda r, yes: (test8(a, r + 1, 0x80), a.jmp(yes, cc="NZ"))
     a.ld0(0x1C, 0)
-    mov16(a, 0x08, 0x24); sub16(a, 0x08, 0x20); ZN.addi16(a, 0x08, -1); jneg(0x08, st_)     # cb <= ca
-    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -1); jneg(0x08, st_)                          # cb <= 0
-    mov16(a, 0x08, 0x20); ZN.addi16(a, 0x08, -96); jneg(0x08, no); a.jmp(st_)              # ca >= W
+    # bank 1: $40:$41 d = cb - ca; $42:$43 cb; $44:$45 ca (16-bit signed)
+    a.movrr(0x40, 0x24); a.movrr(0x41, 0x25); a.subm(0x40, 0x20, 2)
+    a.bit_i(0x41, 0x80); a.jmp(st_, cc="NZ", neg=True); b1(a, 0x57, 0x41); a.an(0x57, 0xFF); a.jmp(no + "a", cc="NZ")
+    b1(a, 0x57, 0x40); a.an(0x57, 0xFF); a.jmp(st_, cc="NZ", neg=True)                       # cb <= ca
+    a.label(no + "a")
+    a.movrr(0x43, 0x25); a.bit_i(0x43, 0x80); a.jmp(st_, cc="NZ", neg=True); a.an(0x43, 0xFF); a.jmp(no + "b", cc="NZ")
+    a.movrr(0x42, 0x24); a.an(0x42, 0xFF); a.jmp(st_, cc="NZ", neg=True)                      # cb <= 0
+    a.label(no + "b")
+    a.movrr(0x45, 0x21); a.bit_i(0x45, 0x80); a.jmp(no, cc="NZ", neg=True); a.an(0x45, 0xFF); a.jmp(st_, cc="NZ")
+    a.movrr(0x44, 0x20); a.sb(0x44, 96); a.jmp(st_, cc="C", neg=True)                          # ca >= W
     a.label(no)
-    a.ld0(0x1F, 1); ld16(a, 0x2A, 0); a.ld0(0x1D, 0); p = L("sp"); jneg(0x20, p); a.movrr(0x57, 0x20); a.movrr0(0x1D, 0x57); a.jmp(p + "d")
-    a.label(p); mov16(a, 0x2A, 0x20); neg16(a, 0x2A); a.ld0(0x1F, 2)
+    a.ld0(0x1F, 1); ld16(a, 0x2A, 0); a.ld0(0x1D, 0); p = L("sp")
+    a.movrr(0x45, 0x21); a.bit_i(0x45, 0x80); a.jmp(p, cc="NZ", neg=True); a.movrr(0x57, 0x20); a.movrr0(0x1D, 0x57); a.jmp(p + "d")
+    a.label(p); a.ld(0x48, 0); a.ld(0x49, 0); a.subm(0x48, 0x20, 2); a.movrr0(0x2A, 0x48); a.movrr0(0x2B, 0x49); a.ld0(0x1F, 2)   # k0 = -ca
     a.label(p + "d")
-    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -96); e = L("se"); jneg(0x08, e); a.ld0(0x1F, 1); a.ld(0x57, 96); a.jmp(e + "d")
-    a.label(e); a.movrr(0x57, 0x24)
+    e = L("se"); a.movrr(0x43, 0x25); a.an(0x43, 0xFF); a.jmp(e, cc="NZ")
+    a.movrr(0x57, 0x24); a.sb(0x57, 96); a.jmp(e + "c", cc="C"); a.label(e)
+    a.ld0(0x1F, 1); a.ld(0x57, 96); a.jmp(e + "d")
+    a.label(e + "c"); a.movrr(0x57, 0x24)
     a.label(e + "d"); a.subrr(0x57, 0x1D); a.movrr0(0x1B, 0x57)                              # n = end - start
-    mov16(a, 0x18, 0x24); sub16(a, 0x18, 0x20); mov16(a, 0x16, 0x18); add16(a, 0x16, 0x16)
+    a.movrr0(0x18, 0x40); a.movrr0(0x19, 0x41); a.addm(0x40, 0x18, 2); a.movrr0(0x16, 0x40); a.movrr0(0x17, 0x41)
     a.movrr(0x57, 0x1F); a.movrr0(0x1C, 0x57)
     a.label(st_)
     a.ldw(2, CAB - 1); a.stm(0x1C, 0x1C, ireg=2, bank1=False)
