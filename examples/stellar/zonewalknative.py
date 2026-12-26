@@ -13,7 +13,7 @@ A node: its opening's camera test, else the opening's quad cut to the parent win
 Toggles: the byte y's bitmap page and bit (TPG, TBT), XOR into the bitmap (the fill as zonescreennative.py's).
 
     python3 examples/stellar/zonewalknative.py       # the walk's poses: the toggle bitmap against zonestep.py
-    RAMPS=1 python3 examples/stellar/zonewalknative.py walk  # the looping walk ROM (out/rom-zoneramps), frame 0 on the LCD
+    RAMPS=1 python3 examples/stellar/zonewalknative.py walk  # the looping walk ROM (out/rom-zoneramps), frame 0's cycles, the LCD checked
 """
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -430,7 +430,7 @@ def build_walk(n=80, name="rom-zoneramps"):
 
 
 def test_walk():
-    """The walk ROM's first frame on the LCD against zonestep.py's picture."""
+    """The walk ROM: frame 0's cycles; the LCD (a few frames on) against zonestep.py's pictures."""
     from PIL import Image
     dst, lab, poses = build_walk()
     lab = dict(lab, B=lab["FD"])
@@ -438,9 +438,8 @@ def test_walk():
     cyc, _ = N.run(dst, lab, shot=shot, script="wait 2500\npress AC\nwait 1200\n")
     img = np.array(Image.open(shot).convert("L"))
     if img.shape != (64, 96): img = np.array(Image.fromarray(img).resize((96, 64), Image.NEAREST))
-    SEC = S.sectors(); want = S.render(*poses[0], SEC)
-    bad = int(((img < 128) != want).sum())
-    print(f"frame 0: {cyc} cycles, {bad} pixels differ"); return dst
+    SEC = S.sectors(); d = [int(((img < 128) != S.render(*p, SEC)).sum()) for p in poses]
+    print(f"frame 0: {cyc} cycles; the LCD shows pose {int(np.argmin(d))} of the loop, {min(d)} pixels differ"); return dst
 
 
 def want_toggles(pose):
