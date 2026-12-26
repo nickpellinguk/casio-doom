@@ -29,6 +29,7 @@ import zoneportal as ZP
 import zonestep as S
 import zonestepnative as Z
 from zonestepnative import VREC, TRA, TRB, CAB, VID
+CODE3 = 0xB140                                    # ROM: free past the kept firmware at $B120..$B13F
 from zonescreenbyte import SIDEP
 
 TPG, TBT = 0x1600, 0x1700                         # ROM: per byte y, its toggle row's bitmap page and bit (row 64: dummy)
@@ -376,12 +377,13 @@ def build(pose, sec, name="rom-zonewalkv"):
     a.cal("WALK")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a); Z.emit_eside(a)
-    Z.emit_edge(a, stream=False); SN.emit_arith(a); emit_walk(a)
+    Z.emit_edge(a, stream=False); emit_walk(a)
     b = Asm(CODE2); B.emit_subs(b)
-    a.labels.update(b.labels); b.labels.update(a.labels)
-    code, code2 = a.assemble(), b.assemble()
+    c = Asm(CODE3); SN.emit_arith(c)                                             # (the multiplies and divides)
+    a.labels.update(b.labels); a.labels.update(c.labels); b.labels.update(a.labels); c.labels.update(a.labels)
+    code, code2, code3 = a.assemble(), b.assemble(), c.assemble()
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + side_records(), name)
     return dst, a.labels, (len(code), CODE2 + len(code2))
 

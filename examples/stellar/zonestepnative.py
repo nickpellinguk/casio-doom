@@ -11,9 +11,10 @@ CLIP: two records (not both clean) -> the side's part within the planes, as two 
 YQ: a record, a height h and the edge's other-end height h1 -> y (quarter rows): h moved by t (LRP),
   y = 128 +- min(YQ, round((256 + SM) |eye - h| >> SN)): two MUL88s and a byte move, the shift
   straight-line by SN - 1's bits.
-EDGE: (ca, ya), (cb, yb) -> the screen's columns: Bresenham (DIV for the step: as many steps as q has bits;
-  when it starts left of the screen, (2 k0 + 1) q and (2 k0 + 1) r by MULS on small operands and a short DIV
-  for the first column, exact), y clamped to YMIN..YMAX.
+EDGE: (ca, ya), (cb, yb) -> the screen's columns: Bresenham (DIV for the step: as many steps as q has bits),
+  y clamped to YMIN..YMAX. Starting left of the screen and ending on it: drawn from the right end, backwards
+  (dy negated, q and r by complements: no multiply or divide, exact). Off both sides: (2 k0 + 1) q and
+  (2 k0 + 1) r by MULS on small operands and a short DIV for the first column.
 
     python3 examples/stellar/zonestepnative.py       # the walk's poses: every side's edges against zonestep.py
 """
@@ -297,7 +298,8 @@ def emit_clip(a):
 
 
 def emit_eside(a):
-    """ESIDE: the side's columns bank-0 $20:$21 ca, $24:$25 cb -> CAB: 1 when it has screen columns, dc, 2 dc,
+    """ESIDE: the side's columns bank-0 $20:$21 ca, $24:$25 cb -> CAB: 1 when it has screen columns (2 when it
+    starts left of the screen and ends on it: EDGE draws it from the right end), dc, 2 dc,
     k0 = max(0, -ca), n (its screen columns), the first."""
     a.label("ESIDE")
     no, st_ = L("sn"), L("ss")
@@ -307,14 +309,14 @@ def emit_eside(a):
     mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -1); jneg(0x08, st_)                          # cb <= 0
     mov16(a, 0x08, 0x20); ZN.addi16(a, 0x08, -96); jneg(0x08, no); a.jmp(st_)              # ca >= W
     a.label(no)
-    ld16(a, 0x2A, 0); a.ld0(0x1D, 0); p = L("sp"); jneg(0x20, p); a.movrr(0x57, 0x20); a.movrr0(0x1D, 0x57); a.jmp(p + "d")
-    a.label(p); mov16(a, 0x2A, 0x20); neg16(a, 0x2A)
+    a.ld0(0x1F, 1); ld16(a, 0x2A, 0); a.ld0(0x1D, 0); p = L("sp"); jneg(0x20, p); a.movrr(0x57, 0x20); a.movrr0(0x1D, 0x57); a.jmp(p + "d")
+    a.label(p); mov16(a, 0x2A, 0x20); neg16(a, 0x2A); a.ld0(0x1F, 2)
     a.label(p + "d")
-    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -96); e = L("se"); jneg(0x08, e); a.ld(0x57, 96); a.jmp(e + "d")
+    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -96); e = L("se"); jneg(0x08, e); a.ld0(0x1F, 1); a.ld(0x57, 96); a.jmp(e + "d")
     a.label(e); a.movrr(0x57, 0x24)
     a.label(e + "d"); a.subrr(0x57, 0x1D); a.movrr0(0x1B, 0x57)                              # n = end - start
     mov16(a, 0x18, 0x24); sub16(a, 0x18, 0x20); mov16(a, 0x16, 0x18); add16(a, 0x16, 0x16)
-    a.ld0(0x1C, 1)
+    a.movrr(0x57, 0x1F); a.movrr0(0x1C, 0x57)
     a.label(st_)
     a.ldw(2, CAB - 1); a.stm(0x1C, 0x1C, ireg=2, bank1=False)
     for r in (0x18, 0x16, 0x2A): a.stm(r, r + 1, ireg=2, bank1=False)
@@ -344,14 +346,29 @@ def emit_edge(a, stream=True):
     a.cal("DIV")
     for k in range(4): a.movrr(0x64 + k, 0x10 + k)                                 # q $64:$65, r $66:$67
     # the first column: y bank 1 $62:$63 (+ $8000), f $60:$61
-    k0, dn = L("ek"), L("ed")
+    k0, dn, z0, rv = L("ek"), L("ed"), L("e0"), L("er")
+    a.ld0(0x1C, 0)                                                                 # 1: drawn from the right end
     test8(a, 0x2A); a.jmp(k0, cc="NZ"); test8(a, 0x2B); a.jmp(k0, cc="NZ")
+    a.label(z0)
     # k0 = 0: dy = q dc + r, so y0 = q >> 1, f = r (+ dc when q is odd)
     a.movrr(0x60, 0x12); a.movrr(0x61, 0x13); ev = L("eo"); test8(a, 0x10, 1); a.jmp(ev, cc="NZ", neg=True); a.addm(0x60, 0x18, 2)
     a.label(ev)
     a.movrr(0x62, 0x10); a.movrr(0x63, 0x11); a.movrr(0x42, 0x11); a.biu(0x42); a.rod(0x63); a.rod(0x62); a.jmp(dn)
     a.label(k0)
-    # (2 k0 + 1) dy = Y dc + R, Y = (2 k0 + 1) q = 2 a + b, R = (2 k0 + 1) r: y0 = a + u, f where
+    # starting left of the screen and ending on it: from the right end, dy -> -dy (y at column cb - 1 - j is
+    # yb + floor((2 j + 1) (-dy) / 2 dc): the same Bresenham), q, r -> -q - (r > 0), dc - r (r > 0)
+    a.ldw(0, CAB); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.xr(0x57, 2); a.jmp(rv + "x", cc="NZ")
+    a.movrr(0x46, 0x22); a.movrr(0x47, 0x23); a.addm(0x46, 0x26, 2); a.movrr0(0x22, 0x46); a.movrr0(0x23, 0x47)
+    a.inv(0x64); a.inv(0x65)
+    a.an(0x66, 0xFF); a.jmp(rv + "z", cc="NZ"); a.an(0x67, 0xFF); a.jmp(rv + "z", cc="NZ")
+    a.sb(0x64, 0xFF); a.jmp(rv + "q", cc="C"); a.sb(0x65, 0xFF); a.jmp(rv + "q")
+    a.label(rv + "z")
+    a.inv(0x66); a.inv(0x67); mov16(a, 0x1E, 0x18); a.addm(0x66, 0x1E, 2); a.sb(0x66, 0xFF); a.jmp(rv + "q", cc="C"); a.sb(0x67, 0xFF)
+    a.label(rv + "q")
+    for k in range(4): a.movrr0(0x10 + k, 0x64 + k)
+    a.ld0(0x1C, 1); a.jmp(z0)
+    a.label(rv + "x")
+    # both ends off the screen: (2 k0 + 1) dy = Y dc + R, Y = (2 k0 + 1) q = 2 a + b, R = (2 k0 + 1) r: y0 = a + u, f where
     # u, f = divmod(b dc + R, 2 dc) (u <= k0 + 1: a short divide)
     def kk(): mov16(a, 0x10, 0x2A); add16(a, 0x10, 0x10); ZN.addi16(a, 0x10, 1)
     kk(); a.movrr0(0x12, 0x64); a.movrr0(0x13, 0x65); a.cal("MULS")
@@ -375,29 +392,45 @@ def emit_edge(a, stream=True):
     a.movrr0(0x02, 0x64); a.movrr0(0x03, 0x65); a.biu(0x66); a.rou(0x67); a.movrr0(0x00, 0x66); a.movrr0(0x01, 0x67)
     a.movrr0(0x08, 0x6E); a.movrr0(0x09, 0x6F)
     if stream: a.stm(0x6C, 0x6D, ireg=2)
-    nxt = (lambda: None) if stream else (lambda: a.adw(2, 2))
-    lp, st_, nx, done = L("el"), L("ew"), L("ex"), L("ez")
-    fl, fn = L("ef"), L("eh")
-    test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
-    a.label(fl)
-    a.stm(0x62, 0x63, ireg=2); nxt()
-    a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
-    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(fn, cc="C"); a.sb(0x63, 0xFF)
-    a.label(fn); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp(done)
-    # with clamps: YMIN $0A:$0B, YMAX + 1 $12:$13, YMAX $14:$15 (+ $8000)
-    a.label(lp + "s")
-    ld16(a, 0x0A, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x12, YMAX + 1 + 0x8000); ld16(a, 0x14, YMAX + 0x8000)
-    a.label(lp)
-    a.tsbm(0x62, 0x0A, 2); lo = L("elo"); a.jmp(lo, cc="C")
-    a.tsbm(0x62, 0x12, 2); hi = L("ehi"); a.jmp(hi, cc="C", neg=True)
-    a.stm(0x62, 0x63, ireg=2); a.jmp(st_)
-    a.label(lo); a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(st_)
-    a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)
-    a.label(st_); nxt()
-    a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(nx, cc="C")
-    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(nx, cc="C"); a.sb(0x63, 0xFF)
-    a.label(nx); a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
+    done = L("ez")
+    st = 2 if stream else 4                                                        # bytes a column
+    def loops(nxt):
+        lp, st_, nx = L("el"), L("ew"), L("ex")
+        fl, fn = L("ef"), L("eh")
+        test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
+        a.label(fl)
+        a.stm(0x62, 0x63, ireg=2); nxt()
+        a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
+        a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(fn, cc="C"); a.sb(0x63, 0xFF)
+        a.label(fn); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp(done)
+        # with clamps: YMIN $0A:$0B, YMAX + 1 $12:$13, YMAX $14:$15 (+ $8000)
+        a.label(lp + "s")
+        ld16(a, 0x0A, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x12, YMAX + 1 + 0x8000); ld16(a, 0x14, YMAX + 0x8000)
+        a.label(lp)
+        a.tsbm(0x62, 0x0A, 2); lo = L("elo"); a.jmp(lo, cc="C")
+        a.tsbm(0x62, 0x12, 2); hi = L("ehi"); a.jmp(hi, cc="C", neg=True)
+        a.stm(0x62, 0x63, ireg=2); a.jmp(st_)
+        a.label(lo); a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(st_)
+        a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)
+        a.label(st_); nxt()
+        a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(nx, cc="C")
+        a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(nx, cc="C"); a.sb(0x63, 0xFF)
+        a.label(nx); a.sb(0x6C, 1); a.jmp(lp, cc="NZ"); a.jmp(done)
+    bk = L("eb")
+    test8(a, 0x1C); a.jmp(bk, cc="NZ")
+    loops((lambda: None) if stream else (lambda: a.adw(2, 2)))
+    # from the right end: I2 += st (n - 1), then back st a column; (stream) the end kept in bank 1 $5C:$5D
+    a.label(bk)
+    b1(a, 0x40, 0x6C); a.sb(0x40, 1); a.ld(0x41, 0); a.shl16(0x40, 0x41, st.bit_length() - 1)
+    a.movrr0(0x04, 0x40); a.movrr0(0x05, 0x41); a.movrr(0x44, 0x3A); b1(a, 0x45, 0x7A); a.addm(0x44, 0x04, 2)
+    if stream:                                                                   # the stream's end: I2 + 2 n
+        b1(a, 0x40, 0x6C); a.ld(0x41, 0); a.shl16(0x40, 0x41, 1); a.movrr0(0x04, 0x40); a.movrr0(0x05, 0x41)
+        a.movrr(0x5C, 0x3A); b1(a, 0x5D, 0x7A); a.addm(0x5C, 0x04, 2)
+    set_ireg(a, 2, 0x44, 0x45)
+    loops(lambda: a.sbw(2, st + 2))
     a.label(done)
+    if stream:
+        fw = L("eF"); test8(a, 0x1C); a.jmp(fw, cc="NZ", neg=True); set_ireg(a, 2, 0x5C, 0x5D); a.label(fw)
     if stream: a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV)
     a.rtn()
 
