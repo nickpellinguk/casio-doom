@@ -278,6 +278,7 @@ def render(px, pz, a, eyh, SEC, stats=None):
                     a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
                     if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)
         o += 4 + n
+    global LAST_TOG; LAST_TOG = tog
     img = ~np.logical_xor.accumulate(tog[:H], axis=0)
     if stats is not None: stats.append(dict(OPS))
     return img
