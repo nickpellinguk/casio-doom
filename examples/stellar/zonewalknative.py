@@ -194,10 +194,7 @@ def emit_walk(a, secp=None, o=None):
     b1(a, 0x57, 0x70); b1(a, 0x70, 0x71); b1(a, 0x71, 0x57)
     a.label(sw)
     for rp, dst in ((0x68, 0x20), (0x6A, 0x24)):
-        set_ireg(a, 0, rp, rp + 1); a.ld_io(0x08, 0, 5); a.ld_io(0x09, 0, 6)
-        a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); a.ld0(0x00, 8); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
-        ps = L("px"); a.didm(0x41, 0x40); a.bit_i(0x41, 0x08); a.jmp(ps, cc="NZ"); a.sb(0x41, 0x10)
-        a.label(ps); a.movrr0(dst, 0x40); a.movrr0(dst + 1, 0x41)
+        set_ireg(a, 0, rp, rp + 1); a.ld_io(dst, 0, 13); a.ld_io(dst + 1, 0, 14)              # the column (VTX)
     a.cal("ESIDE"); a.ld(0x72, 1); a.rtn()
     a.label("PR_n"); a.ld(0x72, 0); a.rtn()
 
