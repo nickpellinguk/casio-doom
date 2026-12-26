@@ -3,8 +3,8 @@
 
 zonestep.py draws each (zone, view sector)'s precomputed tree (14.7KB for this level). Here each zone keeps only
 its sides, and each opening the zone beyond (about 110 bytes); per frame, from the camera's zone:
-  - a side facing away (the camera on its outer side: a sign test, no projection) is skipped, unless it owns a
-    corner (then it draws only its corners);
+  - a side facing away (the camera on its outer side: a sign test, no projection) is skipped, unless it is an
+    opening with corner spans (then it draws only its corners: a door's jambs, whose walls all face away);
   - otherwise its ends' camera-space points (the cheap 8-byte add) are tested against the window's x range
     (one end behind: cut at the near plane first; both behind: skipped) before the full projection;
   - a projected side draws as in zonestep.py; an opening cuts the window and the walk goes into the zone beyond
@@ -42,6 +42,9 @@ for z in range(NZ):
         if d == 1:
             fz = [zz for zz in range(NZ) if set(sd) <= set(ZS[zz])]
             assert len(fz) == 1, (z, g, fz); FAR[g] = fz[0]
+_mem = {}
+for m_, (k_, sp_) in GRP.items(): _mem.setdefault(k_, []).append(m_)
+CK = {g_: g_ in FAR and any(GRP[(g_, e_)][1] for e_ in (0, 1)) for g_ in range(len(S.SIDEP))}   # facing away: an opening draws its corners
 src = open(S.__file__).read(); body = "def render(" + src.split("def render(", 1)[1].split("\n# ----")[0]
 a0 = body.index("    tb = SEC[(z0, sector(a))]"); a1 = body.index("    global LAST_TOG")
 loop = body[a0:a1]
@@ -61,7 +64,7 @@ opn = '''
 '''
 hdr = "        for g in ZS[z]:\n            _V.append((z, g, len(win)))\n"
 assert side.startswith(hdr); hlen = len(hdr)
-hdr += "            ax, pos = SIDEP[g][:2]\n            BF = INW[g] * ((px if ax == 0 else pz) - 256 * pos) <= 0\n            if BF: op(\"bf\")\n            if INW[g] * ((px if ax == 0 else pz) - 256 * pos) <= 0 and not GRP[(g, 0)][1] and not GRP[(g, 1)][1] and not (g in FAR and FAR[g] not in path and abs(2 * (px if ax == 0 else pz) - 512 * pos) < M.NEAR): continue\n"
+hdr += "            ax, pos = SIDEP[g][:2]\n            BF = INW[g] * ((px if ax == 0 else pz) - 256 * pos) <= 0\n            if BF: op(\"bf\")\n            if INW[g] * ((px if ax == 0 else pz) - 256 * pos) <= 0 and not CK[g] and not (g in FAR and FAR[g] not in path and abs(2 * (px if ax == 0 else pz) - 512 * pos) < M.NEAR): continue\n"
 hdr += """            inop = g in FAR and FAR[g] not in path and abs(2 * (px if ax == 0 else pz) - 512 * pos) < M.NEAR
             if not inop:
                 op("pretest"); E0, E1 = SIDEP[g][2:4]
@@ -90,7 +93,7 @@ new = new.replace("for ht, lt in sp_:", "for ht, lt in sp_:")
 body = body[:a0] + new + body[a1:]
 body = body.replace("if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)", "if b_ > a_ and (cc, a_, b_) not in DONE: DONE.add((cc, a_, b_)); _K.append((cc, a_, b_)); T(cc, 4 * a_); T(cc, 4 * b_)")
 body = body.replace("def T(c, v): tog[","def T(c, v): _D.append((_C[0], c, v)); tog[").replace("            p = project(g)\n","            p = project(g); _C[0] = g\n")
-g = vars(S).copy(); g.update(_K=_K, GRP=GRP, INW=INW, ZS=ZS, FAR=FAR, _V=_V, _D=_D, _C=[None]); exec(compile(body.replace("def render(", "def render_dyn(", 1), "dyn", "exec"), g)
+g = vars(S).copy(); g.update(_K=_K, CK=CK, GRP=GRP, INW=INW, ZS=ZS, FAR=FAR, _V=_V, _D=_D, _C=[None]); exec(compile(body.replace("def render(", "def render_dyn(", 1), "dyn", "exec"), g)
 render_dyn = g["render_dyn"]
 def corner_truth():
     """Corner-line pixels missed and spurious (within a column) against dungeon.py's exact DOUBLE vertical edges,
