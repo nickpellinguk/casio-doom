@@ -652,7 +652,7 @@ def bytept(a, i, dst):
 
 
 CWP, CHLD, BSV = 0x5A80, 0x5A82, 0x5A84
-CT = 0x3A00                                       # ROM: corner spans: address lo, hi per side for end 0, then end 1; data
+CT = 0x3680                                       # ROM: corner spans: address lo, hi per side for end 0, then end 1; data
 NG = len(F.SIDEP) if hasattr(F, "SIDEP") else 0
 
 
@@ -701,6 +701,7 @@ def emit_cols(a):
     def span_setup(ex):                          # $5A = xa, $5B = xb -> $54 = c0, $51 = count, $5A = skip, CWP
         a.movrr0(0x38, WLO); b1(a, 0x78, WHI); a.ldm(0x58, 0x59, ireg=0, bank1=True)
         k1, k2, k3 = L("k1"), L("k2"), L("k3")
+        a.bit_i(0x5B, 0x80); a.jmp(ex, cc="NZ", neg=True)                           # xb < 0 (off the left): nothing
         b1(a, 0x54, 0x5A); a.movrr0(0x1C, 0x58); b1(a, 0x57, 0x54); a.subrr(0x57, 0x1C); a.jmp(k1, cc="C", neg=True); b1(a, 0x54, 0x58)
         a.label(k1)
         a.movrr0(0x1C, 0x59); b1(a, 0x57, 0x5B); a.subrr(0x57, 0x1C); a.jmp(k2, cc="C"); b1(a, 0x5B, 0x59)
@@ -1139,12 +1140,12 @@ def emit_frame(a):
     a.movrr0(0x38, 0x57); a.ld(0x78, SIDEPT >> 8); a.ldm(0x48, 0x49, ireg=0, bank1=True)
     set_ireg(a, 0, 0x48, 0x49); a.ldm(0x40, 0x47, ireg=0, bank1=True)          # ax, pos, corners, a0, a1
     pz_, dn_ = L("pz"), L("pd")
+    a.movrr0(0x15, 0x41); a.ld0(0x14, 0)                                         # pos << 8 (before mov16: it uses $40, $41)
     a.an(0x40, 0xFF); a.jmp(pz_, cc="NZ")
     mov16(a, 0x10, PX); mov16(a, 0x12, PZ); a.jmp(dn_)
     a.label(pz_); mov16(a, 0x10, PZ); mov16(a, 0x12, PX)
     a.label(dn_)
-    add16(a, 0x10, 0x10); a.movrr0(0x14, 0x41); a.ld0(0x15, 0)
-    a.movrr(0x57, 0x14); a.movrr0(0x15, 0x57); a.ld0(0x14, 0); add16(a, 0x14, 0x14)
+    add16(a, 0x10, 0x10); add16(a, 0x14, 0x14)
     sub16(a, 0x10, 0x14)
     notin = L("ni")
     test8(a, 0x11, 0x80); ng = L("ng"); a.jmp(ng, cc="NZ", neg=True); neg16(a, 0x10)
@@ -1239,12 +1240,28 @@ def frame_start(a):
             for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
 
 
-def build_frame(poses, name="rom-zonescreen"):
+WPP = 0x5A90                                     # RAM: the walk's next pose's address (the poses: ROM after the corner tables)
+
+
+def build_frame(poses, name="rom-zonescreen", walk=False):
+    """One frame per pose at POSE (the tests: stops at B); walk: every pose at WPOSE in turn, round and round."""
+    WPOSE = corner_tables()[0][0] + len(corner_tables()[0][1])
     data = build_data() + corner_tables() + [(SCRW, bytes([0, 96] + [0, 255] * 96)), (QSQ, qsq_bytes())]
     a = Asm(CODE); a.pst("IE", 0); a.ld(0x40, 0x14); a.stlem(0x40, 0x40, ZN.CMD)
+    if walk: a.ld(0x60, WPOSE & 0xFF); a.ld(0x61, WPOSE >> 8); st_ptr(a, 0x60, WPP)
     a.label("A")
-    a.ldw(1, POSE); a.ldm(PX, EYH + 1, ireg=1, bank1=False)
+    if walk: ld_ptr(a, 0x60, WPP); set_ireg(a, 1, 0x60, 0x61)
+    else: a.ldw(1, POSE)
+    a.ldm(PX, EYH + 1, ireg=1, bank1=False)
     ZN.emit_setup(a); frame_start(a); emit_frame(a); emit_finish(a)
+    if walk:
+        a.label("WK")                                                            # the next pose (wraps)
+        ld_ptr(a, 0x60, WPP); a.sb(0x60, 0xF8); k = L("wk"); a.jmp(k, cc="C"); a.sb(0x61, 0xFF)
+        a.label(k)
+        end = WPOSE + 8 * len(poses); w = L("ww")
+        b1(a, 0x57, 0x60); a.xr(0x57, end & 0xFF); a.jmp(w, cc="NZ"); b1(a, 0x57, 0x61); a.xr(0x57, end >> 8); a.jmp(w, cc="NZ")
+        a.ld(0x60, WPOSE & 0xFF); a.ld(0x61, WPOSE >> 8)
+        a.label(w); st_ptr(a, 0x60, WPP); a.jmp("A")
     a.label("B"); a.jmp("B")
     emit_side(a); emit_quad(a); emit_arith(a); emit_cols(a); emit_edge(a)
     if DBG.get("log"): emit_log(a)
@@ -1258,8 +1275,10 @@ def build_frame(poses, name="rom-zonescreen"):
     assert CODE + len(code) <= CT, hex(CODE + len(code))
     assert B.CODE2 + len(code2) <= 0xB120, hex(B.CODE2 + len(code2))
     assert CODE3 + len(code3) <= 0xBA00, hex(CODE3 + len(code3))
-    assert POSE + 8 * len(poses) <= CODE4
-    dst = ZN.make_rom([(CODE, code), (B.CODE2, code2), (CODE3, code3), (CODE4, code4), (POSE, ZN.pose_bytes(poses))] + ZN.rom_tables(a.labels) + data, name)
+    assert corner_tables()[0][0] + len(corner_tables()[0][1]) <= WPOSE
+    if walk: assert WPOSE + 8 * len(poses) <= 0x4000; pz = [(WPOSE, ZN.pose_bytes(poses))]
+    else: assert POSE + 8 * len(poses) <= CODE4; pz = [(POSE, ZN.pose_bytes(poses))]
+    dst = ZN.make_rom([(CODE, code), (B.CODE2, code2), (CODE3, code3), (CODE4, code4)] + pz + ZN.rom_tables(a.labels) + data, name)
     return dst, a.labels, len(code) + len(code2) + len(code3) + len(code4)
 
 
@@ -1283,5 +1302,13 @@ def test_frames(ts):
     print("frames exact:", ok, "; code", n, "bytes")
 
 
+def build_walk(n=80, name="rom-zonewalk"):
+    """The whole walk, n poses round the loop, as a ROM for the emulator."""
+    return build_frame([M.pose(i / n) for i in range(n)], name, walk=True)
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["walk"]:
+    dst, labels, n = build_walk()
+    print(dst, "code", n, "bytes")
 if __name__ == "__main__" and sys.argv[1:2] == ["frame"]:
     test_frames([float(x) for x in sys.argv[2:]] or [0.0, 0.3, 0.37, 0.5, 0.52, 0.85])
