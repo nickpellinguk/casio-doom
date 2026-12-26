@@ -114,6 +114,17 @@ L_A = round(256 * np.log2(480 * 256))             # A = eye * 480 / z, 8 fractio
 RECIP = [0] + [round(65536 / d) for d in range(1, 512)]               # (ends may lie off the screen: up to ~480 columns)
 
 
+def vertex_of(tabs, LEA, E):
+    """Grid vertex E -> its camera c, z; clean (z >= NEAR, |c| >> 2 < z): log z, X, S, A as well."""
+    c, z = M.corner(tabs, *E)
+    v = dict(c=c, z=z, clean=False)
+    if z >= M.NEAR and (abs(c) >> 2) < z:                # (X within 16 bits; off the screen is fine)
+        lz = M.LOG(z)
+        xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
+        v.update(clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP24(L_S - lz), A=M.EXP24(LEA - lz))
+    return v
+
+
 def edge(P, Q):
     """P, Q (column, y8) with P.x < Q.x -> {column on the screen: y (quarter rows)}: y8 + 128 stepped by
     dy * R[dc] >> 16 a column from half a step in (the old DDA's centre)."""
@@ -134,18 +145,12 @@ def render(px, pz, a, eyh, SEC, stats=None):
     z0 = ZP.ZONE_OF[(px >> 8, pz >> 8)]
     tog = np.zeros((H + 1, W), bool)
     V, proj = {}, {}
+    LEA = M.LOG(eyh) + L_A                             # once a frame
 
     def vertex(E):
         if E not in V:
-            op("vertex"); c, z = M.corner(tabs, *E)
-            v = dict(c=c, z=z, clean=False)
-            if z >= M.NEAR and abs(c) <= 4 * z:              # (X within 16 bits; off the screen is fine)
-                lz = M.LOG(z)
-                if True:
-                    xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
-                    v.update(clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv,
-                             S=M.EXP24(L_S - lz), A=M.EXP24(M.LOG(eyh) + L_A - lz))
-            V[E] = v
+            op("vertex"); V[E] = vertex_of(tabs, LEA, E)
+            if V[E]["clean"]: op("vertex_clean")
         return V[E]
 
     def project(g):
@@ -241,7 +246,8 @@ def render(px, pz, a, eyh, SEC, stats=None):
 COST = dict(
     setup=23000,          # grid tables (4 x 30 adds, 4 lanes a SIMD add: ~1/4 of today's) + per-height logs: measured 23k
     node=300,             # read a node, window pointer, the camera-in-opening test (~30 instructions)
-    vertex=1300,          # c, z (12 instr), the clean test, LOG z, LOG |c|, EXP X, EXP S, EXP A (LOG eye: once a frame)
+    vertex=540,           # measured (zonestepnative.py VTX): c, z by one 8-byte add of two-lane tables, the clean test
+    vertex_clean=2010,    # measured: + LOG z, LOG |c|, EXP (X), EXP24 (S), EXP24 (A)
     side=250,             # record, the two vertex entries, order, cache the slot (~25 instructions)
     side_clip=7000,       # today's SPROJ on a side that needs clipping (measured ~7k)
     height=200,           # 128 + A - h16 * S: a byte x 16 multiply by nibble dispatch, clamp
