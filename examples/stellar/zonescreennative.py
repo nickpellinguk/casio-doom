@@ -620,8 +620,15 @@ def emit_quad(a):
     X(1, 0x0C); ld16(a, 0x0E, F.XW); jlt16(a, 0x0E, 0x0C, c1 + "y"); a.jmp(c1)
     a.label(c1 + "y"); at(1, 0, F.XW); at(2, 3, F.XW)
     a.label(c1)
-    a.ldw(0, WA); a.ld0(0x1D, 4); a.st_io(0x1D, 0, 0)
-    for i in range(4): bytept(a, i, WA + 1 + 3 * i)
+    # WA = 4, then per point (x = (X + 8) >> 4, y lo, y hi); points 0, 3 share x, so do 1, 2
+    a.ld0(0x01, 8); a.ld0(0x02, 0); a.ld(0x45, 4); a.ldw(2, WA - 1); a.stm(0x45, 0x45)
+    a.ldw(0, Q16)
+    a.ldm(0x41, 0x44, ireg=0); a.addm(0x41, 0x01, 2); a.didm(0x42, 0x41); b1(a, 0x46, 0x41)
+    a.stm(0x41, 0x41); a.stm(0x43, 0x44)
+    a.ldm(0x41, 0x44, ireg=0); a.addm(0x41, 0x01, 2); a.didm(0x42, 0x41)
+    a.stm(0x41, 0x41); a.stm(0x43, 0x44)
+    a.ldm(0x42, 0x45, ireg=0); a.stm(0x41, 0x41); a.stm(0x44, 0x45)
+    a.ldm(0x42, 0x45, ireg=0); a.stm(0x46, 0x46); a.stm(0x44, 0x45)
     a.rtn()
     # AT16: point at Q16 low byte $69 = PQ (the other $6A) at X16 = $28:$29
     a.label("AT16")
@@ -683,13 +690,32 @@ def emit_cols(a):
     the clamped pairs as the window at CHLD ($55 = 1: not empty).
     CRS: the crease P -> Q: dots where the window's top <= y <= bottom."""
     a.label("DDAS")
-    a.movrr(0x57, QX_); a.subrr(0x57, PX_)
-    b1(a, 0x4D, 0x57)                                                              # columns
-    a.movrr0(0x18, 0x57); a.ld0(0x19, 0); add16(a, 0x18, 0x18)                       # 2 dx
-    mov16(a, 0x14, QY_); sub16(a, 0x14, PY_); add16(a, 0x14, 0x14)                   # 2 dy (24-bit)
-    a.ld0(0x16, 0); p = L("ep"); jneg16(a, 0x14, p + "n"); a.jmp(p)
-    a.label(p + "n"); a.ld0(0x16, 0xFF)
-    a.label(p); b1(a, 0x5D, 0x4D); a.cal("DIV"); b1(a, 0x4D, 0x5D)                  # sq $10:$11, sr $12:$13
+    a.movrr(0x4D, QX_); a.subrr(0x4D, PX_)                                         # columns
+    a.movrr0(0x18, 0x4D); a.movrr(0x57, 0x18); a.addrr(0x57, 0x18); a.movrr0(0x18, 0x57)   # 2 dx
+    a.ld0(0x19, 0); k = L("dx"); a.jmp(k, cc="C", neg=True); a.ld0(0x19, 1)
+    a.label(k)
+    a.movrr(0x4E, QY_); a.movrr(0x4F, QY_ + 1); a.subm(0x4E, PY_, 2)                 # dy
+    a.movrr0(0x16, 0x4E); a.movrr0(0x17, 0x4F); a.addm(0x4E, 0x16, 2)               # 2 dy
+    a.movrr0(0x14, 0x4E); a.movrr0(0x15, 0x4F); a.ld0(0x16, 0)
+    full, done, pos = L("df"), L("dd"), L("dp")
+    a.bit_i(0x4F, 0x80); a.jmp(pos, cc="NZ"); a.ld0(0x16, 0xFF)
+    # shallow (|dy| < dx): sq = 0 or -1, sr = 2 dy or 2 dy + 2 dx, no divide
+    a.xr(0x4F, 0xFF); a.jmp(full, cc="NZ")
+    a.movrr(0x57, 0x19); a.an(0x57, 0xFF); a.jmp(full, cc="NZ")
+    a.addrr(0x4E, 0x18); a.jmp(full, cc="C", neg=True)
+    a.ld0(0x08, 0xFF); a.ld0(0x09, 0xFF); a.movrr0(0x0A, 0x4E); a.ld0(0x0B, 0)        # sq = -1, sr = 2 dy + 2 dx
+    b1(a, 0x4A, 0x4E); a.shr(0x4A, 1); a.jmp("DD_t")                                  # r = dy + dx
+
+    a.label(pos)
+    a.an(0x4F, 0xFF); a.jmp(full, cc="NZ")
+    a.movrr(0x57, 0x19); a.an(0x57, 0xFF); a.jmp(full, cc="NZ")
+    a.subrr(0x4E, 0x18); a.jmp(full, cc="C", neg=True); a.addrr(0x4E, 0x18)
+    a.ld0(0x08, 0); a.ld0(0x09, 0); a.movrr0(0x0A, 0x4E); a.ld0(0x0B, 0)              # sq = 0, sr = 2 dy
+    b1(a, 0x4A, 0x4E); a.shr(0x4A, 1); a.movrr0(0x1C, 0x4D); a.addrr(0x4A, 0x1C)     # r = dy + dx
+    a.label("DD_t"); a.ld(0x4B, 0)                                                   # q = 0: y = PY
+    a.movrr(0x57, 0x18); a.movrr0(0x12, 0x57); a.ld0(0x13, 0); a.movrr(0x48, PY_); a.movrr(0x49, PY_ + 1); a.rtn()
+    a.label(full); b1(a, 0x5D, 0x4D); a.cal("DIV"); b1(a, 0x4D, 0x5D)               # sq $10:$11, sr $12:$13
+    a.label(done)
     mov16(a, 0x08, 0x10); mov16(a, 0x0A, 0x12)                                      # (the steps)
     # q = sq >> 1 (+ 1 if sq odd), r = sr >> 1 (+ dx if sq even); Y = PY + q
     a.movrr(0x48, 0x10); a.movrr(0x49, 0x11); a.bit_i(0x49, 0x80); sg = L("es"); a.jmp(sg, cc="NZ"); a.stc(); a.jmp(sg + "c")
