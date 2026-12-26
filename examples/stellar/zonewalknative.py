@@ -30,7 +30,7 @@ import zoneportal as ZP
 import zonestep as S
 import zonestepnative as Z
 from zonestepnative import VREC, TRA, TRB, CAB, VID
-CODE3, CODE4, CODE5 = 0xB140, 0xB5A0, 0x8010                                    # ROM: free past the kept firmware at $B120..$B13F
+CODE3, CODE4, CODE5, CODE6 = 0xB140, 0xB5A0, 0x8010, 0xAA00                                   # ROM: free past the kept firmware at $B120..$B13F
 from zonescreenbyte import SIDEP
 
 TCR = 0xAE00                                      # ROM: per crease dot's y (a multiple of 4): its bit(s) in its page, the next page's bit, the page
@@ -140,7 +140,7 @@ def side_records():
     return [(SIDT, bytes(lo + hi) + bytes(data))]
 
 
-def emit_walk(a, secp=None):
+def emit_walk(a, secp=None, o=None):
     def ld8(r, adr): a.ldw(0, adr); a.ldm(r, r, ireg=0, bank1=True)
     def st8(r, adr): a.ldw(0, adr - 1); a.stm(r, r, ireg=0, bank1=True)
 
@@ -255,20 +255,69 @@ def emit_walk(a, secp=None):
         a.movrr0(0x38, 0x74); a.jmp(bk)
 
     # OPEN: the column buffer's two edges cut to window CW -> the child window at CW's end (NW); bank-1 $72 = 1
-    # when it has a column
+    # when it has a column. A window: x0, x1, the pairs, then bounds L <= every lo, B >= every hi. An edge's
+    # ends bound it between them, so an edge that never reaches into the window skips its clamp, and with both
+    # skipped the child is the parent's pairs copied.
+    a_ = a; a = o or a                           # (OPEN in its own block)
     a.label("OPEN")
     a.ld(0x72, 0); a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("OP_x", cc="NZ", neg=True)
+    def mx(dst, x, y, big):                      # bank-1 dst = max (big) or min of bank-0 x, y
+        k = L("ox"); a.movrr(dst, x); a.movrr(0x57, x); a.subrr(0x57, y); a.jmp(k, cc="C", neg=big); a.movrr(dst, y); a.label(k)
+    # the parent's bounds (bank-0 $10, $11) at CW + 2 + 2 (x1 - x0); NW 2 on; the child's header
     b1(a, 0x57, 0x45); a.movrr0(0x1C, 0x44); a.subrr(0x57, 0x1C); a.shl(0x57, 1); a.sb(0x57, 0xFE)
-    b1(a, 0x48, 0x76); b1(a, 0x49, 0x77); a.movrr0(0x00, 0x57); a.ld0(0x01, 0); a.addm(0x48, 0x00, 2); st_ptr(a, 0x48, NW)
+    b1(a, 0x48, 0x76); b1(a, 0x49, 0x77); a.movrr0(0x00, 0x57); a.ld0(0x01, 0); a.addm(0x48, 0x00, 2)
+    b1(a, 0x4E, 0x48); b1(a, 0x4F, 0x49)                                         # (the parent's bounds' address)
+    a.ld0(0x00, 2); a.addm(0x48, 0x00, 2); st_ptr(a, 0x48, NW)
     set_ireg(a, 0, 0x48, 0x49); a.movrr0(0x1C, 0x74); a.st_io(0x1C, 0, 0)
     b1(a, 0x57, 0x74); a.movrr0(0x1C, 0x75); a.addrr(0x57, 0x1C); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, 1); a.adw(0, 1)
-    a.label("OP_l")
-    a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
-    lohi(); e = L("oe"); a.jmp(e, cc="C", neg=True); a.ld(0x72, 1); a.jmp(e + "s")
-    a.label(e); a.ld(0x46, 0xFF); a.ld(0x47, 0)
-    a.label(e + "s"); a.stm(0x46, 0x47, ireg=0, bank1=True)
-    a.sb(0x75, 1); a.jmp("OP_l", cc="NZ")
+    tb, bb, tf = L("ot"), L("ob"), L("of")
+    # the child's bounds: the parent's, tightened where an edge binds
+    a.ld0(0x16, 0); a.ld0(0x17, 0xFF)
+    b1(a, 0x57, 0x75); a.sb(0x57, 12); a.jmp(bb, cc="C")                     # narrow: no tests, bounds 0, 255 (always true)
+    set_ireg(a, 0, 0x4E, 0x4F); a.ld_io(0x10, 0, 0); a.ld_io(0x11, 0, 1)
+    for r in (0x16, 0x17): a.movrr(0x57, {0x16: 0x10, 0x17: 0x11}[r]); a.movrr0(r, 0x57)
+    # the edges' ends: bank-0 $12, $13 (first column's top, bottom), $14, $15 (last's)
+    a.ld_io(0x12, 2, 0); a.ld_io(0x13, 2, 2)
+    b1(a, 0x4A, 0x74); a.movrr0(0x1C, 0x75); a.addrr(0x4A, 0x1C); a.sb(0x4A, 1)
+    b1(a, 0x4B, 0x4A); a.shl(0x4A, 2); a.shr(0x4B, 6); a.ld0(0x02, EB & 0xFF); a.ld0(0x03, EB >> 8); a.addm(0x4A, 0x02, 2)
+    set_ireg(a, 0, 0x4A, 0x4B); a.ld_io(0x14, 0, 0); a.ld_io(0x15, 0, 2)
+    set_ireg(a, 0, 0x48, 0x49); a.adw(0, 1)
+    tk, bk2 = L("o3"), L("o4")
+    mx(0x4C, 0x12, 0x14, True); mx(0x4D, 0x13, 0x15, False)                                        # top max, bottom min
+    a.movrr(0x57, 0x10); a.movrr0(0x1C, 0x4C); a.subrr(0x57, 0x1C); a.jmp(tk, cc="C", neg=True)    # L >= top max: free
+    mx(0x4E, 0x12, 0x14, False); a.movrr0(0x1C, 0x4E); mx(0x4E, 0x10, 0x1C, True); a.movrr0(0x16, 0x4E)
+    a.label(tk)
+    b1(a, 0x57, 0x4D); a.subrr(0x57, 0x11); a.jmp(bk2, cc="C", neg=True)                           # bottom min >= B: free
+    mx(0x4E, 0x13, 0x15, True); a.movrr0(0x1C, 0x4E); mx(0x4E, 0x11, 0x1C, False); a.movrr0(0x17, 0x4E)
+    a.label(bk2)
+    a.movrr(0x57, 0x10); a.movrr0(0x1C, 0x4C); a.subrr(0x57, 0x1C); a.jmp(tb, cc="C")              # L < top max: binds
+    b1(a, 0x57, 0x4D); a.subrr(0x57, 0x11); a.jmp(tf, cc="C")                                      # bottom min < B
+    # neither binds: the parent's pairs, copied (BUP: I0 the source - 1, I1 its last byte, I2 the child - 1)
+    a.movrr(0x4A, 0x39); b1(a, 0x4B, 0x79); a.ld0(0x02, 1); a.ld0(0x03, 0); a.subm(0x4A, 0x02, 2)
+    a.movrr(0x4E, 0x38); b1(a, 0x4F, 0x78); set_ireg(a, 2, 0x4E, 0x4F)
+    set_ireg(a, 0, 0x4A, 0x4B)
+    b1(a, 0x57, 0x75); a.shl(0x57, 1); a.movrr0(0x02, 0x57); a.addm(0x4A, 0x02, 2); set_ireg(a, 1, 0x4A, 0x4B)
+    a.bup(); a.ld(0x72, 1)
+    a.movrr(0x46, 0x16); a.movrr(0x47, 0x17); a.stm(0x46, 0x47, ireg=2, bank1=True); a.rtn()
+    a.label(tb)
+    b1(a, 0x57, 0x4D); a.subrr(0x57, 0x11); a.jmp(bb, cc="C")
+    for lab, top, bot in ((tb, True, False), (tf, False, True), (bb, True, True)):
+        if lab != tb: a.label(lab)
+        lp = L("ol"); a.label(lp)
+        a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
+        if top and bot: lohi()
+        else:
+            b1(a, 0x46, 0x40 if top else 0x44); b1(a, 0x47, 0x42 if bot else 0x45)
+            if top: k = L("o1"); a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(k, cc="C", neg=True); b1(a, 0x46, 0x44); a.label(k)
+            if bot: k = L("o2"); a.movrr0(0x1C, 0x45); b1(a, 0x57, 0x47); a.subrr(0x57, 0x1C); a.jmp(k, cc="C"); b1(a, 0x47, 0x45); a.label(k)
+            a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C)
+        e = L("oe"); a.jmp(e, cc="C", neg=True); a.ld(0x72, 1); a.jmp(e + "s")
+        a.label(e); a.ld(0x46, 0xFF); a.ld(0x47, 0)
+        a.label(e + "s"); a.stm(0x46, 0x47, ireg=0, bank1=True)
+        a.sb(0x75, 1); a.jmp(lp, cc="NZ"); a.jmp("OP_t")
+    a.label("OP_t"); a.movrr(0x46, 0x16); a.movrr(0x47, 0x17); a.stm(0x46, 0x47, ireg=0, bank1=True)
     a.label("OP_x"); a.rtn()
+    a = a_
 
     # CREASE: the column buffer's top edge in window CW -> dots
     a.label("CREASE")
@@ -469,6 +518,7 @@ def emit_frame_start(a):
     a.ld(0x48, 0); a.ld(0x49, 255)
     for k in range(2, 8): b1(a, 0x48 + k, 0x48 + (k & 1))
     for _ in range(24): a.stm(0x48, 0x4F, ireg=2)
+    a.stm(0x48, 0x49, ireg=2)                                                      # its bounds
 
 
 def build(pose, sec, name="rom-zonewalkv"):
@@ -480,16 +530,17 @@ def build(pose, sec, name="rom-zonewalkv"):
     a.cal("WALK")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
-    emit_walk(a)
+    f = Asm(CODE6); emit_walk(a, o=f)
     b = Asm(CODE2); B.emit_subs(b)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
     c = Asm(CODE3); SN.emit_arith(c)                                             # (the multiplies and divides)
-    for x in (b, c, d, e): a.labels.update(x.labels)
-    for x in (b, c, d, e): x.labels.update(a.labels)
-    code, code2, code3, code4, code5 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble()
+    for x in (b, c, d, e, f): a.labels.update(x.labels)
+    for x in (b, c, d, e, f): x.labels.update(a.labels)
+    code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
+    assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (POSE, ZN.pose_bytes([pose])), (SECL, sec + b"\xFF"), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, (len(code), CODE2 + len(code2))
 
@@ -521,16 +572,17 @@ def build_walk(n=80, name="rom-zoneramps"):
     a.label("FD"); a.jmp("A")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
-    emit_walk(a, secp=WSL)
+    f = Asm(CODE6); emit_walk(a, secp=WSL, o=f)
     b = Asm(CODE2); B.emit_subs(b)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
     c = Asm(CODE3); SN.emit_arith(c)
-    for x in (b, c, d, e): a.labels.update(x.labels)
-    for x in (b, c, d, e): x.labels.update(a.labels)
-    code, code2, code3, code4, code5 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble()
+    for x in (b, c, d, e, f): a.labels.update(x.labels)
+    for x in (b, c, d, e, f): x.labels.update(a.labels)
+    code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
+    assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, poses
 
