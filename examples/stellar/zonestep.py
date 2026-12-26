@@ -175,6 +175,7 @@ def render(px, pz, a, eyh, SEC, stats=None):
 
     def quad_cols(p, lo, hi, lo1=None, hi1=None):
         if lo1 is None: lo1, hi1 = lo, hi
+        if p["orig"][0] == 1: lo, hi, lo1, hi1 = lo1, hi1, lo, hi      # (a ramp's end-1 slots belong to the side's end 1)
         ca, cb = col(p["X"][0]), col(p["X"][1])
         if cb <= ca or cb <= 0 or ca >= W: return {}, {}
         H_ = M.HEIGHTS; hs = p["hs"]
