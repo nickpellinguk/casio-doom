@@ -57,6 +57,7 @@ var
 var
   benchA, benchB, benchM: word;
   marklog: boolean;
+  ring: array[0..63] of word; ringi: integer = 0; ringdone: boolean = false; ringon: boolean = false;
   prof: array[0..65535] of Int64;
   profon: boolean;
   ca: int64 = -1; cb: int64 = -1; tot: int64 = 0;
@@ -158,7 +159,15 @@ begin
     if profon then Inc (prof[savepc], x);
     if (savepc = benchA) and (ca < 0) then ca := tot;
     if (savepc = benchB) and (ca >= 0) and (cb < 0) then cb := tot;
-    if marklog and (savepc = benchM) then Writeln (StdErr, 'MARK ', tot);
+    if ringon and not ringdone then begin
+      ring[ringi and 63] := savepc; Inc(ringi);
+      if (savepc < $1000) and (ca >= 0) then begin
+        ringdone := true; Write(StdErr, 'RING');
+        for rix := ringi - 40 to ringi - 1 do Write(StdErr, ' ', IntToHex(ring[rix and 63], 4));
+        Writeln(StdErr);
+      end;
+    end;
+    if marklog and (savepc = benchM) then begin Write (StdErr, 'MARK ', tot); for rix := $50 to $77 do Write (StdErr, ' ', IntToHex(mr[rix],2)); Writeln (StdErr); end;
     if (ShotPC >= 0) and (savepc = ShotPC) and (RecDir <> '') then
     begin
       Writeln (StdErr, 'SHOT ', RecFrame, ' ', tot);
@@ -548,6 +557,7 @@ begin
   profon := GetEnvironmentVariable('PROF') <> '';
   if GetEnvironmentVariable('BENCH_RAM2K') <> '' then ramMask := $07FF;
   marklog := GetEnvironmentVariable('BENCH_M') <> '';
+  ringon := GetEnvironmentVariable('BENCH_RING') <> '';
   if marklog then benchM := StrToInt('$'+GetEnvironmentVariable('BENCH_M'));
   if GetEnvironmentVariable('BENCH_SHOT') <> '' then ShotPC := StrToInt('$'+GetEnvironmentVariable('BENCH_SHOT'));
   FillChar (prof, SizeOf(prof), 0);

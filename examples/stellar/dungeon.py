@@ -57,7 +57,35 @@ def level():
     for k, i in enumerate(range(18, 12, -1)):
         for j in (11, 12): c[(i, j)] = (2.0 - 2.0 * (k + 1) / 6, 5.0 - 2.0 * (k + 1) / 6)
     for j in (11, 12): c[(11, j)] = (0.0, 3.0); c[(12, j)] = (0.0, 3.0)
+    if RAMPS:                                        # each staircase as one ramp (floor, ceiling linear)
+        rb = ("R", "z", 6, 10, 0.0, 2.0, 5.5, 5.5)
+        for i in range(23, 27):
+            for j in range(6, 10): c[(i, j)] = rb
+        rw = ("R", "x", 13, 19, 0.0, 2.0, 3.0, 5.0)
+        for i in range(13, 19):
+            for j in (11, 12): c[(i, j)] = rw
     return c
+
+
+RAMPS = os.environ.get("RAMPS") == "1"
+
+
+def hat(c, x, z):
+    """A cell value's (floor, ceiling) at the point (x, z)."""
+    if c is None or c[0] != "R": return c
+    _, ax, p0, p1, f0, f1, c0, c1 = c
+    t = ((x if ax == "x" else z) - p0) / (p1 - p0)
+    return (f0 + t * (f1 - f0), c0 + t * (c1 - c0))
+
+
+def all_heights(cells):
+    hs = set()
+    for c in cells.values():
+        if c[0] != "R": hs.update(c)
+        else:
+            _, ax, p0, p1 = c[:4]
+            for q in range(p0, p1 + 1): hs.update(hat(c, q, q))
+    return hs
 
 
 CELLS = level()
@@ -112,7 +140,7 @@ def faces_of(cells):
     return out
 
 
-FACES = faces_of(CELLS)
+FACES = faces_of(CELLS) if not RAMPS else []      # (the offline renderer: steps only)
 PLANE = [(tuple(n), round(float(n @ q[0]), 6)) for q, n, _ in FACES]
 
 
@@ -153,7 +181,7 @@ def floor_at(x, z):
     for dx in (-0.5, 0, 0.5):
         for dz in (-0.5, 0, 0.5):
             c = CELLS.get((int(math.floor(x + dx)), int(math.floor(z + dz))))
-            if c: acc += c[0]; wsum += 1
+            if c: acc += hat(c, x + dx, z + dz)[0]; wsum += 1
     return acc / max(wsum, 1)
 
 

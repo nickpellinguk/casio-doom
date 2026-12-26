@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""The zone renderer redesigned around stepping and precalculation (a Python prototype with a cost model).
+
+As zonescreenxor.py (windows as column spans, faces and openings as quads cut to them, XOR toggles, owner
+corners), but:
+  - Sector lists: per zone and per 1/16 turn of view, the portal tree pruned offline to the nodes and sides
+    that can be seen (sampled poses, window extents in X only): most of the walk's tests never happen.
+  - Vertices once a frame: a grid vertex's camera c, z come from the grid tables (adds); then log z, its
+    screen X (4 fractional bits), and two per-vertex values for heights: S = 7680 / z and A = eye * 480 / z
+    (8 fractional bits). A side whose two ends are clean (z >= NEAR, |c| <= mz) is projected by those
+    alone; only the others take zonepolyint's clipping path.
+  - Heights by stepping: a height's y is 128 + A - h16 * S (h16: the height in 1/16 cells), a small
+    multiply by a byte, no exp per height.
+  - Edges by stepping: the slope per column is dy * R[dc] >> 16 (R: a 96-entry reciprocal table), y is
+    carried with 8 fractional bits (+128 so its middle byte is the rounded y), one 24-bit add a column;
+    columns cut off the screen are skipped by one multiply, no at16 cuts.
+The cost model prices each operation in NM-320 cycles from this session's measurements (see COST).
+
+    python3 examples/stellar/zonestep.py          # build the sector lists, then compare and price the walk
+"""
+import os, sys, pickle
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import dungeon as D, zoneint as M, zonepolyint as PI, zoneportal as ZP
+import zonescreenxor as X
+from zonescreenbyte import TREEB, SIDEP, XW, YMIN, YMAX
+from zoneint import W, H
+
+NS = 16                                           # view sectors
+OPS = {}
+def op(k, n=1): OPS[k] = OPS.get(k, 0) + n
+
+# ---------------------------------------------------------------- tree parsing
+def parse(tb):
+    """TREEB bytes -> [(offset, depth, g_op, sides)] in order."""
+    out, o = [], 0
+    while o < len(tb):
+        d, sk, g, n = tb[o:o + 4]; out.append((o, d, g, list(tb[o + 4:o + 4 + n]))); o += 4 + n
+    return out
+
+
+def serialise(nodes):
+    """[(depth, g_op, sides)] -> TREEB bytes (skip: to the next node of depth <= this one's)."""
+    sizes = [4 + len(s) for _, _, s in nodes]; out = bytearray()
+    for i, (d, g, s) in enumerate(nodes):
+        j = i + 1
+        while j < len(nodes) and nodes[j][0] > d: j += 1
+        out += bytes([d, sum(sizes[i:j]), g, len(s)] + s)
+    return bytes(out)
+
+
+# ---------------------------------------------------------------- offline: sector lists
+def sector(a): return (a * NS // M.NA) % NS
+
+
+def reach(px, pz, a, z0):
+    """Window extents in X only: {node offset}, {(offset, side)} that can draw at this pose."""
+    tabs = M.frame_tables(px, pz, a); proj = {}
+    def project(g):
+        if g not in proj:
+            ax, pos, E0, E1 = SIDEP[g][:4]; proj[g] = PI.project_ends(M.corner(tabs, *E0), M.corner(tabs, *E1))
+        return proj[g]
+    tb = TREEB[z0]; nodes, sides, stack, o = set(), set(), [], 0
+    while o < len(tb):
+        depth, skip, g_op, n = tb[o:o + 4]
+        del stack[depth:]
+        win = stack[depth - 1] if depth else (-64, XW + 64)
+        if depth:
+            ax, pos, E0, E1, a0, a1 = SIDEP[g_op][:6]
+            d, along = (2 * px - 512 * pos, pz) if ax == 0 else (2 * pz - 512 * pos, px)
+            if not (abs(d) < M.NEAR + 8 and 256 * a0 - 8 <= along <= 256 * a1 + 8):
+                p = project(g_op)
+                if p is None or p["X"][1] <= p["X"][0]: o += skip; continue
+                win = (max(win[0], p["X"][0] - 32), min(win[1], p["X"][1] + 32))
+                if win[0] >= win[1]: o += skip; continue
+        stack.append(win); nodes.add(o)
+        for g in tb[o + 4:o + 4 + n]:
+            p = project(g)
+            if p is not None and p["X"][0] - 32 <= win[1] and p["X"][1] + 32 >= win[0]: sides.add((o, g))
+        o += 4 + n
+    return nodes, sides
+
+
+def build_sectors(step=64, na=6):
+    """Per (zone, sector): the pruned tree. Poses every step/256 cell over the zone (0.1 cell in from its
+    walls), na angles across the sector (its ends included)."""
+    out = {}
+    for z0, (x0, z0_, x1, z1) in enumerate(ZP.ZONES):
+        xs = list(range(256 * x0 + 26, 256 * (x1 + 1) - 25, step)) + [256 * (x1 + 1) - 26]
+        zs = list(range(256 * z0_ + 26, 256 * (z1 + 1) - 25, step)) + [256 * (z1 + 1) - 26]
+        nodes = parse(TREEB[z0])
+        for s in range(NS):
+            rn, rs = set(), set()
+            for k in range(na):
+                a = (s * M.NA // NS + k * (M.NA // NS) // (na - 1)) % M.NA
+                for px in xs:
+                    for pz in zs:
+                        if ZP.ZONE_OF.get((px >> 8, pz >> 8)) != z0: continue
+                        n_, s_ = reach(px, pz, a, z0); rn |= n_; rs |= s_
+            out[(z0, s)] = serialise([(d, g, [x for x in sd if (o, x) in rs]) for o, d, g, sd in nodes if o in rn])
+    return out
+
+
+def sectors():
+    fn = os.path.join(HERE, "zonestep_sectors%s.pkl" % ("_ramps" if D.RAMPS else ""))
+    if os.path.exists(fn): return pickle.load(open(fn, "rb"))
+    out = build_sectors(); pickle.dump(out, open(fn, "wb")); return out
+
+
+# ---------------------------------------------------------------- per frame
+L_S = round(256 * np.log2(7680 * 256))            # S = 7680 / z, 8 fractional bits
+L_A = round(256 * np.log2(480 * 256))             # A = eye * 480 / z, 8 fractional bits
+RECIP = [0] + [round(65536 / d) for d in range(1, 512)]               # (ends may lie off the screen: up to ~480 columns)
+
+
+def vertex_of(tabs, LEA, E):
+    """Grid vertex E -> its camera c, z; clean (z >= NEAR, |c| >> 2 < z): log z, X, S, A as well."""
+    c, z = M.corner(tabs, *E)
+    v = dict(c=c, z=z, clean=False)
+    if z >= M.NEAR and (abs(c) >> 2) < z:                # (X within 16 bits; off the screen is fine)
+        lz = M.LOG(z)
+        xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
+        v.update(clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP24(L_S - lz), A=M.EXP24(LEA - lz))
+    return v
+
+
+def edge(P, Q):
+    """P, Q (column, y8) with P.x < Q.x -> {column on the screen: y (quarter rows)}: y8 + 128 stepped by
+    dy * R[dc] >> 16 a column from half a step in (the old DDA's centre)."""
+    dc = Q[0] - P[0]; op("edge")
+    m = (Q[1] - P[1]) if dc == 1 else ((Q[1] - P[1]) * RECIP[dc]) >> 16
+    y = P[1] + 128 + (m >> 1); c = P[0]
+    if c < 0: y += m * -c; c = 0; op("skip")        # (one multiply)
+    out = {}
+    for cc in range(c, min(Q[0], W)):
+        out[cc] = max(YMIN, min(YMAX, y >> 8)); y += m
+    return out
+
+
+def render(px, pz, a, eyh, SEC, stats=None):
+    OPS.clear()
+    tabs = M.frame_tables(px, pz, a); op("setup")
+    LDH = {k: (M.LOG(abs(eyh - h)), eyh - h < 0, eyh == h) for k, h in enumerate(M.HEIGHTS)}
+    z0 = ZP.ZONE_OF[(px >> 8, pz >> 8)]
+    tog = np.zeros((H + 1, W), bool)
+    V, proj = {}, {}
+    LEA = M.LOG(eyh) + L_A                             # once a frame
+
+    def vertex(E):
+        if E not in V:
+            op("vertex"); V[E] = vertex_of(tabs, LEA, E)
+            if V[E]["clean"]: op("vertex_clean")
+        return V[E]
+
+    def project(g):
+        if g in proj: return proj[g]
+        E0, E1 = SIDEP[g][2:4]; va, vb = vertex(E0), vertex(E1); op("side")
+        if va["clean"] and vb["clean"]:
+            o = (0, 1) if va["X"] <= vb["X"] else (1, 0); vs = [(va, vb)[k] for k in o]
+            r = dict(X=[v["X"] for v in vs], true=[True, True], orig=o, V=vs, hs=SIDEP[g][6])
+        else:
+            op("side_clip"); r = PI.project_ends((va["c"], va["z"]), (vb["c"], vb["z"]))
+            if r is not None: r.update(V=None, hs=SIDEP[g][6])
+        proj[g] = r; return r
+
+    def y8(p, k, h):                                   # a height's y, 8 fractional bits (before the +128)
+        if p["V"] is not None:
+            v = p["V"][k]; op("height")
+            return 32768 + v["A"] - ((h + 8) >> 4) * v["S"]
+        op("height_clip")
+        return 256 * X.ybyte(p, k, (M.LOG(abs(eyh - h)), eyh - h < 0, eyh == h))
+
+    def col(Xv): return (Xv + 8) >> 4
+
+    def quad_cols(p, lo, hi, lo1=None, hi1=None):
+        if lo1 is None: lo1, hi1 = lo, hi
+        ca, cb = col(p["X"][0]), col(p["X"][1])
+        if cb <= ca or cb <= 0 or ca >= W: return {}, {}
+        H_ = M.HEIGHTS; hs = p["hs"]
+        t = edge((ca, y8(p, 0, H_[hs[hi]])), (cb, y8(p, 1, H_[hs[hi1]])))
+        b = edge((ca, y8(p, 0, H_[hs[lo]])), (cb, y8(p, 1, H_[hs[lo1]])))
+        return t, b
+
+    def cut(t, b, win):
+        out = {}
+        for c in t:
+            if c in win:
+                op("column"); lo, hi = max(t[c], win[c][0]), min(b[c], win[c][1])
+                if lo < hi: out[c] = (lo, hi)
+        return out
+
+    def T(c, v): tog[min(max((v + 2) >> 2, 0), H), c] ^= True; op("toggle")
+
+    tb = SEC[(z0, sector(a))]
+    screen = {c: (0, 4 * H - 1) for c in range(W)}
+    stack, o = [], 0
+    while o < len(tb):
+        depth, skip, g_op, n = tb[o:o + 4]; op("node")
+        sides = tb[o + 4:o + 4 + n]
+        del stack[depth:]
+        win = stack[depth - 1] if depth else screen
+        if depth:
+            ax, pos, E0, E1, a0, a1, hs, opn = SIDEP[g_op][:8]
+            d, along = (2 * px - 512 * pos, pz) if ax == 0 else (2 * pz - 512 * pos, px)
+            if not (abs(d) < M.NEAR and 256 * a0 <= along <= 256 * a1):
+                p = project(g_op)
+                if p is None or p["X"][1] <= p["X"][0]: o += skip; continue
+                win = cut(*quad_cols(p, opn[0], opn[1]), win)
+                if not win: o += skip; continue
+        stack.append(win)
+        for g in sides:
+            p = project(g)
+            if p is None: continue
+            ax, pos, E0, E1, a0, a1, hs, opn, faces, creases, ends = SIDEP[g]
+            if p["X"][1] > p["X"][0]:
+                for f in faces:
+                    for c, (lo, hi) in cut(*quad_cols(p, *f), win).items(): T(c, lo); T(c, hi)
+                for sl, cond in creases:
+                    hgt = M.HEIGHTS[hs[sl]]
+                    if cond == 1 and not hgt >= eyh or cond == 2 and not hgt <= eyh: continue
+                    ca, cb = col(p["X"][0]), col(p["X"][1])
+                    if cb <= ca: continue
+                    for c, v in edge((ca, y8(p, 0, hgt)), (cb, y8(p, 1, hgt))).items():
+                        if c in win and win[c][0] <= v <= win[c][1]: T(c, 4 * (v >> 2)); T(c, 4 * (v >> 2) + 4)
+            for k in (0, 1):
+                if not p["true"][k]: continue
+                cc = p["X"][k] >> 4
+                if cc not in win: continue
+                rg = win[cc]; op("corner")
+                for ht, lt in X.OWN[(g, p["orig"][k])]:
+                    ya = max(rg[0], max(YMIN, min(YMAX, (y8(p, k, M.HEIGHTS[ht]) + 128) >> 8)))
+                    yb = min(rg[1], max(YMIN, min(YMAX, (y8(p, k, M.HEIGHTS[lt]) + 128) >> 8)))
+                    a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
+                    if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)
+        o += 4 + n
+    img = ~np.logical_xor.accumulate(tog[:H], axis=0)
+    if stats is not None: stats.append(dict(OPS))
+    return img
+
+
+# ---------------------------------------------------------------- cost model (NM-320 cycles)
+# Measured this session: most instructions ~10 cycles; LOG ~250 and EXP ~200 a call; a 16 x 16 multiply
+# ~235 (quarter squares), a byte x 16-bit one by nibble dispatch ~150; the face column loop ~240 a column.
+# The rest are estimates of tight code (instructions x 10).
+COST = dict(
+    setup=23000,          # grid tables (4 x 30 adds, 4 lanes a SIMD add: ~1/4 of today's) + per-height logs: measured 23k
+    node=300,             # read a node, window pointer, the camera-in-opening test (~30 instructions)
+    vertex=540,           # measured (zonestepnative.py VTX): c, z by one 8-byte add of two-lane tables, the clean test
+    vertex_clean=2010,    # measured: + LOG z, LOG |c|, EXP (X), EXP24 (S), EXP24 (A)
+    side=250,             # record, the two vertex entries, order, cache the slot (~25 instructions)
+    side_clip=7000,       # today's SPROJ on a side that needs clipping (measured ~7k)
+    height=200,           # 128 + A - h16 * S: a byte x 16 multiply by nibble dispatch, clamp
+    height_clip=1000,     # today's VY on a clipped side (measured ~1.9k with its cache; ~1k bare)
+    edge=500,             # R[dc] lookup, a 16 x 16 multiply, the half step, setup (~25 instructions)
+    skip=150,             # an edge's start off the screen: one byte x 16 multiply
+    column=200,           # per column: one 24-bit add an edge, the window clamp; toggles below
+    toggle=40,            # (4 of the 8-instruction table toggle: the other half is in column)
+    corner=400,           # a corner line: window pair, its merged spans' toggles
+    fill=89000,           # XOR fill + LCD: measured (unchanged here)
+)
+
+
+def price(st):
+    return {k: st.get(k, 0) * COST[k] for k in COST if k != "fill"} | {"fill": COST["fill"]}
+
+
+if __name__ == "__main__":
+    SEC = sectors()
+    st, d, dsec, cyc = [], [], [], []
+    for i in range(80):
+        pose = M.pose(i / 80)
+        a = render(*pose, SEC, st)
+        b = X.render(*pose)
+        d.append(int((a != b).sum()))
+        # the sector lists alone (full tree, same stepping): what pruning changed
+        full = {(z, s): TREEB[z] for z in range(len(ZP.ZONES)) for s in range(NS)}
+        dsec.append(int((render(*pose, full) != a).sum()))
+        cyc.append(sum(price(st[-1]).values()))
+    print(f"against zonescreenxor.py: {np.mean(d):.1f} pixels a frame (max {max(d)})")
+    print(f"sector lists against the full trees: {np.mean(dsec):.1f} pixels a frame (max {max(dsec)})")
+    ks = [k for k in COST]
+    mean = {k: np.mean([price(s)[k] for s in st]) for k in ks}
+    worst = int(np.argmax(cyc)); wp = price(st[worst])
+    print(f"\nestimated cycles a frame: mean {np.mean(cyc):.0f}, slowest {max(cyc)} (pose {worst}/80), fastest {min(cyc)}")
+    print(f"at 910k cycles a second: {910e3 / np.mean(cyc):.1f} fps mean, {910e3 / max(cyc):.1f} worst\n")
+    print(f"{'stage':12s}{'count (worst)':>15s}{'cycles (worst)':>16s}{'mean':>10s}")
+    for k in sorted(ks, key=lambda k: -wp[k]):
+        print(f"{k:12s}{st[worst].get(k, 0) if k != 'fill' else 1:15d}{wp[k]:16.0f}{mean[k]:10.0f}")

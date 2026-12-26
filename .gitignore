@@ -21,3 +21,4 @@ __pycache__/
 examples/zxrick/zxplayer_script.inc
 examples/zxrick/zxplayer_music.inc
 *.o
+examples/stellar/zonestep_sectors*.pkl
