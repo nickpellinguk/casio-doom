@@ -36,39 +36,47 @@ from zonepolynative import b1, set_ireg, ld_ptr, st_ptr, CODE, CODE2, POSE
 
 # RAM
 PSTK = 0x5930                                     # frame stack: depth d's entry at PSTK + 8 + 8 d (zone, list pointer,
-                                                  # count, side, facing away, window); ONP at PSTK + $90: per zone on the path
+                                                  # side, facing away, window); ONP at PSTK + $90: per zone on the path
 PDP = 0x59D8                                      # depth
-PCUR = 0x59E0                                     # zone, list pointer, count, side, BF; FLG, FAR, NR, BF, OPF
-LNN = 0x59EC                                      # corner lines drawn this frame
+PCUR = 0x59E0                                     # zone, list pointer; the side's entry (8 bytes), its code, BF, NR, OPF; the
+                                                  # window's x0 + 6, x1 + 9
+LNN = 0x59F4                                      # corner lines drawn this frame
 GDN = 0x5A8A                                      # per corner group 1 once drawn
+CR = 0x5B80                                       # per grid line (pos + 32 ax) the camera's place: 1 d <= 0, 2 d >= 0, 4 near
 LNS, NL = 0x5DD0, 16                              # lines drawn (column, top row, bottom row)
-VAB = 0x5E00                                      # per vertex A + 1 (+0), B + 1 (+$40) (VCL)
 # ROM
-PTAB = 0x9500                                     # per side FLG (+0), its far zone (+$80); per zone its list's offset in ZSL (+$60);
-ZSL, ZOF = PTAB + 0x100, PTAB + 0x200             # ZSL: per zone its count, sides; ZOF: zone of map cell (i, j) at + 256 (j >> 3) + 32 (j & 7) + i
-NOEND = PTAB + 0x74                               # a record whose t is not 0 (+11)
-CODE7 = 0x98A0                                    # the walk's code (to the kept firmware at $9FD0)
+PTAB = 0x9500                                     # per zone its list's address (lo +0, hi +$20); NOEND (+$40); the lists (+$60):
+                                                  # per side 8 bytes, $FF after
+NOEND = PTAB + 0x40                               # a record whose t is not 0 (+11)
+ZOF = 0xAF00                                      # zone of map cell (i, j) at + 256 (j >> 3) + 32 (j & 7) + i
+CODE7 = 0x9860                                    # the walk's code (to the kept firmware at $9FD0)
 CODE8 = 0xA000                                    # its small routines (to the kept firmware at $A070)
 
 GIDS = {}
 for m_, (k_, sp_) in PW.GRP.items(): GIDS.setdefault(k_, len(GIDS))
-W.PORTAL.update(on=True, BFF=PCUR + 5, GDN=GDN, LNS=LNS, LNN=LNN, NL=NL,
+W.PORTAL.update(on=True, BFF=PCUR + 12, GDN=GDN, LNS=LNS, LNN=LNN, NL=NL,
                 gid={m_: GIDS[k_] for m_, (k_, sp_) in PW.GRP.items()}, grp={m_: sp_ for m_, (k_, sp_) in PW.GRP.items()})
 assert len(GIDS) <= 96 and PW.NZ <= 17 and (PSTK & 0xFF) + 0x90 + PW.NZ <= 0x100 and (GDN & 0xFF) + len(GIDS) <= 0x100 and (LNS & 0xFF) + 3 * NL <= 0x100
 
 
 def portal_tables():
-    t = bytearray(0x3A0); n = 0; t[NOEND - PTAB + 11] = 1
+    """A side's entry: the side, its line (pos + 32 ax), FM (1: facing away when d <= 0, 2: when d >= 0; 8: an opening
+    with corner spans; 16: an opening), its far zone, its ends' vertex ids, its record's address."""
+    (sidt, rec), = W.side_records()
+    t = bytearray(0x60); t[NOEND - PTAB + 11] = 1; lists = bytearray()
     for z in range(PW.NZ):
+        adr = PTAB + 0x60 + len(lists); t[z], t[0x20 + z] = adr & 0xFF, adr >> 8
         for g in PW.ZS[z]:
-            t[g] = (PW.INW[g] > 0) | 2 * (g in PW.FAR) | 4 * PW.CK[g]
-            t[0x80 + g] = PW.FAR.get(g, 0)
-        for g in PW.ZS[z]: t[0x180 + g] = 2 * S.SIDEP[g][1] + S.SIDEP[g][0]
-        t[0x60 + z] = n; t[0x100 + n:0x101 + n + len(PW.ZS[z])] = bytes([len(PW.ZS[z])] + PW.ZS[z]); n += 1 + len(PW.ZS[z])
-    assert n <= 0x80 and len(Z.VERTS) <= 0x40 and M.NEAR == 26 and max(PW.ZS[z][-1] for z in range(PW.NZ)) < 0x60
+            ax, pos = S.SIDEP[g][:2]; assert pos + 1 < 32
+            sr = rec[g] | rec[0x80 + g] << 8; o = sr - sidt
+            fm = (1 if PW.INW[g] > 0 else 2) | 8 * PW.CK[g] | 16 * (g in PW.FAR)
+            lists += bytes([g, pos + 32 * ax, fm, PW.FAR.get(g, 0), rec[o], rec[o + 1], sr & 0xFF, sr >> 8])
+        lists.append(0xFF)
+    assert len(Z.VERTS) <= 0x40 and M.NEAR == 26 and PTAB + 0x60 + len(lists) <= CODE7
+    zof = bytearray(0x1A0)
     for (i, j), z in ZP.ZONE_OF.items():
-        assert i < 32 and j < 13; t[0x200 + 256 * (j >> 3) + 32 * (j & 7) + i] = z
-    return [(PTAB, bytes(t))]
+        assert i < 32 and j < 13; zof[256 * (j >> 3) + 32 * (j & 7) + i] = z
+    return [(PTAB, bytes(t) + bytes(lists)), (ZOF, bytes(zof))]
 
 
 def emit_pwalk(a, q):
@@ -78,65 +86,34 @@ def emit_pwalk(a, q):
         a.movrr0(0x38, z); a.ld(0x78, PSTK >> 8)
         if v is None: a.ld_io(0x1C, 0, (PSTK & 0xFF) + 0x90); a.movrr(0x57, 0x1C); a.an(0x57, 0xFF)
         else: a.ld0(0x1C, v); a.st_io(0x1C, 0, (PSTK & 0xFF) + 0x90)
-    def side_sr():                               # GSIDE, SR (and bank-1 $40:$41) <- side bank-1 $46
+    def side_sr():                               # GSIDE, SR <- side bank-1 $46
         st8(0x46, W.GSIDE)
         b1(a, 0x40, 0x46); a.ld(0x41, W.SIDT >> 8); set_ireg(a, 0, 0x40, 0x41); a.ld_io(0x08, 0, 0); a.ld_io(0x09, 0, 0x80)
         a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); st_ptr(a, 0x40, W.SR)
     def jz(r, lab, mask=0xFF): b1(a, 0x57, r); a.an(0x57, mask); a.jmp(lab, cc="NZ", neg=True)
     def jnz(r, lab, mask=0xFF): b1(a, 0x57, r); a.an(0x57, mask); a.jmp(lab, cc="NZ")
+    def vdn(v):                                  # I0 = VDN + bank-1 v
+        b1(a, 0x57, v); a.sb(0x57, (-(Z.VDN & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, Z.VDN >> 8)
 
-    # VCL: vertex bank-1 $5F (projected once a frame) -> bank-1 $64 = A + 1, $65 = B + 1, A = (X + 40) >> 4 and
-    # B = (X - 25) >> 4 clamped (a side's two ends both A < x0: left of the window; both B >= x1: right of it).
-    # Behind (z < NEAR): (255, 0), never either; outside the 45-degree wedge: (0, 0) left, (255, 255) right.
-    # Kept per vertex (VAB) once classified (VDN 2). Keeps $66, $67.
+    # VCL: vertex bank-1 $5F (projected once a frame: VTX1) -> bank-1 $64 = A, $65 = B, its column bounds (zonestepnative.py's
+    # VTX: A = B = (X + 136) >> 4 clamped; behind (255, 0); outside the wedge (0, 0) left, (255, 255) right): a side
+    # with both ends' A < x0 + 6 is left of the window's columns (X < 16 x0 - 40), both B > x1 + 9 right of them.
+    # Keeps $66, $67.
     a.label("VCL")
-    b1(a, 0x57, 0x5F); a.sb(0x57, (-(Z.VDN & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, Z.VDN >> 8); a.ld_io(0x1C, 0, 0)
-    vd, vc, vo = L("vd"), L("vc"), L("vo")
-    test8(a, 0x1C); a.jmp(vd, cc="NZ", neg=True)
-    a.movrr(0x57, 0x1C); a.xr(0x57, 2); a.jmp(vc, cc="NZ")
-    a.movrr0(0x38, 0x5F); a.ld(0x78, VAB >> 8); a.ld_io(0x1C, 0, VAB & 0xFF); a.ld_io(0x1D, 0, (VAB & 0xFF) + 0x40)
-    a.movrr(0x64, 0x1C); a.movrr(0x65, 0x1D); a.rtn()
-    a.label(vd); b1(a, 0x77, 0x5F); a.cal("VTX1"); b1(a, 0x5F, 0x77)
-    a.label(vc)
-    bh, nb, wd = L("cb"), L("cn"), L("cw")
-    b1(a, 0x58, 0x5F); a.shl(0x58, 4); b1(a, 0x59, 0x5F); a.shr(0x59, 4); a.sb(0x59, (-(Z.VREC >> 8)) & 0xFF); a.sb(0x58, 0xFF)
-    set_ireg(a, 0, 0x58, 0x59); a.ld_io(0x08, 0, 2); a.ld_io(0x09, 0, 3)
-    test8(a, 0x09, 0x80); a.jmp(bh, cc="NZ")
-    test8(a, 0x09); a.jmp(nb, cc="NZ"); a.movrr(0x57, 0x08); a.sb(0x57, M.NEAR); a.jmp(bh, cc="C")
-    a.label(nb)
-    a.ld_io(0x0A, 0, 4); test8(a, 0x0A); a.jmp(wd, cc="NZ", neg=True)
-    a.ld_io(0x0C, 0, 5); a.ld_io(0x0D, 0, 6)
-    for dst, k in ((0x64, 56), (0x65, (-9) & 0xFFFF)):
-        t, p, q_ = L("tb"), L("tp"), L("tq")
-        a.movrr(0x5A, 0x0C); a.movrr(0x5B, 0x0D); a.ld0(0x02, k & 0xFF); a.ld0(0x03, k >> 8); a.addm(0x5A, 0x02, 2)
-        jz(0x5B, p, 0x80); a.ld(dst, 0); a.jmp(t)
-        a.label(p); jz(0x5B, q_, 0xF0); a.ld(dst, 0xFF); a.jmp(t)
-        a.label(q_); b1(a, dst, 0x5B); a.shl(dst, 4); b1(a, 0x57, 0x5A); a.shr(0x57, 4); a.movrr0(0x1C, 0x57); a.orrr(dst, 0x1C)
-        a.label(t)
-    a.jmp(vo)
-    a.label(wd); a.ld(0x64, 0); a.ld(0x65, 0); a.ld_io(0x0B, 0, 1); test8(a, 0x0B, 0x80); a.jmp(vo, cc="NZ")
-    a.ld(0x64, 0xFF); a.ld(0x65, 0xFF); a.jmp(vo)
-    a.label(bh); a.ld(0x64, 0xFF); a.ld(0x65, 0)
-    a.label(vo)
-    a.movrr0(0x38, 0x5F); a.ld(0x78, VAB >> 8); a.movrr0(0x1C, 0x64); a.st_io(0x1C, 0, VAB & 0xFF)
-    a.movrr0(0x1C, 0x65); a.st_io(0x1C, 0, (VAB & 0xFF) + 0x40)
-    b1(a, 0x57, 0x5F); a.sb(0x57, (-(Z.VDN & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, Z.VDN >> 8)
-    a.ld0(0x1C, 2); a.st_io(0x1C, 0, 0); a.rtn()
+    b1(a, 0x77, 0x5F); a.cal("VTX1")
+    b1(a, 0x58, 0x77); a.shl(0x58, 4); b1(a, 0x59, 0x77); a.shr(0x59, 4); a.sb(0x59, (-(Z.VREC >> 8)) & 0xFF); a.sb(0x58, 0xFF)
+    set_ireg(a, 0, 0x58, 0x59); a.ld_io(0x1C, 0, 13); a.ld_io(0x1D, 0, 14); a.movrr(0x64, 0x1C); a.movrr(0x65, 0x1D); a.rtn()
 
-    # ENTER: zone bank-1 $44 on the path, its side list
     a_ = a; a = q
+    # PENT: zone bank-1 $44 on the path, its list; PBND: the window's x0 + 6, x1 + 9
     a.label("PENT")
     st8(0x44, PCUR); onp(0x44, 1)
-    a.movrr0(0x38, 0x44); a.ld(0x78, PTAB >> 8); a.ld_io(0x1C, 0, 0x60); a.movrr(0x40, 0x1C); a.ld(0x41, ZSL >> 8)
-    set_ireg(a, 1, 0x40, 0x41); a.ldm(0x46, 0x46, ireg=1, bank1=True); st8(0x46, PCUR + 3)
-    a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, PCUR + 1); a.rtn()
+    a.movrr0(0x38, 0x44); a.ld(0x78, PTAB >> 8); a.ld_io(0x1C, 0, 0); a.ld_io(0x1D, 0, 0x20)
+    a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D); st_ptr(a, 0x40, PCUR + 1)
+    a.label("PBND")
+    ld_ptr(a, 0x44, W.CW); set_ireg(a, 0, 0x44, 0x45); a.ldm(0x46, 0x47, ireg=0, bank1=True)
+    a.sb(0x46, (-6) & 0xFF); a.sb(0x47, (-9) & 0xFF); a.ldw(0, PCUR + 14); a.stm(0x46, 0x47, ireg=0, bank1=True); a.rtn()
     a = a_
-    # PPUSH: zone, list pointer, count, side, BF, window to the stack
-    a.label("PPUSH")
-    ld8(0x50, PDP); b1(a, 0x57, 0x50); a.shl(0x57, 3); a.sb(0x57, (-7 - (PSTK & 0xFF)) & 0xFF); a.movrr0(0x3A, 0x57); a.ld(0x7A, PSTK >> 8)
-    a.sb(0x50, 0xFF); st8(0x50, PDP)
-    a.ldw(1, PCUR); a.ldm(0x58, 0x5D, ireg=1, bank1=True); ld_ptr(a, 0x5E, W.CW)
-    a.stm(0x58, 0x5F, ireg=2, bank1=True); a.rtn()
 
     a.label("WALK")
     a.ldm_fill(0x48, 0x4F, 0)
@@ -145,6 +122,23 @@ def emit_pwalk(a, q):
     a.ldw(2, PSTK + 0x90 - 1)
     for _ in range(3): a.stm(0x48, 0x4F, ireg=2)                                  # ONP; PDP = 0
     st8(0x48, PDP); st8(0x48, LNN)
+    # CR: per grid line the camera's place across it
+    k = (M.NEAR - 1) // 2
+    for ax, P in ((0, PX), (1, PZ)):
+        base = CR + 32 * ax
+        a.ldm_fill(0x48, 0x4F, 1); a.ldw(2, base - 1)
+        for _ in range(4): a.stm(0x48, 0x4F, ireg=2)
+        lp, dn = L("cr"), L("cd")
+        a.movrr(0x50, P + 1); a.ldw(2, base - 1)
+        a.label(lp); a.an(0x50, 0xFF); a.jmp(dn, cc="NZ", neg=True); a.st_imm(2, 2); a.sb(0x50, 1); a.jmp(lp)
+        a.label(dn)
+        a.movrr(0x57, P + 1); a.sb(0x57, (-(base & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, base >> 8)
+        s1, s2, s3 = L("s1"), L("s2"), L("s3")
+        a.ld(0x51, 2); a.movrr(0x57, P); a.sb(0x57, k + 1); a.jmp(s1, cc="C", neg=True); a.ld(0x51, 6)
+        a.label(s1); a.movrr(0x57, P); a.an(0x57, 0xFF); a.jmp(s2, cc="NZ"); a.ld(0x51, 7)
+        a.label(s2); a.movrr0(0x1C, 0x51); a.st_io(0x1C, 0, 0)
+        a.ld(0x51, 1); a.movrr(0x57, P); a.sb(0x57, 256 - k); a.jmp(s3, cc="C"); a.ld(0x51, 5)
+        a.label(s3); a.movrr0(0x1C, 0x51); a.st_io(0x1C, 0, 1)
     # the camera's zone
     a.movrr(0x40, PZ + 1); b1(a, 0x41, 0x40); a.shr(0x41, 3); a.sb(0x41, (-(ZOF >> 8)) & 0xFF)
     a.an(0x40, 7); a.shl(0x40, 5); a.orrr(0x40, PX + 1)
@@ -153,66 +147,43 @@ def emit_pwalk(a, q):
     a.cal("PENT")
 
     a.label("PV_g")                                                                 # the zone's next side
-    ld8(0x47, PCUR + 3); a.an(0x47, 0xFF); a.jmp("PV_p", cc="NZ", neg=True); a.sb(0x47, 1); st8(0x47, PCUR + 3)
-    ld_ptr(a, 0x40, PCUR + 1); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x46, 0x46, ireg=1, bank1=True)
-    a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, PCUR + 1); st8(0x46, PCUR + 4)
-    a.movrr0(0x38, 0x46); a.ld(0x78, PTAB >> 8); a.ld_io(0x1E, 0, 0); a.ld_io(0x1F, 0, 0x80)
-    a.movrr(0x48, 0x1E); a.movrr(0x49, 0x1F)                                        # FLG, FAR
-    a.ld(0x78, ZSL >> 8); a.ld_io(0x1E, 0, 0x80); a.movrr(0x50, 0x1E)               # 2 pos + ax
+    ld_ptr(a, 0x40, PCUR + 1); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x48, 0x48, ireg=1, bank1=True)
+    b1(a, 0x57, 0x48); a.xr(0x57, 0xFF); a.jmp("PV_p", cc="NZ", neg=True)
+    a.ldm(0x49, 0x4F, ireg=1, bank1=True); a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, PCUR + 1)
     a.label("PH_d")
-    # the camera's cell across the side's line: diff = p >> 8 - pos, p & 255
-    zx, zd = L("zx"), L("zd")
-    jnz(0x50, zx, 1); a.movrr(0x52, PX + 1); a.movrr(0x53, PX); a.jmp(zd)
-    a.label(zx); a.movrr(0x52, PZ + 1); a.movrr(0x53, PZ)
-    a.label(zd); b1(a, 0x51, 0x50); a.shr(0x51, 1); a.movrr0(0x1C, 0x51); a.subrr(0x52, 0x1C)
-    # NR: |d| < NEAR (|p - 256 pos| <= k); BF: d <= 0 (inward +) or d >= 0 (inward -)
-    k = (M.NEAR - 1) // 2
-    nz_, nm, neg, pos_, bfd = L("dn"), L("dm"), L("dg"), L("dp"), L("df")
-    a.ld(0x4A, 0); a.ld(0x4B, 0)
-    jnz(0x52, nz_)
-    b1(a, 0x57, 0x53); a.sb(0x57, k + 1); a.jmp(nm + "z", cc="C", neg=True); a.ld(0x4A, 1)
-    a.label(nm + "z"); jnz(0x53, pos_); a.ld(0x4B, 1); a.jmp(bfd)
-    a.label(nz_)
-    b1(a, 0x57, 0x52); a.xr(0x57, 0xFF); a.jmp(nm, cc="NZ")
-    b1(a, 0x57, 0x53); a.sb(0x57, 256 - k); a.jmp(neg, cc="C"); a.ld(0x4A, 1); a.jmp(neg)
-    a.label(nm); jz(0x52, pos_, 0x80)
-    a.label(neg); jz(0x48, bfd, 1); a.ld(0x4B, 1); a.jmp(bfd)
-    a.label(pos_); jnz(0x48, bfd, 1); a.ld(0x4B, 1)
-    a.label(bfd)
-    # OPF: an opening to a zone not on the path
-    o0 = L("op"); a.ld(0x4C, 0); jz(0x48, o0, 2)
-    onp(0x49); a.jmp(o0, cc="NZ"); a.ld(0x4C, 1)
+    a.movrr0(0x38, 0x49); a.ld(0x78, CR >> 8); a.ld_io(0x1C, 0, CR & 0xFF); a.movrr(0x50, 0x1C)    # code
+    b1(a, 0x51, 0x50); a.movrr0(0x1C, 0x4A); a.andrr(0x51, 0x1C); a.an(0x51, 3)                    # BF
+    b1(a, 0x52, 0x50); a.an(0x52, 4)                                                               # NR
+    o0 = L("op"); a.ld(0x53, 0); jz(0x4A, o0, 16); onp(0x4B); a.jmp(o0, cc="NZ"); a.ld(0x53, 1)    # OPF
     a.label(o0)
-    # facing away, no corners, not an opening the camera is near: nothing
+    # facing away, not an opening with corner spans, not an opening the camera is near: nothing
     kp = L("kp")
-    jz(0x4B, kp); jnz(0x48, kp, 4)
-    b1(a, 0x57, 0x4C); a.movrr0(0x1C, 0x4A); a.andrr(0x57, 0x1C); a.jmp("PV_g", cc="NZ", neg=True)
+    jz(0x51, kp); jnz(0x4A, kp, 8); jz(0x53, "PV_g"); jz(0x52, "PV_g")
     a.label(kp)
-    a.ldw(0, PCUR + 4); a.stm(0x4B, 0x4B, ireg=0, bank1=True); a.stm(0x48, 0x4C, ireg=0, bank1=True)   # BF; FLG, FAR, NR, BF, OPF
-    a.label("PH_s"); side_sr()
+    a.ldw(0, PCUR + 2); a.stm(0x48, 0x4F, ireg=0, bank1=True); a.stm(0x50, 0x53, ireg=0, bank1=True)
+    st8(0x48, W.GSIDE); st_ptr(a, 0x4E, W.SR)
     # the pre-projection test (not for an opening the camera is near)
     a.label("PH_t")
     pk, rt = L("pk"), L("rt")
-    b1(a, 0x57, 0x4C); a.movrr0(0x1C, 0x4A); a.andrr(0x57, 0x1C); a.jmp(pk, cc="NZ")
-    set_ireg(a, 1, 0x40, 0x41); a.ldm(0x70, 0x71, ireg=1, bank1=True)
-    b1(a, 0x5F, 0x70); a.cal("VCL"); b1(a, 0x66, 0x64); b1(a, 0x67, 0x65)
-    b1(a, 0x5F, 0x71); a.cal("VCL")
-    ld_ptr(a, 0x44, W.CW); set_ireg(a, 0, 0x44, 0x45); a.ldm(0x46, 0x47, ireg=0, bank1=True)     # x0, x1
-    for r in (0x66, 0x64): b1(a, 0x57, 0x46); a.movrr0(0x1C, r); a.subrr(0x57, 0x1C); a.jmp(rt, cc="C")
-    a.jmp("PV_g")                                                                   # both A < x0
+    b1(a, 0x57, 0x53); a.movrr0(0x1C, 0x52); a.andrr(0x57, 0x1C); a.jmp(pk, cc="NZ")
+    b1(a, 0x5F, 0x4C); a.cal("VCL"); b1(a, 0x66, 0x64); b1(a, 0x67, 0x65)
+    ld8(0x5F, PCUR + 8); a.cal("VCL")
+    a.ldw(0, PCUR + 15); a.ldm(0x5C, 0x5D, ireg=0, bank1=True)                    # x0 + 6, x1 + 9
+    for r in (0x66, 0x64): b1(a, 0x57, r); a.movrr0(0x1C, 0x5C); a.subrr(0x57, 0x1C); a.jmp(rt, cc="C", neg=True)
+    a.jmp("PV_g")                                                                   # both A < x0 + 6
     a.label(rt)
-    for r in (0x67, 0x65): b1(a, 0x57, 0x47); a.movrr0(0x1C, r); a.subrr(0x57, 0x1C); a.jmp(pk + "r", cc="C", neg=True)
-    a.jmp("PV_g")                                                                   # both B >= x1
+    for r in (0x67, 0x65): b1(a, 0x57, 0x5D); a.movrr0(0x1C, r); a.subrr(0x57, 0x1C); a.jmp(pk + "r", cc="C", neg=True)
+    a.jmp("PV_g")                                                                   # both B > x1 + 9
     a.label(pk + "r")
-    a.ldw(1, PCUR + 6); a.ldm(0x48, 0x4C, ireg=1, bank1=True)
+    a.ldw(1, PCUR + 3); a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.ldm(0x50, 0x53, ireg=1, bank1=True)
     a.label(pk); a.label("PH_o")
     # the opening: not when facing away and not near
-    jz(0x4C, "PV_s")
-    gq = L("gq"); jz(0x4B, gq); jz(0x4A, "PV_s")
+    jz(0x53, "PV_s")
+    gq = L("gq"); jz(0x51, gq); jz(0x52, "PV_s")
     a.label(gq)
     # the camera in it (near, and a0 <= along <= a1): the same window
-    i0 = L("in"); jz(0x4A, i0)
-    ld_ptr(a, 0x40, W.SR); set_ireg(a, 1, 0x40, 0x41); a.adw(1, 2); a.ldm(0x10, 0x16, ireg=1, bank1=False)
+    i0 = L("in"); jz(0x52, i0)
+    set_ireg(a, 1, 0x4E, 0x4F); a.adw(1, 2); a.ldm(0x10, 0x16, ireg=1, bank1=False)
     cz, cm = L("pz"), L("pm")
     test8(a, 0x10); a.jmp(cz, cc="NZ"); mov16(a, 0x0A, PZ); a.jmp(cm)
     a.label(cz); mov16(a, 0x0A, PX)
@@ -236,17 +207,17 @@ def emit_pwalk(a, q):
     a.cal("OPEN"); a.an(0x72, 0xFF); a.jmp("PV_s", cc="NZ", neg=True)
     a.cal("PPUSH"); ld_ptr(a, 0x40, W.NW); st_ptr(a, 0x40, W.CW); a.jmp("PV_z")
     a.label("PV_in"); a.cal("PPUSH")
-    a.label("PV_z"); ld8(0x44, PCUR + 7); a.cal("PENT"); a.jmp("PV_g")
+    a.label("PV_z"); ld8(0x44, PCUR + 6); a.cal("PENT"); a.jmp("PV_g")
     # the zone's sides done: off the path; back to the parent's side
     a.label("PV_p")
     ld8(0x44, PCUR); onp(0x44, 0)
     ld8(0x50, PDP); a.an(0x50, 0xFF); a.jmp("PV_d", cc="NZ", neg=True); a.sb(0x50, 1); st8(0x50, PDP)
     b1(a, 0x57, 0x50); a.shl(0x57, 3); a.sb(0x57, (-8 - (PSTK & 0xFF)) & 0xFF); a.movrr0(0x39, 0x57); a.ld(0x79, PSTK >> 8)
     a.ldm(0x58, 0x5F, ireg=1, bank1=True)
-    a.ldw(2, PCUR - 1); a.stm(0x58, 0x5D, ireg=2, bank1=True); st_ptr(a, 0x5E, W.CW)
-    ld8(0x46, PCUR + 4); side_sr()
+    a.ldw(2, PCUR - 1); a.stm(0x58, 0x5A, ireg=2, bank1=True); st8(0x5B, PCUR + 3); st8(0x5C, PCUR + 12); st_ptr(a, 0x5D, W.CW)
+    b1(a, 0x46, 0x5B); side_sr(); a.cal("PBND")
     a.label("PV_s")                                                                 # the side
-    sd = L("sd"); ld8(0x57, PCUR + 5); a.an(0x57, 0xFF); a.jmp(sd, cc="NZ", neg=True)
+    sd = L("sd"); ld8(0x57, PCUR + 12); a.an(0x57, 0xFF); a.jmp(sd, cc="NZ", neg=True)
     # facing away: its corners only, at its clean ends (their vertex records; else a record that is no end)
     ld_ptr(a, 0x40, W.SR); set_ireg(a, 1, 0x40, 0x41); a.ldm(0x70, 0x71, ireg=1, bank1=True)
     for v in (0x70, 0x71): b1(a, 0x5F, v); a.cal("VTX1")
@@ -259,6 +230,12 @@ def emit_pwalk(a, q):
     a.ld(0x73, 0); a.cal("SD_c"); a.jmp("PV_g")
     a.label(sd); a.cal("SIDE"); a.jmp("PV_g")
     a.label("PV_d"); a.rtn()
+    # PPUSH: zone, list pointer, side, BF, window to the stack
+    a.label("PPUSH")
+    ld8(0x50, PDP); b1(a, 0x57, 0x50); a.shl(0x57, 3); a.sb(0x57, (-7 - (PSTK & 0xFF)) & 0xFF); a.movrr0(0x3A, 0x57); a.ld(0x7A, PSTK >> 8)
+    a.sb(0x50, 0xFF); st8(0x50, PDP)
+    a.ldw(1, PCUR); a.ldm(0x58, 0x5B, ireg=1, bank1=True); ld8(0x5C, PCUR + 12); ld_ptr(a, 0x5D, W.CW)
+    a.stm(0x58, 0x5F, ireg=2, bank1=True); a.rtn()
 
 
 def assemble(a, extra=()):

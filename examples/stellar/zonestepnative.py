@@ -167,7 +167,14 @@ def emit_vtx(a):
         nz = L("vq"); test8(a, 0x0F); a.jmp(nz, cc="NZ"); test8(a, 0x0E); a.jmp(no, cc="NZ", neg=True)
         a.label(nz)
     a.jmp("VC_b")
-    a.label(no); a.ld0(0x1C, 0); st(0x1C, 4); a.rtn()
+    a.label(no); a.ld0(0x1C, 0); st(0x1C, 4)
+    # its column bounds (+13 A, +14 B; zoneportalnative.py): behind (255, 0); outside the wedge (0, 0) left, (255, 255) right
+    bh, wr = L("vb"), L("vr")
+    a.bit_i(0x4E, 0x80); a.jmp(bh, cc="NZ", neg=True)
+    b1(a, 0x57, 0x4E); a.an(0x57, 0xFF); a.jmp(wr + "c", cc="NZ"); b1(a, 0x57, 0x4D); a.sb(0x57, M.NEAR); a.jmp(bh, cc="C")
+    a.label(wr + "c"); a.ld0(0x1C, 0); b1(a, 0x57, 0x4A); a.an(0x57, 0x80); a.jmp(wr, cc="NZ"); a.ld0(0x1C, 0xFF)
+    a.label(wr); st(0x1C, 13); st(0x1C, 14); a.rtn()
+    a.label(bh); a.ld0(0x1C, 0xFF); st(0x1C, 13); a.ld0(0x1C, 0); st(0x1C, 14); a.rtn()
     a.label("VCZ")
     a.stm(0x49, 0x4A, ireg=2); a.stm(0x4D, 0x4E, ireg=2)
     a.label("VC_b")
@@ -191,6 +198,14 @@ def emit_vtx(a):
     # S as EXP's mantissa (EXPM byte) and shift 18 - int, straight from its log
     a.movrr0(0x02, 0x52); a.ldw(0, N.EXPM); a.ld_ro(0x58, 0x02)
     a.ld(0x57, 18); a.movrr0(0x1C, 0x53); a.subrr(0x57, 0x1C); a.movrr0(0x04, 0x58); a.movrr0(0x05, 0x57); st(0x04, 7); st(0x05, 8)
+    # its column bounds A = B = (X + 136) >> 4 clamped (+13, +14; zoneportalnative.py)
+    t, p, q = L("vt"), L("vp"), L("vq")
+    a.ld0(0x00, 136); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
+    b1(a, 0x57, 0x41); a.an(0x57, 0x80); a.jmp(p, cc="NZ", neg=True); a.ld0(0x1C, 0); a.jmp(t)
+    a.label(p); b1(a, 0x57, 0x41); a.an(0x57, 0xF0); a.jmp(q, cc="NZ", neg=True); a.ld0(0x1C, 0xFF); a.jmp(t)
+    a.label(q); b1(a, 0x42, 0x41); a.shl(0x42, 4); b1(a, 0x57, 0x40); a.shr(0x57, 4); a.movrr0(0x1C, 0x57); a.orrr(0x42, 0x1C)
+    a.movrr0(0x1C, 0x42)
+    a.label(t); st(0x1C, 13); st(0x1C, 14)
     a.ld0(0x1C, 1); st(0x1C, 4); a.rtn()
 
 
