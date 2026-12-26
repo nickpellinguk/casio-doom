@@ -240,22 +240,37 @@ def emit_walk(a, secp=None, o=None):
     a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("FA_x", cc="NZ", neg=True)
     (_, pg), (_, bt), _ = tog_tables()
     for y, m, p in ((0x0E, 0x0A, 0x0C), (0x0F, 0x0B, 0x0D)): a.ld0(y, 0); a.ld0(m, bt[0]); a.ld0(p, pg[0])
+    # the screen's window (depth 0): every pair (0, 255), so no clamps (EDGE's bytes are on the screen)
+    fl_ = L("fw"); b1(a, 0x57, 0x76); a.xr(0x57, ARENA & 0xFF); a.jmp(fl_, cc="NZ")    # (RNG: CW in $76:$77)
+    b1(a, 0x57, 0x77); a.xr(0x57, ARENA >> 8); a.jmp("FA_s", cc="NZ", neg=True)
+    a.label(fl_)
     a.label("FA_l")
     a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
     lohi(); nx = L("fn"); a.jmp(nx, cc="C", neg=True)
     # Toggles: each edge keeps the last y it looked up and that y's bitmap page and bit (bank-0 $0E, $0C, $0A for lo;
     # $0F, $0D, $0B for hi), as most columns repeat the y; I0 = the column's byte, read and written in place.
-    a.movrr0(0x38, 0x74); miss = []
-    for v, y, m, p in ((0x46, 0x0E, 0x0A, 0x0C), (0x47, 0x0F, 0x0B, 0x0D)):
-        ms, bk = L("fm"), L("fh"); miss.append((v, y, m, p, ms, bk))
-        a.tsbm(v, y, 1); a.jmp(ms, cc="NZ"); a.label(bk)
-        a.movrr(0x78, p); a.ld_dec(0x5E, 0); a.xorrr(0x5E, m); a.st_inc(0x5E, 0)
+    def togs(a, miss):
+        a.movrr0(0x38, 0x74)
+        for v, y, m, p in ((0x46, 0x0E, 0x0A, 0x0C), (0x47, 0x0F, 0x0B, 0x0D)):
+            ms, bk = L("fm"), L("fh"); miss.append((v, y, m, p, ms, bk))
+            a.tsbm(v, y, 1); a.jmp(ms, cc="NZ"); a.label(bk)
+            a.movrr(0x78, p); a.ld_dec(0x5E, 0); a.xorrr(0x5E, m); a.st_inc(0x5E, 0)
+    def stubs(a, miss):
+        for v, y, m, p, ms, bk in miss:
+            a.label(ms); a.movrr0(y, v); a.movrr0(0x38, v)
+            a.ld(0x78, TBT >> 8); a.ld_io(m, 0, 0); a.ld(0x78, TPG >> 8); a.ld_io(p, 0, 0)
+            a.movrr0(0x38, 0x74); a.jmp(bk)
+    miss = []; togs(a, miss)
     a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp("FA_l", cc="NZ")
     a.label("FA_x"); a.rtn()
-    for v, y, m, p, ms, bk in miss:
-        a.label(ms); a.movrr0(y, v); a.movrr0(0x38, v)
-        a.ld(0x78, TBT >> 8); a.ld_io(m, 0, 0); a.ld(0x78, TPG >> 8); a.ld_io(p, 0, 0)
-        a.movrr0(0x38, 0x74); a.jmp(bk)
+    stubs(a, miss)
+    s_ = o or a; ms2 = []                                                       # (in OPEN's block: ROM)
+    s_.label("FA_s")
+    s_.ldm(0x40, 0x43, ireg=2, bank1=True); b1(s_, 0x46, 0x40); b1(s_, 0x47, 0x42)
+    s_.movrr0(0x1C, 0x47); b1(s_, 0x57, 0x46); s_.subrr(0x57, 0x1C); ns = L("fs"); s_.jmp(ns, cc="C", neg=True)   # lo < hi
+    togs(s_, ms2)
+    s_.label(ns); s_.sb(0x74, 0xFF); s_.sb(0x75, 1); s_.jmp("FA_s", cc="NZ"); s_.rtn()
+    stubs(s_, ms2)
 
     # OPEN: the column buffer's two edges cut to window CW -> the child window at CW's end (NW); bank-1 $72 = 1
     # when it has a column. A window: x0, x1, the pairs, then bounds L <= every lo, B >= every hi. An edge's
