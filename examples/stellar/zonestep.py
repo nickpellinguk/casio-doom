@@ -9,7 +9,8 @@ corners), but:
     screen X (4 fractional bits) and S = 491520 / z. A side whose two ends are clean (z >= NEAR,
     z > |c >> 2|) is projected by those alone; the others are clipped to the planes by a fraction t, and
     a clipped end's heights move by t too.
-  - Heights: y = 128 + (S (eye - h) + 512) >> 10 (quarter rows), one multiply, kept per vertex and height.
+  - Heights: y = 128 +- round(S |eye - h| / 1024) (quarter rows), S as EXP's 9-bit mantissa and a shift
+    taken off its log (an 8 x 16 multiply), kept per vertex and height. Clipping: 8-bit fractions.
   - Edges: exact Bresenham from one divide (q, r = divmod(dy, dc)); columns off the screen's left by one
     multiply and divide; clamps only when an end is outside YMIN..YMAX.
 The cost model prices each operation in NM-320 cycles from this session's measurements (see COST).
@@ -107,7 +108,7 @@ def sectors():
 
 
 # ---------------------------------------------------------------- per frame
-L_S = round(256 * np.log2(491520))                # S = 491520 / z (16-bit: z >= NEAR): y8 = S (eye - h) >> 2
+L_S = round(256 * np.log2(491520))                # S = 491520 / z (16-bit: z >= NEAR): y = S (eye - h) / 1024
 YQ = 16383                                        # vertex y (quarter rows) clamped to +-YQ (16-bit edge maths)
 
 
@@ -118,10 +119,16 @@ def clean_cz(c, z):
 
 
 def vertex_cz(c, z):
-    """A camera-space point (clean, or on the clip planes) -> log z, X, S."""
+    """A camera-space point (clean, or on the clip planes) -> log z, X, S as EXP's 9-bit mantissa and a shift
+    straight from its log (no EXP): S = (256 + SM) 2^(i - 8), SM = EXPM[f] - 256, SN = 18 - i."""
     lz = M.LOG(z)
     xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
-    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP(L_S - lz), t=0)
+    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, t=0, **s_parts(L_S - lz))
+
+
+def s_parts(L):
+    i, f = L >> 8, L & 255
+    return dict(SM=M.EXPM[f] - 256, SN=18 - i)
 
 
 def vertex_of(tabs, E):
@@ -130,24 +137,29 @@ def vertex_of(tabs, E):
     return vertex_cz(c, z) if clean_cz(c, z) else dict(c=c, z=z, clean=False)
 
 
+def lerp8(a, d, t):
+    """a + d t / 256 (t 8 bits), the product rounded toward 0: an 8 x 16 multiply."""
+    v = (abs(d) * t) >> 8
+    return a - v if d < 0 else a + v
+
+
 def clip_side(va, vb):
     """A side with an end not clean: the part with z >= NEAR, z -+ (c >> 2) >= 0, or None. Its ends as points,
-    each with t (16 fractional bits, < 1): how far it moved toward the other end (its heights move as far)."""
+    each with t (8 fractional bits, < 1, rounded inward: up): how far it moved toward the other end (its heights
+    move as far)."""
     (ca, za), (cb, zb) = (va["c"], va["z"]), (vb["c"], vb["z"])
-    t0, t1 = 0, 65536
+    ta = tb = 0
     for f in (lambda c, z: z - M.NEAR, lambda c, z: z - (c >> 2), lambda c, z: z + (c >> 2)):
         fa, fb = f(ca, za), f(cb, zb)
         if fa < 0 and fb < 0: return None
-        if fa < 0: t0 = max(t0, -((fa << 16) // (fb - fa)))           # (rounded inward: up)
-        if fb < 0: t1 = min(t1, (fa << 16) // (fa - fb))
-    if t0 >= t1: return None
-    def at(t, A, B):                                     # (from A, t of the way to B)
-        if t == 0: return A
-        return A[0] + (((B[0] - A[0]) * (t >> 1)) >> 15), max(M.NEAR, A[1] + (((B[1] - A[1]) * (t >> 1)) >> 15))
-    t1 = 65536 - t1                                      # (B's: how far it moved toward A)
-    pa, pb = vertex_cz(*at(t0, (ca, za), (cb, zb))), vertex_cz(*at(t1, (cb, zb), (ca, za)))
-    pa["t"], pb["t"] = t0, t1
-    return pa, pb
+        if fa < 0: ta = max(ta, -((fa << 8) // (fb - fa)))
+        if fb < 0: tb = max(tb, -((fb << 8) // (fa - fb)))
+    if ta + tb >= 256: return None
+    out = []
+    for t, (c0, z0), (c1, z1) in ((ta, (ca, za), (cb, zb)), (tb, (cb, zb), (ca, za))):
+        p = vertex_cz(lerp8(c0, c1 - c0, t), max(M.NEAR, lerp8(z0, z1 - z0, t))) if t else vertex_cz(c0, z0)
+        p["t"] = t; out.append(p)
+    return out
 
 
 def project_side(tabs, g, vertex):
@@ -166,9 +178,10 @@ def yq(v, eyh, h, h1=None):
     """Height h's y (quarter rows) at end point v; h1: the same edge's height at the other end (a clipped
     end's height moves by its t)."""
     op("height_calc")
-    if v["t"] and h1 is not None and h1 != h: h += ((h1 - h) * (v["t"] >> 1)) >> 15; op("height_clip")
-    y8 = (v["S"] * (eyh - h)) >> 2
-    return 128 + max(-YQ - 1, min(YQ, (y8 + 128) >> 8))
+    if v["t"] and h1 is not None and h1 != h: h = lerp8(h, h1 - h, v["t"]); op("height_clip")
+    e, n = eyh - h, v["SN"]
+    y = min(YQ, (((256 + v["SM"]) * abs(e)) + (1 << (n - 1))) >> n)          # (256 |e|: a byte move)
+    return 128 - y if e < 0 else 128 + y
 
 
 def edge(P, Q):
