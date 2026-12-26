@@ -109,91 +109,104 @@ def sectors():
 
 
 # ---------------------------------------------------------------- per frame
-L_S = round(256 * np.log2(7680 * 256))            # S = 7680 / z, 8 fractional bits
-L_A = round(256 * np.log2(480 * 256))             # A = eye * 480 / z, 8 fractional bits
-RECIP = [0] + [round(65536 / d) for d in range(1, 512)]               # (ends may lie off the screen: up to ~480 columns)
+L_S = round(256 * np.log2(491520))                # S = 491520 / z (16-bit: z >= NEAR): y8 = S (eye - h) >> 2
+YQ = 16383                                        # vertex y (quarter rows) clamped to +-YQ (16-bit edge maths)
 
 
-def vertex_cz(c, z, LEA):
-    """A camera-space point (z >= NEAR, |c| <= 4 z) -> log z, X, S, A."""
+def clean_cz(c, z):
+    """In front (z >= NEAR) and within the three planes' reach: |c| about 4 z (X within 16 bits)."""
+    q = c >> 2
+    return z >= M.NEAR and z - q > 0 and z + q > 0
+
+
+def vertex_cz(c, z):
+    """A camera-space point (clean, or on the clip planes) -> log z, X, S."""
     lz = M.LOG(z)
     xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
-    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP24(L_S - lz), A=M.EXP24(LEA - lz))
+    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP(L_S - lz), t=0)
 
 
-def clip_side(va, vb, LEA):
-    """A side with an end not clean: the part with z >= NEAR and |c| <= 4 z, or None. Its ends as points,
-    each with t (16 fractional bits): how far it moved toward the other end (its heights move as far)."""
+def vertex_of(tabs, E):
+    """Grid vertex E -> its camera c, z; when clean, log z, X, S as well."""
+    c, z = M.corner(tabs, *E)
+    return vertex_cz(c, z) if clean_cz(c, z) else dict(c=c, z=z, clean=False)
+
+
+def clip_side(va, vb):
+    """A side with an end not clean: the part with z >= NEAR, z -+ (c >> 2) >= 0, or None. Its ends as points,
+    each with t (16 fractional bits, < 1): how far it moved toward the other end (its heights move as far)."""
     (ca, za), (cb, zb) = (va["c"], va["z"]), (vb["c"], vb["z"])
     t0, t1 = 0, 65536
-    for f in (lambda c, z: z - M.NEAR, lambda c, z: 4 * z - c, lambda c, z: 4 * z + c):
+    for f in (lambda c, z: z - M.NEAR, lambda c, z: z - (c >> 2), lambda c, z: z + (c >> 2)):
         fa, fb = f(ca, za), f(cb, zb)
         if fa < 0 and fb < 0: return None
         if fa < 0: t0 = max(t0, -((fa << 16) // (fb - fa)))           # (rounded inward: up)
         if fb < 0: t1 = min(t1, (fa << 16) // (fa - fb))
     if t0 >= t1: return None
-    def at(t): return ca + (((cb - ca) * t) >> 16), max(M.NEAR, za + (((zb - za) * t) >> 16))
-    pa, pb = vertex_cz(*at(t0), LEA), vertex_cz(*at(t1), LEA)
-    pa["t"], pb["t"] = t0, 65536 - t1
+    def at(t, A, B):                                     # (from A, t of the way to B)
+        if t == 0: return A
+        return A[0] + (((B[0] - A[0]) * (t >> 1)) >> 15), max(M.NEAR, A[1] + (((B[1] - A[1]) * (t >> 1)) >> 15))
+    t1 = 65536 - t1                                      # (B's: how far it moved toward A)
+    pa, pb = vertex_cz(*at(t0, (ca, za), (cb, zb))), vertex_cz(*at(t1, (cb, zb), (ca, za)))
+    pa["t"], pb["t"] = t0, t1
     return pa, pb
 
 
-def vertex_of(tabs, LEA, E):
-    """Grid vertex E -> its camera c, z; clean (z >= NEAR, |c| >> 2 < z): log z, X, S, A as well."""
-    c, z = M.corner(tabs, *E)
-    v = dict(c=c, z=z, clean=False)
-    if z >= M.NEAR and (abs(c) >> 2) < z:                # (X within 16 bits; off the screen is fine)
-        lz = M.LOG(z)
-        xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
-        v.update(clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, S=M.EXP24(L_S - lz), A=M.EXP24(LEA - lz))
-    return v
+def project_side(tabs, g, vertex):
+    """Side g -> dict(X (left end first), true, orig, V (the ends' points), hs) or None. vertex: E -> its values."""
+    E0, E1 = SIDEP[g][2:4]; va, vb = vertex(E0), vertex(E1); op("side")
+    if va["clean"] and vb["clean"]: vs = (va, vb)
+    else:
+        op("side_clip"); vs = clip_side(va, vb)
+        if vs is None: return None
+    o = (0, 1) if vs[0]["X"] <= vs[1]["X"] else (1, 0); vs = [vs[k] for k in o]
+    return dict(X=[v["X"] for v in vs], true=[v["t"] == 0 for v in vs], orig=o, V=vs, hs=SIDEP[g][6])
+
+
+def yq(v, eyh, h, h1=None):
+    """Height h's y (quarter rows) at end point v; h1: the same edge's height at the other end (a clipped
+    end's height moves by its t)."""
+    op("height")
+    if v["t"] and h1 is not None and h1 != h: h += ((h1 - h) * (v["t"] >> 1)) >> 15; op("height_clip")
+    y8 = (v["S"] * (eyh - h)) >> 2
+    return 128 + max(-YQ - 1, min(YQ, (y8 + 128) >> 8))
 
 
 def edge(P, Q):
-    """P, Q (column, y8) with P.x < Q.x -> {column on the screen: y (quarter rows)}: y8 + 128 stepped by
-    dy * R[dc] >> 16 a column from half a step in (the old DDA's centre)."""
-    dc = Q[0] - P[0]; op("edge")
-    m = (Q[1] - P[1]) if dc == 1 else ((Q[1] - P[1]) * RECIP[dc]) >> 16
-    y = P[1] + 128 + (m >> 1); c = P[0]
-    if c < 0: y += m * -c; c = 0; op("skip")        # (one multiply)
+    """P, Q (column, y) with P.x < Q.x -> {column on the screen: y}: Bresenham, y at column ca + k =
+    y_P + floor((2k + 1) dy / 2 dc) (the column's centre), clamped to YMIN..YMAX. Off the screen's left:
+    the first column's y by one multiply and divide."""
+    (ca, ya), (cb, yb) = P, Q
+    dc, dy = cb - ca, yb - ya; op("edge")
+    q, r = divmod(dy, dc)
+    k0 = max(0, -ca)
+    if k0: op("skip")
+    y, f = divmod((2 * k0 + 1) * dy, 2 * dc); y += ya
     out = {}
-    for cc in range(c, min(Q[0], W)):
-        out[cc] = max(YMIN, min(YMAX, y >> 8)); y += m
+    for c in range(ca + k0, min(cb, W)):
+        out[c] = max(YMIN, min(YMAX, y)); y += q; f += 2 * r
+        if f >= 2 * dc: f -= 2 * dc; y += 1
     return out
 
 
 def render(px, pz, a, eyh, SEC, stats=None):
     OPS.clear()
     tabs = M.frame_tables(px, pz, a); op("setup")
-    LDH = {k: (M.LOG(abs(eyh - h)), eyh - h < 0, eyh == h) for k, h in enumerate(M.HEIGHTS)}
     z0 = ZP.ZONE_OF[(px >> 8, pz >> 8)]
     tog = np.zeros((H + 1, W), bool)
     V, proj = {}, {}
-    LEA = M.LOG(eyh) + L_A                             # once a frame
 
     def vertex(E):
         if E not in V:
-            op("vertex"); V[E] = vertex_of(tabs, LEA, E)
+            op("vertex"); V[E] = vertex_of(tabs, E)
             if V[E]["clean"]: op("vertex_clean")
         return V[E]
 
     def project(g):
-        if g in proj: return proj[g]
-        E0, E1 = SIDEP[g][2:4]; va, vb = vertex(E0), vertex(E1); op("side")
-        if va["clean"] and vb["clean"]:
-            o = (0, 1) if va["X"] <= vb["X"] else (1, 0); vs = [(va, vb)[k] for k in o]
-            r = dict(X=[v["X"] for v in vs], true=[True, True], orig=o, V=vs, hs=SIDEP[g][6])
-        else:
-            op("side_clip"); cl = clip_side(va, vb, LEA); r = None
-            if cl is not None:
-                o = (0, 1) if cl[0]["X"] <= cl[1]["X"] else (1, 0); vs = [cl[k] for k in o]
-                r = dict(X=[v["X"] for v in vs], true=[v["t"] == 0 for v in vs], orig=o, V=vs, hs=SIDEP[g][6])
-        proj[g] = r; return r
+        if g not in proj: proj[g] = project_side(tabs, g, vertex)
+        return proj[g]
 
-    def y8(p, k, h, h1=None):                          # a height's y, 8 fractional bits (before the +128);
-        v = p["V"][k]; op("height")                    # h1: the same edge's height at the other end
-        if v.get("t") and h1 is not None and h1 != h: h += ((h1 - h) * v["t"]) >> 16; op("height_clip")
-        return 32768 + v["A"] - ((h + 8) >> 4) * v["S"]
+    def y8(p, k, h, h1=None): return yq(p["V"][k], eyh, h, h1)
 
     def col(Xv): return (Xv + 8) >> 4
 
@@ -254,8 +267,8 @@ def render(px, pz, a, eyh, SEC, stats=None):
                 if cc not in win: continue
                 rg = win[cc]; op("corner")
                 for ht, lt in X.OWN[(g, p["orig"][k])]:
-                    ya = max(rg[0], max(YMIN, min(YMAX, (y8(p, k, M.HEIGHTS[ht]) + 128) >> 8)))
-                    yb = min(rg[1], max(YMIN, min(YMAX, (y8(p, k, M.HEIGHTS[lt]) + 128) >> 8)))
+                    ya = max(rg[0], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[ht]))))
+                    yb = min(rg[1], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[lt]))))
                     a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
                     if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)
         o += 4 + n
