@@ -334,6 +334,21 @@ def emit_edge(a, stream=True):
     for y in (0x23, 0x27): test8(a, y); a.jmp(cl, cc="NZ")
     a.ld0(0x1B, 1)
     a.label(cl)
+    # wholly above the screen (both ends' y < 0) or below it (both > 255): every column the same, no Bresenham
+    off, fill = L("eO"), L("eF")
+    test8(a, 0x23, 0x80); a.jmp(off + "b", cc="NZ", neg=True); test8(a, 0x27, 0x80); a.jmp(off, cc="NZ", neg=True)
+    ld16(a, 0x0A, 0xFF00); a.jmp(fill)                                             # (0, $FF): above
+    a.label(off + "b")
+    test8(a, 0x23); a.jmp(off, cc="NZ", neg=True); test8(a, 0x27, 0x80); a.jmp(off, cc="NZ")
+    test8(a, 0x27); a.jmp(off, cc="NZ", neg=True)
+    ld16(a, 0x0A, 0x01FF)                                                          # ($FF, 1): below
+    a.label(fill)
+    a.ldw(0, CAB + 7); a.ldm(0x6C, 0x6D, ireg=0, bank1=True); a.ld0(0x1C, 0)
+    if stream: a.stm(0x6C, 0x6D, ireg=2)
+    a.label(fill + "l"); a.stm(0x0A, 0x0B, ireg=2, bank1=False)
+    if not stream: a.adw(2, 2)
+    a.sb(0x6C, 1); a.jmp(fill + "l", cc="NZ"); a.jmp("EDGE_z")
+    a.label(off)
     # dy (bank 0 $26); the side: dc $18, 2 dc $16, k0 $2A, n, start (bank 1 $6C, $6D)
     a.movrr(0x42, 0x26); a.movrr(0x43, 0x27); a.subm(0x42, 0x22, 2); a.movrr0(0x26, 0x42); a.movrr0(0x27, 0x43)
     a.movrr0(0x14, 0x42); a.movrr0(0x15, 0x43); a.ld0(0x16, 0); sg = L("eg"); a.bit_i(0x43, 0x80); a.jmp(sg, cc="NZ"); a.ld0(0x16, 0xFF)
@@ -426,7 +441,7 @@ def emit_edge(a, stream=True):
         a.movrr(0x5C, 0x3A); b1(a, 0x5D, 0x7A); a.addm(0x5C, 0x04, 2)
     set_ireg(a, 2, 0x44, 0x45)
     loops(lambda: a.sbw(2, st + 2))
-    a.label(done)
+    a.label(done); a.label("EDGE_z")
     if stream:
         fw = L("eF"); test8(a, 0x1C); a.jmp(fw, cc="NZ", neg=True); set_ireg(a, 2, 0x5C, 0x5D); a.label(fw)
     if stream: a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV)
