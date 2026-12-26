@@ -35,7 +35,7 @@ TRA, TRB = 0x5B01, 0x5B11                         # RAM: a clipped side's two en
 JP, OPV = 0x5A90, 0x5A92                          # RAM: (test) the job pointer, the output pointer
 JOBS, OUT = 0x8100, 0x4000                        # (test) ROM jobs; RAM output
 HT = 0x15C0                                       # ROM: the heights (2 bytes each)
-VDN = 0x5F00                                      # RAM: per vertex id, 1 once it is projected this frame
+VDN = 0x5E80                                      # RAM: per vertex id, 1 once it is projected this frame ($5F00: the bitmap's dummy page)
 VYC, VYC2 = 0x5C00, 0x5300                        # RAM: per vertex id 8 bytes each: two (height index, y) slots, index $FF empty
 CAB = 0x5B40                                      # RAM: the side's edges' columns (ESIDE)
 
@@ -45,7 +45,7 @@ VID = {v: k for k, v in enumerate(VERTS)}
 
 def vtables():
     assert len(VERTS) <= 128
-    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and len(VERTS) * 8 <= min(VDN - VYC, VREC - 1 - VYC2)
+    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and VYC + len(VERTS) * 8 <= VDN and VDN + len(VERTS) <= 0x5F00 and len(VERTS) * 8 <= VREC - 1 - VYC2
     return [(VIJ, bytes(b for i, j in VERTS for b in (8 * i, 8 * j))),
             (HT, bytes(b for h in M.HEIGHTS for b in (h & 255, h >> 8)))]
 
@@ -124,7 +124,7 @@ def emit_vtx(a):
     """VTX: vertex bank-1 $5F -> its record. VCZ: c (bank-1 $49, $4A), z ($4D, $4E), I2 = a record - 1 ->
     the record (clean). Both keep $64..$77, I1."""
     a.label("VTX1")                                                              # once a frame: VTX, the y cache emptied
-    b1(a, 0x57, 0x5F); a.movrr0(0x38, 0x57); a.ld(0x78, VDN >> 8); a.ld_io(0x1C, 0, 0)
+    b1(a, 0x57, 0x5F); a.sb(0x57, (-(VDN & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, VDN >> 8); a.ld_io(0x1C, 0, 0)
     dn = L("v1"); test8(a, 0x1C); a.jmp(dn, cc="NZ")
     a.ld0(0x1C, 1); a.st_io(0x1C, 0, 0)
     vyc_ptr(a, 0x5F); a.ld0(0x1C, 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
@@ -169,7 +169,7 @@ def emit_vtx(a):
     # X = X0 +- EXP(LOG |c| + LX - lz)
     a.movrr0(0x00, 0x44); a.movrr0(0x01, 0x45); a.ld(0x40, M.X0 & 0xFF); a.ld(0x41, M.X0 >> 8)
     z0, nz = L("vz"), L("vy")
-    a.movrr(0x57, 0x44); a.an(0x57, 0xFF); a.jmp(nz, cc="NZ"); a.movrr(0x57, 0x45); a.an(0x57, 0xFF); a.jmp(z0, cc="NZ", neg=True)
+    b1(a, 0x57, 0x44); a.an(0x57, 0xFF); a.jmp(nz, cc="NZ"); b1(a, 0x57, 0x45); a.an(0x57, 0xFF); a.jmp(z0, cc="NZ", neg=True)
     a.label(nz)
     a.cal("LOG"); a.addm(0x62, 0x02, 2); a.movrr0(0x02, 0x62); a.movrr0(0x03, 0x63); a.cal("EXP")
     ng = L("vx"); a.bit_i(0x4A, 0x80); a.jmp(ng, cc="NZ", neg=True); a.addm(0x40, 0x00, 2); a.jmp(z0)
@@ -286,12 +286,12 @@ def emit_eside(a):
     a.stm(0x1B, 0x1B, ireg=2, bank1=False); a.stm(0x1D, 0x1D, ireg=2, bank1=False); a.rtn()
 
 
-def emit_edge(a):
+def emit_edge(a, stream=True):
     """EDGE: the side's CAB, bank-0 $22:$23 ya, $26:$27 yb -> at OPV: n, the first column, then each column's
     y + $8000 (2 bytes): y0, f = divmod((2 k0 + 1) dy, 2 dc), then y += q, f += 2 r (q, r = divmod(dy, dc)), past 2 dc
     one more. Clamps to YMIN..YMAX only when an end is outside them."""
     a.label("EDGE")
-    ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F)
+    if stream: ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F)                      # (else I2: the column buffer - 1, 4 bytes a column)
     # both ends' y within YMIN..YMAX: no clamps (bank-0 $1B = 1)
     ld16(a, 0x04, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x0C, YMAX + 1 + 0x8000); a.ld0(0x1B, 0); cl = L("eq")
     for y in (0x22, 0x26):
@@ -324,12 +324,13 @@ def emit_edge(a):
     # loop registers (bank 0): 2 r $00:$01, q $02:$03, 2 dc $08:$09
     a.movrr0(0x02, 0x64); a.movrr0(0x03, 0x65); a.biu(0x66); a.rou(0x67); a.movrr0(0x00, 0x66); a.movrr0(0x01, 0x67)
     a.movrr0(0x08, 0x6E); a.movrr0(0x09, 0x6F)
-    a.stm(0x6C, 0x6D, ireg=2)
+    if stream: a.stm(0x6C, 0x6D, ireg=2)
+    nxt = (lambda: None) if stream else (lambda: a.adw(2, 2))
     lp, st_, nx, done = L("el"), L("ew"), L("ex"), L("ez")
     fl, fn = L("ef"), L("eh")
     test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
     a.label(fl)
-    a.stm(0x62, 0x63, ireg=2)
+    a.stm(0x62, 0x63, ireg=2); nxt()
     a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
     a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(fn, cc="C"); a.sb(0x63, 0xFF)
     a.label(fn); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp(done)
@@ -342,11 +343,13 @@ def emit_edge(a):
     a.stm(0x62, 0x63, ireg=2); a.jmp(st_)
     a.label(lo); a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(st_)
     a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)
-    a.label(st_)
+    a.label(st_); nxt()
     a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(nx, cc="C")
     a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(nx, cc="C"); a.sb(0x63, 0xFF)
     a.label(nx); a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
-    a.label(done); a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV); a.rtn()
+    a.label(done)
+    if stream: a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV)
+    a.rtn()
 
 
 def emit_jobs(a):
