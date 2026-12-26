@@ -33,6 +33,7 @@ from zonestepnative import VREC, TRA, TRB, CAB, VID
 CODE3, CODE4, CODE5 = 0xB140, 0xB5A0, 0x8010                                    # ROM: free past the kept firmware at $B120..$B13F
 from zonescreenbyte import SIDEP
 
+TCR = 0xAE00                                      # ROM: per crease dot's y (a multiple of 4): its bit(s) in its page, the next page's bit, the page
 TPG, TBT = 0x1600, 0x1700                         # ROM: per byte y, its toggle row's bitmap page and bit (row 64: dummy)
 SECL = 0x9200                                     # ROM: (test) the pose's sector list, $FF after
 SIDT = 0x8400                                     # ROM: per side its record's address (lo: SIDT, hi: SIDT + $80); records
@@ -52,7 +53,15 @@ def tog_tables():
     rows = [min((v + 2) >> 2, 64) for v in range(256)]
     pg = bytes(ZN.BM + (r >> 3) if r < 64 else ZN.DUMMY for r in rows)
     bt = bytes(((0x8 >> (r % 4)) << (4 * ((r % 8) // 4))) if r < 64 else 1 for r in rows)
-    return [(TPG, pg), (TBT, bt)]
+    cr = bytearray(256)
+    for v in range(0, 256, 4):
+        r = rows[v]; m = bt[v]; q = 0
+        if v != 0xFC:
+            r2 = rows[v + 4]
+            if pg[v + 4] == pg[v]: m |= bt[v + 4]
+            else: q = bt[v + 4]; assert pg[v + 4] == pg[v] + 1
+        cr[v:v + 3] = bytes([m, q, pg[v]])
+    return [(TPG, pg), (TBT, bt), (TCR, bytes(cr))]
 
 
 def cache_tables():
@@ -226,12 +235,24 @@ def emit_walk(a, secp=None):
     # FACE: the column buffer's two edges in window CW -> toggles
     a.label("FACE")
     a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("FA_x", cc="NZ", neg=True)
+    (_, pg), (_, bt), _ = tog_tables()
+    for y, m, p in ((0x0E, 0x0A, 0x0C), (0x0F, 0x0B, 0x0D)): a.ld0(y, 0); a.ld0(m, bt[0]); a.ld0(p, pg[0])
     a.label("FA_l")
     a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
     lohi(); nx = L("fn"); a.jmp(nx, cc="C", neg=True)
-    tog(0x46); tog(0x47)
+    # Toggles: each edge keeps the last y it looked up and that y's bitmap page and bit (bank-0 $0E, $0C, $0A for lo;
+    # $0F, $0D, $0B for hi), as most columns repeat the y; I0 = the column's byte, read and written in place.
+    a.movrr0(0x38, 0x74); miss = []
+    for v, y, m, p in ((0x46, 0x0E, 0x0A, 0x0C), (0x47, 0x0F, 0x0B, 0x0D)):
+        ms, bk = L("fm"), L("fh"); miss.append((v, y, m, p, ms, bk))
+        a.tsbm(v, y, 1); a.jmp(ms, cc="NZ"); a.label(bk)
+        a.movrr(0x78, p); a.ld_dec(0x5E, 0); a.xorrr(0x5E, m); a.st_inc(0x5E, 0)
     a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp("FA_l", cc="NZ")
     a.label("FA_x"); a.rtn()
+    for v, y, m, p, ms, bk in miss:
+        a.label(ms); a.movrr0(y, v); a.movrr0(0x38, v)
+        a.ld(0x78, TBT >> 8); a.ld_io(m, 0, 0); a.ld(0x78, TPG >> 8); a.ld_io(p, 0, 0)
+        a.movrr0(0x38, 0x74); a.jmp(bk)
 
     # OPEN: the column buffer's two edges cut to window CW -> the child window at CW's end (NW); bank-1 $72 = 1
     # when it has a column
@@ -252,17 +273,25 @@ def emit_walk(a, secp=None):
     # CREASE: the column buffer's top edge in window CW -> dots
     a.label("CREASE")
     a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("CR_x", cc="NZ", neg=True)
+    (_, pg), (_, bt), (_, cr) = tog_tables(); a.ld0(0x0E, 0); a.ld0(0x0A, cr[0]); a.ld0(0x0B, cr[1]); a.ld0(0x0C, cr[2])
     a.label("CR_l")
     a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
     nx = L("cn")
     b1(a, 0x57, 0x41); a.an(0x57, 0xFF); a.jmp(nx, cc="NZ")                              # off the screen
     a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x40); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C")      # y < top
     a.movrr0(0x1C, 0x40); b1(a, 0x57, 0x45); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C")      # bottom < y
-    b1(a, 0x46, 0x40); a.an(0x46, 0xFC); tog(0x46)
-    b1(a, 0x57, 0x46); a.xr(0x57, 0xFC); a.jmp(nx, cc="NZ", neg=True)                    # (row 64: none)
-    a.sb(0x46, 0xFC); tog(0x46)
+    # The dot: rows y/4, y/4 + 1 (TCR: one write when they share a byte); the last y's kept (bank-0 $0E, mask $0A,
+    # the next page's mask $0B, page $0C), as most columns repeat it
+    ms, bk, q2 = L("cm"), L("ch"), L("cq")
+    b1(a, 0x46, 0x40); a.an(0x46, 0xFC); a.movrr0(0x38, 0x74)
+    a.tsbm(0x46, 0x0E, 1); a.jmp(ms, cc="NZ"); a.label(bk)
+    a.movrr(0x78, 0x0C); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0A); a.st_inc(0x5E, 0)
+    a.an0(0x0B, 0xFF); a.jmp(q2, cc="NZ")
     a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp("CR_l", cc="NZ")
     a.label("CR_x"); a.rtn()
+    a.label(q2); a.sb(0x78, 0xFF); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0B); a.st_inc(0x5E, 0); a.jmp(nx)
+    a.label(ms); a.movrr0(0x0E, 0x46); a.movrr0(0x38, 0x46); a.ld(0x78, TCR >> 8)
+    a.ldm(0x0A, 0x0C, ireg=0, bank1=False); a.movrr0(0x38, 0x74); a.jmp(bk)
 
     # SIDE: side record SR in window CW
     def rd_sr(r0, off, n=1, bank1=True):        # registers <- the side record's bytes at off
