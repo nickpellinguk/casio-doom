@@ -129,7 +129,6 @@ def side_records():
             fb += [hs[hi], hs[hi1], hs[lo], hs[lo1]]
         cb = [len(creases)] + [v for sl, cond in creases for v in (hs[sl], cond)]
         ow = [[len(X.OWN.get((g, e), []))] + [v for t in X.OWN.get((g, e), []) for v in t] for e in (0, 1)]
-        if PORTAL["on"]: ow = [[PORTAL["gid"][(g, e)], len(PORTAL["grp"][(g, e)])] + [v for t in PORTAL["grp"][(g, e)] for v in t] for e in (0, 1)]
         oc = HDR + len(fb); o0 = oc + len(cb); o1 = o0 + len(ow[0])
         r = bytes([VID[E0], VID[E1], ax] + w(512 * pos) + w(256 * a0) + w(256 * a1) + [ot, ob, oc, o0, o1, len(faces)]
                   + fb + cb + ow[0] + ow[1])
@@ -141,11 +140,7 @@ def side_records():
     return [(SIDT, bytes(lo + hi) + bytes(data))]
 
 
-PORTAL = dict(on=False)                           # zoneportalnative.py: the portal walk's side code
-
-
 def emit_walk(a, secp=None, o=None):
-    P_ = PORTAL["on"]
     def ld8(r, adr): a.ldw(0, adr); a.ldm(r, r, ireg=0, bank1=True)
     def st8(r, adr): a.ldw(0, adr - 1); a.stm(r, r, ireg=0, bank1=True)
 
@@ -353,7 +348,6 @@ def emit_walk(a, secp=None, o=None):
         a.ldm(r0, r0 + n - 1, ireg=1, bank1=bank1)
     a.label("SIDE")
     a.cal("SPROJC"); a.an(0x72, 0xFF); a.jmp("SD_x", cc="NZ", neg=True)
-    if P_: ld8(0x57, PORTAL["BFF"]); a.an(0x57, 0xFF); a.jmp("SD_c", cc="NZ")         # facing away: corners only
     a.ldw(0, CAB); a.ldm(0x57, 0x57, ireg=0, bank1=True); a.an(0x57, 0xFF); a.jmp("SD_c", cc="NZ", neg=True)
     # no column in the window: no faces, no creases (corners: their own column test)
     ld_ptr(a, 0x44, CW); set_ireg(a, 0, 0x44, 0x45); a.ldm(0x46, 0x47, ireg=0, bank1=True)       # the window's x0, x1
@@ -409,17 +403,12 @@ def emit_walk(a, secp=None, o=None):
         b1(a, 0x57, 0x40); a.movrr0(0x1C, 0x46); a.subrr(0x57, 0x1C); a.shl(0x57, 1); a.sb(0x57, 0xFE)
         a.movrr0(0x04, 0x57); a.ld0(0x05, 0); a.addm(0x44, 0x04, 2); set_ireg(a, 0, 0x44, 0x45)
         a.ldm(0x46, 0x47, ireg=0, bank1=True); a.ldw(0, RG - 1); a.stm(0x46, 0x47, ireg=0, bank1=True)
-        if P_: a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(nk, cc="C", neg=True)   # an empty column
         # the owners: the side's end orig = k ^ swapped
         b1(a, 0x57, 0x73); a.xr(0x57, k); o1 = L("co")
         a.an(0x57, 0xFF); a.jmp(o1, cc="NZ"); rd_sr(0x74, 12); a.jmp(o1 + "d")
         a.label(o1); rd_sr(0x74, 13)
         a.label(o1 + "d")
         ld_ptr(a, 0x40, SR); a.movrr0(0x00, 0x74); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
-        if P_:                                                                     # the corner's group: once a frame
-            set_ireg(a, 1, 0x40, 0x41); a.ldm(0x76, 0x76, ireg=1, bank1=True); a.movrr(0x40, 0x39); b1(a, 0x41, 0x79)
-            a.movrr0(0x38, 0x76); a.ld(0x78, PORTAL["GDN"] >> 8); a.ld_io(0x1C, 0, PORTAL["GDN"] & 0xFF); a.movrr(0x57, 0x1C)
-            a.an(0x57, 0xFF); a.jmp(nk, cc="NZ"); a.ld0(0x1C, 1); a.st_io(0x1C, 0, PORTAL["GDN"] & 0xFF)
         set_ireg(a, 1, 0x40, 0x41); a.ldm(0x74, 0x74, ireg=1, bank1=True); st8(0x74, FN)
         a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); st_ptr(a, 0x40, FP)
         lp = L("cl")
@@ -443,25 +432,10 @@ def emit_walk(a, secp=None, o=None):
         for r, s_ in ((0x46, 0x44), (0x47, 0x45)):
             b1(a, s_, r); a.shr(s_, 1); a.sb(s_, 0xFF); a.shr(s_, 1)
         a.movrr0(0x1C, 0x45); b1(a, 0x57, 0x44); a.subrr(0x57, 0x1C); a.jmp(lp, cc="C", neg=True)
-        ld8(0x74, CC)
-        if P_:                                                                     # a line drawn already this frame: not again
-            LNS, LNN = PORTAL["LNS"], PORTAL["LNN"]; sl, nx, ad = L("ls"), L("ln"), L("la")
-            ld8(0x50, LNN); a.ldw(1, LNS)
-            a.label(sl); a.an(0x50, 0xFF); a.jmp(ad, cc="NZ", neg=True); a.ldm(0x58, 0x5A, ireg=1, bank1=True)
-            for r, v in ((0x58, 0x74), (0x59, 0x44), (0x5A, 0x45)):
-                a.movrr0(0x1C, v); a.xorrr(r, 0x1C); a.jmp(nx, cc="NZ")
-            a.jmp(lp)
-            a.label(nx); a.sb(0x50, 1); a.jmp(sl)
-            a.label(ad); ld8(0x50, LNN); b1(a, 0x57, 0x50); a.xr(0x57, PORTAL["NL"]); a.jmp(ad + "f", cc="NZ", neg=True)
-            b1(a, 0x57, 0x50); a.shl(0x57, 1); a.movrr0(0x1C, 0x50); a.addrr(0x57, 0x1C); a.sb(0x57, (-((LNS - 1) & 0xFF)) & 0xFF)
-            a.movrr0(0x3A, 0x57); a.ld(0x7A, LNS >> 8); b1(a, 0x58, 0x74); b1(a, 0x59, 0x44); b1(a, 0x5A, 0x45)
-            a.stm(0x58, 0x5A, ireg=2, bank1=True); a.sb(0x50, 0xFF); st8(0x50, LNN)
-            a.label(ad + "f")
-        tog(0x46); tog(0x47); a.jmp(lp)
+        ld8(0x74, CC); tog(0x46); tog(0x47); a.jmp(lp)
         a.label(nk)
     a.label("SD_x"); a.rtn()
 
-    if P_: return
     # WALK: the sector list at SECL
     a.label("WALK")
     if secp is None: a.ld(0x40, SECL & 0xFF); a.ld(0x41, SECL >> 8)
