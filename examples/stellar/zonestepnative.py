@@ -34,6 +34,10 @@ VREC = 0x5601                                     # RAM: 16 bytes a vertex (from
 TRA, TRB = 0x5B01, 0x5B11                         # RAM: a clipped side's two end records
 JP, OPV = 0x5A90, 0x5A92                          # RAM: (test) the job pointer, the output pointer
 JOBS, OUT = 0x8100, 0x4000                        # (test) ROM jobs; RAM output
+HT = 0x15C0                                       # ROM: the heights (2 bytes each)
+VDN = 0x5F00                                      # RAM: per vertex id, 1 once it is projected this frame
+VYC, VYC2 = 0x5C00, 0x5300                        # RAM: per vertex id 8 bytes each: two (height index, y) slots, index $FF empty
+CAB = 0x5B40                                      # RAM: the side's edges' columns (ESIDE)
 
 VERTS = sorted({e for sp in F.SIDEP for e in sp[2:4]})
 VID = {v: k for k, v in enumerate(VERTS)}
@@ -41,7 +45,9 @@ VID = {v: k for k, v in enumerate(VERTS)}
 
 def vtables():
     assert len(VERTS) <= 128
-    return [(VIJ, bytes(b for i, j in VERTS for b in (8 * i, 8 * j)))]
+    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and len(VERTS) * 8 <= min(VDN - VYC, VREC - 1 - VYC2)
+    return [(VIJ, bytes(b for i, j in VERTS for b in (8 * i, 8 * j))),
+            (HT, bytes(b for h in M.HEIGHTS for b in (h & 255, h >> 8)))]
 
 
 def emit_vsetup(a):
@@ -80,9 +86,51 @@ def sar2(a, dst, src):                            # bank-0 pair dst = src >> 2 (
     a.movrr0(dst, 0x40); a.movrr0(dst + 1, 0x41)
 
 
+def vyc_ptr(a, v):                                # I0 = VYC + 8 (bank-1 v). (Uses bank-1 $57, bank-0 $1D.)
+    b1(a, 0x57, v); a.shl(0x57, 3); a.movrr0(0x38, 0x57)
+    b1(a, 0x57, v); a.shr(0x57, 5); a.sb(0x57, (-(VYC >> 8)) & 0xFF); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
+
+
+def emit_yqc(a):
+    """YQC: record bank-1 $6E:$6F, its vertex id bank-1 $60 ($FF: none, so no cache), height indices bank-1
+    $6C (h), $6D (h1) -> bank-0 $24:$25 = y. A vertex's y for a height is kept in its two slots."""
+    a.label("YQC")
+    nc, miss = L("qn"), L("qm")
+    b1(a, 0x57, 0x60); a.xr(0x57, 0xFF); a.jmp(nc, cc="NZ", neg=True)
+    vyc_ptr(a, 0x60)
+    for tb in (0, 1):
+        if tb: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)                    # the second table
+        for k in (0, 3):
+            nx = L("qs"); a.ld_io(0x1C, 0, k); b1(a, 0x57, 0x6C); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ")
+            a.ld_io(0x24, 0, k + 1); a.ld_io(0x25, 0, k + 2); a.rtn()
+            a.label(nx)
+    a.cal(nc)
+    vyc_ptr(a, 0x60); dn = L("qd")
+    for tb in (0, 1):
+        if tb: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)
+        for k in (0, 3):
+            if (tb, k) != (1, 3):
+                nx = L("qf"); a.ld_io(0x1C, 0, k); test8(a, 0x1C, 0x80); a.jmp(nx, cc="NZ", neg=True)
+            b1(a, 0x57, 0x6C); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, k); a.st_io(0x24, 0, k + 1); a.st_io(0x25, 0, k + 2); a.rtn()
+            if (tb, k) != (1, 3): a.label(nx)
+    a.label(nc)                                                                  # h, h1 from HT, then YQ
+    for i, r in ((0x6C, 0x20), (0x6D, 0x22)):
+        b1(a, 0x57, i); a.shl(0x57, 1); a.sb(0x57, (-(HT & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HT >> 8)
+        a.ldm(r, r + 1, ireg=0, bank1=False)
+    a.jmp("YQ")
+
+
 def emit_vtx(a):
     """VTX: vertex bank-1 $5F -> its record. VCZ: c (bank-1 $49, $4A), z ($4D, $4E), I2 = a record - 1 ->
     the record (clean). Both keep $64..$77, I1."""
+    a.label("VTX1")                                                              # once a frame: VTX, the y cache emptied
+    b1(a, 0x57, 0x5F); a.movrr0(0x38, 0x57); a.ld(0x78, VDN >> 8); a.ld_io(0x1C, 0, 0)
+    dn = L("v1"); test8(a, 0x1C); a.jmp(dn, cc="NZ")
+    a.ld0(0x1C, 1); a.st_io(0x1C, 0, 0)
+    vyc_ptr(a, 0x5F); a.ld0(0x1C, 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
+    a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
+    a.jmp("VTX")
+    a.label(dn); a.rtn()
     a.label("VTX")
     b1(a, 0x57, 0x5F); a.shl(0x57, 1); a.movrr0(0x38, 0x57); a.ld(0x78, VIJ >> 8); a.ldm(0x5C, 0x5D, ireg=0, bank1=True)
     a.movrr0(0x38, 0x5C); a.ld(0x78, VTI >> 8); a.ldm(0x48, 0x4F, ireg=0, bank1=True)
@@ -213,64 +261,92 @@ def emit_clip(a):
     a.label(none); a.ld(0x5F, 0); a.rtn()
 
 
-def emit_edge(a):
-    """EDGE: bank-0 $20:$21 ca, $22:$23 ya, $24:$25 cb, $26:$27 yb (cb > ca) -> at OPV: the count n of the
-    screen's columns, then (n > 0) the first column, then each column's y + $8000 (2 bytes)."""
-    a.label("EDGE")
-    ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F)
-    empty = L("ee")
+def emit_eside(a):
+    """ESIDE: the side's columns bank-0 $20:$21 ca, $24:$25 cb -> CAB: 1 when it has screen columns, dc, 2 dc,
+    k0 = max(0, -ca), n (its screen columns), the first."""
+    a.label("ESIDE")
+    no, st_ = L("sn"), L("ss")
     jneg = lambda r, yes: (test8(a, r + 1, 0x80), a.jmp(yes, cc="NZ"))
-    # cb <= 0 or ca >= W: none
-    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -1); jneg(0x08, empty)
-    mov16(a, 0x08, 0x20); ZN.addi16(a, 0x08, -96); jneg(0x08, empty + "c"); a.jmp(empty)
-    a.label(empty + "c")
-    # start = max(ca, 0) (bank 1 $6D), k0 = start - ca ($2A:$2B), end = min(cb, 96): n ($6C)
-    ld16(a, 0x2A, 0); a.ld(0x6D, 0); p = L("es"); jneg(0x20, p); a.movrr(0x6D, 0x20); a.jmp(p + "d")
+    a.ld0(0x1C, 0)
+    mov16(a, 0x08, 0x24); sub16(a, 0x08, 0x20); ZN.addi16(a, 0x08, -1); jneg(0x08, st_)     # cb <= ca
+    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -1); jneg(0x08, st_)                          # cb <= 0
+    mov16(a, 0x08, 0x20); ZN.addi16(a, 0x08, -96); jneg(0x08, no); a.jmp(st_)              # ca >= W
+    a.label(no)
+    ld16(a, 0x2A, 0); a.ld0(0x1D, 0); p = L("sp"); jneg(0x20, p); a.movrr(0x57, 0x20); a.movrr0(0x1D, 0x57); a.jmp(p + "d")
     a.label(p); mov16(a, 0x2A, 0x20); neg16(a, 0x2A)
     a.label(p + "d")
-    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -96); e = L("ec"); jneg(0x08, e); a.ld(0x6C, 96); a.jmp(e + "d")
-    a.label(e); a.movrr(0x6C, 0x24)
-    a.label(e + "d"); a.movrr0(0x1C, 0x6D); a.subrr(0x6C, 0x1C)                    # n = end - start
-    # dc, dy; q, r = divmod(dy, dc)
-    mov16(a, 0x28, 0x24); sub16(a, 0x28, 0x20); sub16(a, 0x26, 0x22)                    # dy -> $26 (DIV, FDIV use $2C)
-    mov16(a, 0x14, 0x26); a.ld0(0x16, 0); s = L("eg"); jneg(0x14, s + "n"); a.jmp(s)
-    a.label(s + "n"); a.ld0(0x16, 0xFF)
-    a.label(s)
-    mov16(a, 0x18, 0x28); a.cal("DIV")
+    mov16(a, 0x08, 0x24); ZN.addi16(a, 0x08, -96); e = L("se"); jneg(0x08, e); a.ld(0x57, 96); a.jmp(e + "d")
+    a.label(e); a.movrr(0x57, 0x24)
+    a.label(e + "d"); a.subrr(0x57, 0x1D); a.movrr0(0x1B, 0x57)                              # n = end - start
+    mov16(a, 0x18, 0x24); sub16(a, 0x18, 0x20); mov16(a, 0x16, 0x18); add16(a, 0x16, 0x16)
+    a.ld0(0x1C, 1)
+    a.label(st_)
+    a.ldw(2, CAB - 1); a.stm(0x1C, 0x1C, ireg=2, bank1=False)
+    for r in (0x18, 0x16, 0x2A): a.stm(r, r + 1, ireg=2, bank1=False)
+    a.stm(0x1B, 0x1B, ireg=2, bank1=False); a.stm(0x1D, 0x1D, ireg=2, bank1=False); a.rtn()
+
+
+def emit_edge(a):
+    """EDGE: the side's CAB, bank-0 $22:$23 ya, $26:$27 yb -> at OPV: n, the first column, then each column's
+    y + $8000 (2 bytes): y0, f = divmod((2 k0 + 1) dy, 2 dc), then y += q, f += 2 r (q, r = divmod(dy, dc)), past 2 dc
+    one more. Clamps to YMIN..YMAX only when an end is outside them."""
+    a.label("EDGE")
+    ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F)
+    # both ends' y within YMIN..YMAX: no clamps (bank-0 $1B = 1)
+    ld16(a, 0x04, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x0C, YMAX + 1 + 0x8000); a.ld0(0x1B, 0); cl = L("eq")
+    for y in (0x22, 0x26):
+        a.movrr(0x44, y); a.movrr(0x45, y + 1); a.xr(0x45, 0x80)
+        a.tsbm(0x44, 0x04, 2); a.jmp(cl, cc="C"); a.tsbm(0x44, 0x0C, 2); a.jmp(cl, cc="C", neg=True)
+    a.ld0(0x1B, 1)
+    a.label(cl)
+    # dy (bank 0 $26); the side: dc $18, 2 dc $16, k0 $2A, n, start (bank 1 $6C, $6D)
+    a.movrr(0x42, 0x26); a.movrr(0x43, 0x27); a.subm(0x42, 0x22, 2); a.movrr0(0x26, 0x42); a.movrr0(0x27, 0x43)
+    a.movrr0(0x14, 0x42); a.movrr0(0x15, 0x43); a.ld0(0x16, 0); sg = L("eg"); a.bit_i(0x43, 0x80); a.jmp(sg, cc="NZ"); a.ld0(0x16, 0xFF)
+    a.label(sg)
+    a.ldw(0, CAB + 1); a.ldm(0x18, 0x19, ireg=0, bank1=False); a.ldm(0x2C, 0x2D, ireg=0, bank1=False)
+    a.ldm(0x2A, 0x2B, ireg=0, bank1=False); a.ldm(0x6C, 0x6D, ireg=0, bank1=True)
+    a.movrr(0x6E, 0x2C); a.movrr(0x6F, 0x2D)                                         # 2 dc (bank 1 $6E: I2 holds OPV)
+    a.cal("DIV")
     for k in range(4): a.movrr(0x64 + k, 0x10 + k)                                 # q $64:$65, r $66:$67
-    # the first column: y0, f = divmod((2 k0 + 1) dy, 2 dc)
-    k0 = L("ek")
-    mov16(a, 0x18, 0x28); add16(a, 0x18, 0x18)
+    # the first column: y bank 1 $62:$63 (+ $8000), f $60:$61
+    k0, dn = L("ek"), L("ed")
     test8(a, 0x2A); a.jmp(k0, cc="NZ"); test8(a, 0x2B); a.jmp(k0, cc="NZ")
-    mov16(a, 0x14, 0x26); a.ld0(0x16, 0); s = L("eh"); jneg(0x14, s + "n"); a.jmp(s)
-    a.label(s + "n"); a.ld0(0x16, 0xFF)
-    a.label(s); a.cal("DIV"); a.jmp(k0 + "d")
+    # k0 = 0: dy = q dc + r, so y0 = q >> 1, f = r (+ dc when q is odd)
+    a.movrr(0x60, 0x12); a.movrr(0x61, 0x13); ev = L("eo"); test8(a, 0x10, 1); a.jmp(ev, cc="NZ", neg=True); a.addm(0x60, 0x18, 2)
+    a.label(ev)
+    a.movrr(0x62, 0x10); a.movrr(0x63, 0x11); a.movrr(0x42, 0x11); a.biu(0x42); a.rod(0x63); a.rod(0x62); a.jmp(dn)
     a.label(k0)
     mov16(a, 0x10, 0x2A); add16(a, 0x10, 0x10); ZN.addi16(a, 0x10, 1); mov16(a, 0x12, 0x26); a.cal("MULS")
-    mov16(a, 0x18, 0x28); add16(a, 0x18, 0x18); a.cal("FDIV")
-    a.label(k0 + "d")
-    add16(a, 0x10, 0x22)                                                          # y0 + ya
-    a.movrr(0x60, 0x10); a.movrr(0x61, 0x11); a.xr(0x61, 0x80)                      # y + $8000
-    a.movrr(0x62, 0x12); a.movrr(0x63, 0x13)                                       # f
-    # loop registers (bank 0): q $00:$01, 2 r $02:$03, 2 dc $0A:$0B, YMIN $08:$09, YMAX + 1 $10:$11, YMAX $12:$13
-    a.movrr0(0x00, 0x64); a.movrr0(0x01, 0x65); a.movrr0(0x02, 0x66); a.movrr0(0x03, 0x67); add16(a, 0x02, 0x02)
-    mov16(a, 0x0A, 0x28); add16(a, 0x0A, 0x0A)
-    ld16(a, 0x08, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x10, YMAX + 1 + 0x8000); ld16(a, 0x12, YMAX + 0x8000)
-    a.stm(0x6C, 0x6C, ireg=2); a.stm(0x6D, 0x6D, ireg=2)
-    lp, st_, nx = L("el"), L("ew"), L("ex")
+    a.movrr0(0x18, 0x6E); a.movrr0(0x19, 0x6F); a.cal("FDIV")
+    a.movrr(0x60, 0x12); a.movrr(0x61, 0x13); a.movrr(0x62, 0x10); a.movrr(0x63, 0x11)
+    a.label(dn)
+    a.addm(0x62, 0x22, 2); a.xr(0x63, 0x80)                                         # + ya, + $8000
+    # loop registers (bank 0): 2 r $00:$01, q $02:$03, 2 dc $08:$09
+    a.movrr0(0x02, 0x64); a.movrr0(0x03, 0x65); a.biu(0x66); a.rou(0x67); a.movrr0(0x00, 0x66); a.movrr0(0x01, 0x67)
+    a.movrr0(0x08, 0x6E); a.movrr0(0x09, 0x6F)
+    a.stm(0x6C, 0x6D, ireg=2)
+    lp, st_, nx, done = L("el"), L("ew"), L("ex"), L("ez")
+    fl, fn = L("ef"), L("eh")
+    test8(a, 0x1B); a.jmp(lp + "s", cc="NZ", neg=True)
+    a.label(fl)
+    a.stm(0x62, 0x63, ireg=2)
+    a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(fn, cc="C")
+    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(fn, cc="C"); a.sb(0x63, 0xFF)
+    a.label(fn); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp(done)
+    # with clamps: YMIN $0A:$0B, YMAX + 1 $12:$13, YMAX $14:$15 (+ $8000)
+    a.label(lp + "s")
+    ld16(a, 0x0A, (YMIN + 0x8000) & 0xFFFF); ld16(a, 0x12, YMAX + 1 + 0x8000); ld16(a, 0x14, YMAX + 0x8000)
     a.label(lp)
-    a.tsbm(0x60, 0x08, 2); lo = L("elo"); a.jmp(lo, cc="C")
-    a.tsbm(0x60, 0x10, 2); hi = L("ehi"); a.jmp(hi, cc="C", neg=True)
-    a.stm(0x60, 0x61, ireg=2); a.jmp(st_)
-    a.label(lo); a.stm(0x08, 0x09, ireg=2, bank1=False); a.jmp(st_)
-    a.label(hi); a.stm(0x12, 0x13, ireg=2, bank1=False)
+    a.tsbm(0x62, 0x0A, 2); lo = L("elo"); a.jmp(lo, cc="C")
+    a.tsbm(0x62, 0x12, 2); hi = L("ehi"); a.jmp(hi, cc="C", neg=True)
+    a.stm(0x62, 0x63, ireg=2); a.jmp(st_)
+    a.label(lo); a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(st_)
+    a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)
     a.label(st_)
-    a.addm(0x60, 0x00, 2); a.addm(0x62, 0x02, 2); a.tsbm(0x62, 0x0A, 2); a.jmp(nx, cc="C")
-    a.subm(0x62, 0x0A, 2); a.sb(0x60, 0xFF); a.jmp(nx, cc="C"); a.sb(0x61, 0xFF)
+    a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2); a.tsbm(0x60, 0x08, 2); a.jmp(nx, cc="C")
+    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(nx, cc="C"); a.sb(0x63, 0xFF)
     a.label(nx); a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
-    a.jmp(empty + "r")
-    a.label(empty); a.ld(0x6C, 0); a.stm(0x6C, 0x6C, ireg=2)
-    a.label(empty + "r"); a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV); a.rtn()
+    a.label(done); a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV); a.rtn()
 
 
 def emit_jobs(a):
@@ -282,7 +358,7 @@ def emit_jobs(a):
     ld_ptr(a, 0x60, JP); set_ireg(a, 1, 0x60, 0x61); a.ldm(0x70, 0x72, ireg=1, bank1=True)
     a.movrr(0x60, 0x39); b1(a, 0x61, 0x79); st_ptr(a, 0x60, JP)
     b1(a, 0x57, 0x70); a.xr(0x57, 0xFF); a.jmp("JD", cc="NZ", neg=True)
-    for v in (0x70, 0x71): b1(a, 0x5F, v); a.cal("VTX")
+    for v in (0x70, 0x71): b1(a, 0x5F, v); a.cal("VTX1")
     # the records: VREC + 16 id
     for v, rp in ((0x70, 0x68), (0x71, 0x6A)):
         b1(a, rp, v); a.shl(rp, 4); b1(a, rp + 1, v); a.shr(rp + 1, 4); a.sb(rp + 1, (-(VREC >> 8)) & 0xFF); a.sb(rp, 0xFF)
@@ -293,6 +369,7 @@ def emit_jobs(a):
     a.label(both + "c")
     a.cal("CLIP"); b1(a, 0x57, 0x5F); a.an(0x57, 0xFF); a.jmp("JN", cc="NZ", neg=True)
     a.ld(0x68, TRA & 0xFF); a.ld(0x69, TRA >> 8); a.ld(0x6A, TRB & 0xFF); a.ld(0x6B, TRB >> 8)
+    a.ld(0x70, 0xFF); a.ld(0x71, 0xFF)                                            # (no y cache)
     a.label(go)
     # left end first: X
     a.ld(0x73, 0)
@@ -301,38 +378,36 @@ def emit_jobs(a):
     sw = L("js"); mov16(a, 0x08, 0x22); sub16(a, 0x08, 0x20); test8(a, 0x09, 0x80); a.jmp(sw, cc="NZ", neg=True)
     a.ld(0x73, 1)
     for k in range(2): b1(a, 0x57, 0x68 + k); b1(a, 0x68 + k, 0x6A + k); b1(a, 0x6A + k, 0x57)
+    b1(a, 0x57, 0x70); b1(a, 0x70, 0x71); b1(a, 0x71, 0x57)
     a.label(sw)
     def out1(v): ld_ptr(a, 0x6E, OPV); set_ireg(a, 2, 0x6E, 0x6F); a.ld(0x57, v); a.stm(0x57, 0x57, ireg=2); a.movrr(0x6E, 0x3A); b1(a, 0x6F, 0x7A); st_ptr(a, 0x6E, OPV)
     out1(1)
+    # the side's columns: (X + 8) >> 4 (arithmetic); and whether cb > ca
+    for rp, dst in ((0x68, 0x20), (0x6A, 0x24)):
+        set_ireg(a, 0, rp, rp + 1); a.ld_io(0x08, 0, 5); a.ld_io(0x09, 0, 6)
+        a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); a.ld0(0x00, 8); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
+        ps = L("jx"); a.didm(0x41, 0x40); a.bit_i(0x41, 0x08); a.jmp(ps, cc="NZ"); a.sb(0x41, 0x10)   # a nibble down, sign in
+        a.label(ps); a.movrr0(dst, 0x40); a.movrr0(dst + 1, 0x41)
+    a.cal("ESIDE")
     a.label("JE")
     a.an(0x72, 0xFF); a.jmp("J", cc="NZ", neg=True); a.sb(0x72, 1)
-    ld_ptr(a, 0x60, JP); set_ireg(a, 1, 0x60, 0x61); a.ldm(0x2C, 0x2F, ireg=1, bank1=False)   # h0 $2C:$2D, h1 $2E:$2F
+    ld_ptr(a, 0x60, JP); set_ireg(a, 1, 0x60, 0x61); a.ldm(0x64, 0x65, ireg=1, bank1=True)   # i0, i1
     a.movrr(0x60, 0x39); b1(a, 0x61, 0x79); st_ptr(a, 0x60, JP)
     ns = L("jn"); a.an(0x73, 0xFF); a.jmp(ns, cc="NZ", neg=True)
-    for k in range(2): a.movrr(0x64 + k, 0x2E + k); a.movrr(0x66 + k, 0x2C + k)       # hL, hR -> bank 1 $64, $66
-    a.jmp(ns + "d")
+    b1(a, 0x57, 0x64); b1(a, 0x64, 0x65); b1(a, 0x65, 0x57)                       # iL $64, iR $65
     a.label(ns)
-    for k in range(2): a.movrr(0x64 + k, 0x2C + k); a.movrr(0x66 + k, 0x2E + k)
-    a.label(ns + "d")
     # yL, yR (bank 1 $74..$77)
-    for rp, h, h1, dst in ((0x68, 0x64, 0x66, 0x74), (0x6A, 0x66, 0x64, 0x76)):
-        b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1)
-        a.movrr0(0x20, h); a.movrr0(0x21, h + 1); a.movrr0(0x22, h1); a.movrr0(0x23, h1 + 1)
-        a.cal("YQ"); a.movrr(dst, 0x24); a.movrr(dst + 1, 0x25)
-    # columns: (X + 8) >> 4 (arithmetic)
-    for rp, dst in ((0x68, 0x20), (0x6A, 0x24)):
-        set_ireg(a, 0, rp, rp + 1); a.ld_io(0x08, 0, 5); a.ld_io(0x09, 0, 6); ZN.addi16(a, 0x08, 8)
-        a.movrr(0x40, 0x08); a.movrr(0x41, 0x09)
-        for _ in range(4): b1(a, 0x42, 0x41); a.biu(0x42); a.rod(0x41); a.rod(0x40)
-        a.movrr0(dst, 0x40); a.movrr0(dst + 1, 0x41)
+    for rp, h, h1, v, dst in ((0x68, 0x64, 0x65, 0x70, 0x74), (0x6A, 0x65, 0x64, 0x71, 0x76)):
+        b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1); b1(a, 0x6C, h); b1(a, 0x6D, h1); b1(a, 0x60, v)
+        a.cal("YQC"); a.movrr(dst, 0x24); a.movrr(dst + 1, 0x25)
+    a.ldw(0, CAB); a.ldm(0x1C, 0x1C, ireg=0, bank1=False)
     a.movrr0(0x22, 0x74); a.movrr0(0x23, 0x75); a.movrr0(0x26, 0x76); a.movrr0(0x27, 0x77)
-    z = L("jz"); mov16(a, 0x08, 0x24); sub16(a, 0x08, 0x20); test8(a, 0x09, 0x80); a.jmp(z, cc="NZ")
-    test8(a, 0x09); a.jmp(z + "g", cc="NZ"); test8(a, 0x08); a.jmp(z, cc="NZ", neg=True)
-    a.label(z + "g"); a.cal("EDGE"); a.jmp("JE")
+    z = L("jz"); test8(a, 0x1C); a.jmp(z, cc="NZ", neg=True)
+    a.cal("EDGE"); a.jmp("JE")
     a.label(z); out1(0); a.jmp("JE")
     a.label("JN")                                                                 # none: skip the edges
     out1(0)
-    ld_ptr(a, 0x60, JP); b1(a, 0x57, 0x72); a.shl(0x57, 2); a.movrr0(0x1C, 0x57); a.addrr(0x60, 0x1C)
+    ld_ptr(a, 0x60, JP); b1(a, 0x57, 0x72); a.shl(0x57, 1); a.movrr0(0x1C, 0x57); a.addrr(0x60, 0x1C)
     c_ = L("jc"); a.jmp(c_, cc="C", neg=True); a.sb(0x61, 0xFF)
     a.label(c_); st_ptr(a, 0x60, JP); a.jmp("J")
     a.label("JD")
@@ -355,15 +430,16 @@ def jobs_of(pose):
         sp = SIDEP[g]; hs = sp[6]; edges = []
         for f in sp[8]:
             lo, hi = f[0], f[1]; lo1, hi1 = (f[2], f[3]) if len(f) > 2 else (lo, hi)
-            edges += [(Hh[hs[hi]], Hh[hs[hi1]]), (Hh[hs[lo]], Hh[hs[lo1]])]
-        for sl, cond in sp[9]: edges.append((Hh[hs[sl]], Hh[hs[sl]]))
-        if sp[7][0] != 255: edges += [(Hh[hs[sp[7][1]]],) * 2, (Hh[hs[sp[7][0]]],) * 2]
-        jobs = bytes([VID[sp[2]], VID[sp[3]], len(edges)]) + b"".join(bytes([h0 & 255, h0 >> 8, h1 & 255, h1 >> 8]) for h0, h1 in edges)
+            edges += [(hs[hi], hs[hi1]), (hs[lo], hs[lo1])]
+        for sl, cond in sp[9]: edges.append((hs[sl], hs[sl]))
+        if sp[7][0] != 255: edges += [(hs[sp[7][1]],) * 2, (hs[sp[7][0]],) * 2]
+        jobs = bytes([VID[sp[2]], VID[sp[3]], len(edges)]) + bytes(i for e in edges for i in e)
         want = bytearray(); out.append((jobs, want))
         p = S.project_side(tabs, g, vertex)
         if p is None: want.append(0); continue
         want.append(1)
-        for h0, h1 in edges:
+        for i0, i1 in edges:
+            h0, h1 = Hh[i0], Hh[i1]
             hL, hR = (h0, h1) if p["orig"] == (0, 1) else (h1, h0)
             yL, yR = S.yq(p["V"][0], eyh, hL, hR), S.yq(p["V"][1], eyh, hR, hL)
             ca, cb = (p["X"][0] + 8) >> 4, (p["X"][1] + 8) >> 4
@@ -383,9 +459,12 @@ def build(pose, jobs, name="rom-zonestepv"):
     a.label("A")
     a.ldw(1, POSE); a.ldm(PX, EYH + 1, ireg=1, bank1=False)
     emit_vsetup(a)
+    a.ldw(2, VDN - 1); a.ld(0x48, 0)
+    for k in range(1, 8): b1(a, 0x48 + k, 0x48)
+    for _ in range((len(VERTS) + 7) // 8): a.stm(0x48, 0x4F, ireg=2)
     emit_jobs(a)
     a.label("B"); a.jmp("B")
-    emit_vtx(a); emit_yq(a); emit_clip(a); emit_edge(a); SN.emit_arith(a)
+    emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); SN.emit_arith(a)
     b = Asm(CODE2); B.emit_subs(b)
     a.labels.update(b.labels); b.labels.update(a.labels)
     code, code2 = a.assemble(), b.assemble()
