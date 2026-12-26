@@ -119,14 +119,25 @@ def emit_arith(a):
     ZN.addi16(a, 0x10, -1); mov16(a, 0x2C, 0x18); sub16(a, 0x2C, 0x12); mov16(a, 0x12, 0x2C)
     a.label("FD_rt"); a.rtn()
     # DIV: bank-0 $10:$11 = floor(n / d), $12:$13 = n - q d: n $14..$16 (signed 24-bit), d $18:$19 (> 0,
-    # < 2^15), |q| < 2^16. 8 steps when |n| >> 8 < d, else 16. (Uses bank-1 $4A..$4D, $56, $14:$15.)
+    # < 2^15), |q| < 2^16. Steps by the quotient's size: none when |n| < d, 4 when |n| >> 4 < d, 8 when
+    # |n| >> 8 < d, else 16. (Uses bank-1 $44..$46, $4A..$4D, $56, $14:$15.)
     a.label("DIV")
     a.ld(0x56, 0); p = L("dp"); test8(a, 0x16, 0x80); a.jmp(p, cc="NZ", neg=True); a.ld(0x56, 1); neg24(a, 0x14)
     a.label(p)
     a.movrr(0x4A, 0x14); a.movrr(0x4B, 0x15); a.movrr(0x4C, 0x15); a.movrr(0x4D, 0x16)
     a.movrr(0x57, 0x18); a.movrr0(0x14, 0x57); a.movrr(0x57, 0x19); a.movrr0(0x15, 0x57)    # d -> $14:$15
     a.tsbm(0x4C, 0x14, 2); a.jmp("DV_16", cc="C", neg=True)
-    b1(a, 0x4B, 0x4A); a.ld(0x57, 8); a.clc()                                  # (C was set by the test)
+    # q < 256: as many steps as it can have bits. n < d: none; n >> 4 < d: 4; else 8
+    b1(a, 0x44, 0x4A); b1(a, 0x45, 0x4B); b1(a, 0x46, 0x4D); a.an(0x46, 0xFF); a.jmp("DV_4t", cc="NZ")
+    a.tsbm(0x44, 0x14, 2); a.jmp("DV_4t", cc="C", neg=True)
+    b1(a, 0x4C, 0x4A); b1(a, 0x4D, 0x4B); a.ld(0x4A, 0); a.ld(0x4B, 0); a.jmp("DV_d")      # q = 0, r = n
+    a.label("DV_4t")
+    b1(a, 0x44, 0x4A); b1(a, 0x45, 0x4B); b1(a, 0x46, 0x4D); a.didm(0x46, 0x44)
+    a.an(0x46, 0xFF); a.jmp("DV_8s", cc="NZ")
+    a.tsbm(0x44, 0x14, 2); a.jmp("DV_8s", cc="C", neg=True)
+    b1(a, 0x4C, 0x44); b1(a, 0x4D, 0x45); b1(a, 0x4B, 0x4A); a.shl(0x4B, 4); a.ld(0x57, 4); a.clc(); a.jmp("DV_8")
+    a.label("DV_8s")
+    b1(a, 0x4B, 0x4A); a.ld(0x57, 8); a.clc()
     a.label("DV_8")
     a.roum(0x4B, 0x4D); a.tsbm(0x4C, 0x14, 2); s8 = L("d8"); a.jmp(s8, cc="C")
     a.subm(0x4C, 0x14, 2); a.xr(0x4B, 1); a.sb(0x57, 1); a.jmp("DV_8", cc="NZ")
@@ -139,13 +150,17 @@ def emit_arith(a):
     a.roum(0x4A, 0x4D); a.tsbm(0x4C, 0x14, 2); s16 = L("d16"); a.jmp(s16, cc="C")
     a.subm(0x4C, 0x14, 2); a.xr(0x4A, 1); a.sb(0x57, 1); a.jmp("DV_l", cc="NZ"); a.jmp("DV_d")
     a.label(s16); a.clc(); a.sb(0x57, 1); a.jmp("DV_l", cc="NZ")
-    a.label("DV_d")
-    for k in range(4): a.movrr0(0x10 + k, 0x4A + k)
+    a.label("DV_d")                                                                # n < 0: in bank 1, by complements
     a.an(0x56, 0xFF); a.jmp("DV_r", cc="NZ", neg=True)
-    neg16b(a, 0x10)
-    a.an(0x4C, 0xFF); rz = L("dz"); a.jmp(rz, cc="NZ"); a.an(0x4D, 0xFF); a.jmp(rz, cc="NZ"); a.rtn()
-    a.label(rz); ZN.addi16(a, 0x10, -1); mov16(a, 0x2C, 0x18); sub16(a, 0x2C, 0x12); mov16(a, 0x12, 0x2C)
-    a.label("DV_r"); a.rtn()
+    rz, ic = L("dz"), L("dc")
+    a.inv(0x4A); a.inv(0x4B)
+    a.an(0x4C, 0xFF); a.jmp(rz, cc="NZ"); a.an(0x4D, 0xFF); a.jmp(rz, cc="NZ")
+    a.sb(0x4A, 0xFF); a.jmp("DV_r", cc="C"); a.sb(0x4B, 0xFF); a.jmp("DV_r")          # r = 0: q = -q
+    a.label(rz)                                                                    # else q = -q - 1 = ~q, r = d - r
+    a.inv(0x4C); a.inv(0x4D); a.addm(0x4C, 0x14, 2); a.sb(0x4C, 0xFF); a.jmp("DV_r", cc="C"); a.sb(0x4D, 0xFF)
+    a.label("DV_r")
+    for k in range(4): a.movrr0(0x10 + k, 0x4A + k)
+    a.rtn()
 
 
 def test_arith(n=40, seed=1):
