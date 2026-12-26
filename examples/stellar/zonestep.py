@@ -6,14 +6,12 @@ corners), but:
   - Sector lists: per zone and per 1/16 turn of view, the portal tree pruned offline to the nodes and sides
     that can be seen (sampled poses, window extents in X only): most of the walk's tests never happen.
   - Vertices once a frame: a grid vertex's camera c, z come from the grid tables (adds); then log z, its
-    screen X (4 fractional bits), and two per-vertex values for heights: S = 7680 / z and A = eye * 480 / z
-    (8 fractional bits). A side whose two ends are clean (z >= NEAR, |c| <= mz) is projected by those
-    alone; only the others take zonepolyint's clipping path.
-  - Heights by stepping: a height's y is 128 + A - h16 * S (h16: the height in 1/16 cells), a small
-    multiply by a byte, no exp per height.
-  - Edges by stepping: the slope per column is dy * R[dc] >> 16 (R: a 96-entry reciprocal table), y is
-    carried with 8 fractional bits (+128 so its middle byte is the rounded y), one 24-bit add a column;
-    columns cut off the screen are skipped by one multiply, no at16 cuts.
+    screen X (4 fractional bits) and S = 491520 / z. A side whose two ends are clean (z >= NEAR,
+    z > |c >> 2|) is projected by those alone; the others are clipped to the planes by a fraction t, and
+    a clipped end's heights move by t too.
+  - Heights: y = 128 + (S (eye - h) + 512) >> 10 (quarter rows), one multiply, kept per vertex and height.
+  - Edges: exact Bresenham from one divide (q, r = divmod(dy, dc)); columns off the screen's left by one
+    multiply and divide; clamps only when an end is outside YMIN..YMAX.
 The cost model prices each operation in NM-320 cycles from this session's measurements (see COST).
 
     python3 examples/stellar/zonestep.py          # build the sector lists, then compare and price the walk
@@ -160,13 +158,14 @@ def project_side(tabs, g, vertex):
         op("side_clip"); vs = clip_side(va, vb)
         if vs is None: return None
     o = (0, 1) if vs[0]["X"] <= vs[1]["X"] else (1, 0); vs = [vs[k] for k in o]
-    return dict(X=[v["X"] for v in vs], true=[v["t"] == 0 for v in vs], orig=o, V=vs, hs=SIDEP[g][6])
+    return dict(X=[v["X"] for v in vs], true=[v["t"] == 0 for v in vs], orig=o, V=vs, hs=SIDEP[g][6],
+                clean=va["clean"] and vb["clean"])
 
 
 def yq(v, eyh, h, h1=None):
     """Height h's y (quarter rows) at end point v; h1: the same edge's height at the other end (a clipped
     end's height moves by its t)."""
-    op("height")
+    op("height_calc")
     if v["t"] and h1 is not None and h1 != h: h += ((h1 - h) * (v["t"] >> 1)) >> 15; op("height_clip")
     y8 = (v["S"] * (eyh - h)) >> 2
     return 128 + max(-YQ - 1, min(YQ, (y8 + 128) >> 8))
@@ -184,7 +183,7 @@ def edge(P, Q):
     y, f = divmod((2 * k0 + 1) * dy, 2 * dc); y += ya
     out = {}
     for c in range(ca + k0, min(cb, W)):
-        out[c] = max(YMIN, min(YMAX, y)); y += q; f += 2 * r
+        out[c] = max(YMIN, min(YMAX, y)); y += q; f += 2 * r; op("step")
         if f >= 2 * dc: f -= 2 * dc; y += 1
     return out
 
@@ -206,7 +205,14 @@ def render(px, pz, a, eyh, SEC, stats=None):
         if g not in proj: proj[g] = project_side(tabs, g, vertex)
         return proj[g]
 
-    def y8(p, k, h, h1=None): return yq(p["V"][k], eyh, h, h1)
+    YC = {}                                       # a clean vertex's y per height (zonestepnative.py: 4 slots, enough)
+
+    def y8(p, k, h, h1=None):
+        op("height")
+        if not p["clean"]: return yq(p["V"][k], eyh, h, h1)
+        key = (id(p["V"][k]), h)
+        if key not in YC: YC[key] = yq(p["V"][k], eyh, h, h1)
+        return YC[key]
 
     def col(Xv): return (Xv + 8) >> 4
 
@@ -278,21 +284,22 @@ def render(px, pz, a, eyh, SEC, stats=None):
 
 
 # ---------------------------------------------------------------- cost model (NM-320 cycles)
-# Measured this session: most instructions ~10 cycles; LOG ~250 and EXP ~200 a call; a 16 x 16 multiply
-# ~235 (quarter squares), a byte x 16-bit one by nibble dispatch ~150; the face column loop ~240 a column.
-# The rest are estimates of tight code (instructions x 10).
+# Measured (zonestepnative.py, fxbench and its per-address profile) where marked; the rest are estimates
+# of tight code (instructions x 10).
 COST = dict(
-    setup=23000,          # grid tables (4 x 30 adds, 4 lanes a SIMD add: ~1/4 of today's) + per-height logs: measured 23k
+    setup=23000,          # grid tables (4 x 30 adds, 4 lanes a SIMD add) + per-height logs: measured 23k
     node=300,             # read a node, window pointer, the camera-in-opening test (~30 instructions)
-    vertex=540,           # measured (zonestepnative.py VTX): c, z by one 8-byte add of two-lane tables, the clean test
-    vertex_clean=2010,    # measured: + LOG z, LOG |c|, EXP (X), EXP24 (S), EXP24 (A)
-    side=250,             # record, the two vertex entries, order, cache the slot (~25 instructions)
-    side_clip=4000,       # clipping (3 planes, a divide an end clipped) and the clipped ends' vertex maths
-    height=200,           # 128 + A - h16 * S: a byte x 16 multiply by nibble dispatch, clamp
-    height_clip=300,      # a clipped end's height moved by t: a 16 x 16 multiply
-    edge=500,             # R[dc] lookup, a 16 x 16 multiply, the half step, setup (~25 instructions)
-    skip=150,             # an edge's start off the screen: one byte x 16 multiply
-    column=200,           # per column: one 24-bit add an edge, the window clamp; toggles below
+    vertex=640,           # measured: once a frame, c, z by one 8-byte add of two-lane tables, the clean test
+    vertex_clean=2060,    # measured: + LOG z, LOG |c|, EXP (X), EXP (S)
+    side=2500,            # measured: the records, order, columns by a nibble shift, the per-side edge setup
+    side_clip=11000,      # measured (profile): 3 planes, a divide an end clipped, two points, their vertex maths
+    height=440,           # measured: a clean vertex's y cache lookup (4 slots)
+    height_calc=1800,     # measured: a miss: S (eye - h), one 16 x 16 multiply, round, clamp, store
+    height_clip=1600,     # measured: a clipped end's height moved by t: one more multiply
+    edge=2200,            # measured: dy, q and r by one divide, the first column from them, the loop setup
+    skip=3900,            # measured: an edge's start off the screen: a multiply and a divide
+    step=110,             # measured: per edge column, Bresenham (125 with clamps)
+    column=200,           # per column: the window clamp; toggles below
     toggle=40,            # (4 of the 8-instruction table toggle: the other half is in column)
     corner=400,           # a corner line: window pair, its merged spans' toggles
     fill=89000,           # XOR fill + LCD: measured (unchanged here)
