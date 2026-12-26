@@ -547,15 +547,99 @@ def slot_i0(a):                                  # I0 <- the current slot
     ld_ptr(a, 0x60, CURS); set_ireg(a, 0, 0x60, 0x61)
 
 
+from zonepolynative import (SLOT, NXT, CA, ZA, CB, ZB, SA, SB, NUM, DEN, TMP, TMP2, MZA, MZB, TRUA, TRUB, XA, XB,
+                            LZA, LZB, sar3, jbelow_near)
+
+
+# SPROJ (zonepolynative.py's, with a tighter tail: column bytes by nibble shift, the slot by block stores)
+def emit_proj_s(a):
+    """SPROJ: side bank-1 GID -> its slot (made now if not yet); bank-1 $5E:$5F = the slot's address
+    (high byte $FF: not seen). Keeps I1, I2 and $70..$77."""
+    a.label("SPROJ")
+    a.movrr0(0x38, GID); a.ld(0x78, SIDXH >> 8); a.ldm(0x5F, 0x5F, ireg=0, bank1=True)
+    a.an(0x5F, 0xFF); new = L("pn"); a.jmp(new, cc="NZ", neg=True)
+    a.movrr0(0x38, GID); a.ld(0x78, SIDXL >> 8); a.ldm(0x5E, 0x5E, ireg=0, bank1=True); a.rtn()
+    a.label(new)
+    b1(a, 0x57, GID); a.addrr(0x57, 0x1D); a.sb(0x57, (-(SIDEPT & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57)
+    a.ld(0x78, SIDEPT >> 8); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+    b1(a, 0x76, 0x48); b1(a, 0x77, 0x49)                                         # the record address
+    a.movrr0(0x38, 0x48); a.movrr0(0x1D, 0x49); a.movrr(0x78, 0x1D)
+    a.ldm(0x68, 0x6F, ireg=0, bank1=True)
+    for k in range(4): b1(a, 0x60 + k, 0x6A + k)
+    for ci, cj, c, z in ((0x60, 0x61, CA, ZA), (0x62, 0x63, CB, ZB)):
+        a.movrr0(0x1D, ci); a.movrr(0x5C, 0x1D); a.movrr0(0x1D, cj); a.movrr(0x5D, 0x1D)
+        a.cal("CORNER"); mov16(a, c, 0x04); mov16(a, z, 0x06)
+    for c, z, dst in ((CA, ZA, SA), (CB, ZB, SB)):
+        sar3(a, TMP, z); mov16(a, TMP2, z); sub16(a, TMP2, TMP)
+        mov16(a, dst, c); sub16(a, dst, TMP2)
+        mov16(a, NUM if dst == SA else DEN, c); neg16(a, NUM if dst == SA else DEN)
+        sub16(a, NUM if dst == SA else DEN, TMP2)
+    q1, q2, q3 = L("q1"), L("q2"), L("q3")
+    jpos(a, SA, q1); a.jmp(q2)
+    a.label(q1); jpos(a, SB, "PJ_none")
+    a.label(q2); jpos(a, NUM, q3); a.jmp(q3 + "n")
+    a.label(q3); jpos(a, DEN, "PJ_none")
+    a.label(q3 + "n")
+    n0, n1 = L("n0"), L("n1")
+    jbelow_near(a, ZA, n0); a.jmp(n1)
+    a.label(n0); jbelow_near(a, ZB, "PJ_none")
+    a.label(n1)
+    a.ld(TRUA, 1); a.ld(TRUB, 1)
+    for zp, zq, tw, tr in ((ZA, ZB, "TWA", TRUA), (ZB, ZA, "TWB", TRUB)):
+        sk = L("nr")
+        jbelow_near(a, zp, sk + "y"); a.jmp(sk)
+        a.label(sk + "y")
+        ld16(a, NUM, M.NEAR); sub16(a, NUM, zp); mov16(a, DEN, zq); sub16(a, DEN, zp)
+        a.cal(tw); ld16(a, zp, M.NEAR); a.ld(tr, 0)
+        a.label(sk)
+    a.cal("LZM"); a.cal("LZMB")
+    for sg in (1, -1):
+        for c, mz, dst in ((CA, MZA, SA), (CB, MZB, SB)):
+            mov16(a, dst, c)
+            if sg < 0: neg16(a, dst)
+            sub16(a, dst, mz)
+        p0, p1, dn = L("s0"), L("s1"), L("sd")
+        jpos(a, SA, p0); jpos(a, SB, p1); a.jmp(dn)
+        a.label(p0); jpos(a, SB, "PJ_none")
+        mov16(a, NUM, SA); mov16(a, DEN, SA); sub16(a, DEN, SB)
+        a.cal("TWA"); a.ld(TRUA, 0); a.cal("LZM"); a.jmp(dn)
+        a.label(p1)
+        mov16(a, NUM, SB); mov16(a, DEN, SB); sub16(a, DEN, SA)
+        a.cal("TWB"); a.ld(TRUB, 0); a.cal("LZMB")
+        a.label(dn)
+    a.cal("PROJ"); mov16(a, XA, TMP); a.cal("PROJB"); mov16(a, XB, TMP)
+    # left end first
+    a.ld(0x6C, 0); ok = L("sw")
+    jlt16(a, XB, XA, ok + "y"); a.jmp(ok)
+    a.label(ok + "y"); a.cal("SWAP"); mov16(a, TMP, XA); mov16(a, XA, XB); mov16(a, XB, TMP); a.ld(0x6C, 1)
+    a.label(ok)
+    a.ld0(0x00, 7); a.ld0(0x01, 0)
+    for x, dst in ((XA, 0x64), (XB, 0x65)):                                      # c = (X + 7) >> 4 (low byte)
+        a.movrr(0x40, x); a.movrr(0x41, x + 1); a.addm(0x40, 0x00, 2); a.didm(0x41, 0x40); b1(a, dst, 0x40)
+    # the slot
+    ZN.ldv(a, 0x04, NXT); a.movrr(0x5E, 0x04); a.movrr(0x5F, 0x05)
+    a.movrr0(0x38, GID); a.ld(0x78, SIDXL >> 8); a.movrr0(0x1D, 0x5E); a.st_io(0x1D, 0, 0)
+    a.ld(0x78, SIDXH >> 8); a.movrr0(0x1D, 0x5F); a.st_io(0x1D, 0, 0)
+    a.movrr(0x57, 0x04); a.movrr0(0x38, 0x57); a.movrr0(0x1D, 0x5F); a.movrr(0x78, 0x1D)
+    a.movrr0(0x1D, 0x64); a.st_io(0x1D, 0, 0); a.stm(0x65, 0x67, ireg=0)                 # c0, c1, true0, true1
+    a.stm(XA, XB + 1, ireg=0, bank1=False); a.stm(LZA, LZB + 1, ireg=0, bank1=False)     # X0, X1, lz0, lz1
+    a.stm(0x6C, 0x6C, ireg=0); a.stm(0x76, 0x77, ireg=0)                                 # swapped, record
+    a.ld0(0x1D, 0)
+    for k in range(4): a.st_io(0x1D, 0, 23 + 8 * k - 14)
+    ZN.addi16(a, 0x04, SLOT); ZN.stv(a, 0x04, NXT); a.rtn()
+    a.label("PJ_none")
+    a.movrr0(0x38, GID); a.ld(0x78, SIDXH >> 8); a.ld0(0x1D, 0xFF); a.st_io(0x1D, 0, 0); a.ld(0x5F, 0xFF); a.rtn()
+
+
 def emit_vy(a):
     """VY: bank-0 $0C:$0D = the y (quarter rows) of the height in slot bank-1 $6F at end $6E of the current
     side, made once (slot + 16 + 8 s: y0, y1; + 23: bit k+1 made)."""
-    def cache_i0():
-        ld_ptr(a, 0x60, CURS)
-        b1(a, 0x57, 0x6F); a.shl(0x57, 3); a.sb(0x57, 0xF0); a.movrr0(0x28, 0x57); a.ld0(0x29, 0)
-        a.movrr0(0x2A, 0x60); a.movrr0(0x2B, 0x61); add16(a, 0x28, 0x2A); i0_of(a, 0x28, 0x29)
+    VYA = 0x5A92                                  # RAM: the cache entry's address while VYC runs
     a.label("VY")
-    cache_i0(); a.ld_io(0x2A, 0, 7)
+    ld_ptr(a, 0x60, CURS)                         # entry = slot + 16 + 8 s
+    b1(a, 0x57, 0x6F); a.shl(0x57, 3); a.sb(0x57, 0xF0); a.movrr0(0x1C, 0x57); a.addrr(0x60, 0x1C)
+    k = L("va"); a.jmp(k, cc="C", neg=True); a.sb(0x61, 0xFF)
+    a.label(k); st_ptr(a, 0x60, VYA); set_ireg(a, 0, 0x60, 0x61); a.ld_io(0x2A, 0, 7)
     k1, mk = L("k1"), L("vm")
     a.an(0x6E, 0xFF); a.jmp(k1, cc="NZ")
     a.movrr(0x57, 0x2A); a.an(0x57, 1); a.jmp(mk, cc="NZ", neg=True); a.ld_io(0x0C, 0, 0); a.ld_io(0x0D, 0, 1); a.rtn()
@@ -572,16 +656,32 @@ def emit_vy(a):
     a.ld_io(ZN.LZC, 0, 8); a.ld_io(ZN.LZC + 1, 0, 9); a.jmp(l1 + "d")
     a.label(l1); a.ld_io(ZN.LZC, 0, 10); a.ld_io(ZN.LZC + 1, 0, 11)
     a.label(l1 + "d")
-    a.cal("YAT")                                                                  # YW $20..$22: Y256
-    ld24(a, 0x04, 32); add24(a, 0x20, 0x04)
-    big, small, st_ = L("yb"), L("ys"), L("yt")
-    mov24(a, 0x04, 0x20); ld24(a, 0x28, 32576); sub24(a, 0x04, 0x28); nb = L("nb"); jneg24(a, 0x04, nb)
-    ld16(a, 0x0C, 508); a.rtn()
-    a.label(nb); mov24(a, 0x04, 0x20); ld24(a, 0x28, 32768); add24(a, 0x04, 0x28); jneg24(a, 0x04, small)
-    a.clc(); a.roum(0x20, 0x22); a.clc(); a.roum(0x20, 0x22); mov16(a, 0x0C, 0x21); a.rtn()
-    a.label(small); ld16(a, 0x0C, (-512) & 0xFFFF); a.rtn()
+    # y = 128 +- (EXP(L - lz + LY - 5.0) + 1) >> 1, clamped to [-512, 508] (zonescreenxor's ybyte)
+    a.movrr0(0x38, 0x5D); a.ld(0x78, ZN.LDH >> 8); a.ldm(0x02, 0x03, ireg=0, bank1=False); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+    a.an(0x49, 0xFF); z = L("vz"); a.jmp(z, cc="NZ")
+    K = (M.LY - 1280) & 0xFFFF
+    a.movrr(0x44, 0x02); a.movrr(0x45, 0x03); a.subm(0x44, ZN.LZC, 2)
+    a.ld0(0x04, K & 0xFF); a.ld0(0x05, K >> 8); a.addm(0x44, 0x04, 2)
+    a.movrr0(0x02, 0x44); a.movrr0(0x03, 0x45); a.cal("EXP")                          # $00:$01
+    big, ng = L("vb"), L("vn")
+    a.movrr(0x57, 0x01); a.sb(0x57, 0x05); a.jmp(big, cc="C", neg=True)              # >= 1280: v >= 640, clamped either way
+    a.movrr(0x40, 0x00); a.movrr(0x41, 0x01); k = L("vr"); a.sb(0x40, 0xFF); a.jmp(k, cc="C"); a.sb(0x41, 0xFF)
+    a.label(k); a.clc(); a.rodm(0x41, 0x40)                                          # v = (e + 1) >> 1
+    a.an(0x48, 0xFF); a.jmp(ng, cc="NZ")
+    a.ld0(0x00, 128); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)                          # 128 + v
+    cl = L("vc"); b1(a, 0x57, 0x41); a.sb(0x57, 2); a.jmp(big + "p", cc="C", neg=True)
+    a.an(0x41, 0xFF); a.jmp(cl, cc="NZ", neg=True)
+    b1(a, 0x57, 0x40); a.sb(0x57, 0xFD); a.jmp(big + "p", cc="C", neg=True)
+    a.label(cl); a.movrr0(0x0C, 0x40); a.movrr0(0x0D, 0x41); a.rtn()
+    a.label(ng)
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.ld(0x40, 128); a.ld(0x41, 0); a.subm(0x40, 0x00, 2)
+    a.movrr0(0x0C, 0x40); a.movrr0(0x0D, 0x41); a.rtn()
+    a.label(big); a.an(0x48, 0xFF); a.jmp(big + "p", cc="NZ", neg=True)
+    ld16(a, 0x0C, (-512) & 0xFFFF); a.rtn()
+    a.label(big + "p"); ld16(a, 0x0C, 508); a.rtn()
+    a.label(z); ld16(a, 0x0C, 128); a.rtn()
     a.label("VY_st")
-    cache_i0(); a.ld_io(0x2A, 0, 7)
+    ld_ptr(a, 0x60, VYA); set_ireg(a, 0, 0x60, 0x61); a.ld_io(0x2A, 0, 7)
     s1 = L("s1"); a.an(0x6E, 0xFF); a.jmp(s1, cc="NZ")
     a.st_io(0x0C, 0, 0); a.st_io(0x0D, 0, 1); a.movrr(0x57, 0x2A)
     a.movrr(0x57, 0x2A)
@@ -1328,7 +1428,7 @@ def build_frame(poses, name="rom-zonescreen", walk=False):
     a.label("B"); a.jmp("B")
     emit_side(a); emit_quad(a); emit_arith(a); emit_cols(a); emit_edge(a)
     if DBG.get("log"): emit_log(a)
-    b = Asm(B.CODE2); emit_proj(b); emit_subs(b)
+    b = Asm(B.CODE2); emit_proj_s(b); emit_subs(b)
     c = Asm(CODE3); ZN.emit_m3_subs(c); emit_vy(c)
     d = Asm(CODE4); emit_corner(d)
     for x in (a, b, c, d):

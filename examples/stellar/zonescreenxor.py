@@ -24,7 +24,16 @@ sys.path.insert(0, HERE)
 import dungeon as D, zoneint as M, zonepolyint as PI, zoneportal as ZP
 import zonescreenbyte as SB, zonescreencol as SC
 import zonepolyflat as PF
-from zonescreenbyte import op, OPS, at16, edge_rows, y4, to_byte, TREEB, SIDEP, XW
+from zonescreenbyte import op, OPS, at16, edge_rows, y4, to_byte, TREEB, SIDEP, XW, YMIN, YMAX
+
+
+def ybyte(p, e, Ld):
+    """A height's byte y (quarter rows) at end e of projected side p: 128 +- EXP(log |eye - h| - log z + LY - 6.0) (rounded),
+    clamped (one 16-bit exp: the screen-byte form of zonepolyint's y_end, then y4)."""
+    L, neg, zero = Ld
+    if zero: return M.Y0 >> 6
+    v = (M.EXP(L - p["lz"][e] + M.LY - 1280) + 1) >> 1                            # (rounded)
+    return max(YMIN, min(YMAX, (M.Y0 >> 6) - v if neg else (M.Y0 >> 6) + v))
 from zoneint import W, H
 
 
@@ -89,10 +98,10 @@ def render(px, pz, a, eyh, stats=None):
 
     def y(p, k, slot):
         if (k, slot) not in p["Y"]:
-            op("vertex"); p["Y"][(k, slot)] = y4(PI.y_end(p, k, LDH[p["hs"][slot]]))
+            op("vertex"); p["Y"][(k, slot)] = ybyte(p, k, LDH[p["hs"][slot]])
         return p["Y"][(k, slot)]
 
-    def yh(p, k, h): return y4(PI.y_end(p, k, LDH[h]))        # a height id's y at end k (uncached)
+    def yh(p, k, h): return ybyte(p, k, LDH[h])        # a height id's y at end k (uncached)
 
     def quad(p, lo, hi, lo1=None, hi1=None):          # (a ramp's faces: other slots at end 1)
         xa, xb = p["X"]
