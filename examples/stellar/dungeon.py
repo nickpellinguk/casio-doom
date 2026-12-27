@@ -75,7 +75,11 @@ def level_ramps():
     """The ramps level: a tall atrium under a balcony you can drop from; a low passage east, a ramp down into a
     sunken hall, a long ramp up its east side to a gallery over the hall; a twisting passage north out onto a
     ledge along a tall cavern, a drop into the cavern, and a ramp up out of it back to the balcony. Heights on a
-    half-unit grid; ramps meet other zones at their ends only; a side has at most one face."""
+    half-unit grid; ramps meet other zones at their ends only; a side has at most one face.
+    LEVEL_CELLS=file.pkl loads another level's cells instead ({(i, j): value}, the same form)."""
+    if os.environ.get("LEVEL_CELLS"):
+        import pickle
+        with open(os.environ["LEVEL_CELLS"], "rb") as f: return pickle.load(f)
     c = {}
     def room(i0, i1, j0, j1, v):
         for i in range(i0, i1 + 1):
