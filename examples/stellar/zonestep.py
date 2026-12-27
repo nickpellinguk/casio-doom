@@ -277,7 +277,7 @@ def render(px, pz, a, eyh, SEC, stats=None):
                 ca, cb = col(p["X"][0]), col(p["X"][1])
                 if cb <= ca: continue
                 for c, v in edge((ca, y8(p, 0, hgt)), (cb, y8(p, 1, hgt))).items():
-                    if c in win and win[c][0] <= v <= win[c][1]: T(c, 4 * (v >> 2)); T(c, 4 * (v >> 2) + 4)
+                    if c in win and win[c][0] <= v <= win[c][1]: T(c, v); T(c, v + 4)   # (rows rounded as edges')
         for k in (0, 1):
             if not p["true"][k]: continue
             cc = p["X"][k] >> 4

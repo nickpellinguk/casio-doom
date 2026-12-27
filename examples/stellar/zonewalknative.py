@@ -443,7 +443,7 @@ def emit_walk(a, o=None, w=None):
     a.label("OP_x"); a.rtn()
     a = a_
 
-    # CREASE: the column buffer's top edge in window CW -> a dot's row y / 4 per column where window top <= y <= bottom,
+    # CREASE: the column buffer's top edge in window CW -> a dot's row (y + 2) / 4 per column where window top <= y <= bottom,
     # as row toggles: the last column's dot row and this one's, where they differ (bank-0 $0C: the last's, $FF none);
     # after the last column the last dot again
     a.label("CREASE")
@@ -456,7 +456,8 @@ def emit_walk(a, o=None, w=None):
     a.an(0x51, 0xFF); a.jmp(ck, cc="NZ")                                            # off the screen
     a.tsbm(0x50, 0x18, 1); a.jmp(ck, cc="C")                                        # y < top
     b1(a, 0x59, 0x50); a.tsbm0(0x19, 0x59, 1); a.jmp(ck, cc="C")                    # bottom < y
-    b1(a, 0x5C, 0x50); a.shr(0x5C, 2)
+    a.ldw(0, TPG); a.movrr0(0x06, 0x50); a.ld_ro(0x5C, 0x06, ireg=0)                # its row, rounded as an edge's
+    b1(a, 0x57, 0x5C); a.xr(0x57, 64); a.jmp(ck, cc="NZ"); a.ld(0x5C, 0xFF)            # (row 64: no dot)
     a.label(ck); a.tsbm(0x5C, 0x0C, 1); a.jmp(nx, cc="NZ", neg=True)               # the same row: nothing
     a.movrr(0x58, 0x0C); a.xr(0x58, 0xFF); a.jmp(p1, cc="NZ", neg=True); a.movrr(0x58, 0x0C); a.cal("BT")
     a.label(p1); b1(a, 0x58, 0x5C); a.xr(0x58, 0xFF); a.jmp(p2, cc="NZ", neg=True); b1(a, 0x58, 0x5C); a.cal("BT")
