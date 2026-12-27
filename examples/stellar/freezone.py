@@ -162,7 +162,7 @@ def render(zones, sd, rn, x, y, ang, eye):
     """ang: 0 along +y, clockwise (radians); eye: height of the eye (absolute). True: a white pixel."""
     img = np.zeros((H, W), bool)
     fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
-    z0 = zone_at(zones, x, y); lastrun = [None] * W
+    z0 = zone_at(zones, x, y); lastrun = [None] * W; CR = []
     for c in range(W):
         t = (c + 0.5 - W / 2) / F; dx, dy = fx + t * rx, fy + t * ry
         zi, top, bot, depth = z0, 0.0, float(H), 0.0
@@ -187,16 +187,23 @@ def render(zones, sd, rn, x, y, ang, eye):
                 a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
                 if b > a: img[int(round(a)):int(round(b)), c] = True
                 yl = Y(bc, s)                                   # the lintel's edge, seen from below
-                if top <= yl < bot and c % 2 == 0 and bc > ff: img[min(H - 1, int(round(yl))), c] = True
+                if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))   # (seen from above: white on white)
             if bf > ff:
                 a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
                 if b > a: img[int(round(a)):int(round(b)), c] = True
             elif bf < ff:                                       # a step down: its edge, seen from above
                 yl = Y(ff, s)
-                if top <= yl < bot and c % 2 == 0: img[min(H - 1, int(round(yl))), c] = True
+                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+            if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
+                yl = Y(bf, s)
+                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+            if bc > fc:                                             # the ceiling steps up: black on black
+                yl = Y(fc, s)
+                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
             top = max(top, Y(min(fc, bc), s)); bot = min(bot, Y(max(ff, bf), s))
             if bot <= top: break
             zi = far
+    for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):                                       # corner lines: where the wall's run changes
         if lastrun[c] is not None and lastrun[c - 1] is not None and lastrun[c] != lastrun[c - 1]:
             col = img[:, c] & img[:, c - 1]
@@ -332,7 +339,7 @@ def render_bytes(fmt, z0, x, y, ang, eye):
             if s > 1e-9 and -1e-9 <= u <= 1 + 1e-9: out[c] = (s, u)
         return out
     lerp = lambda a, b, u: a + u * (b - a)
-    lastrun = [None] * W; lastdepth = [1e30] * W
+    lastrun = [None] * W; lastdepth = [1e30] * W; CR = []
     tb = fmt["tb"][z0]; o = 0; stack = []                       # stack[d]: the window at depth d: {c: (top, bot)}
     full = {c: (0.0, float(H)) for c in range(W)}
     while o < len(tb):
@@ -365,14 +372,21 @@ def render_bytes(fmt, z0, x, y, ang, eye):
                     a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                     yl = Y(bc, s)
-                    if top <= yl < bot and c % 2 == 0 and bc > ff: img[min(H - 1, int(round(yl))), c] = True
+                    if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))   # (seen from above: white on white)
                 if bf > ff:
                     a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
-                    if top <= yl < bot and c % 2 == 0: img[min(H - 1, int(round(yl))), c] = True
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
+                    yl = Y(bf, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if bc > fc:                                             # the ceiling steps up: black on black
+                    yl = Y(fc, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
         o += 6 + 2 * n
+    for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):
         if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
             col = img[:, c] & img[:, c - 1]; img[col, c] = False
@@ -491,7 +505,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
     fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
     Y = lambda h, d: H / 2 + F * (eye - h) / d
     lerp = lambda a, b, u: a + u * (b - a)
-    lastrun = [None] * W
+    lastrun = [None] * W; CR = []
     if stats is not None: stats.update(zones=0, sides=0, columns=0, depth=0)
     def side(g):
         b = sb[SIDE_BYTES * g:SIDE_BYTES * (g + 1)]
@@ -528,17 +542,24 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                     a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                     yl = Y(bc, s)
-                    if top <= yl < bot and c % 2 == 0 and bc > ff: img[min(H - 1, int(round(yl))), c] = True
+                    if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))   # (seen from above: white on white)
                 if bf > ff:
                     a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
-                    if top <= yl < bot and c % 2 == 0: img[min(H - 1, int(round(yl))), c] = True
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
+                    yl = Y(bf, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if bc > fc:                                             # the ceiling steps up: black on black
+                    yl = Y(fc, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
                 tp, bt = max(top, Y(min(fc, bc), s)), min(bot, Y(max(ff, bf), s))
                 if bt > tp: nw[c] = (tp, bt)
             if far != 0xFF and nw: walk(far, nw, depth + 1)
     walk(z0, {c: (0.0, float(H)) for c in range(W)}, 0)
+    for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):
         if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
             col = img[:, c] & img[:, c - 1]; img[col, c] = False

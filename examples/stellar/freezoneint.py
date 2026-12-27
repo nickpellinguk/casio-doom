@@ -18,8 +18,10 @@ Integers throughout:
     a line's y there: Ya + ((Yb - Ya)(16 k + 8 - Xa) + (Xb - Xa) / 2) // (Xb - Xa);
   - windows per column (top, bottom) in 1/16 pixel; a run of rows [a, b) is filled from (a + 8) >> 4
     to (b + 8) >> 4; a dot at a y goes in row (y + 8) >> 4.
-The order of drawing doesn't change the picture (pixels are owned once); corner lines and dot rows are
-freezone.py's.
+The order of drawing doesn't change the picture (pixels are owned once). Creases flip every other pixel of
+an edge's row, after drawing, where like meets like: a floor stepping down and a ceiling stepping up always;
+a step's top edge when the eye is at or below it, a lintel's edge when at or above it (y against row 32).
+Corner lines are freezone.py's.
 """
 import math
 import numpy as np
@@ -36,7 +38,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
     """px, py, E: 1/16 unit; a: 1/1024 turn. True: a white pixel."""
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
     sn, cs = SIN[a % NA], SIN[(a + NA // 4) % NA]
-    img = np.zeros((H, W), bool); lastrun = [None] * W
+    img = np.zeros((H, W), bool); lastrun = [None] * W; CR = []
     vcache = {}
     if stats is not None: stats.update(zones=0, sides=0, columns=0, vertices=0, clips=0, divides=0)
 
@@ -107,17 +109,22 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
                 if ybc > yc:                                            # the far ceiling lower: a lintel face
                     a_, b_ = max(top, yc), min(bot, min(ybc, yf))
                     if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, k] = True
-                    if top <= ybc < bot and k % 2 == 0 and ybc < yf: img[min(H - 1, (ybc + 8) >> 4), k] = True
+                    if top <= ybc < bot and k % 2 == 0 and ybc < yf and ybc >= 512: CR.append((ybc, k))   # (seen from above)
                 if ybf < yf:                                            # the far floor higher: a step face
                     a_, b_ = max(top, max(ybf, yc)), min(bot, yf)
                     if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, k] = True
                 elif ybf > yf:                                          # a step down: its edge
-                    if top <= yf < bot and k % 2 == 0: img[min(H - 1, (yf + 8) >> 4), k] = True
+                    if top <= yf < bot and k % 2 == 0: CR.append((yf, k))
+                if ybf < yf and ybf > yc and ybf <= 512:                # a step's top edge, seen from below: white on white
+                    if top <= ybf < bot and k % 2 == 0: CR.append((ybf, k))
+                if ybc < yc:                                            # the ceiling steps up: black on black
+                    if top <= yc < bot and k % 2 == 0: CR.append((yc, k))
                 tp, bt = max(top, max(yc, ybc)), min(bot, min(yf, ybf))
                 if bt > tp: nw[k] = (tp, bt)
             if far != 0xFF and nw: walk(far, nw)
 
     walk(z0, {k: (0, 16 * H) for k in range(W)})
+    for y_, k in CR: img[min(H - 1, (y_ + 8) >> 4), k] ^= True        # creases: flip the edge's row
     for k in range(1, W):
         if lastrun[k] not in (None, 0xFFFF) and lastrun[k - 1] not in (None, 0xFFFF) and lastrun[k] != lastrun[k - 1]:
             col = img[:, k] & img[:, k - 1]; img[col, k] = False
