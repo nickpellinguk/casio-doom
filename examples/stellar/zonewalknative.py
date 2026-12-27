@@ -697,8 +697,6 @@ def emit_frame_start(a):
         for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
     a.ldw(2, Z.VDN - 1)
     for _ in range((len(Z.VERTS) + 7) // 8): a.stm(0x48, 0x4F, ireg=2)
-    a.ldw(2, Z.YT - 1)
-    for _ in range(16): a.stm(0x48, 0x4F, ireg=2)
     a.ldw(2, VAL - 1)
     for _ in range(6): a.stm(0x48, 0x4F, ireg=2)
     a.ldw(2, POOLN - 1); a.stm(0x48, 0x48, ireg=2)
