@@ -204,19 +204,18 @@ def build(name="rom-zoneplay", keys=None, s0=None):
     f = Asm(CODE6); h = Asm(HYBC); emit_walk(a, o=f, w=h)
     b = Asm(CODE2); B.emit_subs(b); fl = Asm(FLC); emit_floor(fl)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
-    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2); y = Asm(Z.YSHT); Z.emit_ysh(y)
+    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2)
     c = Asm(CODE3); SN.emit_arith(c)
-    for x in (b, c, d, e, f, g, g2, y, h, fl): a.labels.update(x.labels)
-    for x in (b, c, d, e, f, g, g2, y, h, fl): x.labels.update(a.labels)
+    for x in (b, c, d, e, f, g, g2, h, fl): a.labels.update(x.labels)
+    for x in (b, c, d, e, f, g, g2, h, fl): x.labels.update(a.labels)
     code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
     g.assemble(); Z.cell_table(g, a.labels); code7 = bytes(g.buf)
     code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= PLT
-    y.assemble(); Z.yq_table(y, a.labels); code9 = bytes(y.buf)
     codefl = fl.assemble(); assert FLC + len(codefl) <= 0x8400, hex(FLC + len(codefl))
     codeh = h.assemble(); assert HYBC + len(codeh) <= 0x9FD0 and CODE6 + len(code6) <= TCR
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     blobs = [(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (Z.CELLS, code7),
-             (Z.CELLS2, code8), (Z.YSHT, code9), (HYBC, codeh), (FLC, codefl), (CELLZ, CZ), (ZK, ZKB), (DIRT, DT), (SN.QSQ, SN.qsq_bytes())]
+             (Z.CELLS2, code8), (HYBC, codeh), (FLC, codefl), (CELLZ, CZ), (ZK, ZKB), (DIRT, DT), (SN.QSQ, SN.qsq_bytes())]
     if keys is not None: assert len(keys) < 200; blobs.append((KEYT, bytes(keys) + b"\xff"))
     dst = ZN.make_rom(blobs + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records()
                       + hybrid_tables(), name)

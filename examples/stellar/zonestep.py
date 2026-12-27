@@ -143,16 +143,11 @@ def clean_cz(c, z):
 
 
 def vertex_cz(c, z):
-    """A camera-space point (clean, or on the clip planes) -> log z, X, S as EXP's 9-bit mantissa and a shift
-    straight from its log (no EXP): S = (256 + SM) 2^(i - 8), SM = EXPM[f] - 256, SN = 18 - i."""
+    """A camera-space point (clean, or on the clip planes) -> log z, X, and LY = L_S - log z - 2304: a height's
+    y is EXP(LOG |eye - h| + LY), halved and rounded (yq)."""
     lz = M.LOG(z)
     xv = M.EXP(M.LOG(abs(c)) - lz + M.LX) if c else 0
-    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, t=0, **s_parts(L_S - lz))
-
-
-def s_parts(L):
-    i, f = L >> 8, L & 255
-    return dict(SM=M.EXPM[f] - 256, SN=18 - i)
+    return dict(c=c, z=z, clean=True, lz=lz, X=M.X0 - xv if c < 0 else M.X0 + xv, t=0, LY=L_S - lz - 2304)
 
 
 def vertex_of(tabs, E):
@@ -203,8 +198,9 @@ def yq(v, eyh, h, h1=None):
     end's height moves by its t)."""
     op("height_calc")
     if v["t"] and h1 is not None and h1 != h: h = lerp8(h, h1 - h, v["t"]); op("height_clip")
-    e, n = eyh - h, v["SN"]
-    y = min(YQ, (((256 + v["SM"]) * abs(e)) + (1 << (n - 1))) >> n)          # (256 |e|: a byte move)
+    e = eyh - h
+    if e == 0: return 128
+    y = min(YQ, (M.EXP(M.LOG(abs(e)) + v["LY"]) + 1) >> 1)               # y = S |e| / 1024, S = 491520 / z, by logs
     return 128 - y if e < 0 else 128 + y
 
 
@@ -242,14 +238,9 @@ def render(px, pz, a, eyh, SEC, stats=None):
         if g not in proj: proj[g] = project_side(tabs, g, vertex)
         return proj[g]
 
-    YC = {}                                       # a clean vertex's y per height (zonestepnative.py: 4 slots, enough)
-
     def y8(p, k, h, h1=None):
         op("height")
-        if not p["clean"]: return yq(p["V"][k], eyh, h, h1)
-        key = (id(p["V"][k]), h)
-        if key not in YC: YC[key] = yq(p["V"][k], eyh, h, h1)
-        return YC[key]
+        return yq(p["V"][k], eyh, h, h1)
 
     def col(Xv): return (Xv + 8) >> 4
 

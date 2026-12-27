@@ -41,7 +41,7 @@ JOBS, OUT = 0x8100, 0x4000                        # (test) ROM jobs; RAM output
 HE = 0x5970                                       # RAM: per height e = eye - h (2 bytes each; HEB, once a frame)
 HT = 0x15C0                                       # ROM: the heights (2 bytes each)
 VDN = 0x5E80                                      # RAM: per vertex id, 1 once it is projected this frame ($5F00: the bitmap's dummy page)
-VYC, VYC2 = 0x5C00, 0x5300                        # RAM: per vertex id 8 bytes each: two (height index, y) slots, index $FF empty
+HL = 0x5C00                                       # RAM: per height e = eye - h, LOG |e| ($C000: e = 0) (4 bytes each; HEB, once a frame)
 CAB = 0x5B40                                      # RAM: the side's edges' columns (ESIDE)
 
 VERTS = sorted({e for sp in F.SIDEP for e in sp[2:4]})
@@ -50,7 +50,7 @@ VID = {v: k for k, v in enumerate(VERTS)}
 
 def vtables():
     assert len(VERTS) <= 128
-    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and VYC + len(VERTS) * 8 <= VDN and VDN + len(VERTS) <= 0x5F00 and len(VERTS) * 8 <= VREC - 1 - VYC2
+    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and VDN + len(VERTS) <= 0x5F00 and HL & 0xFF == 0 and len(M.HEIGHTS) <= 64
     return [(VIJ, bytes(b for i, j in VERTS for b in (8 * i, 8 * j))),
             (HT, bytes(b for h in M.HEIGHTS for b in (h & 255, h >> 8)))]
 
@@ -91,58 +91,27 @@ def sar2(a, dst, src):                            # bank-0 pair dst = src >> 2 (
     a.movrr0(dst, 0x40); a.movrr0(dst + 1, 0x41)
 
 
-def vyc_ptr(a, v):                                # I0 = VYC + 8 (bank-1 v). (Uses bank-1 $57, bank-0 $1D.)
-    b1(a, 0x57, v); a.shl(0x57, 3); a.movrr0(0x38, 0x57)
-    b1(a, 0x57, v); a.shr(0x57, 5); a.sb(0x57, (-(VYC >> 8)) & 0xFF); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
-
-
 def emit_yqc(a):
-    """YQC: record bank-1 $6E:$6F, its vertex id bank-1 $60 ($FF: none, so no cache), height indices bank-1
-    $6C (h), $6D (h1) -> bank-0 $24:$25 = y. YQE0, YQE1: the same for a side's end 0 (record $68, h $64, h1 $65,
-    vertex $70), end 1 ($6A, $65, $64, $71). A vertex's y per height: 4 slots (two in VYC, two in VYC2), filled
-    in order (VTX1 empties them once a frame), so the first empty slot ends the search: a miss, stored there
-    (all full: the last). (YQ keeps bank-0 $2D..$2F: the slot's pointer.)"""
-    def gen(name, rp, h, h1, v):
+    """YQC: record bank-1 $6E:$6F, height indices bank-1 $6C (h), $6D (h1) -> bank-0 $24:$25 = y (YQ). YQE0,
+    YQE1: the same for a side's end 0 (record $68, h $64, h1 $65), end 1 ($6A, $65, $64). e, LOG |e| from HL[h];
+    h1 to bank-0 $2D (a clipped end's other height)."""
+    def gen(name, rp, h, h1):
         a.label(name)
-        nc = L("qn")
-        b1(a, 0x57, v); a.xr(0x57, 0xFF); a.jmp(nc, cc="NZ", neg=True)
-        vyc_ptr(a, v)
-        stubs = []
-        for s_, (tb, k) in enumerate(((0, 0), (0, 3), (1, 0), (1, 3))):
-            if s_ == 2: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)                # the second table
-            nx, ms = L("qs"), L("qm")
-            a.ld_io(0x1C, 0, k); b1(a, 0x57, h); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ")
-            a.ld_io(0x24, 0, k + 1); a.ld_io(0x25, 0, k + 2); a.rtn()
-            a.label(nx)
-            if s_ < 3: test8(a, 0x1C, 0x80); a.jmp(ms, cc="NZ")                       # empty: a miss, here
-            stubs.append((ms, k))
-        for s_, (ms, k) in enumerate(reversed(stubs)):                                 # (all full: the last, falling through)
-            if s_: a.label(ms)
-            a.movrr(0x57, 0x38); a.movrr0(0x2D, 0x57); a.movrr0(0x2E, 0x78)            # keep the slot's pointer
-            yq_args(); a.cal("YQ")
-            a.movrr(0x57, 0x2D); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x2E)
-            b1(a, 0x57, h); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, k); a.st_io(0x24, 0, k + 1); a.st_io(0x25, 0, k + 2); a.rtn()
-        a.label(nc); yq_args(); a.jmp("YQ")
-    def yq_args_for(rp, h, h1):
-        def f():
-            if rp != 0x6E: b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1)
-            for i, r in ((h, 0x20), (h1, 0x22)):                                        # e, e1 from HE
-                b1(a, 0x57, i); a.shl(0x57, 1); a.sb(0x57, (-(HE & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HE >> 8)
-                a.ldm(r, r + 1, ireg=0, bank1=False)
-        return f
-    for name, rp, h, h1, v in (("YQC", 0x6E, 0x6C, 0x6D, 0x60), ("YQE0", 0x68, 0x64, 0x65, 0x70), ("YQE1", 0x6A, 0x65, 0x64, 0x71)):
-        yq_args = yq_args_for(rp, h, h1); gen(name, rp, h, h1, v)
+        if rp != 0x6E: b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1)
+        b1(a, 0x57, h1); a.movrr0(0x2D, 0x57)
+        b1(a, 0x57, h); a.shl(0x57, 2); a.movrr0(0x38, 0x57); a.ld(0x78, HL >> 8); a.ldm(0x20, 0x23, ireg=0, bank1=False)
+        a.jmp("YQ")
+    for name, rp, h, h1 in (("YQC", 0x6E, 0x6C, 0x6D), ("YQE0", 0x68, 0x64, 0x65), ("YQE1", 0x6A, 0x65, 0x64)):
+        gen(name, rp, h, h1)
 
 
 def emit_vtx(a):
     """VTX: vertex bank-1 $5F -> its record. VCZ: c (bank-1 $49, $4A), z ($4D, $4E), I2 = a record - 1 ->
     the record (clean). Both keep $64..$77, I1."""
-    a.label("VTX1")                                                              # once a frame: VTX, the y cache emptied
+    a.label("VTX1")                                                              # once a frame: VTX
     b1(a, 0x57, 0x5F); a.sb(0x57, (-(VDN & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, VDN >> 8); a.ld_io(0x1C, 0, 0)
     dn = L("v1"); test8(a, 0x1C); a.jmp(dn, cc="NZ")
     a.ld0(0x1C, 1); a.st_io(0x1C, 0, 0)
-    vyc_ptr(a, 0x5F); a.ld0(0x1C, 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
-    a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
     a.jmp("VTX")
     a.label(dn); a.rtn()
     a.label("VTX")
@@ -189,12 +158,8 @@ def emit_vtx(a):
     ng = L("vx"); a.bit_i(0x4A, 0x80); a.jmp(ng, cc="NZ", neg=True); a.addm(0x40, 0x00, 2); a.jmp(z0)
     a.label(ng); a.subm(0x40, 0x00, 2)
     a.label(z0); a.movrr0(0x04, 0x40); a.movrr0(0x05, 0x41); st(0x04, 5); st(0x05, 6)
-    # S as EXP's mantissa (EXPM byte) and shift 18 - int, straight from its log
-    a.movrr0(0x02, 0x52); a.ldw(0, N.EXPM); a.ld_ro(0x58, 0x02)
-    a.ld(0x57, 18); a.movrr0(0x1C, 0x53); a.subrr(0x57, 0x1C); a.movrr0(0x04, 0x58); st(0x04, 7)
-    zs = L("vs"); a.sb(0x57, 1); a.movrr0(0x02, 0x57); a.an(0x57, 0xF0); a.ld(0x57, (YSL + 16) & 0xFF); a.jmp(zs, cc="NZ")   # n - 1 past 15: YSZ
-    a.ldw(0, YSL); a.ld_ro(0x57, 0x02)
-    a.label(zs); a.movrr0(0x05, 0x57); st(0x05, 8)                              # +8: YQ's shift entry (YSL; or YSZ's)
+    # LY = L_S - lz - 2304 at +7, +8 (YQ)
+    a.sb(0x53, 9); a.movrr0(0x04, 0x52); a.movrr0(0x05, 0x53); st(0x04, 7); st(0x05, 8)
     # the column (X + 8) >> 4 (signed) at +13, +14: once a vertex, not per side end (SPROJ)
     a.ld0(0x00, 8); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2)
     ps = L("vc"); a.didm(0x41, 0x40); a.bit_i(0x41, 0x08); a.jmp(ps, cc="NZ"); a.sb(0x41, 0x10)
@@ -221,73 +186,36 @@ def emit_lrp(a):
 
 
 def emit_yq(a):
-    """YQ: record at bank-1 $6E:$6F, e = eye - h bank-0 $20:$21, e1 $22:$23 (HE) -> bank-0 $24:$25 = y = 128 +-
-    min(YQ, round(P >> n)), P = (256 + SM) |e|: one MUL88 (SM e0), |e| >> 8 (0..4) adds of SM << 8, a byte move;
-    e first moved by t (LRP: lerp8 rounds toward 0, so eye - lerp8(h, d, t) = lerp8(e, -d, t)). (Uses bank 0
-    $00..$2C, bank 1 $40..$5F, I0.)"""
+    """YQ: record at bank-1 $6E:$6F, e = eye - h bank-0 $20:$21, LOG |e| $22:$23 (HL), h1's index $2D -> bank-0
+    $24:$25 = y = 128 +- min(YQ, (EXP(L) + 1) >> 1), L = LOG |e| + LY: L < 0, y = 128; L >= $0F00 (where the
+    rounded EXP passes YQ), the clamp. A clipped end's e first moved by t (LRP: lerp8 rounds toward 0, so
+    eye - lerp8(h, d, t) = lerp8(e, -d, t), d = e1 - e) and its log taken. (Uses bank 0 $00..$2D, bank 1
+    $40..$5F, I0.)"""
     emit_lrp(a); a.label("YQ")
     set_ireg(a, 0, 0x6E, 0x6F); a.ld_io(0x0E, 0, 11); a.ld_io(0x2A, 0, 7); a.ld_io(0x2B, 0, 8)
-    dn = L("yd")
+    dn, nz, gl = L("yd"), L("yz"), L("yg")
     test8(a, 0x0E); a.jmp(dn, cc="NZ", neg=True)
-    mov16(a, 0x10, 0x22); sub16(a, 0x10, 0x20); mov16(a, 0x0C, 0x20); a.cal("LRP"); mov16(a, 0x20, 0x0C)
+    a.movrr(0x57, 0x2D); a.shl(0x57, 2); a.movrr0(0x38, 0x57); a.ld(0x78, HL >> 8); a.ldm(0x10, 0x11, ireg=0, bank1=False)
+    sub16(a, 0x10, 0x20); mov16(a, 0x0C, 0x20); a.cal("LRP"); mov16(a, 0x20, 0x0C)
+    test8(a, 0x20); a.jmp(nz, cc="NZ"); test8(a, 0x21); a.jmp(nz, cc="NZ")
+    a.ld0(0x24, 128); a.ld0(0x25, 0); a.rtn()                                    # e = 0
+    a.label(nz); mov16(a, 0x00, 0x20)
+    test8(a, 0x01, 0x80); a.jmp(gl, cc="NZ", neg=True); neg16(a, 0x00)
+    a.label(gl); a.cal("LOG"); mov16(a, 0x22, 0x02)
     a.label(dn)
-    mov16(a, 0x10, 0x20); a.ld0(0x2C, 0)
-    ps = L("ys"); test8(a, 0x11, 0x80); a.jmp(ps, cc="NZ", neg=True); neg16(a, 0x10); a.ld0(0x2C, 1)
-    a.label(ps)
-    # P ($50..$53) = SM e0 + (SM e1 + e) << 8
-    a.movrr(0x5C, 0x2A); a.movrr(0x5D, 0x10); a.cal("MUL88"); b1(a, 0x50, 0x5E); b1(a, 0x51, 0x5F); a.ld(0x52, 0); a.ld(0x53, 0)
-    a.ld0(0x18, 0); a.movrr(0x57, 0x2A); a.movrr0(0x19, 0x57); a.ld0(0x1A, 0); a.ld0(0x1B, 0)   # + (SM e1) << 8: e1 adds
-    ml, md = L("ym"), L("yM"); a.movrr(0x40, 0x11); a.an(0x40, 0xFF); a.jmp(md, cc="NZ", neg=True)
-    a.label(ml); a.addm(0x50, 0x18, 4); a.sb(0x40, 1); a.jmp(ml, cc="NZ")
-    a.label(md)
-    a.movrr(0x40, 0x10); a.movrr0(0x19, 0x40); a.movrr(0x40, 0x11); a.movrr0(0x1A, 0x40); a.addm(0x50, 0x18, 4)
-    # >> (n - 1), + 1, >> 1: n - 1 < 16 by its bits (a byte move, a nibble shift, two rotates, one)
-    # (P < 2^19: $50..$52, $53 = 0) a straight sequence per n - 1 (YSH: YSHT's entries)
-    a.ld(0x5C, YSHT >> 8); a.ijmp(0x2B, 0x5C)                                   # (the record's +8: VTX)
-    a.label("YQr")
-    rd = L("yr"); a.sb(0x50, 0xFF); a.jmp(rd, cc="C"); a.sb(0x51, 0xFF); a.jmp(rd, cc="C"); a.sb(0x52, 0xFF)   # + 1
-    a.label(rd); a.clc(); a.rodm(0x52, 0x50)
-    # at most YQ
-    ok, cap = L("yo"), L("yc")
-    b1(a, 0x57, 0x53); a.an(0x57, 0xFF); a.jmp(cap, cc="NZ"); b1(a, 0x57, 0x52); a.an(0x57, 0xFF); a.jmp(cap, cc="NZ")
-    b1(a, 0x57, 0x51); a.an(0x57, 0xC0); a.jmp(ok, cc="NZ", neg=True)
-    a.label(cap); a.ld(0x50, S.YQ & 255); a.ld(0x51, S.YQ >> 8)
-    a.label(ok); a.label("YQo")
-    a.movrr0(0x04, 0x50); a.movrr0(0x05, 0x51); a.ld(0x44, 128); a.ld(0x45, 0)
-    ng = L("yn"); test8(a, 0x2C); a.jmp(ng, cc="NZ"); a.addm(0x44, 0x04, 2); a.jmp(ng + "d")
+    z0, cap, rd, ok, ng = L("y0"), L("yc"), L("yr"), L("yo"), L("yn")
+    a.movrr(0x42, 0x22); a.movrr(0x43, 0x23); a.addm(0x42, 0x2A, 2)              # L
+    a.bit_i(0x43, 0x80); a.jmp(z0, cc="NZ", neg=True)
+    b1(a, 0x57, 0x43); a.sb(0x57, 0x0F); a.jmp(cap, cc="C", neg=True)
+    a.movrr0(0x02, 0x42); a.movrr0(0x03, 0x43); a.cal("EXP")
+    a.sb(0x58, 0xFF); a.jmp(rd, cc="C"); a.sb(0x59, 0xFF)                        # + 1, >> 1
+    a.label(rd); a.clc(); a.rodm(0x59, 0x58)
+    a.label(ok); a.movrr0(0x04, 0x58); a.movrr0(0x05, 0x59); a.ld(0x44, 128); a.ld(0x45, 0)
+    test8(a, 0x21, 0x80); a.jmp(ng, cc="NZ"); a.addm(0x44, 0x04, 2); a.jmp(ng + "d")
     a.label(ng); a.subm(0x44, 0x04, 2)
     a.label(ng + "d"); a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45); a.rtn()
-
-
-YSL = 0xAF00                                       # ROM: per n - 1 (0..15) the low byte of its YSH entry
-YSHT = 0xAF00                                       # ROM: YQ's shift entries, then YSH
-
-
-def emit_ysh(a):
-    """YSH: $50..$52 >> s for s = 0..15, each straight: left rotates first, byte moves, a nibble, right rotates
-    (3 = left, nibble; 6, 7 = left(s), byte); back to YQr. YSHT: 16 entries (lo, hi), filled by yq_table."""
-    a.label("YSHT"); a.raw(*([0] * 16))
-    a.label("YSZ"); a.ld(0x50, 0); a.ld(0x51, 0); a.jmp("YQo")                  # (n > 16: 0)
-    R = lambda: (a.clc(), a.rodm(0x52, 0x50)); Lf = lambda: (a.clc(), a.roum(0x50, 0x52))
-    N = lambda: a.didm(0x52, 0x50); B = lambda: (b1(a, 0x50, 0x51), b1(a, 0x51, 0x52), a.ld(0x52, 0))
-    for sh in range(8, 16): a.label(f"YS{sh}"); B(); a.jmp(f"YS{sh - 8}")          # (a byte, then the rest)
-    for r in (0, 4, 1, 3, 5, 2, 7, 6):                                            # (shortest first: the entries in one page)
-        a.label(f"YS{r}")
-        nl, nb, nn, nr = {0: (0, 0, 0, 0), 1: (0, 0, 0, 1), 2: (0, 0, 0, 2), 3: (1, 0, 1, 0), 4: (0, 0, 1, 0),
-                          5: (0, 0, 1, 1), 6: (2, 1, 0, 0), 7: (1, 1, 0, 0)}[r]
-        for _ in range(nl): Lf()
-        for _ in range(nb): B()
-        for _ in range(nn): N()
-        for _ in range(nr): R()
-        a.jmp("YQr")
-
-
-def yq_table(c, labels):
-    t = labels["YSHT"] - c.org; assert labels["YSHT"] == YSHT == YSL and YSHT & 0xFF == 0
-    assert all(labels[k] >> 8 == YSHT >> 8 for k in ["YSZ"] + [f"YS{sh}" for sh in range(16)]), "YSH past a page"
-    assert labels["YSZ"] == YSL + 16                                              # (VTX's byte for n - 1 past 15)
-    for sh in range(16): c.buf[t + sh] = labels[f"YS{sh}"] & 0xFF
-
+    a.label(cap); a.ld(0x58, S.YQ & 255); a.ld(0x59, S.YQ >> 8); a.jmp(ok)
+    a.label(z0); a.ld0(0x24, 128); a.ld0(0x25, 0); a.rtn()
 
 def emit_cdv(a):
     """CDV: bank-1 $40:$41 P, bank-0 $18:$19 D (0 < P <= D) -> bank-0 $10:$11 = ceil(256 P / D) (0..256):
@@ -304,11 +232,16 @@ def emit_cdv(a):
 
 
 def emit_heb(a):
-    """HEB: HE[i] = eye - HT[i] for every height (once a frame, before the walk)."""
-    a.label("HEB"); lp = L("hb")
-    a.ldw(1, HT); a.ldw(2, HE - 1); a.ld(0x44, len(M.HEIGHTS))
+    """HEB: HL[i] = (eye - HT[i], LOG of its size; $C000 for 0) for every height (once a frame, before the walk)."""
+    a.label("HEB"); lp, nz, gl, st_ = L("hb"), L("hz"), L("hg"), L("hs")
+    a.ldw(1, HT); a.ldw(2, HL - 1); a.ld(0x44, len(M.HEIGHTS))
     a.label(lp); a.ldm(0x02, 0x03, ireg=1, bank1=False); a.movrr(0x42, EYH); a.movrr(0x43, EYH + 1); a.subm(0x42, 0x02, 2)
-    a.stm(0x42, 0x43, ireg=2, bank1=True); a.sb(0x44, 1); a.jmp(lp, cc="NZ"); a.rtn()
+    a.stm(0x42, 0x43, ireg=2, bank1=True); a.movrr0(0x00, 0x42); a.movrr0(0x01, 0x43)
+    test8(a, 0x00); a.jmp(nz, cc="NZ"); test8(a, 0x01); a.jmp(nz, cc="NZ")
+    a.ld0(0x02, 0); a.ld0(0x03, 0xC0); a.jmp(st_)
+    a.label(nz); test8(a, 0x01, 0x80); a.jmp(gl, cc="NZ", neg=True); neg16(a, 0x00)
+    a.label(gl); a.cal("LOG")
+    a.label(st_); a.stm(0x02, 0x03, ireg=2, bank1=False); a.sb(0x44, 1); a.jmp(lp, cc="NZ"); a.rtn()
 
 
 def emit_clip(a):
@@ -762,12 +695,12 @@ def build(pose, jobs, name="rom-zonestepv"):
     emit_jobs(a)
     a.label("B"); a.jmp("B")
     emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); emit_heb(a); emit_cdv(a); SN.emit_arith(a)
-    b = Asm(CODE2); B.emit_subs(b); y = Asm(YSHT); emit_ysh(y)
+    b = Asm(CODE2); B.emit_subs(b)
     a.labels.update(b.labels); a.labels.update(y.labels); b.labels.update(a.labels); y.labels.update(a.labels)
-    code, code2 = a.assemble(), b.assemble(); y.assemble(); yq_table(y, a.labels)
+    code, code2 = a.assemble(), b.assemble()
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     assert JOBS + len(jobs) <= 0xA000
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (YSHT, bytes(y.buf)), (POSE, ZN.pose_bytes([pose])), (JOBS, jobs), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (POSE, ZN.pose_bytes([pose])), (JOBS, jobs), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + vtables(), name)
     return dst, a.labels, len(code)
 
