@@ -6,13 +6,15 @@ Windows are column spans in RAM: x0, x1, then per column (top, bottom) in quarte
 its parent's (OPEN) and stored after it, so a path's windows sit one after another.
 A side (PROJ, zonestepnative.py's vertices, clipping and ESIDE) draws:
   - faces: two edges (EY: their ends' y; EDGE into the column buffer EB, top and bottom), then per column
-    lo = max(top, window top), hi = min(bottom, window bottom), toggles at both when lo < hi (FACE);
-  - creases: one edge, per column a dot (two toggles) where window top <= y <= bottom (CREASE);
-  - corners: at a true end's column X >> 4, per owner pair the window-clamped span's two toggles.
+    lo = max(top, window top), hi = min(bottom, window bottom), its span when lo < hi (FACE);
+  - creases: one edge, per column a dot's row where window top <= y <= bottom (CREASE);
+  - corners: at a true end's column X >> 4, per owner pair the window-clamped span (at that column and the next).
 The walk (a hybrid): the camera's zone from stored lists (its sides, its openings walked into: each with a mask of
 the view sectors that keep it); beyond, each zone's sides at run time, back-facing ones skipped (FACING).
 An opening: its camera test, else its quad cut to the parent window (empty: not walked into).
-Toggles: the byte y's bitmap page and bit (TPG, TBT), XOR into the bitmap (the fill as zonescreennative.py's).
+Toggles run along the rows: a toggle flips the colour from its column on. Each face, crease or corner toggles the
+rows where its span differs from its last column's (RT: a row range XORed into a column; BT: one row); the fill is
+then a byte XOR from column to column, 8 columns at a time, straight to the LCD.
 
     python3 examples/stellar/zonewalknative.py       # the walk's poses: the toggle bitmap against zonestep.py
     RAMPS=1 python3 examples/stellar/zonewalknative.py walk  # the looping walk ROM (out/rom-zoneramps), frame 0's cycles, the LCD checked
@@ -35,8 +37,8 @@ from zonestepnative import VREC, TRA, TRB, CAB, VID
 CODE3, CODE4, CODE5, CODE6 = 0xB140, 0xB5A0, 0x8010, 0xAA00                                   # ROM: free past the kept firmware at $B120..$B13F
 from zonescreenbyte import SIDEP
 
-TCR = 0xAE00                                      # ROM: per crease dot's y (a multiple of 4): its bit(s) in its page, the next page's bit, the page
-TPG, TBT = 0x1600, 0x1700                         # ROM: per byte y, its toggle row's bitmap page and bit (row 64: dummy)
+TCR = 0xAE00                                      # ROM: (the end of CODE6's room)
+TPG, TBT = 0x1600, 0x1700                         # ROM: per byte y its row; per row its in-byte suffix bits (+ $80: per byte index its page)
 POSK = 0x9580                                     # ROM (the hybrid walk): per side its facing key (FACING)
 FARS, ZLT, SBT = 0x9600, 0x9700, 0x97E0   # ROM: per side its far zone ($1F: not an opening) | $80 on
                                                   # z | $40 when its inside is below its plane, and (+ $80) the
@@ -67,18 +69,13 @@ HDR = 15                                          # side record: id0, id1, ax, 5
 
 
 def tog_tables():
-    rows = [min((v + 2) >> 2, 64) for v in range(256)]
-    pg = bytes(ZN.BM + (r >> 3) if r < 64 else ZN.DUMMY for r in rows)
-    bt = bytes(((0x8 >> (r % 4)) << (4 * ((r % 8) // 4))) if r < 64 else 1 for r in rows)
-    cr = bytearray(256)
-    for v in range(0, 256, 4):
-        r = rows[v]; m = bt[v]; q = 0
-        if v != 0xFC:
-            r2 = rows[v + 4]
-            if pg[v + 4] == pg[v]: m |= bt[v + 4]
-            else: q = bt[v + 4]; assert pg[v + 4] == pg[v] + 1
-        cr[v:v + 3] = bytes([m, q, pg[v]])
-    return [(TPG, pg), (TBT, bt), (TCR, bytes(cr))]
+    """Row toggles (a toggle flips the colour from its column on, along its row): per byte y its row (y + 2) >> 2
+    (64: off the bottom); per row r the bits of rows r.. in r's byte (64: 0), and (+ $80) r's page (64: BM + 8, not written)."""
+    rows = bytes(min((v + 2) >> 2, 64) for v in range(256))
+    lcd = [(0x8 >> (w % 4)) << (4 * (w // 4)) for w in range(8)]
+    suf = bytes(sum(lcd[w] for w in range(r & 7, 8)) if r < 64 else 0 for r in range(65))
+    pgr = bytes(ZN.BM + (r >> 3) for r in range(65))
+    return [(TPG, rows), (TBT, suf), (TBT + 0x80, pgr)]
 
 
 def hybrid():
@@ -210,9 +207,33 @@ def emit_walk(a, o=None, w=None):
         a.ld(dst, 0xFF)
         a.label(k + "d")
 
-    def tog(v, c=0x74):                          # toggle row(y = bank-1 v) at column bank-1 c. (Uses I0, bank-0 $06, $1C, bank-1 $5E.)
-        a.movrr0(0x06, v); a.ldw(0, TBT); a.ld_ro(0x5E, 0x06, ireg=0); a.ldw(0, TPG); a.ld_ro(0x78, 0x06, ireg=0)
-        a.movrr0(0x38, c); a.ld_io(0x1C, 0, 0); a.xorrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
+    # RT: rows row(y bank-1 $58) .. row(y $59) (either order; none when equal) toggled at column bank-1 $74. BT: row bank-1
+    # $58 toggled at $74. (Use I0, bank-0 $06, $07, $1C, bank-1 $57, $5A..$5F.)
+    a.label("RT")
+    a.ldw(0, TPG); a.movrr0(0x06, 0x58); a.ld_ro(0x5A, 0x06, ireg=0); a.movrr0(0x06, 0x59); a.ld_ro(0x5B, 0x06, ireg=0)
+    a.label("RTR")                                                                  # (rows given: $5A, $5B)
+    ok, df, lp, ls = L("ro"), L("rd"), L("rl"), L("rs")
+    a.movrr0(0x1C, 0x5B); b1(a, 0x57, 0x5A); a.subrr(0x57, 0x1C); a.jmp("RT_x", cc="NZ", neg=True); a.jmp(ok, cc="C")
+    b1(a, 0x57, 0x5A); b1(a, 0x5A, 0x5B); b1(a, 0x5B, 0x57)
+    a.label(ok)                                                                     # rows a = $5A < b = $5B
+    a.ldw(0, TBT); a.movrr0(0x06, 0x5A); a.ld_ro(0x5C, 0x06, ireg=0); a.movrr0(0x07, 0x5B); a.ld_ro(0x5D, 0x07, ireg=0)
+    a.ldw(0, TBT + 0x80); a.ld_ro(0x5E, 0x06, ireg=0); a.ld_ro(0x5F, 0x07, ireg=0)  # their pages
+    a.movrr0(0x38, 0x74); b1(a, 0x78, 0x5E)                                          # I0: a's byte
+    def xm(m):                                   # [I0] ^= bank-1 m
+        a.movrr0(0x1C, m); a.ld_dec(0x57, 0); a.xorrr(0x57, 0x1C); a.st_inc(0x57, 0)
+    a.movrr0(0x1C, 0x5F); b1(a, 0x57, 0x5E); a.subrr(0x57, 0x1C); a.jmp(df, cc="NZ")
+    a.movrr0(0x1C, 0x5D); a.xorrr(0x5C, 0x1C); xm(0x5C); a.rtn()                     # one byte: rows a .. b - 1
+    a.label(df); xm(0x5C)                                                           # a's byte: rows a ..
+    a.label(lp); a.sb(0x78, 0xFF)
+    a.movrr0(0x1C, 0x5F); b1(a, 0x57, 0x78); a.subrr(0x57, 0x1C); a.jmp(ls, cc="NZ", neg=True)
+    a.ld_dec(0x57, 0); a.xr(0x57, 0xFF); a.st_inc(0x57, 0); a.jmp(lp)                # whole bytes between
+    a.label(ls); b1(a, 0x57, 0x5F); a.xr(0x57, ZN.BM + 8); a.jmp("RT_x", cc="NZ", neg=True)   # b = 64: nothing below
+    a.xr(0x5D, 0xFF); xm(0x5D)                                                      # b's byte: rows .. b - 1
+    a.label("RT_x"); a.rtn()
+    a.label("BT")
+    a.movrr0(0x06, 0x58); a.ldw(0, ZN.ROWPG); a.ld_ro(0x5A, 0x06, ireg=0); a.ldw(0, ZN.ROWBIT); a.ld_ro(0x5B, 0x06, ireg=0)
+    b1(a, 0x78, 0x5A); a.movrr0(0x38, 0x74); a.ld_io(0x07, 0, 0); a.xorrr(0x5B, 0x07); a.movrr0(0x07, 0x5B); a.st_io(0x07, 0, 0)
+    a.rtn()
 
     # SPROJ: side record at SR -> records $68, $6A (left end first), ids $70, $71 ($FF: clipped), $73 = 1 when
     # swapped, CAB (ESIDE); bank-1 $72 = 1, or 0 (nothing in front)
@@ -278,15 +299,32 @@ def emit_walk(a, o=None, w=None):
     set_ireg(a, 2, 0x40, 0x41); a.rtn()
     a.label(no); a.ld(0x75, 0); a.rtn()
 
-    # FACE: the column buffer's two edges in window CW -> toggles
+    # FACE: the column buffer's two edges in window CW -> row toggles: per column the rows where its span
+    # rows (lo, hi) differ from the last column's (bank-0 $0E, $0F; an empty span: (lo, lo) of the last), and after the
+    # last column its span again ($0D = 1 until a span is seen)
     a.label("FACE")
     a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("FA_x", cc="NZ", neg=True)
-    (_, pg), (_, bt), _ = tog_tables()
-    for y, m, p in ((0x0E, 0x0A, 0x0C), (0x0F, 0x0B, 0x0D)): a.ld0(y, 0); a.ld0(m, bt[0]); a.ld0(p, pg[0])
+    a.ld0(0x0D, 1)
     # the screen's window (depth 0): every pair (0, 255), so no clamps (EDGE's bytes are on the screen)
     fl_ = L("fw"); b1(a, 0x57, 0x76); a.xr(0x57, ARENA & 0xFF); a.jmp(fl_, cc="NZ")    # (RNG: CW in $76:$77)
     b1(a, 0x57, 0x77); a.xr(0x57, ARENA >> 8); a.jmp("FA_s", cc="NZ", neg=True)
     a.label(fl_)
+    def span(a, nx):                             # bank-1 $46 lo, $47 hi this column (lo >= hi: empty) -> toggles
+        ne, nf, s1, s2 = L("fe"), L("ff"), L("f1"), L("f2")
+        a.ldw(0, TPG); a.movrr0(0x06, 0x46); a.ld_ro(0x46, 0x06, ireg=0); a.movrr0(0x06, 0x47); a.ld_ro(0x47, 0x06, ireg=0)  # rows
+        a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(ne, cc="C")             # lo < hi
+        a.an0(0x0D, 0xFF); a.jmp(nx, cc="NZ"); a.movrr(0x46, 0x0E); a.movrr(0x47, 0x0E); a.jmp(nf)  # empty
+        a.label(ne); a.an0(0x0D, 0xFF); a.jmp(nf, cc="NZ", neg=True)
+        a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x46); a.ld0(0x0D, 0)                                  # the first
+        a.label(nf)
+        a.tsbm(0x46, 0x0E, 1); a.jmp(s1, cc="NZ", neg=True); b1(a, 0x5A, 0x46); a.movrr(0x5B, 0x0E); a.cal("RTR")
+        a.label(s1)
+        a.tsbm(0x47, 0x0F, 1); a.jmp(s2, cc="NZ", neg=True); b1(a, 0x5A, 0x47); a.movrr(0x5B, 0x0F); a.cal("RTR")
+        a.label(s2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+    def close(a):                                # after the last column: its span toggled once more (on the screen)
+        k = L("fc"); a.an0(0x0D, 0xFF); a.jmp(k, cc="NZ"); b1(a, 0x57, 0x74); a.sb(0x57, 96); a.jmp(k, cc="C", neg=True)
+        a.movrr(0x5A, 0x0E); a.movrr(0x5B, 0x0F); a.cal("RTR")
+        a.label(k); a.rtn()
     a.label("FA_l")
     a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x1E, 0x1F, ireg=1, bank1=False)      # the window's pair: bank 0, by lo, hi
     m1, m2, nx = L("m1"), L("m2"), L("fn")
@@ -294,31 +332,16 @@ def emit_walk(a, o=None, w=None):
     a.label(m1)
     b1(a, 0x47, 0x42); a.tsbm(0x47, 0x1F, 1); a.jmp(m2, cc="C"); a.movrr(0x47, 0x1F)             # hi = min(bottom, the pair's)
     a.label(m2)
-    a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C", neg=True)    # lo < hi
-    # Toggles: each edge keeps the last y it looked up and that y's bitmap page and bit (bank-0 $0E, $0C, $0A for lo;
-    # $0F, $0D, $0B for hi), as most columns repeat the y; I0 = the column's byte, read and written in place.
-    def togs(a, miss):
-        a.movrr0(0x38, 0x74)
-        for v, y, m, p in ((0x46, 0x0E, 0x0A, 0x0C), (0x47, 0x0F, 0x0B, 0x0D)):
-            ms, bk = L("fm"), L("fh"); miss.append((v, y, m, p, ms, bk))
-            a.tsbm(v, y, 1); a.jmp(ms, cc="NZ"); a.label(bk)
-            a.movrr(0x78, p); a.ld_dec(0x5E, 0); a.xorrr(0x5E, m); a.st_inc(0x5E, 0)
-    def stubs(a, miss):
-        for v, y, m, p, ms, bk in miss:
-            a.label(ms); a.movrr0(y, v); a.movrr0(0x38, v)
-            a.ld(0x78, TBT >> 8); a.ld_io(m, 0, 0); a.ld(0x78, TPG >> 8); a.ld_io(p, 0, 0)
-            a.movrr0(0x38, 0x74); a.jmp(bk)
-    miss = []; togs(a, miss)
+    span(a, nx)
     a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp("FA_l", cc="NZ")
+    close(a)
     a.label("FA_x"); a.rtn()
-    stubs(a, miss)
-    s_ = o or a; ms2 = []                                                       # (in OPEN's block: ROM)
+    s_ = o or a                                                                 # (in OPEN's block: ROM)
     s_.label("FA_s")
     s_.ldm(0x40, 0x43, ireg=2, bank1=True); b1(s_, 0x46, 0x40); b1(s_, 0x47, 0x42)
-    s_.movrr0(0x1C, 0x47); b1(s_, 0x57, 0x46); s_.subrr(0x57, 0x1C); ns = L("fs"); s_.jmp(ns, cc="C", neg=True)   # lo < hi
-    togs(s_, ms2)
-    s_.label(ns); s_.sb(0x74, 0xFF); s_.sb(0x75, 1); s_.jmp("FA_s", cc="NZ"); s_.rtn()
-    stubs(s_, ms2)
+    ns = L("fs"); span(s_, ns)
+    s_.label(ns); s_.sb(0x74, 0xFF); s_.sb(0x75, 1); s_.jmp("FA_s", cc="NZ")
+    close(s_)
 
     # OPEN: the column buffer's two edges cut to window CW -> the child window at CW's end (NW); bank-1 $72 = 1
     # when it has a column. A window: x0, x1, the pairs, then bounds L <= every lo, B >= every hi. An edge's
@@ -384,28 +407,28 @@ def emit_walk(a, o=None, w=None):
     a.label("OP_x"); a.rtn()
     a = a_
 
-    # CREASE: the column buffer's top edge in window CW -> dots: rows y/4, y/4 + 1 (TCR: one write when they share a
-    # byte). The last y's kept (bank-0 $08, mask $0A, the next page's mask $0B, I0's page), as most columns repeat it;
-    # two loops, CR1 for one-byte dots and CR2 for two, chosen when the y changes
+    # CREASE: the column buffer's top edge in window CW -> a dot's row y / 4 per column where window top <= y <= bottom,
+    # as row toggles: the last column's dot row and this one's, where they differ (bank-0 $0C: the last's, $FF none);
+    # after the last column the last dot again
     a.label("CREASE")
     a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("CR_x", cc="NZ", neg=True)
-    (_, pg), (_, bt), (_, cr) = tog_tables(); a.ld0(0x08, 0); a.ld0(0x0A, cr[0]); a.ld0(0x0B, cr[1]); a.ld(0x78, cr[2])
-    a.an0(0x0B, 0xFF); a.jmp("CR2", cc="NZ")
-    for k in (1, 2):
-        lp, nx, dt = "CR%d" % k, "CR%dn" % k, "CR%dd" % k
-        a.label(lp)
-        a.ldm(0x50, 0x53, ireg=2, bank1=True); a.ldm(0x18, 0x19, ireg=1, bank1=False)   # y; the window's top, bottom
-        a.an(0x51, 0xFF); a.jmp(nx, cc="NZ")                                            # off the screen
-        a.tsbm(0x50, 0x18, 1); a.jmp(nx, cc="C")                                        # y < top
-        b1(a, 0x59, 0x50); a.tsbm0(0x19, 0x59, 1); a.jmp(nx, cc="C")                    # bottom < y
-        a.an(0x50, 0xFC); a.movrr0(0x38, 0x74); a.tsbm(0x50, 0x08, 1); a.jmp("CR_m", cc="NZ")
-        a.label(dt); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0A); a.st_inc(0x5E, 0)
-        if k == 2: a.sb(0x78, 0xFF); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0B); a.st_inc(0x5E, 0); a.sb(0x78, 1)
-        a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp(lp, cc="NZ")
-        a.label("CR_x" if k == 1 else L("cx")); a.rtn()
-    a.label("CR_m")                                                                     # a new y: its masks, page
-    a.movrr0(0x08, 0x50); a.movrr0(0x38, 0x50); a.ld(0x78, TCR >> 8); a.ldm(0x0A, 0x0C, ireg=0, bank1=False)
-    a.movrr0(0x38, 0x74); a.movrr(0x78, 0x0C); a.an0(0x0B, 0xFF); a.jmp("CR2d", cc="NZ"); a.jmp("CR1d")
+    a.ld0(0x0C, 0xFF)
+    a.label("CR_l")
+    ck, nx, p1, p2 = L("cc"), L("cn"), L("c1"), L("c2")
+    a.ldm(0x50, 0x53, ireg=2, bank1=True); a.ldm(0x18, 0x19, ireg=1, bank1=False)   # y; the window's top, bottom
+    a.ld(0x5C, 0xFF)
+    a.an(0x51, 0xFF); a.jmp(ck, cc="NZ")                                            # off the screen
+    a.tsbm(0x50, 0x18, 1); a.jmp(ck, cc="C")                                        # y < top
+    b1(a, 0x59, 0x50); a.tsbm0(0x19, 0x59, 1); a.jmp(ck, cc="C")                    # bottom < y
+    b1(a, 0x5C, 0x50); a.shr(0x5C, 2)
+    a.label(ck); a.tsbm(0x5C, 0x0C, 1); a.jmp(nx, cc="NZ", neg=True)               # the same row: nothing
+    a.movrr(0x58, 0x0C); a.xr(0x58, 0xFF); a.jmp(p1, cc="NZ", neg=True); a.movrr(0x58, 0x0C); a.cal("BT")
+    a.label(p1); b1(a, 0x58, 0x5C); a.xr(0x58, 0xFF); a.jmp(p2, cc="NZ", neg=True); b1(a, 0x58, 0x5C); a.cal("BT")
+    a.label(p2); a.movrr0(0x0C, 0x5C)
+    a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp("CR_l", cc="NZ")
+    a.movrr(0x58, 0x0C); a.xr(0x58, 0xFF); a.jmp("CR_x", cc="NZ", neg=True)
+    b1(a, 0x57, 0x74); a.sb(0x57, 96); a.jmp("CR_x", cc="C", neg=True); a.movrr(0x58, 0x0C); a.cal("BT")
+    a.label("CR_x"); a.rtn()
 
     # SIDE: side record SR in window CW
     def rd_sr(r0, off, n=1, bank1=True):        # registers <- the side record's bytes at off
@@ -501,7 +524,9 @@ def emit_walk(a, o=None, w=None):
         for r, s_ in ((0x46, 0x44), (0x47, 0x45)):
             b1(a, s_, r); a.shr(s_, 1); a.sb(s_, 0xFF); a.shr(s_, 1)
         a.movrr0(0x1C, 0x45); b1(a, 0x57, 0x44); a.subrr(0x57, 0x1C); a.jmp(lp, cc="C", neg=True)
-        ld8(0x74, CC); tog(0x46); tog(0x47); a.jmp(lp)
+        ld8(0x74, CC); b1(a, 0x58, 0x46); b1(a, 0x59, 0x47); a.cal("RT")              # its column and the next
+        a.sb(0x74, 0xFF); b1(a, 0x57, 0x74); a.sb(0x57, 96); a.jmp(lp, cc="C", neg=True)
+        b1(a, 0x58, 0x46); b1(a, 0x59, 0x47); a.cal("RT"); a.jmp(lp)
         a.label(nk)
     a.label("SD_x"); a.rtn()
 
@@ -615,31 +640,16 @@ def emit_walk(a, o=None, w=None):
 
 
 def emit_finish(a):
-    """zonescreennative.py's fill and LCD, with bytes holding no toggle skipped: such a byte only carries the column's
-    colour on (state 0: written $FF; state 1: left 0), so needs no table and keeps the state."""
-    a.ldw(1, ZN.PFX0); a.ldw(2, ZN.PFX1); a.ld(0x5F, 0); a.ld0(0x06, 0xFF)
-    a.label("FP")
-    a.movrr0(0x38, 0x5F)
-    for c in (0, 1):
-        for b in range(c, 8):
-            nxt = lambda k: f"FP{b + 1}{k}" if b < 7 else "FPn"
-            a.label(f"FP{b}{c}")
-            a.ld(0x78, ZN.BM + b); a.ld_io(0x07, 0, 0); a.an0(0x07, 0xFF)
-            if c == 1: a.jmp(nxt(1), cc="NZ", neg=True)
-            else: z = L("fz"); a.jmp(z, cc="NZ", neg=True)
-            a.ld_ro(0x56, 0x07, ireg=1 + c); a.movrr0(0x07, 0x56); a.st_io(0x07, 0, 0)
-            if b < 7:
-                a.bit_i(0x56, 0x10); a.jmp(f"FP{b + 1}1", cc="NZ"); a.jmp(f"FP{b + 1}0")
-            else: a.jmp("FPn")
-            if c == 0: a.label(z); a.st_io(0x06, 0, 0); a.jmp(nxt(0))
-    a.label("FPn")
-    a.sb(0x5F, 0xFF); a.movrr0(0x1D, 0x5F); a.movrr(0x57, 0x1D); a.xr(0x57, 96); a.jmp("FP", cc="NZ")
+    """The fill along the rows, straight to the LCD: per band, a byte (8 rows of a column) is the last column's
+    XOR its toggles (the colour left of column 0: black), 8 columns at a time in registers."""
     import drawkernel as DK
     for b in range(8):
         if b % 4 == 0: DK.gfx_cmd(a, b // 4)
-        a.ldw(1, (ZN.BM + b) << 8); a.ld(0x47, 4)
+        a.ldw(1, (ZN.BM + b) << 8); a.ld(0x47, 12); a.ld0(0x1D, 0xFF)
         g = L("lc"); a.label(g)
-        for _ in range(3): a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, ZN.DAT)
+        a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.xorrr(0x48, 0x1D)
+        for k in range(1, 8): a.movrr0(0x1D, 0x47 + k); a.xorrr(0x48 + k, 0x1D)
+        a.movrr0(0x1D, 0x4F); a.stlem(0x48, 0x4F, ZN.DAT)
         a.sb(0x47, 1); a.jmp(g, cc="NZ")
 
 
@@ -747,8 +757,9 @@ def test_walk():
 
 
 def want_toggles(pose):
-    SEC = S.sectors(); S.render(*pose, SEC)
-    return S.LAST_TOG[:64]
+    """The row toggles: the model's picture XOR itself one column left (left of column 0: black)."""
+    img = S.render(*pose, S.sectors())
+    return img ^ np.concatenate([np.ones((64, 1), bool), img[:, :-1]], axis=1)
 
 
 def bitmap(ram):
