@@ -26,7 +26,7 @@ from mac import cmp16
 CELLZ, ZK, DIRT, KEYT = 0x9200, 0x9780, 0xBB00, 0xB018      # ROM: per cell its zone; per zone kind, base; per view dx, dz; a script
 FLC = 0x8260                                                 # ROM: FLOOR, FITS (past CODE5)
 ST = 0x5A90                                                  # RAM: px, pz (16-bit), view, -, floor (16-bit), keys seen, script offset
-NV, STEP, RAD, CLIMB, EYE = 32, 48, 64, 128, 384
+NV, STEP, RAD, CLIMB, EYE = 32, 120, 64, 128, 384
 K_L, K_R, K_U, K_D, K_7, K_9 = 0x08, 0x10, 0x20, 0x40, 0x01, 0x04
 
 
@@ -228,7 +228,7 @@ def plan():
     for tx, tz in ways:
         for _ in range(400):
             dx, dz = tx - s["px"], tz - s["pz"]
-            if dx * dx + dz * dz < 80 ** 2: break
+            if dx * dx + dz * dz < max(80, STEP) ** 2: break
             want = round(math.atan2(dx, dz) / (2 * math.pi) * NV) % NV; d = (want - s["v"]) % NV
             k = K_U if d == 0 else K_9 if d < NV // 2 else K_7
             if abs(((d + NV // 2) % NV) - NV // 2) > 3: k = K_R if d < NV // 2 else K_L
