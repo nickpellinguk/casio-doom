@@ -41,7 +41,8 @@ JOBS, OUT = 0x8100, 0x4000                        # (test) ROM jobs; RAM output
 HE = 0x5970                                       # RAM: per height e = eye - h (2 bytes each; HEB, once a frame)
 HT = 0x15C0                                       # ROM: the heights (2 bytes each)
 VDN = 0x5E80                                      # RAM: per vertex id, 1 once it is projected this frame ($5F00: the bitmap's dummy page)
-VYC, VYC2 = 0x5C00, 0x5300                        # RAM: per vertex id 8 bytes each: two (height index, y) slots, index $FF empty
+YT, YL, YH = 0x5300, 0x5400, 0x5C00               # RAM: the y cache's 128 slots: tag (vertex id + 1; 0 empty), y lo, y hi
+YVB, YHR = 0x3E00, 0x3E40                          # ROM: per vertex id its slot base; per height index its slot offset
 CAB = 0x5B40                                      # RAM: the side's edges' columns (ESIDE)
 
 VERTS = sorted({e for sp in F.SIDEP for e in sp[2:4]})
@@ -50,9 +51,36 @@ VID = {v: k for k, v in enumerate(VERTS)}
 
 def vtables():
     assert len(VERTS) <= 128
-    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and VYC + len(VERTS) * 8 <= VDN and VDN + len(VERTS) <= 0x5F00 and len(VERTS) * 8 <= VREC - 1 - VYC2
+    assert VIJ + 2 * len(VERTS) <= HT and len(M.HEIGHTS) <= 32 and VDN + len(VERTS) <= 0x5F00 and len(VERTS) <= 64
     return [(VIJ, bytes(b for i, j in VERTS for b in (8 * i, 8 * j))),
-            (HT, bytes(b for h in M.HEIGHTS for b in (h & 255, h >> 8)))]
+            (HT, bytes(b for h in M.HEIGHTS for b in (h & 255, h >> 8))),
+            (YVB, bytes(yslots()[0])), (YHR, bytes(yslots()[1]))]
+
+
+def ypairs():
+    """Every (vertex id, height index) a side can ask y for: its ends at its heights, and its corners' spans."""
+    P = set()
+    for g, sp in enumerate(S.SIDEP):
+        for k, E in ((0, sp[2]), (1, sp[3])):
+            P |= {(VID[E], h) for h in sp[6]}
+            P |= {(VID[E], h) for ht, lt in S.X.OWN.get((g, k), ()) for h in (ht, lt)}
+    return P
+
+
+_YS = []
+def yslots():
+    """The y cache's mapping, fixed at build time: slot = (YVB[v] + YHR[h]) & 127. YHR's values differ (mod 128),
+    so a vertex's heights never share a slot; each YVB[v] is chosen greedily to share as few slots as it can with
+    the vertices already placed (fewest pairs first, so the busiest vertices pick last from the most room)."""
+    if _YS: return _YS
+    P = ypairs(); hr = [(37 * h) & 127 for h in range(len(M.HEIGHTS))]
+    assert len({x for x in hr}) == len(hr)
+    use = [0] * 128; vb = [0] * len(VERTS)
+    for v in sorted(range(len(VERTS)), key=lambda v: -sum(1 for w, h in P if w == v)):
+        hs = [h for w, h in P if w == v]
+        vb[v] = min(range(128), key=lambda b: (sum(use[(b + hr[h]) & 127] for h in hs), b))
+        for h in hs: use[(vb[v] + hr[h]) & 127] += 1
+    _YS[:] = [vb, hr]; return _YS
 
 
 def emit_vsetup(a):
@@ -91,37 +119,25 @@ def sar2(a, dst, src):                            # bank-0 pair dst = src >> 2 (
     a.movrr0(dst, 0x40); a.movrr0(dst + 1, 0x41)
 
 
-def vyc_ptr(a, v):                                # I0 = VYC + 8 (bank-1 v). (Uses bank-1 $57, bank-0 $1D.)
-    b1(a, 0x57, v); a.shl(0x57, 3); a.movrr0(0x38, 0x57)
-    b1(a, 0x57, v); a.shr(0x57, 5); a.sb(0x57, (-(VYC >> 8)) & 0xFF); a.movrr0(0x1D, 0x57); a.movrr(0x78, 0x1D)
-
-
 def emit_yqc(a):
     """YQC: record bank-1 $6E:$6F, its vertex id bank-1 $60 ($FF: none, so no cache), height indices bank-1
     $6C (h), $6D (h1) -> bank-0 $24:$25 = y. YQE0, YQE1: the same for a side's end 0 (record $68, h $64, h1 $65,
-    vertex $70), end 1 ($6A, $65, $64, $71). A vertex's y per height: 4 slots (two in VYC, two in VYC2), filled
-    in order (VTX1 empties them once a frame), so the first empty slot ends the search: a miss, stored there
-    (all full: the last). (YQ keeps bank-0 $2D..$2F: the slot's pointer.)"""
+    vertex $70), end 1 ($6A, $65, $64, $71). A vertex's y per height: one slot, (YVB[v] + YHR[h]) & 127 (yslots,
+    fixed at build time), tagged v + 1 (the frame start empties the tags); another pair in it: a miss, stored over it."""
     def gen(name, rp, h, h1, v):
         a.label(name)
-        nc = L("qn")
+        nc, ms = L("qn"), L("qm")
         b1(a, 0x57, v); a.xr(0x57, 0xFF); a.jmp(nc, cc="NZ", neg=True)
-        vyc_ptr(a, v)
-        stubs = []
-        for s_, (tb, k) in enumerate(((0, 0), (0, 3), (1, 0), (1, 3))):
-            if s_ == 2: a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF)                # the second table
-            nx, ms = L("qs"), L("qm")
-            a.ld_io(0x1C, 0, k); b1(a, 0x57, h); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ")
-            a.ld_io(0x24, 0, k + 1); a.ld_io(0x25, 0, k + 2); a.rtn()
-            a.label(nx)
-            if s_ < 3: test8(a, 0x1C, 0x80); a.jmp(ms, cc="NZ")                       # empty: a miss, here
-            stubs.append((ms, k))
-        for s_, (ms, k) in enumerate(reversed(stubs)):                                 # (all full: the last, falling through)
-            if s_: a.label(ms)
-            a.movrr(0x57, 0x38); a.movrr0(0x2D, 0x57); a.movrr0(0x2E, 0x78)            # keep the slot's pointer
-            yq_args(); a.cal("YQ")
-            a.movrr(0x57, 0x2D); a.movrr0(0x38, 0x57); a.movrr(0x78, 0x2E)
-            b1(a, 0x57, h); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, k); a.st_io(0x24, 0, k + 1); a.st_io(0x25, 0, k + 2); a.rtn()
+        for r, t, tb in ((v, 0x1C, YVB), (h, 0x1D, YHR)):                              # YVB[v], YHR[h]
+            b1(a, 0x57, r); a.sb(0x57, (-(tb & 255)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, tb >> 8); a.ld_io(t, 0, 0)
+        a.movrr(0x57, 0x1C); a.addrr(0x57, 0x1D); a.an(0x57, 0x7F); a.movrr0(0x2D, 0x57); a.movrr0(0x38, 0x57)
+        a.ld(0x78, YT >> 8); a.ld_io(0x1C, 0, 0)
+        b1(a, 0x57, v); a.sb(0x57, 0xFF); a.subrr(0x57, 0x1C); a.jmp(ms, cc="NZ")   # tag = v + 1: a hit
+        a.ld(0x78, YL >> 8); a.ld_io(0x24, 0, 0); a.ld(0x78, YH >> 8); a.ld_io(0x25, 0, 0); a.rtn()
+        a.label(ms); yq_args(); a.cal("YQ")                                            # (YQ keeps bank-0 $2D)
+        a.movrr(0x57, 0x2D); a.movrr0(0x38, 0x57); a.ld(0x78, YT >> 8)
+        b1(a, 0x57, v); a.sb(0x57, 0xFF); a.movrr0(0x1C, 0x57); a.st_io(0x1C, 0, 0)
+        a.ld(0x78, YL >> 8); a.st_io(0x24, 0, 0); a.ld(0x78, YH >> 8); a.st_io(0x25, 0, 0); a.rtn()
         a.label(nc); yq_args(); a.jmp("YQ")
     def yq_args_for(rp, h, h1):
         def f():
@@ -137,12 +153,10 @@ def emit_yqc(a):
 def emit_vtx(a):
     """VTX: vertex bank-1 $5F -> its record. VCZ: c (bank-1 $49, $4A), z ($4D, $4E), I2 = a record - 1 ->
     the record (clean). Both keep $64..$77, I1."""
-    a.label("VTX1")                                                              # once a frame: VTX, the y cache emptied
+    a.label("VTX1")                                                              # once a frame: VTX
     b1(a, 0x57, 0x5F); a.sb(0x57, (-(VDN & 0xFF)) & 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, VDN >> 8); a.ld_io(0x1C, 0, 0)
     dn = L("v1"); test8(a, 0x1C); a.jmp(dn, cc="NZ")
     a.ld0(0x1C, 1); a.st_io(0x1C, 0, 0)
-    vyc_ptr(a, 0x5F); a.ld0(0x1C, 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
-    a.sb(0x78, ((VYC >> 8) - (VYC2 >> 8)) & 0xFF); a.st_io(0x1C, 0, 0); a.st_io(0x1C, 0, 3)
     a.jmp("VTX")
     a.label(dn); a.rtn()
     a.label("VTX")
@@ -759,6 +773,8 @@ def build(pose, jobs, name="rom-zonestepv"):
     a.ldw(2, VDN - 1); a.ld(0x48, 0)
     for k in range(1, 8): b1(a, 0x48 + k, 0x48)
     for _ in range((len(VERTS) + 7) // 8): a.stm(0x48, 0x4F, ireg=2)
+    a.ldw(2, YT - 1)
+    for _ in range(16): a.stm(0x48, 0x4F, ireg=2)
     emit_jobs(a)
     a.label("B"); a.jmp("B")
     emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); emit_heb(a); emit_cdv(a); SN.emit_arith(a)
