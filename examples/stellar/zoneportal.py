@@ -120,7 +120,7 @@ def build_tree(z, step=0.5, rays=360):
 
 
 def trees():
-    path = os.path.join(HERE, "__pycache__", "zoneportal_trees%s.npy" % ("_ramps" if D.RAMPS else ""))
+    path = os.path.join(HERE, "__pycache__", "zoneportal_trees%s_%s.npy" % ("_ramps" if D.RAMPS else "", D.LEVEL_KEY))
     if not hasattr(trees, "T"):
         if os.path.exists(path) and os.path.getmtime(path) > os.path.getmtime(__file__):
             trees.T = list(np.load(path, allow_pickle=True))

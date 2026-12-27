@@ -39,6 +39,7 @@ XMAX, YMAX = 2 * W, 2 * H                 # the screen, half pixels
 # ---------------------------------------------------------------- the level
 def level():
     """{(i, j): (floor, ceiling)} for the empty cells; x = i, z = j (north)."""
+    if RAMPS: return level_ramps()
     c = {}
     def room(i0, i1, j0, j1, fl, ce):
         for i in range(i0, i1 + 1):
@@ -70,6 +71,35 @@ def level():
 RAMPS = os.environ.get("RAMPS") == "1"
 
 
+def level_ramps():
+    """The ramps level: a tall atrium under a balcony you can drop from; a low passage east, a ramp down into a
+    sunken hall, a long ramp up its east side to a gallery over the hall; a twisting passage north out onto a
+    ledge along a tall cavern, a drop into the cavern, and a ramp up out of it back to the balcony. Heights on a
+    half-unit grid; ramps meet other zones at their ends only; a side has at most one face."""
+    c = {}
+    def room(i0, i1, j0, j1, v):
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1): c[(i, j)] = v
+    room(1, 7, 1, 7, (2.0, 9.0))                     # the atrium
+    room(1, 7, 8, 9, (5.0, 9.0))                     # its balcony (open to the atrium: a drop of 3)
+    room(8, 12, 2, 3, (2.0, 4.5))                    # the low passage east
+    room(11, 12, 4, 6, (2.0, 4.5))                   # ... turning north
+    room(13, 16, 5, 6, ("R", "x", 13, 17, 2.0, 0.0, 4.5, 2.5))     # the ramp down
+    room(17, 24, 3, 14, (0.0, 8.0))                  # the sunken hall
+    room(25, 25, 3, 4, (0.0, 4.0))                   # its east doorway
+    room(26, 27, 3, 4, (0.0, 5.0))                   # the landing
+    room(26, 27, 5, 14, ("R", "z", 5, 15, 0.0, 5.0, 3.0, 8.0))     # the ramp up
+    room(18, 27, 15, 16, (5.0, 8.0))                 # the gallery over the hall
+    room(24, 25, 17, 21, (5.0, 7.0))                 # a twisting passage north from it
+    room(16, 25, 22, 23, (5.0, 6.5))                 # ... low, west
+    room(16, 17, 24, 25, (5.0, 8.0))                 # ... north
+    room(12, 17, 26, 27, (5.0, 7.0))                 # ... west, out onto
+    room(10, 11, 18, 27, (5.0, 10.0))                # a ledge along a cavern
+    room(1, 9, 18, 27, (1.0, 10.0))                  # the cavern (a drop of 4 from the ledge)
+    room(3, 4, 10, 17, ("R", "z", 10, 18, 5.0, 1.0, 9.0, 5.0))     # a ramp up out of it, south to the balcony
+    return c
+
+
 def hat(c, x, z):
     """A cell value's (floor, ceiling) at the point (x, z)."""
     if c is None or c[0] != "R": return c
@@ -89,6 +119,8 @@ def all_heights(cells):
 
 
 CELLS = level()
+import hashlib
+LEVEL_KEY = hashlib.sha1(repr(sorted(CELLS.items())).encode()).hexdigest()[:8]   # (caches built from the level)
 FLOOR, CEIL, WALL = 0, 1, 2
 
 
@@ -173,6 +205,12 @@ SEGS, SFACES, VERTS = segments_of(FACES)
 # ---------------------------------------------------------------- the walk
 WAY = [(5.5, 2.5), (9.5, 4.5), (15.5, 5.0), (22.5, 4.0), (25.0, 4.2), (25.0, 7.5), (25.0, 10.5), (22.5, 11.5),
        (16.0, 12.0), (11.0, 11.8), (6.0, 11.0), (5.2, 8.0), (5.0, 5.5)]
+if RAMPS:
+    WAY = [(4.0, 3.0), (7.0, 3.0), (10.5, 3.0), (12.0, 3.6), (12.3, 5.2), (14.0, 6.0), (16.5, 6.0), (19.0, 6.0),
+           (22.0, 5.0), (24.5, 4.0), (26.0, 4.0), (27.0, 5.5), (27.0, 9.0), (27.0, 13.0), (26.6, 15.8), (25.2, 17.0),
+           (25.0, 20.0), (24.0, 22.9), (20.0, 23.0), (17.4, 23.4), (17.0, 25.5), (15.5, 27.0), (12.5, 27.0),
+           (11.0, 25.5), (11.0, 22.0), (8.5, 20.5), (5.5, 19.5), (4.0, 17.5), (4.0, 13.0), (4.0, 10.0), (4.0, 8.0),
+           (4.0, 5.5)]
 
 
 def floor_at(x, z):
