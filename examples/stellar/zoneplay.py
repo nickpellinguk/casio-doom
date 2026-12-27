@@ -1,4 +1,4 @@
-"""The ramps level, playable: zonewalknative.py's renderer driven by the keys.
+"""(An FX-8000G demo: about 5.4 KB of the 8 KB RAM; not for the 2 KB fx-7000G.) The ramps level, playable: zonewalknative.py's renderer driven by the keys.
 
 LEFT and RIGHT turn 11.25 degrees a frame while held, UP and DOWN walk forward and back, 7 and 9 walk forward
 turning. The camera keeps a quarter cell from walls (its four corners are tested, an axis at a time, so it

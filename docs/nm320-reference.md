@@ -22,7 +22,7 @@ The CPU sees a 64K address space in which the program counter below `$1800` fetc
 | `$0000–$17FF` (as code) | Internal masked ROM | 3-byte instruction words, separate instruction space; can't be changed |
 | `$0000–$17FF` (as data) | External ROM, offsets `$0000–$17FF` | readable as data with index registers; good for tables |
 | `$1800–$3FFF` | External ROM, offsets `$1800–$3FFF` | code (byte-packed, 1–3 byte instructions) or data |
-| `$4000–$5FFF` | RAM, 8K | mirrored at `$6000–$7FFF` and `$C000–$FFFF` |
+| `$4000–$5FFF` | RAM, 8K (FX-8000G) | mirrored at `$6000–$7FFF` and `$C000–$FFFF`; the fx-7000G is taken to have 2K, seen four times (`BENCH_RAM2K=1`) |
 | `$8000–$BFFF` | External ROM, offsets `$4000–$7FFF` | code or data; note the offset of `$4000` between CPU address and file offset |
 
 **Casio firmware you must keep** (emulator boot path, verified by blanking everything else): rom1 offsets `$5FD0–$5FFF`, `$6070–$609F` and `$7120–$713F`, which are CPU `$9FD0`, `$A070` and `$B120`. The last holds the idle-loop hook at offset `$7138`: `$70 $18 $00` (jump to `$1800`). Everything else in the external ROM is free for your own use, at the cost of the calculator no longer working as a calculator.

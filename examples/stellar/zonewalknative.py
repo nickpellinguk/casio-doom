@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""zonestep.py's window stage natively: the walk, windows, faces, openings, creases, corners.
+"""(An FX-8000G demo: about 5.4 KB of the 8 KB RAM; not for the 2 KB fx-7000G.) zonestep.py's window stage natively: the walk, windows, faces, openings, creases, corners.
 
 Windows are column spans in RAM: x0, x1, then per column (top, bottom) in quarter rows (bytes: the screen is
 0..255); (255, 0) is an empty column. The screen's window is the arena's first; a node's window is cut from
