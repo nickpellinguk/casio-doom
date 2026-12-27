@@ -41,7 +41,7 @@ JOBS, OUT = 0x8100, 0x4000                        # (test) ROM jobs; RAM output
 HE = 0x5970                                       # RAM: per height e = eye - h (2 bytes each; HEB, once a frame)
 HT = 0x15C0                                       # ROM: the heights (2 bytes each)
 VDN = 0x5E80                                      # RAM: per vertex id, 1 once it is projected this frame ($5F00: the bitmap's dummy page)
-HL = 0x5C00                                       # RAM: per height e = eye - h, LOG |e| ($C000: e = 0) (4 bytes each; HEB, once a frame)
+HL = 0x5C00                                       # RAM: per height e = eye - h, LOG |e| ($C000: e = 0; hi $80: not made yet) (4 bytes each)
 CAB = 0x5B40                                      # RAM: the side's edges' columns (ESIDE)
 
 VERTS = sorted({e for sp in F.SIDEP for e in sp[2:4]})
@@ -93,13 +93,14 @@ def sar2(a, dst, src):                            # bank-0 pair dst = src >> 2 (
 
 def emit_yqc(a):
     """YQC: record bank-1 $6E:$6F, height indices bank-1 $6C (h), $6D (h1) -> bank-0 $24:$25 = y (YQ). YQE0,
-    YQE1: the same for a side's end 0 (record $68, h $64, h1 $65), end 1 ($6A, $65, $64). e, LOG |e| from HL[h];
-    h1 to bank-0 $2D (a clipped end's other height)."""
+    YQE1: the same for a side's end 0 (record $68, h $64, h1 $65), end 1 ($6A, $65, $64). e, LOG |e| from HL[h]
+    (its offset to bank-0 $2C); h1 to bank-0 $2D (a clipped end's other height)."""
     def gen(name, rp, h, h1):
         a.label(name)
         if rp != 0x6E: b1(a, 0x6E, rp); b1(a, 0x6F, rp + 1)
         b1(a, 0x57, h1); a.movrr0(0x2D, 0x57)
-        b1(a, 0x57, h); a.shl(0x57, 2); a.movrr0(0x38, 0x57); a.ld(0x78, HL >> 8); a.ldm(0x20, 0x23, ireg=0, bank1=False)
+        b1(a, 0x57, h); a.shl(0x57, 2); a.movrr0(0x2C, 0x57); a.movrr0(0x38, 0x57); a.ld(0x78, HL >> 8)
+        a.ldm(0x20, 0x23, ireg=0, bank1=False)
         a.jmp("YQ")
     for name, rp, h, h1 in (("YQC", 0x6E, 0x6C, 0x6D), ("YQE0", 0x68, 0x64, 0x65), ("YQE1", 0x6A, 0x65, 0x64)):
         gen(name, rp, h, h1)
@@ -202,8 +203,14 @@ def emit_yq(a):
     a.label(nz); mov16(a, 0x00, 0x20)
     test8(a, 0x01, 0x80); a.jmp(gl, cc="NZ", neg=True); neg16(a, 0x00)
     a.label(gl); a.cal("LOG"); mov16(a, 0x22, 0x02)
-    a.label(dn)
-    z0, cap, rd, ok, ng = L("y0"), L("yc"), L("yr"), L("yo"), L("yn")
+    z0, cap, rd, ok, ng, lz = L("y0"), L("yc"), L("yr"), L("yo"), L("yn"), L("yl")
+    a.jmp(lz)
+    a.label(dn)                                                                  # LOG |e| not made yet this frame: now
+    test8(a, 0x23, 0x80); a.jmp(lz, cc="NZ", neg=True); test8(a, 0x23, 0x40); a.jmp(z0, cc="NZ")
+    mov16(a, 0x00, 0x20); g2 = L("yh"); test8(a, 0x01, 0x80); a.jmp(g2, cc="NZ", neg=True); neg16(a, 0x00)
+    a.label(g2); a.cal("LOG"); mov16(a, 0x22, 0x02)
+    a.movrr(0x57, 0x2C); a.sb(0x57, 0xFF); a.movrr0(0x38, 0x57); a.ld(0x78, HL >> 8); a.stm(0x02, 0x03, ireg=0, bank1=False)
+    a.label(lz)
     a.movrr(0x42, 0x22); a.movrr(0x43, 0x23); a.addm(0x42, 0x2A, 2)              # L
     a.bit_i(0x43, 0x80); a.jmp(z0, cc="NZ", neg=True)
     b1(a, 0x57, 0x43); a.sb(0x57, 0x0F); a.jmp(cap, cc="C", neg=True)
@@ -232,16 +239,14 @@ def emit_cdv(a):
 
 
 def emit_heb(a):
-    """HEB: HL[i] = (eye - HT[i], LOG of its size; $C000 for 0) for every height (once a frame, before the walk)."""
-    a.label("HEB"); lp, nz, gl, st_ = L("hb"), L("hz"), L("hg"), L("hs")
-    a.ldw(1, HT); a.ldw(2, HL - 1); a.ld(0x44, len(M.HEIGHTS))
+    """HEB: HL[i] = (eye - HT[i], $8000: its LOG not made yet; $C000 for e = 0) for every height (once a frame)."""
+    a.label("HEB"); lp, nz, st_ = L("hb"), L("hz"), L("hs")
+    a.ldw(1, HT); a.ldw(2, HL - 1); a.ld(0x44, len(M.HEIGHTS)); a.ld0(0x00, 0)
     a.label(lp); a.ldm(0x02, 0x03, ireg=1, bank1=False); a.movrr(0x42, EYH); a.movrr(0x43, EYH + 1); a.subm(0x42, 0x02, 2)
-    a.stm(0x42, 0x43, ireg=2, bank1=True); a.movrr0(0x00, 0x42); a.movrr0(0x01, 0x43)
-    test8(a, 0x00); a.jmp(nz, cc="NZ"); test8(a, 0x01); a.jmp(nz, cc="NZ")
-    a.ld0(0x02, 0); a.ld0(0x03, 0xC0); a.jmp(st_)
-    a.label(nz); test8(a, 0x01, 0x80); a.jmp(gl, cc="NZ", neg=True); neg16(a, 0x00)
-    a.label(gl); a.cal("LOG")
-    a.label(st_); a.stm(0x02, 0x03, ireg=2, bank1=False); a.sb(0x44, 1); a.jmp(lp, cc="NZ"); a.rtn()
+    a.stm(0x42, 0x43, ireg=2, bank1=True); a.ld0(0x01, 0x80)
+    b1(a, 0x57, 0x42); a.an(0x57, 0xFF); a.jmp(nz, cc="NZ"); b1(a, 0x57, 0x43); a.an(0x57, 0xFF); a.jmp(nz, cc="NZ")
+    a.ld0(0x01, 0xC0)
+    a.label(nz); a.stm(0x00, 0x01, ireg=2, bank1=False); a.sb(0x44, 1); a.jmp(lp, cc="NZ"); a.rtn()
 
 
 def emit_clip(a):
