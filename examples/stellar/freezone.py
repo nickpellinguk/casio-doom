@@ -200,6 +200,10 @@ def render(zones, sd, rn, x, y, ang, eye):
             if bc > fc:                                             # the ceiling steps up: black on black
                 yl = Y(fc, s)
                 if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+            fb = fold(z, o, (hx, hy), (hx, hy))                     # a bend, no step: black on black
+            for bit, hh in ((1, ff), (2, fc)):
+                yl = Y(hh, s)
+                if fb & bit and top <= yl < bot and c % 2 == 0: CR.append((yl, c))
             top = max(top, Y(min(fc, bc), s)); bot = min(bot, Y(max(ff, bf), s))
             if bot <= top: break
             zi = far
@@ -259,11 +263,19 @@ def build_tree(zones, sd, zi, spacing=8.0, rays=720, depth=32):
 # ---- the byte format (little-endian 16-bit fields where a count can pass 255)
 #   vertices:  x, y (16-bit signed, level units)
 #   heights:   value (16-bit signed)
-#   side:      v0, v1 (16), far zone (8; 0xFF: a wall), run (16; 0xFFFF: not a wall),
+#   side:      v0, v1 (16), far zone (8; 0xFF: a wall), run (16; for a wall; for an opening, fold bits:
+#              1 the floor bends here, 2 the ceiling bends: same height, a different slope),
 #              heights at v0 and v1: own floor, own ceiling, far floor, far ceiling (8 indices)
 #   zone:      floor, ceiling planes are only offline; the sides carry their end heights
 #   tree node: depth (8), skip to the next node of depth <= this one (16), opening side (16; 0xFFFF at
 #              the root), n (8), side ids (16 each)
+def fold(z, o, p, q):
+    """An opening's fold bits: 1 where the floor bends without a step, 2 the ceiling."""
+    f = 0
+    for bit, key in ((1, "floor"), (2, "ceil")):
+        if z[key] != o[key] and all(abs(height(z[key], *v) - height(o[key], *v)) < 0.5 for v in (p, q)): f |= bit
+    return f
+
 def build_format(zones, sd, rn, trees):
     verts, vid = [], {}
     def V(p):
@@ -284,7 +296,8 @@ def build_format(zones, sd, rn, trees):
                 hs += [Hh(height(z["floor"], x, y)), Hh(height(z["ceil"], x, y))]
                 o = zones[far] if far is not None else z
                 hs += [Hh(height(o["floor"], x, y)), Hh(height(o["ceil"], x, y))]
-            sides.append((V(p), V(q), 0xFF if far is None else far, rn.get((zi, k), 0xFFFF), hs))
+            run = rn.get((zi, k), 0xFFFF) if far is None else fold(z, zones[far], p, q)
+            sides.append((V(p), V(q), 0xFF if far is None else far, run, hs))
     assert len(hts) <= 255 and len(zones) < 255 and len(sides) < 0xFFFF
     sb = bytearray()
     for v0, v1, far, run, hs in sides:
@@ -385,6 +398,9 @@ def render_bytes(fmt, z0, x, y, ang, eye):
                 if bc > fc:                                             # the ceiling steps up: black on black
                     yl = Y(fc, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                for bit, hh in ((1, ff), (2, fc)):                      # a bend, no step: black on black
+                    yl = Y(hh, s)
+                    if far != 0xFF and run & bit and top <= yl < bot and c % 2 == 0: CR.append((yl, c))
         o += 6 + 2 * n
     for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):
@@ -555,6 +571,9 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                 if bc > fc:                                             # the ceiling steps up: black on black
                     yl = Y(fc, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                for bit, hh in ((1, ff), (2, fc)):                      # a bend, no step: black on black
+                    yl = Y(hh, s)
+                    if far != 0xFF and run & bit and top <= yl < bot and c % 2 == 0: CR.append((yl, c))
                 tp, bt = max(top, Y(min(fc, bc), s)), min(bot, Y(max(ff, bf), s))
                 if bt > tp: nw[c] = (tp, bt)
             if far != 0xFF and nw: walk(far, nw, depth + 1)
