@@ -154,6 +154,11 @@ renderer (`examples/stellar/zonewalknative.py`) draws the level's rectangular zo
 dotted creases where floors and ceilings step. It walks from the camera's zone through the openings it can
 see, culling sides that face away.
 
+It is an **FX-8000G** demo: it needs that model's 8 KB of RAM (it uses about 5.4 KB: the toggle bitmap, the
+portal windows' per-column bounds, vertex records and height caches, the grid-corner tables and the edge
+buffer). The fx-7000G is assumed throughout this repo to have 2 KB (`BENCH_RAM2K=1`), so the ROM won't run
+there. The emulator is Piotr Piatek's FX-8000G emulator, which models the 8 KB directly.
+
 [**Play it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-zoneplay&title=Ramps%20and%20drops)
 (the emulator's keys: arrow keys to turn and walk, 7 and 9 to walk forward turning).
 
