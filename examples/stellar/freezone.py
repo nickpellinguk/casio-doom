@@ -158,8 +158,9 @@ def zone_at(zones, x, y):
     return None
 
 
-def render(zones, sd, rn, x, y, ang, eye):
-    """ang: 0 along +y, clockwise (radians); eye: height of the eye (absolute). True: a white pixel."""
+def render(zones, sd, rn, x, y, ang, eye, outside=frozenset()):
+    """ang: 0 along +y, clockwise (radians); eye: height of the eye (absolute). True: a white pixel.
+    outside: set of zone indices with inverted colours (white floor/ceiling, black walls)."""
     img = np.zeros((H, W), bool)
     fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
     z0 = zone_at(zones, x, y); lastrun = [None] * W; span = [(0, 0)] * W; CR = []
@@ -178,39 +179,52 @@ def render(zones, sd, rn, x, y, ang, eye):
             if best is None: break
             s, k, far = best; hx, hy = x + s * dx, y + s * dy; depth = s
             z = zones[zi]; ff, fc = height(z["floor"], hx, hy), height(z["ceil"], hx, hy)
+            inv = zi in outside
             if far is None:
-                a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
-                if b > a: img[int(round(a)):int(round(b)), c] = True
-                lastrun[c] = rn.get((zi, k)); span[c] = (int(round(a)), int(round(b))); break
+                if inv:
+                    a, b = top, Y(fc, s)
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    a, b = Y(ff, s), bot
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                else:
+                    a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                lastrun[c] = rn.get((zi, k)); span[c] = (int(round(max(top, Y(fc, s)))), int(round(min(bot, Y(ff, s))))); break
             o = zones[far]; bf, bc = height(o["floor"], hx, hy), height(o["ceil"], hx, hy)
-            if bc < fc:
-                a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
+            if inv:
+                a, b = top, Y(fc, s)
                 if b > a: img[int(round(a)):int(round(b)), c] = True
-                yl = Y(bc, s)                                   # the lintel's edge, seen from below
-                if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))   # (seen from above: white on white)
-            if bf > ff:
-                a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
+                a, b = Y(ff, s), bot
                 if b > a: img[int(round(a)):int(round(b)), c] = True
-            elif bf < ff:                                       # a step down: its edge, seen from above
-                yl = Y(ff, s)
-                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
-            if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
-                yl = Y(bf, s)
-                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
-            if bc > fc:                                             # the ceiling steps up: black on black
-                yl = Y(fc, s)
-                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
-            fb = fold(z, o, (hx, hy), (hx, hy))                     # a bend, no step: black on black
-            for bit, hh in ((1, ff), (2, fc)):
-                yl = Y(hh, s)
-                if fb & bit and top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+            else:
+                if bc < fc:
+                    a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    yl = Y(bc, s)
+                    if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))
+                if bf > ff:
+                    a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                elif bf < ff:
+                    yl = Y(ff, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if bf > ff and bf < fc and bf >= eye:
+                    yl = Y(bf, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if bc > fc:
+                    yl = Y(fc, s)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                fb = fold(z, o, (hx, hy), (hx, hy))
+                for bit, hh in ((1, ff), (2, fc)):
+                    yl = Y(hh, s)
+                    if fb & bit and top <= yl < bot and c % 2 == 0: CR.append((yl, c))
             top = max(top, Y(min(fc, bc), s)); bot = min(bot, Y(max(ff, bf), s))
             if bot <= top: break
             zi = far
-    for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
-    for c in range(1, W):                                       # corner lines: where the wall's run changes
+    for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True
+    for c in range(1, W):
         if lastrun[c] is not None and lastrun[c - 1] is not None and lastrun[c] != lastrun[c - 1]:
-            r0, r1 = max(span[c][0], span[c - 1][0]), min(span[c][1], span[c - 1][1])   # (only where both walls are)
+            r0, r1 = max(span[c][0], span[c - 1][0]), min(span[c][1], span[c - 1][1])
             col = img[r0:r1, c] & img[r0:r1, c - 1]; img[r0:r1, c][col] = False
     return img
 
@@ -512,11 +526,8 @@ def zone_bytes(sd, gid):
     return bytes(zb), offs
 
 
-def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
-    """From the bytes alone: draw the camera zone's sides that face the eye inside the window (the whole
-    screen at first); through each opening whose window is not empty, the zone beyond, with the window
-    narrowed to the opening (per column: below its lower top, above its higher bottom). Exact: nothing is
-    sampled offline. stats: counts of zones entered, sides drawn and window columns."""
+def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None, outside=frozenset()):
+    """From the bytes alone: walk openings at run time. outside: zone indices with inverted colours."""
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
     img = np.zeros((H, W), bool)
     fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
@@ -530,7 +541,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                 int.from_bytes(b[5:7], "little"), [hts[i] for i in b[7:15]])
     def cols(p, q, win):
         ex, ey = q[0] - p[0], q[1] - p[1]; out = {}
-        if (ex * (y - p[1]) - ey * (x - p[0])) < -1e-9: return out             # faces away
+        if (ex * (y - p[1]) - ey * (x - p[0])) < -1e-9: return out
         for c in win:
             t = (c + 0.5 - W / 2) / F; dx, dy = fx + t * rx, fy + t * ry
             den = dx * ey - dy * ex
@@ -541,6 +552,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
     def walk(zi, win, depth):
         if stats is not None:
             stats["zones"] += 1; stats["columns"] += len(win); stats["depth"] = max(stats["depth"], depth)
+        inv = zi in outside
         o = offs[zi]; n = zb[o]
         for i in range(n):
             g = int.from_bytes(zb[o + 1 + 2 * i:o + 3 + 2 * i], "little")
@@ -551,6 +563,16 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
             for c, (s, u) in cw.items():
                 top, bot = win[c]
                 ff, fc, bf, bc = lerp(h[0], h[4], u), lerp(h[1], h[5], u), lerp(h[2], h[6], u), lerp(h[3], h[7], u)
+                if inv:
+                    a, b = top, Y(fc, s)
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    a, b = Y(ff, s), bot
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    if far == 0xFF:
+                        lastrun[c] = run; span[c] = (int(round(max(top, Y(fc, s)))), int(round(min(bot, Y(ff, s))))); continue
+                    tp, bt = max(top, Y(min(fc, bc), s)), min(bot, Y(max(ff, bf), s))
+                    if bt > tp: nw[c] = (tp, bt)
+                    continue
                 if far == 0xFF:
                     a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
@@ -559,20 +581,20 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                     a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                     yl = Y(bc, s)
-                    if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))   # (seen from above: white on white)
+                    if top <= yl < bot and c % 2 == 0 and bc > ff and bc <= eye: CR.append((yl, c))
                 if bf > ff:
                     a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
-                if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
+                if bf > ff and bf < fc and bf >= eye:
                     yl = Y(bf, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
-                if bc > fc:                                             # the ceiling steps up: black on black
+                if bc > fc:
                     yl = Y(fc, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
-                for bit, hh in ((1, ff), (2, fc)):                      # a bend, no step: black on black
+                for bit, hh in ((1, ff), (2, fc)):
                     yl = Y(hh, s)
                     if far != 0xFF and run & bit and top <= yl < bot and c % 2 == 0: CR.append((yl, c))
                 tp, bt = max(top, Y(min(fc, bc), s)), min(bot, Y(max(ff, bf), s))

@@ -35,8 +35,9 @@ NEAR = 16
 FOC = 960                         # 60 pixels, in 1/16 pixel
 
 
-def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
-    """px, py, E: 1/16 unit; a: 1/1024 turn. True: a white pixel."""
+def render(fmt, zb, offs, z0, px, py, a, E, stats=None, outside=frozenset()):
+    """px, py, E: 1/16 unit; a: 1/1024 turn. True: a white pixel.
+    outside: set of zone indices with inverted colours (white floor/ceiling, black walls)."""
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
     sn, cs = SIN[a % NA], SIN[(a + NA // 4) % NA]
     img = np.zeros((H, W), bool); lastrun = [None] * W; span = [(0, 0)] * W; CR = []
@@ -91,6 +92,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
 
     def walk(zi, win):
         if stats is not None: stats["zones"] += 1; stats["columns"] += len(win)
+        inv = zi in outside
         o = offs[zi]; n = zb[o]
         for i in range(n):
             g = int.from_bytes(zb[o + 1 + 2 * i:o + 3 + 2 * i], "little")
@@ -103,6 +105,16 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
             nw = {}
             for k in cw:
                 top, bot = win[k]; yf, yc, ybf, ybc = cols[k]           # (y grows down: a higher height, a smaller y)
+                if inv:                                                  # outside zone: white floor/ceiling, black walls
+                    a_, b_ = top, min(bot, yc)                           # ceiling space
+                    if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, k] = True
+                    a_, b_ = max(top, yf), bot                           # floor space
+                    if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, k] = True
+                    if far == 0xFF:
+                        lastrun[k] = run; span[k] = ((max(top, yc) + 8) >> 4, (min(bot, yf) + 8) >> 4); continue
+                    tp, bt = max(top, max(yc, ybc)), min(bot, min(yf, ybf))
+                    if bt > tp: nw[k] = (tp, bt)
+                    continue
                 if far == 0xFF:
                     a_, b_ = max(top, yc), min(bot, yf)
                     if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, k] = True
