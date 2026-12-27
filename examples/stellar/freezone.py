@@ -377,3 +377,95 @@ def render_bytes(fmt, z0, x, y, ang, eye):
         if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
             col = img[:, c] & img[:, c - 1]; img[col, c] = False
     return img
+
+
+# ================================================================ simplifying the outline
+def wall_loops(sd):
+    """The walls chained end to end into closed loops of points."""
+    segs = [(p, q) for ss in sd for p, q, far in ss if far is None]
+    nxt = {}
+    for p, q in segs: nxt[(round(p[0], 3), round(p[1], 3))] = (round(q[0], 3), round(q[1], 3))
+    loops, seen = [], set()
+    for s in nxt:
+        if s in seen: continue
+        loop, v = [], s
+        while v not in seen and v in nxt: seen.add(v); loop.append(v); v = nxt[v]
+        loops.append(loop)
+    return loops
+
+
+def dp(pts, tol):
+    """Douglas-Peucker on an open chain: the indices kept."""
+    keep = {0, len(pts) - 1}; st = [(0, len(pts) - 1)]
+    while st:
+        i, j = st.pop(); a, b = pts[i], pts[j]; L = math.dist(a, b) or 1.0; best, k = 0.0, None
+        for m in range(i + 1, j):
+            dd = abs(cross(a, b, pts[m])) / L
+            if dd > best: best, k = dd, m
+        if k is not None and best > tol: keep.add(k); st += [(i, k), (k, j)]
+    return sorted(keep)
+
+
+def conform(polys, extra=()):
+    """Insert into each polygon's edges every other vertex lying on them (no T-junctions left)."""
+    pts = {v for p in polys for v in p} | set(extra); out = []
+    for p in polys:
+        q = []
+        for i in range(len(p)):
+            a, b = p[i], p[(i + 1) % len(p)]; q.append(a)
+            L = math.dist(a, b)
+            if L < 1e-9: continue
+            on = []
+            for v in pts:
+                if v in (a, b): continue
+                t = ((v[0] - a[0]) * (b[0] - a[0]) + (v[1] - a[1]) * (b[1] - a[1])) / (L * L)
+                if 1e-6 < t < 1 - 1e-6 and abs(cross(a, b, v)) / L < 0.01: on.append((t, v))
+            q += [v for _, v in sorted(on)]
+        out.append(q)
+    return out
+
+
+def convex(p):
+    return len(p) >= 3 and all(cross(p[i - 1], p[i], p[(i + 1) % len(p)]) >= -1e-6 for i in range(len(p)))
+
+
+def simplify(zones, sd, tol):
+    """Straighten the outline (the longest wall loop; holes such as pillars are kept), one vertex at a time,
+    smallest deviation first: a vertex within tol of the line through its two outline neighbours moves onto
+    it, in every zone that uses it, if every such zone stays convex; zones flattened to nothing go."""
+    R = lambda v: (round(v[0], 3), round(v[1], 3))
+    zs = conform([list(map(R, z["poly"])) for z in zones])
+    outer = max(wall_loops(sd), key=len); moved = 0
+    allv = {v for z in zs for v in z}                               # (the outline too: every vertex on it)
+    outer = conform([outer], extra=allv)[0]
+    while True:
+        n = len(outer); best = None
+        for i in range(n):
+            a, v, b = outer[i - 1], outer[i], outer[(i + 1) % n]
+            L = math.dist(a, b)
+            if L < 1e-9: continue
+            dd = abs(cross(a, b, v)) / L
+            if dd <= tol and (best is None or dd < best[0]): best = (dd, i)
+        if best is None: break
+        cand = sorted(((abs(cross(outer[i - 1], outer[(i + 1) % n], outer[i])) / max(1e-9, math.dist(outer[i - 1], outer[(i + 1) % n])), i)
+                       for i in range(n)))
+        done = False
+        for dd, i in cand:
+            if dd > tol: break
+            a, v, b = outer[i - 1], outer[i], outer[(i + 1) % n]
+            dx, dy = b[0] - a[0], b[1] - a[1]; t = ((v[0] - a[0]) * dx + (v[1] - a[1]) * dy) / (dx * dx + dy * dy)
+            w = R((a[0] + t * dx, a[1] + t * dy))
+            new = [[w if u == v else u for u in z] for z in zs]
+            ok = True
+            for z0, z1 in zip(zs, new):
+                if z0 is z1 or v not in z0: continue
+                c = clean(z1)
+                if len(c) >= 3 and area(c) > 1.0 and not convex(c): ok = False; break
+            if not ok: continue
+            zs = new; outer = outer[:i] + outer[i + 1:] if dd > 1e-6 or True else outer; moved += 1; done = True; break
+        if not done: break
+    out = []
+    for z, poly in zip(zones, zs):
+        c = clean(poly)
+        if len(c) >= 3 and area(c) > 1.0: out.append(dict(z, poly=c))
+    return out, moved
