@@ -162,7 +162,7 @@ def render(zones, sd, rn, x, y, ang, eye):
     """ang: 0 along +y, clockwise (radians); eye: height of the eye (absolute). True: a white pixel."""
     img = np.zeros((H, W), bool)
     fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
-    z0 = zone_at(zones, x, y); lastrun = [None] * W; CR = []
+    z0 = zone_at(zones, x, y); lastrun = [None] * W; span = [(0, 0)] * W; CR = []
     for c in range(W):
         t = (c + 0.5 - W / 2) / F; dx, dy = fx + t * rx, fy + t * ry
         zi, top, bot, depth = z0, 0.0, float(H), 0.0
@@ -181,7 +181,7 @@ def render(zones, sd, rn, x, y, ang, eye):
             if far is None:
                 a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
                 if b > a: img[int(round(a)):int(round(b)), c] = True
-                lastrun[c] = rn.get((zi, k)); break
+                lastrun[c] = rn.get((zi, k)); span[c] = (int(round(a)), int(round(b))); break
             o = zones[far]; bf, bc = height(o["floor"], hx, hy), height(o["ceil"], hx, hy)
             if bc < fc:
                 a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
@@ -193,7 +193,7 @@ def render(zones, sd, rn, x, y, ang, eye):
                 if b > a: img[int(round(a)):int(round(b)), c] = True
             elif bf < ff:                                       # a step down: its edge, seen from above
                 yl = Y(ff, s)
-                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                if top <= yl < bot and c % 2 == 0: CR.append((yl + (1 if fold(z, o, (hx, hy), (hx, hy)) & 4 else 0), c))
             if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
                 yl = Y(bf, s)
                 if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
@@ -210,8 +210,8 @@ def render(zones, sd, rn, x, y, ang, eye):
     for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):                                       # corner lines: where the wall's run changes
         if lastrun[c] is not None and lastrun[c - 1] is not None and lastrun[c] != lastrun[c - 1]:
-            col = img[:, c] & img[:, c - 1]
-            img[col, c] = False
+            r0, r1 = max(span[c][0], span[c - 1][0]), min(span[c][1], span[c - 1][1])   # (only where both walls are)
+            col = img[r0:r1, c] & img[r0:r1, c - 1]; img[r0:r1, c][col] = False
     return img
 
 
@@ -264,16 +264,17 @@ def build_tree(zones, sd, zi, spacing=8.0, rays=720, depth=32):
 #   vertices:  x, y (16-bit signed, level units)
 #   heights:   value (16-bit signed)
 #   side:      v0, v1 (16), far zone (8; 0xFF: a wall), run (16; for a wall; for an opening, fold bits:
-#              1 the floor bends here, 2 the ceiling bends: same height, a different slope),
+#              1 the floor bends here, 2 the ceiling bends: same height, a different slope; 4 the floor slopes),
 #              heights at v0 and v1: own floor, own ceiling, far floor, far ceiling (8 indices)
 #   zone:      floor, ceiling planes are only offline; the sides carry their end heights
 #   tree node: depth (8), skip to the next node of depth <= this one (16), opening side (16; 0xFFFF at
 #              the root), n (8), side ids (16 each)
 def fold(z, o, p, q):
-    """An opening's fold bits: 1 where the floor bends without a step, 2 the ceiling."""
+    """An opening's fold bits: 1 where the floor bends without a step, 2 the ceiling; 4 the own floor slopes."""
     f = 0
     for bit, key in ((1, "floor"), (2, "ceil")):
         if z[key] != o[key] and all(abs(height(z[key], *v) - height(o[key], *v)) < 0.5 for v in (p, q)): f |= bit
+    if z["floor"][1] or z["floor"][2]: f |= 4                    # a sloped floor: its step-down dots go a row inside
     return f
 
 def build_format(zones, sd, rn, trees):
@@ -352,7 +353,7 @@ def render_bytes(fmt, z0, x, y, ang, eye):
             if s > 1e-9 and -1e-9 <= u <= 1 + 1e-9: out[c] = (s, u)
         return out
     lerp = lambda a, b, u: a + u * (b - a)
-    lastrun = [None] * W; lastdepth = [1e30] * W; CR = []
+    lastrun = [None] * W; lastdepth = [1e30] * W; span = [(0, 0)] * W; CR = []
     tb = fmt["tb"][z0]; o = 0; stack = []                       # stack[d]: the window at depth d: {c: (top, bot)}
     full = {c: (0.0, float(H)) for c in range(W)}
     while o < len(tb):
@@ -379,7 +380,7 @@ def render_bytes(fmt, z0, x, y, ang, eye):
                 if far == 0xFF:
                     a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
-                    if bot > top: lastrun[c] = run
+                    if bot > top: lastrun[c] = run; span[c] = (int(round(a)), int(round(b)))
                     continue
                 if bc < fc:
                     a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
@@ -391,7 +392,7 @@ def render_bytes(fmt, z0, x, y, ang, eye):
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
-                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl + (1 if run & 4 else 0), c))   # (a ramp's: a row inside)
                 if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
                     yl = Y(bf, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
@@ -405,7 +406,8 @@ def render_bytes(fmt, z0, x, y, ang, eye):
     for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):
         if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
-            col = img[:, c] & img[:, c - 1]; img[col, c] = False
+            r0, r1 = max(span[c][0], span[c - 1][0]), min(span[c][1], span[c - 1][1])   # (only where both walls are)
+            col = img[r0:r1, c] & img[r0:r1, c - 1]; img[r0:r1, c][col] = False
     return img
 
 
@@ -521,7 +523,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
     fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
     Y = lambda h, d: H / 2 + F * (eye - h) / d
     lerp = lambda a, b, u: a + u * (b - a)
-    lastrun = [None] * W; CR = []
+    lastrun = [None] * W; span = [(0, 0)] * W; CR = []
     if stats is not None: stats.update(zones=0, sides=0, columns=0, depth=0)
     def side(g):
         b = sb[SIDE_BYTES * g:SIDE_BYTES * (g + 1)]
@@ -553,7 +555,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                 if far == 0xFF:
                     a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
-                    lastrun[c] = run; continue
+                    lastrun[c] = run; span[c] = (int(round(a)), int(round(b))); continue
                 if bc < fc:
                     a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
                     if b > a: img[int(round(a)):int(round(b)), c] = True
@@ -564,7 +566,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
-                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl + (1 if run & 4 else 0), c))   # (a ramp's: a row inside)
                 if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
                     yl = Y(bf, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
@@ -581,5 +583,6 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
     for yl, c in CR: img[min(H - 1, int(round(yl))), c] ^= True       # creases: flip the edge's row
     for c in range(1, W):
         if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
-            col = img[:, c] & img[:, c - 1]; img[col, c] = False
+            r0, r1 = max(span[c][0], span[c - 1][0]), min(span[c][1], span[c - 1][1])   # (only where both walls are)
+            col = img[r0:r1, c] & img[r0:r1, c - 1]; img[r0:r1, c][col] = False
     return img
