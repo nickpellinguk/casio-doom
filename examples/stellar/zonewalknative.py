@@ -160,15 +160,6 @@ def emit_walk(a, secp=None, o=None):
         a.movrr0(0x06, v); a.ldw(0, TBT); a.ld_ro(0x5E, 0x06, ireg=0); a.ldw(0, TPG); a.ld_ro(0x78, 0x06, ireg=0)
         a.movrr0(0x38, c); a.ld_io(0x1C, 0, 0); a.xorrr(0x5E, 0x1C); a.movrr0(0x1C, 0x5E); a.st_io(0x1C, 0, 0)
 
-    def lohi():                                  # $40..$43 the edges, $44, $45 the window -> $46 lo, $47 hi; C clear: lo < hi
-        b1(a, 0x46, 0x40); b1(a, 0x47, 0x42)                                    # (EDGE's screen bytes)
-        m1, m2 = L("m1"), L("m2")
-        a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(m1, cc="C", neg=True); b1(a, 0x46, 0x44)
-        a.label(m1)
-        a.movrr0(0x1C, 0x45); b1(a, 0x57, 0x47); a.subrr(0x57, 0x1C); a.jmp(m2, cc="C"); b1(a, 0x47, 0x45)
-        a.label(m2)
-        a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C)                # C: lo < hi
-
     # SPROJ: side record at SR -> records $68, $6A (left end first), ids $70, $71 ($FF: clipped), $73 = 1 when
     # swapped, CAB (ESIDE); bank-1 $72 = 1, or 0 (nothing in front)
     a.label("SPROJ")
@@ -229,8 +220,8 @@ def emit_walk(a, secp=None, o=None):
     b1(a, 0x75, 0x42); a.movrr0(0x1C, 0x74); a.subrr(0x75, 0x1C); a.jmp(no, cc="C"); a.jmp(no, cc="NZ", neg=True)
     b1(a, 0x57, 0x74); a.movrr0(0x1C, 0x44); a.subrr(0x57, 0x1C); a.shl(0x57, 1); a.sb(0x57, 0xFE)
     b1(a, 0x40, 0x76); b1(a, 0x41, 0x77); a.movrr0(0x00, 0x57); a.ld0(0x01, 0); a.addm(0x40, 0x00, 2); set_ireg(a, 1, 0x40, 0x41)
-    b1(a, 0x40, 0x74); b1(a, 0x41, 0x74); a.shl(0x40, 2); a.shr(0x41, 6)
-    a.ld0(0x00, EB & 0xFF); a.ld0(0x01, EB >> 8); a.addm(0x40, 0x00, 2); set_ireg(a, 2, 0x40, 0x41); a.rtn()
+    b1(a, 0x40, 0x74); b1(a, 0x41, 0x74); a.shl(0x40, 2); a.shr(0x41, 6); (EB & 0xFF) == 0 or exit('EB'); a.sb(0x41, (-(EB >> 8)) & 0xFF)   # EB + 4 s (EB's low byte 0)
+    set_ireg(a, 2, 0x40, 0x41); a.rtn()
     a.label(no); a.ld(0x75, 0); a.rtn()
 
     # FACE: the column buffer's two edges in window CW -> toggles
@@ -243,8 +234,13 @@ def emit_walk(a, secp=None, o=None):
     b1(a, 0x57, 0x77); a.xr(0x57, ARENA >> 8); a.jmp("FA_s", cc="NZ", neg=True)
     a.label(fl_)
     a.label("FA_l")
-    a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
-    lohi(); nx = L("fn"); a.jmp(nx, cc="C", neg=True)
+    a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x1E, 0x1F, ireg=1, bank1=False)      # the window's pair: bank 0, by lo, hi
+    m1, m2, nx = L("m1"), L("m2"), L("fn")
+    b1(a, 0x46, 0x40); a.tsbm(0x46, 0x1E, 1); a.jmp(m1, cc="C", neg=True); a.movrr(0x46, 0x1E)   # lo = max(top, the pair's)
+    a.label(m1)
+    b1(a, 0x47, 0x42); a.tsbm(0x47, 0x1F, 1); a.jmp(m2, cc="C"); a.movrr(0x47, 0x1F)             # hi = min(bottom, the pair's)
+    a.label(m2)
+    a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C", neg=True)    # lo < hi
     # Toggles: each edge keeps the last y it looked up and that y's bitmap page and bit (bank-0 $0E, $0C, $0A for lo;
     # $0F, $0D, $0B for hi), as most columns repeat the y; I0 = the column's byte, read and written in place.
     def togs(a, miss):
@@ -320,13 +316,12 @@ def emit_walk(a, secp=None, o=None):
     for lab, top, bot in ((tb, True, False), (tf, False, True), (bb, True, True)):
         if lab != tb: a.label(lab)
         lp = L("ol"); a.label(lp)
-        a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
-        if top and bot: lohi()
-        else:
-            b1(a, 0x46, 0x40 if top else 0x44); b1(a, 0x47, 0x42 if bot else 0x45)
-            if top: k = L("o1"); a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C); a.jmp(k, cc="C", neg=True); b1(a, 0x46, 0x44); a.label(k)
-            if bot: k = L("o2"); a.movrr0(0x1C, 0x45); b1(a, 0x57, 0x47); a.subrr(0x57, 0x1C); a.jmp(k, cc="C"); b1(a, 0x47, 0x45); a.label(k)
-            a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C)
+        a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x1E, 0x1F, ireg=1, bank1=False)   # the window's pair: bank 0, by lo, hi
+        if top: k = L("o1"); b1(a, 0x46, 0x40); a.tsbm(0x46, 0x1E, 1); a.jmp(k, cc="C", neg=True); a.movrr(0x46, 0x1E); a.label(k)
+        else: a.movrr(0x46, 0x1E)
+        if bot: k = L("o2"); b1(a, 0x47, 0x42); a.tsbm(0x47, 0x1F, 1); a.jmp(k, cc="C"); a.movrr(0x47, 0x1F); a.label(k)
+        else: a.movrr(0x47, 0x1F)
+        a.movrr0(0x1C, 0x47); b1(a, 0x57, 0x46); a.subrr(0x57, 0x1C)
         e = L("oe"); a.jmp(e, cc="C", neg=True); a.ld(0x72, 1); a.jmp(e + "s")
         a.label(e); a.ld(0x46, 0xFF); a.ld(0x47, 0)
         a.label(e + "s"); a.stm(0x46, 0x47, ireg=0, bank1=True)
