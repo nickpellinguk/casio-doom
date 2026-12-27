@@ -1,48 +1,82 @@
 """Flying through a field of solids: look-and-play model (floating point, for design only).
 
-Fly forward at a constant speed over a dotted ground; steer left and right; fire to break
-dodecahedra; fly into tetrahedra to collect them.  Solids are drawn filled, one dither
-tone per face by a fixed light, far to near: each solid's columns are cleared to the sky,
-then its faces' edges toggled and the column XOR-filled (faces of one convex solid never
-overlap once back faces are dropped).  Idle, an autopilot plays (the attract run).
+Rules (from the design brief):
+  - no dithering: faces are black or white, checkered as in examples/solids (octahedron:
+    alternate faces black; cuboctahedron: black triangles, white squares) on a white field,
+    a white face's silhouette rimmed in black;
+  - the solids are an octahedron (picked up) and a cuboctahedron (shot);
+  - the protagonist is the portal demo's lathe figurine (tools/avatar_sprite.py), standing
+    a quarter of the way up the screen;
+  - the vanishing point is three quarters of the way up the screen;
+  - distant solids are pre-rendered sprites, one per pixel size, at a fixed attitude;
+    nearer than TUMBLE they're drawn live and start tumbling from that same attitude.
     python3 examples/field/fieldmodel.py out.gif [frames]
 """
-import sys, math, random
+import sys, os, math, random
 import numpy as np
 from PIL import Image
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
+import avatar_sprite as AS
 
-W, H, HOR = 96, 64, 22                 # screen; horizon row
-F = 64.0                               # focal length, pixels
-EYE = 2.0                              # eye height over the ground
-PHI = (1 + 5 ** 0.5) / 2
+W, H = 96, 64
+HOR = H // 4                            # vanishing point: 3/4 up the screen (row 16)
+FIG = H - H // 4                        # the figure: 1/4 up the screen (row 48, its middle)
+F = 64.0                                # focal length, pixels
+EYE = 2.0                               # eye height over the ground
+ZF = F * EYE / (FIG - HOR)              # the figure's distance: its ground point projects to row FIG (4.0)
+FLY = 0.9                               # the figure's and the solids' height over the ground
+SIZE = 0.8                              # solids' radius
+TUMBLE = 14.0                           # nearer than this a solid tumbles (drawn live)
+FAR = 40.0
+R2 = 2 ** 0.5
 
 
-def solid(verts, normals):
-    V = np.array(verts, float); faces = []
-    for n in normals:
-        n = np.array(n, float); d = V @ n; idx = [i for i in range(len(V)) if d[i] > d.max() - 1e-6]
+def octahedron():
+    V = [(s * (i == 0), s * (i == 1), s * (i == 2)) for i in range(3) for s in (1, -1)]
+    faces = []
+    for sx in (1, -1):
+        for sy in (1, -1):
+            for sz in (1, -1):
+                idx = [V.index((sx, 0, 0)), V.index((0, sy, 0)), V.index((0, 0, sz))]
+                faces.append((idx, np.array([sx, sy, sz]) / 3 ** .5, sx * sy * sz > 0))
+    return np.array(V, float), faces
+
+
+def cuboctahedron():
+    V = []
+    for a in range(3):
+        for s in (1, -1):
+            for t in (1, -1):
+                v = [0, 0, 0]; v[(a + 1) % 3] = s; v[(a + 2) % 3] = t; V.append(tuple(v))
+    V = np.array(V, float) / R2; faces = []
+    norms = [(np.array(n, float), True) for n in [(sx, sy, sz) for sx in (1, -1) for sy in (1, -1) for sz in (1, -1)]]
+    norms += [(np.array(n, float), False) for n in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]]
+    for n, black in norms:
+        d = V @ n; idx = [i for i in range(len(V)) if d[i] > d.max() - 1e-6]
+        faces.append((idx, n / np.linalg.norm(n), black))
+    return V, faces
+
+
+SHAPES = {"O": octahedron(), "C": cuboctahedron()}
+for V, faces in SHAPES.values():                 # order each face's corners around it
+    for idx, n, _ in faces:
         c = V[idx].mean(0); u = V[idx[0]] - c; v = np.cross(n, u)
         idx.sort(key=lambda i: math.atan2((V[i] - c) @ v, (V[i] - c) @ u))
-        faces.append((idx, n / np.linalg.norm(n)))
-    return V / np.abs(V).max(), faces
+
+YS, XS = np.mgrid[0:H, 0:W] + 0.5
 
 
-def cyc(p):
-    a, b, c = p; return [(a, b, c), (b, c, a), (c, a, b)]
-
-
-DV = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
-for s in (-1, 1):
-    for t in (-1, 1): DV += cyc((0, s / PHI, t * PHI))
-DN = [q for s in (-1, 1) for t in (-1, 1) for q in cyc((0, s * PHI, t))]
-DODEC = solid(DV, DN)
-TV = [(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)]
-TETRA = solid(TV, [tuple(-np.array(v)) for v in TV])
-
-# tones: 4x4 ordered dither levels 0 (sky, black) .. 4 (white)
-B4 = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
-TONE = [B4 < k for k in (0, 4, 8, 12, 16)]
-LIGHT = np.array([-0.5, 0.7, -0.5]); LIGHT /= np.linalg.norm(LIGHT)
+def inside(pts):
+    n = len(pts)
+    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+    if abs(area) < 1e-9: return None
+    if area < 0: pts = pts[::-1]
+    m = np.ones((H, W), bool)
+    for i in range(n):
+        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
+        m &= (x1 - x0) * (YS - y0) - (y1 - y0) * (XS - x0) >= 0
+    return m
 
 
 def rot(a, b):
@@ -50,100 +84,102 @@ def rot(a, b):
     return np.array([[ca, 0, sa], [0, 1, 0], [-sa, 0, ca]]) @ np.array([[1, 0, 0], [0, cb, -sb], [0, sb, cb]])
 
 
-def fill_poly(img, pts, tone, seam=True):
-    ys, xs = np.mgrid[0:H, 0:W] + 0.5
-    n = len(pts)
-    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
-    if abs(area) < 0.5: return
-    if area < 0: pts = pts[::-1]
-    inside = np.ones((H, W), bool)
-    for i in range(n):
-        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
-        L = math.hypot(x1 - x0, y1 - y0) or 1.0
-        inside &= ((x1 - x0) * (ys - y0) - (y1 - y0) * (xs - x0)) / L >= (0.5 if seam else -0.5)   # (a seam between faces)
-    span = np.zeros((H, W), bool)
-    img[inside] = TONE[tone][(ys[inside] - 0.5).astype(int) & 3, (xs[inside] - 0.5).astype(int) & 3]
+REST = rot(0.35, 0.5)                    # the attitude the sprites are drawn at
 
 
-def draw_solid(img, kind, pos, ang, size):
-    V, faces = DODEC if kind == "D" else TETRA
-    R = rot(*ang); P = (V * size) @ R.T + pos
-    if (P[:, 2] < 0.3).any(): return
+def draw_live(img, kind, x, y, z, R):
+    """Black/white checkered faces; a white face's silhouette edges in black (one pixel)."""
+    V, faces = SHAPES[kind]
+    P = (V * SIZE) @ R.T + np.array([x, y, z])
     sx = W / 2 + F * P[:, 0] / P[:, 2]; sy = HOR + F * (EYE - P[:, 1]) / P[:, 2]
-    vis = [(idx, R @ n) for idx, n in faces if (R @ n) @ P[idx[0]] < 0]
-    for idx, nn in vis: fill_poly(img, [(sx[i], sy[i]) for i in idx[::-1]], 0, seam=False)
-    for idx, n in faces:
-        nn = R @ n
-        if nn @ (P[idx[0]]) >= 0: continue                     # back face
-        tone = 1 + int(round(3 * max(0.0, nn @ LIGHT)))
-        fill_poly(img, [(sx[i], sy[i]) for i in idx[::-1]], tone)
+    sil = np.zeros((H, W), bool)
+    for idx, n, black in faces:
+        if (R @ n) @ P[idx[0]] >= 0: continue
+        m = inside([(sx[i], sy[i]) for i in idx])
+        if m is None: continue
+        img[m] = not black; sil |= m
+    rim = sil & ~(np.roll(sil, 1, 0) & np.roll(sil, -1, 0) & np.roll(sil, 1, 1) & np.roll(sil, -1, 1))
+    img[rim] = False
+    return sil
+
+
+def sprite(kind, z):
+    """The pre-rendered sprite for a solid at depth z (one per pixel size), drawn once at REST."""
+    key = (kind, int(round(2 * F * SIZE / z)))
+    if key not in SPR:
+        zz = 2 * F * SIZE / max(1, key[1]); img = np.ones((H, W), bool)
+        mask = draw_live(img, kind, 0, EYE, zz, REST)
+        ys, xs = np.nonzero(mask)
+        SPR[key] = None if len(ys) == 0 else (img[ys.min():ys.max() + 1, xs.min():xs.max() + 1],
+                    mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1], xs.min() - W // 2, ys.min() - HOR)
+    return SPR[key]
+
+
+SPR = {}
+FIG_INK, FIG_MASK = (np.array(a, bool) for a in AS.render_sprite(16))
 
 
 class Game:
     def __init__(s, seed=7):
         s.rng = random.Random(seed); s.x = 0.0; s.z = 0.0; s.objs = []; s.shots = []
-        s.score = 0; s.hits = 0; s.bits = []; s.t = 0
-        for k in range(8): s.spawn(6 + 3.5 * k)
+        s.score = 0; s.hits = 0; s.t = 0
+        for k in range(8): s.spawn(ZF + 6 + 4.5 * k)
 
-    def spawn(s, dz):
-        kind = "T" if s.rng.random() < 0.35 else "D"
-        s.objs.append(dict(k=kind, x=s.x + s.rng.uniform(-5, 5), z=s.z + dz, y=1.6 if kind == "D" else 1.3,
-                           a=s.rng.uniform(0, 6.3), b=s.rng.uniform(0, 6.3)))
+    def spawn(s, z):
+        s.objs.append(dict(k="O" if s.rng.random() < 0.4 else "C", x=s.x + s.rng.uniform(-4, 4), z=z, a=0.0, b=0.0))
 
     def auto(s):
-        ahead = [o for o in s.objs if 2 < o["z"] - s.z < 18]
-        tet = sorted([o for o in ahead if o["k"] == "T"], key=lambda o: o["z"])
-        dod = [o for o in ahead if o["k"] == "D" and abs(o["x"] - s.x) < 1.2]
-        goal = tet[0]["x"] if tet else s.x
+        ahead = [o for o in s.objs if 0 < o["z"] - s.z - ZF < 16]
+        oc = sorted([o for o in ahead if o["k"] == "O"], key=lambda o: o["z"])
+        goal = oc[0]["x"] if oc else s.x
         for o in ahead:
-            if o["k"] == "D" and o["z"] - s.z < 5 and abs(o["x"] - s.x) < 1.4: goal = s.x + (2 if o["x"] < s.x else -2)
-        steer = 0 if abs(goal - s.x) < 0.3 else (1 if goal > s.x else -1)
-        return steer, bool(dod) and s.t % 4 == 0
+            if o["k"] == "C" and o["z"] - s.z - ZF < 3 and abs(o["x"] - s.x) < 1.0: goal = s.x + (2 if o["x"] < s.x else -2)
+        steer = 0 if abs(goal - s.x) < 0.2 else (1 if goal > s.x else -1)
+        aim = any(o["k"] == "C" and abs(o["x"] - s.x) < 0.6 for o in ahead)
+        return steer, aim and s.t % 3 == 0
 
     def step(s, steer, fire):
-        s.t += 1; s.z += 0.5; s.x += 0.35 * steer
-        if fire and len(s.shots) < 2: s.shots.append([s.x, s.z + 1])
-        for sh in s.shots: sh[1] += 1.5
+        s.t += 1; s.z += 0.4; s.x += 0.25 * steer
+        if fire and len(s.shots) < 2: s.shots.append([s.x, s.z + ZF])
+        for sh in s.shots: sh[1] += 1.6
         for o in list(s.objs):
-            o["a"] += 0.09; o["b"] += 0.05
-            for sh in list(s.shots):
-                if o["k"] == "D" and abs(sh[0] - o["x"]) < 1.4 and abs(sh[1] - o["z"]) < 1.0:
-                    s.objs.remove(o); s.shots.remove(sh); s.score += 10
-                    s.bits += [[o["x"], o["y"], o["z"], s.rng.uniform(-.3, .3), s.rng.uniform(0, .3), s.rng.uniform(-.2, .3), 8] for _ in range(6)]
-                    break
-            else:
-                if o["z"] - s.z < 0.8:
-                    if abs(o["x"] - s.x) < 1.5:
-                        if o["k"] == "T": s.score += 50
-                        else: s.hits += 1
-                    s.objs.remove(o)
-        s.shots = [sh for sh in s.shots if sh[1] - s.z < 24]
-        for b in s.bits: b[0] += b[3]; b[1] += b[4]; b[2] += b[5]; b[4] -= 0.05; b[6] -= 1
-        s.bits = [b for b in s.bits if b[6] > 0]
-        while len(s.objs) < 8: s.spawn(32 + s.rng.uniform(0, 3))
+            d = o["z"] - s.z
+            if d < TUMBLE: o["a"] += 0.12; o["b"] += 0.07         # tumbling once near
+            hit = [sh for sh in s.shots if o["k"] == "C" and abs(sh[0] - o["x"]) < 0.9 and abs(sh[1] - o["z"]) < 1.0]
+            if hit: s.shots.remove(hit[0]); s.objs.remove(o); s.score += 10; continue
+            if d < ZF:
+                if abs(o["x"] - s.x) < 1.0:
+                    if o["k"] == "O": s.score += 50
+                    else: s.hits += 1
+                s.objs.remove(o)
+        s.shots = [sh for sh in s.shots if sh[1] - s.z < FAR]
+        while len(s.objs) < 8: s.spawn(s.z + FAR - s.rng.uniform(0, 3))
 
     def render(s):
-        img = np.zeros((H, W), bool)
-        for k in range(5):                                      # ground: dotted rows, scrolling
-            zr = 4 * k + 4 - (s.z % 4.0)
+        img = np.ones((H, W), bool)
+        for k in range(6):                                      # ground: dotted rows, scrolling
+            zr = 3 * k + 3 - (s.z % 3.0)
             y = int(HOR + F * EYE / zr)
-            if y < H:
-                gap = max(4, int(64 / zr))
-                off = int((-s.x * F / zr)) % gap
-                img[y, off::gap] = True
+            if HOR + 4 < y < H:
+                gap = max(4, int(48 / zr)); img[y, int(-s.x * F / zr) % gap::gap] = False
         for o in sorted(s.objs, key=lambda o: -o["z"]):
-            dz = o["z"] - s.z
-            if dz < 34: draw_solid(img, o["k"], np.array([o["x"] - s.x, o["y"], dz]), (o["a"], o["b"]), 1.1 if o["k"] == "D" else 1.3)
-        for b in s.bits:
-            dz = b[2] - s.z
-            if dz > 0.5:
-                x = int(W / 2 + F * (b[0] - s.x) / dz); y = int(HOR + F * (EYE - b[1]) / dz)
-                if 0 <= x < W - 1 and 0 <= y < H - 1: img[y:y + 2, x:x + 2] = True
+            d = o["z"] - s.z
+            if d < 1 or d > FAR: continue
+            if d >= TUMBLE:                                     # far: a pre-rendered sprite, scaled by depth
+                sp = sprite(o["k"], d)
+                if sp is None: continue
+                ink, mask, ox, oy = sp
+                cx = int(round(F * (o["x"] - s.x) / d)); cy = int(round(F * (EYE - FLY) / d))
+                y0, x0 = HOR + cy + oy, W // 2 + cx + ox
+                for j, i in zip(*np.nonzero(mask)):
+                    if 0 <= y0 + j < H and 0 <= x0 + i < W: img[y0 + j, x0 + i] = ink[j, i]
+            else:
+                draw_live(img, o["k"], o["x"] - s.x, FLY, d, REST @ rot(o["a"], o["b"]))
         for sh in s.shots:
-            dz = sh[1] - s.z
-            x = int(W / 2 + F * (sh[0] - s.x) / dz); y = int(HOR + F * (EYE - 0.9) / dz)
-            if 0 <= x < W and 0 <= y < H: img[max(0, y - 1):y + 1, x] = True
-        img[H - 3:H, W // 2 - 3:W // 2 + 4] = [[0, 0, 0, 1, 0, 0, 0], [0, 0, 1, 1, 1, 0, 0], [0, 1, 1, 0, 1, 1, 0]]
+            d = sh[1] - s.z; x = int(W / 2 + F * (sh[0] - s.x) / d); y = int(HOR + F * (EYE - FLY) / d)
+            if 0 <= x < W and 1 <= y < H: img[y - 1:y + 1, x] = False
+        h, w = FIG_INK.shape; y0, x0 = FIG - h // 2, W // 2 - w // 2   # the figure, a quarter up
+        sub = img[y0:y0 + h, x0:x0 + w]; sub[FIG_MASK] = FIG_INK[FIG_MASK]
         return img
 
 
@@ -154,4 +190,4 @@ if __name__ == "__main__":
         g.step(*g.auto()); a = g.render().astype(np.uint8).repeat(4, 0).repeat(4, 1)
         im = Image.fromarray(a, "P"); im.putpalette(pal); fr.append(im)
     fr[0].save(sys.argv[1], save_all=True, append_images=fr[1:], duration=150, loop=0)
-    print(n, "frames; score", g.score, "crashes", g.hits)
+    print(n, "frames; score", g.score, "crashes", g.hits, "; sprites", sum(v is not None for v in SPR.values()))
