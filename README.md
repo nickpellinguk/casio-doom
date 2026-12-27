@@ -145,6 +145,22 @@ python3 doom/walk.py          # build the game ROM, play the planned route, writ
 python3 doom/ngame.py         # single frames: walls and floor checked exactly against their Python models
 ```
 
+## A level of ramps and drops
+
+`examples/stellar/zoneplay.py` is a small 3D level you can walk round on the calculator. It has a tall
+atrium under a balcony, a ramp down into a sunken hall, a long ramp up to a gallery over the hall, a
+twisting passage out onto a high ledge, a drop into a cavern, and a ramp back up to the balcony. The
+renderer (`examples/stellar/zonewalknative.py`) draws the level's rectangular zones as solid faces with
+dotted creases where floors and ceilings step. It walks from the camera's zone through the openings it can
+see, culling sides that face away.
+
+[**Play it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-zoneplay&title=Ramps%20and%20drops)
+(the emulator's keys: arrow keys to turn and walk, 7 and 9 to walk forward turning).
+
+Controls: **LEFT** and **RIGHT** turn 11.25 degrees a frame while held, **UP** and **DOWN** walk forward and back,
+and **7** and **9** walk forward turning left or right. You slide along walls, walk up the ramps, and drop off
+ledges, but can't climb back up a drop. To get back up, follow the loop round.
+
 ## Racing game models (parked)
 
 ![Road racer model](racer/racer-model.gif) ![Pipe racer model](racer/pipe-model.gif) ![Ring-world tube model](racer/ringtube-model.gif)

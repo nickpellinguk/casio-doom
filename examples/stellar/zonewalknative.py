@@ -384,28 +384,28 @@ def emit_walk(a, o=None, w=None):
     a.label("OP_x"); a.rtn()
     a = a_
 
-    # CREASE: the column buffer's top edge in window CW -> dots
+    # CREASE: the column buffer's top edge in window CW -> dots: rows y/4, y/4 + 1 (TCR: one write when they share a
+    # byte). The last y's kept (bank-0 $08, mask $0A, the next page's mask $0B, I0's page), as most columns repeat it;
+    # two loops, CR1 for one-byte dots and CR2 for two, chosen when the y changes
     a.label("CREASE")
     a.cal("RNG"); a.an(0x75, 0xFF); a.jmp("CR_x", cc="NZ", neg=True)
-    (_, pg), (_, bt), (_, cr) = tog_tables(); a.ld0(0x0E, 0); a.ld0(0x0A, cr[0]); a.ld0(0x0B, cr[1]); a.ld0(0x0C, cr[2])
-    a.label("CR_l")
-    a.ldm(0x40, 0x43, ireg=2, bank1=True); a.ldm(0x44, 0x45, ireg=1, bank1=True)
-    nx = L("cn")
-    b1(a, 0x57, 0x41); a.an(0x57, 0xFF); a.jmp(nx, cc="NZ")                              # off the screen
-    a.movrr0(0x1C, 0x44); b1(a, 0x57, 0x40); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C")      # y < top
-    a.movrr0(0x1C, 0x40); b1(a, 0x57, 0x45); a.subrr(0x57, 0x1C); a.jmp(nx, cc="C")      # bottom < y
-    # The dot: rows y/4, y/4 + 1 (TCR: one write when they share a byte); the last y's kept (bank-0 $0E, mask $0A,
-    # the next page's mask $0B, page $0C), as most columns repeat it
-    ms, bk, q2 = L("cm"), L("ch"), L("cq")
-    b1(a, 0x46, 0x40); a.an(0x46, 0xFC); a.movrr0(0x38, 0x74)
-    a.tsbm(0x46, 0x0E, 1); a.jmp(ms, cc="NZ"); a.label(bk)
-    a.movrr(0x78, 0x0C); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0A); a.st_inc(0x5E, 0)
-    a.an0(0x0B, 0xFF); a.jmp(q2, cc="NZ")
-    a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp("CR_l", cc="NZ")
-    a.label("CR_x"); a.rtn()
-    a.label(q2); a.sb(0x78, 0xFF); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0B); a.st_inc(0x5E, 0); a.jmp(nx)
-    a.label(ms); a.movrr0(0x0E, 0x46); a.movrr0(0x38, 0x46); a.ld(0x78, TCR >> 8)
-    a.ldm(0x0A, 0x0C, ireg=0, bank1=False); a.movrr0(0x38, 0x74); a.jmp(bk)
+    (_, pg), (_, bt), (_, cr) = tog_tables(); a.ld0(0x08, 0); a.ld0(0x0A, cr[0]); a.ld0(0x0B, cr[1]); a.ld(0x78, cr[2])
+    a.an0(0x0B, 0xFF); a.jmp("CR2", cc="NZ")
+    for k in (1, 2):
+        lp, nx, dt = "CR%d" % k, "CR%dn" % k, "CR%dd" % k
+        a.label(lp)
+        a.ldm(0x50, 0x53, ireg=2, bank1=True); a.ldm(0x18, 0x19, ireg=1, bank1=False)   # y; the window's top, bottom
+        a.an(0x51, 0xFF); a.jmp(nx, cc="NZ")                                            # off the screen
+        a.tsbm(0x50, 0x18, 1); a.jmp(nx, cc="C")                                        # y < top
+        b1(a, 0x59, 0x50); a.tsbm0(0x19, 0x59, 1); a.jmp(nx, cc="C")                    # bottom < y
+        a.an(0x50, 0xFC); a.movrr0(0x38, 0x74); a.tsbm(0x50, 0x08, 1); a.jmp("CR_m", cc="NZ")
+        a.label(dt); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0A); a.st_inc(0x5E, 0)
+        if k == 2: a.sb(0x78, 0xFF); a.ld_dec(0x5E, 0); a.xorrr(0x5E, 0x0B); a.st_inc(0x5E, 0); a.sb(0x78, 1)
+        a.label(nx); a.sb(0x74, 0xFF); a.sb(0x75, 1); a.jmp(lp, cc="NZ")
+        a.label("CR_x" if k == 1 else L("cx")); a.rtn()
+    a.label("CR_m")                                                                     # a new y: its masks, page
+    a.movrr0(0x08, 0x50); a.movrr0(0x38, 0x50); a.ld(0x78, TCR >> 8); a.ldm(0x0A, 0x0C, ireg=0, bank1=False)
+    a.movrr0(0x38, 0x74); a.movrr(0x78, 0x0C); a.an0(0x0B, 0xFF); a.jmp("CR2d", cc="NZ"); a.jmp("CR1d")
 
     # SIDE: side record SR in window CW
     def rd_sr(r0, off, n=1, bank1=True):        # registers <- the side record's bytes at off

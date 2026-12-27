@@ -90,10 +90,10 @@ def level_ramps():
     room(26, 27, 3, 4, (0.0, 5.0))                   # the landing
     room(26, 27, 5, 14, ("R", "z", 5, 15, 0.0, 5.0, 3.0, 8.0))     # the ramp up
     room(18, 27, 15, 16, (5.0, 8.0))                 # the gallery over the hall
-    room(24, 25, 17, 21, (5.0, 7.0))                 # a twisting passage north from it
-    room(16, 25, 22, 23, (5.0, 6.5))                 # ... low, west
+    room(24, 25, 17, 21, (5.0, 7.5))                 # a twisting passage north from it
+    room(16, 25, 22, 23, (5.0, 7.5))                 # ... low, west
     room(16, 17, 24, 25, (5.0, 8.0))                 # ... north
-    room(12, 17, 26, 27, (5.0, 7.0))                 # ... west, out onto
+    room(12, 17, 26, 27, (5.0, 7.5))                 # ... west, out onto
     room(10, 11, 18, 27, (5.0, 10.0))                # a ledge along a cavern
     room(1, 9, 18, 27, (1.0, 10.0))                  # the cavern (a drop of 4 from the ledge)
     room(3, 4, 10, 17, ("R", "z", 10, 18, 5.0, 1.0, 9.0, 5.0))     # a ramp up out of it, south to the balcony
