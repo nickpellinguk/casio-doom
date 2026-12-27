@@ -607,17 +607,18 @@ def build(pose, blob, at, name="rom-zonewalkv"):
     f = Asm(CODE6); emit_walk(a, secp=WSL, o=f)
     b = Asm(CODE2); B.emit_subs(b)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
-    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2)
+    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2); y = Asm(Z.YSHT); Z.emit_ysh(y)
     c = Asm(CODE3); SN.emit_arith(c)                                             # (the multiplies and divides)
-    for x in (b, c, d, e, f, g, g2): a.labels.update(x.labels)
-    for x in (b, c, d, e, f, g, g2): x.labels.update(a.labels)
+    for x in (b, c, d, e, f, g, g2, y): a.labels.update(x.labels)
+    for x in (b, c, d, e, f, g, g2, y): x.labels.update(a.labels)
     code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
     code7 = g.assemble(); Z.cell_table(g, a.labels); code7 = bytes(g.buf); assert Z.CELLS + len(code7) <= 0xC000, hex(Z.CELLS + len(code7))
     code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= 0x9040, hex(Z.CELLS2 + len(code8))
+    y.assemble(); Z.yq_table(y, a.labels); code9 = bytes(y.buf); assert Z.YSHT + len(code9) <= 0xB120, hex(Z.YSHT + len(code9))
     assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (Z.CELLS, code7), (Z.CELLS2, code8), (POSE, ZN.pose_bytes([pose])), (SECL, blob), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (Z.CELLS, code7), (Z.CELLS2, code8), (Z.YSHT, code9), (POSE, ZN.pose_bytes([pose])), (SECL, blob), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, (len(code), CODE2 + len(code2))
 
@@ -650,17 +651,18 @@ def build_walk(n=80, name="rom-zoneramps"):
     f = Asm(CODE6); emit_walk(a, secp=WSL, o=f)
     b = Asm(CODE2); B.emit_subs(b)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
-    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2)
+    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2); y = Asm(Z.YSHT); Z.emit_ysh(y)
     c = Asm(CODE3); SN.emit_arith(c)
-    for x in (b, c, d, e, f, g, g2): a.labels.update(x.labels)
-    for x in (b, c, d, e, f, g, g2): x.labels.update(a.labels)
+    for x in (b, c, d, e, f, g, g2, y): a.labels.update(x.labels)
+    for x in (b, c, d, e, f, g, g2, y): x.labels.update(a.labels)
     code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
     code7 = g.assemble(); Z.cell_table(g, a.labels); code7 = bytes(g.buf); assert Z.CELLS + len(code7) <= 0xC000, hex(Z.CELLS + len(code7))
     code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= 0x9040, hex(Z.CELLS2 + len(code8))
+    y.assemble(); Z.yq_table(y, a.labels); code9 = bytes(y.buf); assert Z.YSHT + len(code9) <= 0xB120, hex(Z.YSHT + len(code9))
     assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     assert CODE4 + len(code4) <= 0xBA00 and CODE5 + len(code5) <= SIDT, (hex(CODE4 + len(code4)), hex(CODE5 + len(code5)))
-    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (Z.CELLS, code7), (Z.CELLS2, code8), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
+    dst = ZN.make_rom([(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (Z.CELLS, code7), (Z.CELLS2, code8), (Z.YSHT, code9), (WDAT, tab + bytes(lists)), (SN.QSQ, SN.qsq_bytes())]
                       + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records(), name)
     return dst, a.labels, poses
 
