@@ -20,7 +20,7 @@ Integers throughout:
     to (b + 8) >> 4; a dot at a y goes in row (y + 8) >> 4.
 The order of drawing doesn't change the picture (pixels are owned once). Creases flip every other pixel of
 an edge's row, after drawing, where like meets like: a floor stepping down and a ceiling stepping up always;
-a step's top edge when the eye is at or below it, a lintel's edge when at or above it (y against row 32); and an opening's fold bits, a floor or ceiling
+a step's top edge when the eye is at or below it, a lintel's edge when at or above it (y against row 32); and an opening's fold bits (1 or 2), a floor or ceiling
 bending with no step.
 Corner lines are freezone.py's, only in the rows where both columns' walls were drawn.
 """
@@ -115,7 +115,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
                     a_, b_ = max(top, max(ybf, yc)), min(bot, yf)
                     if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, k] = True
                 elif ybf > yf:                                          # a step down: its edge
-                    if top <= yf < bot and k % 2 == 0: CR.append((yf + (16 if run & 4 else 0), k))   # (a ramp's: a row inside)
+                    if top <= yf < bot and k % 2 == 0: CR.append((yf, k))
                 if ybf < yf and ybf > yc and ybf <= 512:                # a step's top edge, seen from below: white on white
                     if top <= ybf < bot and k % 2 == 0: CR.append((ybf, k))
                 if ybc < yc:                                            # the ceiling steps up: black on black

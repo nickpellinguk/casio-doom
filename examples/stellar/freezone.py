@@ -193,7 +193,7 @@ def render(zones, sd, rn, x, y, ang, eye):
                 if b > a: img[int(round(a)):int(round(b)), c] = True
             elif bf < ff:                                       # a step down: its edge, seen from above
                 yl = Y(ff, s)
-                if top <= yl < bot and c % 2 == 0: CR.append((yl + (1 if fold(z, o, (hx, hy), (hx, hy)) & 4 else 0), c))
+                if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
             if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
                 yl = Y(bf, s)
                 if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
@@ -264,17 +264,16 @@ def build_tree(zones, sd, zi, spacing=8.0, rays=720, depth=32):
 #   vertices:  x, y (16-bit signed, level units)
 #   heights:   value (16-bit signed)
 #   side:      v0, v1 (16), far zone (8; 0xFF: a wall), run (16; for a wall; for an opening, fold bits:
-#              1 the floor bends here, 2 the ceiling bends: same height, a different slope; 4 the floor slopes),
+#              1 the floor bends here, 2 the ceiling bends: same height, a different slope),
 #              heights at v0 and v1: own floor, own ceiling, far floor, far ceiling (8 indices)
 #   zone:      floor, ceiling planes are only offline; the sides carry their end heights
 #   tree node: depth (8), skip to the next node of depth <= this one (16), opening side (16; 0xFFFF at
 #              the root), n (8), side ids (16 each)
 def fold(z, o, p, q):
-    """An opening's fold bits: 1 where the floor bends without a step, 2 the ceiling; 4 the own floor slopes."""
+    """An opening's fold bits: 1 where the floor bends without a step, 2 the ceiling."""
     f = 0
     for bit, key in ((1, "floor"), (2, "ceil")):
         if z[key] != o[key] and all(abs(height(z[key], *v) - height(o[key], *v)) < 0.5 for v in (p, q)): f |= bit
-    if z["floor"][1] or z["floor"][2]: f |= 4                    # a sloped floor: its step-down dots go a row inside
     return f
 
 def build_format(zones, sd, rn, trees):
@@ -392,7 +391,7 @@ def render_bytes(fmt, z0, x, y, ang, eye):
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
-                    if top <= yl < bot and c % 2 == 0: CR.append((yl + (1 if run & 4 else 0), c))   # (a ramp's: a row inside)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
                 if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
                     yl = Y(bf, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
@@ -566,7 +565,7 @@ def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
                     if b > a: img[int(round(a)):int(round(b)), c] = True
                 elif bf < ff:
                     yl = Y(ff, s)
-                    if top <= yl < bot and c % 2 == 0: CR.append((yl + (1 if run & 4 else 0), c))   # (a ramp's: a row inside)
+                    if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
                 if bf > ff and bf < fc and bf >= eye:                 # a step's top edge, seen from below: white on white
                     yl = Y(bf, s)
                     if top <= yl < bot and c % 2 == 0: CR.append((yl, c))
