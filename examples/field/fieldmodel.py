@@ -20,14 +20,14 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
 import avatar_sprite as AS
 
 W, H = 96, 64
-HOR = H // 4                            # vanishing point: 3/4 up the screen (row 16)
-FIG = H - H // 4                        # the figure: 1/4 up the screen (row 48, its middle)
+HOR = 0                                 # vanishing point: the top of the screen
+FIG = H - 10                            # the figure: near the bottom (row 54, its middle)
 F = 64.0                                # focal length, pixels
-EYE = 2.0                               # eye height over the ground
-ZF = F * EYE / (FIG - HOR)              # the figure's distance: its ground point projects to row FIG (4.0)
-FLY = 0.9                               # the figure's and the solids' height over the ground
-SIZE = 0.8                              # solids' radius
-TUMBLE = 14.0                           # nearer than this a solid tumbles (drawn live)
+EYE = 3.975                             # eye height over the ground
+ZF = F * (EYE - 0.6) / (FIG - HOR)      # the figure's distance: a solid level with it projects to row FIG (4.0)
+FLY = 0.6                               # the solids' height over the ground
+SIZE = 0.375                            # solids' radius: 12 pixels across beside the figure
+TUMBLE = 10.0                           # nearer than this a solid tumbles (drawn live)
 FAR = 40.0
 R2 = 2 ** 0.5
 
@@ -116,6 +116,13 @@ def sprite(kind, z):
 
 
 SPR = {}
+WAVES = [                                        # (x, z, kind): C shot, O picked up
+    [(x, 0, "C") for x in (-3, -1.5, 0, 1.5, 3)],                          # a line
+    [(-3, 0, "C"), (-1.5, 1.5, "C"), (0, 3, "O"), (1.5, 1.5, "C"), (3, 0, "C")],   # a V, its tip a pickup
+    [(x, 1.5 * i, "C" if i % 2 else "O") for i, x in enumerate((-3, -1.5, 0, 1.5, 3))],   # a diagonal
+    [(-1, 0, "C"), (1, 0, "C"), (-1, 3, "O"), (1, 3, "O"), (-1, 6, "C"), (1, 6, "C")],    # pairs
+    [(0, 0, "O"), (-1.5, 1.5, "C"), (1.5, 1.5, "C"), (0, 3, "C")],        # a diamond round a pickup
+]
 FIG_INK, FIG_MASK = (np.array(a, bool) for a in AS.render_sprite(16))
 
 
@@ -123,10 +130,14 @@ class Game:
     def __init__(s, seed=7):
         s.rng = random.Random(seed); s.x = 0.0; s.z = 0.0; s.objs = []; s.shots = []
         s.score = 0; s.hits = 0; s.t = 0
-        for k in range(8): s.spawn(ZF + 6 + 4.5 * k)
+        s.wz = ZF + 8; s.wave = 0
+        while s.wz < s.z + FAR: s.spawn_wave()
 
-    def spawn(s, z):
-        s.objs.append(dict(k="O" if s.rng.random() < 0.4 else "C", x=s.x + s.rng.uniform(-4, 4), z=z, a=0.0, b=0.0))
+    def spawn_wave(s):
+        """The next wave, a fixed pattern of (x, z, kind) about the lane the figure is in now."""
+        pat = WAVES[s.wave % len(WAVES)]; s.wave += 1; cx = round(s.x)
+        for x, z, k in pat: s.objs.append(dict(k=k, x=cx + x, z=s.wz + z, a=0.0, b=0.0))
+        s.wz += max(z for _, z, _ in pat) + 6
 
     def auto(s):
         ahead = [o for o in s.objs if 0 < o["z"] - s.z - ZF < 16]
@@ -153,14 +164,14 @@ class Game:
                     else: s.hits += 1
                 s.objs.remove(o)
         s.shots = [sh for sh in s.shots if sh[1] - s.z < FAR]
-        while len(s.objs) < 8: s.spawn(s.z + FAR - s.rng.uniform(0, 3))
+        while s.wz < s.z + FAR: s.spawn_wave()
 
     def render(s):
         img = np.ones((H, W), bool)
         for k in range(6):                                      # ground: dotted rows, scrolling
             zr = 3 * k + 3 - (s.z % 3.0)
             y = int(HOR + F * EYE / zr)
-            if HOR + 4 < y < H:
+            if HOR + 6 < y < H:
                 gap = max(4, int(48 / zr)); img[y, int(-s.x * F / zr) % gap::gap] = False
         for o in sorted(s.objs, key=lambda o: -o["z"]):
             d = o["z"] - s.z
@@ -180,7 +191,7 @@ class Game:
             if 0 <= x < W and 1 <= y < H: img[y - 1:y + 1, x] = False
         h, w = FIG_INK.shape; y0, x0 = FIG - h // 2, W // 2 - w // 2   # the figure, a quarter up
         sub = img[y0:y0 + h, x0:x0 + w]; sub[FIG_MASK] = FIG_INK[FIG_MASK]
-        return img
+        return ~img                                             # (a black field)
 
 
 if __name__ == "__main__":
