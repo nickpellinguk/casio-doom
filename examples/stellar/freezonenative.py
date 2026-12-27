@@ -60,6 +60,16 @@ VARS = 0x5280
 NCRE = VARS                             # number of creases (1 byte)
 WDEP = VARS + 1                         # current walk depth (1 byte)
 CURZI = VARS + 2                        # current zone index (1 byte)
+# Side projection scratch in RAM
+SP_K1 = 0x5560                           # k1 vertex index (1 byte)
+SP_FAR = 0x5561                          # far zone (1 byte)
+SP_RUN = 0x5562                          # run ID (2 bytes)
+SP_HTS = 0x5564                          # height indices (8 bytes)
+SP_CZ = 0x556C                           # c0(2), z0(2), c1(2), z1(2) = 8 bytes
+SP_X0 = 0x5574                           # X0 (2 bytes, signed 16-bit in 1/16 pixel)
+SP_X1 = 0x5576                           # X1
+SP_Y0 = 0x5578                           # Y0[0..3] (8 bytes: 4 × 2-byte signed)
+SP_Y1 = 0x5580                           # Y1[0..3] (8 bytes)
 
 # bank-0 registers
 PX, PY, ANG, EYH = 0x30, 0x32, 0x34, 0x36
@@ -76,6 +86,8 @@ DXNEG, DYNEG = 0x62, 0x63
 TERM = 0x68          # 3-byte scratch ($68,$69,$6A)
 VIDX = 0x6B
 CRES, ZRES = 0x6C, 0x6E
+SIDX = 0x70          # current side index (bank-1) for SIDE routine
+# SIDE projection uses $02,$03 for LOG result, $00,$01 for EXP result
 
 
 # ================================================================ data
@@ -312,6 +324,225 @@ def emit_clear_vcache(a):
     a.rtn()
 
 
+def _store16_iz(a, lo_b0, hi_b0):
+    """Store a bank-0 pair to RAM via IZ (pre-increment)."""
+    a.movrr(0x50, lo_b0); a.st_inc(0x50, 2)
+    a.movrr(0x50, hi_b0); a.st_inc(0x50, 2)
+
+
+def _load16_ir0(a, dst_lo, dst_hi):
+    """Load 2 bytes from IR0 (post-increment) into bank-0 pair."""
+    a.ldm(0x48, 0x49, ireg=0, bank1=True)
+    a.movrr0(dst_lo, 0x48); a.movrr0(dst_hi, 0x49)
+
+
+def _mul15_b0(a, dst, src):
+    """Compute bank-0 dst:dst+1 = src (byte, in bank-0 dst) * 15 = 16*src - src."""
+    # dst already has the byte; shift a copy left 4
+    a.movrr(0x57, dst); a.movrr(0x58, dst + 1)
+    for _ in range(4): a.biu(0x57); a.rou(0x58)
+    a.movrr0(dst, 0x57); a.movrr0(dst + 1, 0x58)
+    # dst -= original (saved in src pair at $1E)
+    sub16(a, dst, src)
+
+
+def emit_side(a):
+    """SIDE: project side SIDX → SP_* scratch in RAM.
+    On return: carry SET if visible (SP_X0..SP_Y1 filled), CLEAR if rejected.
+    Preserves: PX,PY,ANG,EYH ($30-$37), SN_REG,CS_REG ($60,$61), SIDX ($70)."""
+    a.label("SIDE")
+    fail = L("sf")
+
+    # --- 1. Read 15-byte side record from SREC + 15 * SIDX ---
+    a.movrr0(0x1E, SIDX); a.ld0(0x1F, 0)
+    mov16(a, 0x28, 0x1E)
+    _mul15_b0(a, 0x28, 0x1E)                               # $28:$29 = 15*SIDX
+    a.ad(0x29, SREC >> 8)
+    _set_ir0(a, 0x28, 0x29)
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                 # k0lo,k0hi,k1lo,k1hi,far,runlo,runhi,h[0]
+    a.ldm(0x50, 0x56, ireg=0, bank1=True)                 # h[1..7]
+    # Save k1 to SP_K1 (survives face test + VERT(k0))
+    a.ldw(2, SP_K1 - 1)
+    a.st_inc(0x4A, 2)                                      # k1 lo (vertex indices < 256, hi ignored)
+    # Save far, run, h[8]
+    a.st_inc(0x4C, 2)                                      # far
+    a.st_inc(0x4D, 2); a.st_inc(0x4E, 2)                  # run lo, hi
+    for r in [0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56]:
+        a.st_inc(r, 2)                                     # h[0..7]
+    # k0 in $48 (lo); save to bank-0 $0C for the face test
+    a.movrr0(0x0C, 0x48)
+
+    # --- 2. Project endpoints via VERT ---
+    a.movrr(VIDX, 0x0C)                                   # VIDX = k0
+    a.cal("VERT")
+    a.ldw(2, SP_CZ - 1)
+    a.st_inc(CRES, 2); a.st_inc(CRES + 1, 2)              # c0
+    a.st_inc(ZRES, 2); a.st_inc(ZRES + 1, 2)              # z0
+
+    a.ldw(0, SP_K1); a.ldm(0x48, 0x48, ireg=0, bank1=True)
+    a.movrr0(0x1E, 0x48); a.movrr(VIDX, 0x1E)             # VIDX = k1
+    a.cal("VERT")
+    a.st_inc(CRES, 2); a.st_inc(CRES + 1, 2)              # c1
+    a.st_inc(ZRES, 2); a.st_inc(ZRES + 1, 2)              # z1
+
+    # --- 3. Face test in view space: c0*z1 - c1*z0 >= 0 ---
+    # Use c_hi (signed byte) × z (unsigned 16) via MUL for each term.
+    a.ldw(0, SP_CZ)
+    _load16_ir0(a, 0x08, 0x09)                             # c0
+    _load16_ir0(a, 0x0A, 0x0B)                             # z0
+    _load16_ir0(a, 0x0C, 0x0D)                             # c1
+    _load16_ir0(a, 0x0E, 0x0F)                             # z1
+
+    # term1 = c0_hi * z1: T1 = |z1|, KP = c0_hi
+    a.ld(0x62, 0); mov16(a, T1, 0x0E)
+    sk1 = L("ft1"); N.isneg(a, T1); a.jmp(sk1, cc="NZ", neg=True)
+    a.ld(0x62, 1); N.neg16(a, T1)
+    a.label(sk1)
+    mov8(a, KP, 0x09)                                      # c0_hi (signed byte)
+    a.cal("MUL")
+    sk2 = L("ft2"); a.an(0x62, 0xFF); a.jmp(sk2, cc="NZ")
+    _neg24(a)
+    a.label(sk2)
+    for r in range(3): a.movrr0(0x18 + r, 0x50 + r)       # save term1
+
+    # term2 = c1_hi * z0: T1 = |z0|, KP = c1_hi
+    a.ld(0x62, 0); mov16(a, T1, 0x0A)
+    sk3 = L("ft3"); N.isneg(a, T1); a.jmp(sk3, cc="NZ", neg=True)
+    a.ld(0x62, 1); N.neg16(a, T1)
+    a.label(sk3)
+    mov8(a, KP, 0x0D)                                      # c1_hi (signed byte)
+    a.cal("MUL")
+    sk4 = L("ft4"); a.an(0x62, 0xFF); a.jmp(sk4, cc="NZ")
+    _neg24(a)
+    a.label(sk4)
+
+    # face = term1 - term2 >= 0
+    for r in range(3): a.movrr0(r, 0x50 + r)
+    for r in range(3): a.movrr(0x50 + r, 0x18 + r)
+    a.subm(0x50, 0x00, 3)
+    a.movrr0(0x00, 0x52); test8(a, 0x00, 0x80); a.jmp(fail, cc="NZ")
+
+    # --- 4. Near test ---
+    # SP_CZ layout: c0(2), z0(2), c1(2), z1(2)
+    a.ldw(0, SP_CZ + 2)
+    _load16_ir0(a, 0x08, 0x09)                             # z0
+    a.ldw(0, SP_CZ + 6)
+    _load16_ir0(a, 0x0A, 0x0B)                             # z1
+    near_ok = L("nok")
+    # z0 >= NEAR?
+    test8(a, 0x09); a.jmp(near_ok, cc="NZ")               # z0_hi != 0 → z0 >= 256
+    a.movrr(0x57, 0x08); a.sb(0x57, FI.NEAR); a.jmp(near_ok, cc="C", neg=True)
+    # z0 < NEAR — check z1
+    test8(a, 0x0B); a.jmp(near_ok, cc="NZ")
+    a.movrr(0x57, 0x0A); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # both behind
+    a.label(near_ok)
+    # TODO: one-sided near clip (z0<NEAR, z1>=NEAR or vice versa)
+
+    # --- 5. End 0: LOG(z0), X0, Y0[4] ---
+    mov16(a, 0x00, 0x08); a.cal("LOG")                    # $02,$03 = log2(z0) in 8.8
+    a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8)
+    a.subm(0x42, 0x02, 2)                                 # $42,$43 = LFOC - lz0
+
+    # X0
+    a.ldw(0, SP_CZ); _load16_ir0(a, 0x00, 0x01)
+    a.cal("PROJX")
+    a.ldw(2, SP_X0 - 1); _store16_iz(a, 0x00, 0x01)
+
+    # Y0[4]: height indices at SP_HTS
+    a.ldw(0, SP_HTS); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+    a.ldw(2, SP_Y0 - 1)
+    for i in range(4):
+        a.movrr0(0x1E, 0x48 + i); a.ld0(0x1F, 0)
+        a.movrr(0x57, 0x1E); a.biu(0x57); a.movrr0(0x1E, 0x57)
+        a.ad(0x1F, HTS >> 8)
+        _set_ir0(a, 0x1E, 0x1F)
+        a.ldm(0x4C, 0x4D, ireg=0, bank1=True)
+        a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
+        _shift_left_4_b0(a, 0x00, 0x01)
+        mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
+        mov16(a, 0x00, 0x26)
+        a.cal("PROJY")
+        _store16_iz(a, 0x00, 0x01)
+
+    # --- 6. End 1: LOG(z1), X1, Y1[4] ---
+    a.ldw(0, SP_CZ + 6); _load16_ir0(a, 0x00, 0x01)      # reload z1 from RAM
+    a.cal("LOG")
+    a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8)
+    a.subm(0x42, 0x02, 2)                                 # $42,$43 = LFOC - lz1
+
+    # X1
+    a.ldw(0, SP_CZ + 4); _load16_ir0(a, 0x00, 0x01)
+    a.cal("PROJX")
+    a.ldw(2, SP_X1 - 1); _store16_iz(a, 0x00, 0x01)
+
+    # Y1[4]
+    a.ldw(0, SP_HTS + 4); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+    a.ldw(2, SP_Y1 - 1)
+    for i in range(4):
+        a.movrr0(0x1E, 0x48 + i); a.ld0(0x1F, 0)
+        a.movrr(0x57, 0x1E); a.biu(0x57); a.movrr0(0x1E, 0x57)
+        a.ad(0x1F, HTS >> 8)
+        _set_ir0(a, 0x1E, 0x1F)
+        a.ldm(0x4C, 0x4D, ireg=0, bank1=True)
+        a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
+        _shift_left_4_b0(a, 0x00, 0x01)
+        mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
+        mov16(a, 0x00, 0x26)
+        a.cal("PROJY")
+        _store16_iz(a, 0x00, 0x01)
+
+    # Visible — set carry
+    a.stc()
+    a.rtn()
+
+    # Reject
+    a.label(fail)
+    a.clc()
+    a.rtn()
+
+
+def emit_logpos(a):
+    """LOGPOS: LOG of unsigned 16-bit in bank-0 $00,$01 → $02 (frac), $03 (int).
+    Wrapper: sets sign flag in bank-1 FA ($5F) and takes abs before calling LOG."""
+    a.label("LOGPOS")
+    a.ld(0x5F, 0)
+    sk = L("lp"); N.isneg(a, 0x00); a.jmp(sk, cc="NZ", neg=True)
+    a.ld(0x5F, 1); N.neg16(a, 0x00)
+    a.label(sk)
+    a.cal("LOG")
+    a.rtn()
+
+
+def emit_proj_x(a):
+    """PROJX: bank-0 $00,$01 = c (signed), $02,$03 = LFOC - lz.
+    Result: bank-0 $00,$01 = 768 + FOC*c/z (signed 16-bit screen X in 1/16 pixel)."""
+    a.label("PROJX")
+    a.cal("LOGPOS")                                        # LOG(|c|) → $02,$03; sign in $5F
+    # $02,$03 += saved (LFOC - lz) from bank-1 $42,$43
+    a.addm0(0x02, 0x42, 2)
+    a.cal("EXP")                                           # → $00,$01
+    # apply sign: 768 ± result
+    ld16(a, 0x26, 768)                                     # $26,$27 = 768
+    sk = L("px"); a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ")
+    add16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
+    a.label(sk)
+    sub16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
+
+
+def emit_proj_y(a):
+    """PROJY: bank-0 $00,$01 = E - 16*h (signed), bank-1 $42,$43 = LFOC - lz.
+    Result: bank-0 $00,$01 = 512 + FOC*(E-16h)/z."""
+    a.label("PROJY")
+    a.cal("LOGPOS")
+    a.addm0(0x02, 0x42, 2)
+    a.cal("EXP")
+    ld16(a, 0x26, 512)
+    sk = L("py"); a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ")
+    add16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
+    a.label(sk)
+    sub16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
+
+
 N.QSQ = 0x5600       # quarter-square tables (4 pages = 1024 bytes) in RAM
 RAMBUF = 0x7000      # scratch output for tests
 
@@ -332,11 +563,15 @@ def pose_bytes(poses):
 
 
 def emit_subs(a):
-    """Emit all subroutines (LOG, EXP, MUL, QSQ init, FRAME, VERT, CLR_VC)."""
+    """Emit all subroutines."""
     N.emit_log(a); N.emit_exp(a); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
     emit_clear_vcache(a)
+    emit_logpos(a)
+    emit_proj_x(a)
+    emit_proj_y(a)
+    emit_side(a)
 
 
 def test_vert():
@@ -414,11 +649,51 @@ def build_poses(walk_path="/tmp/claude-0/e1/poses.json"):
 # This matches freezoneint.py's arithmetic exactly, using the byte SIN table (SIN[k] >> 7)
 # and LOG/EXP for divides, as the existing zonenative.py does.
 
-LOGM = [0] * 256   # LOG table: will be filled from native.py
-EXPM = [0] * 256   # EXP table
+LOGM = [min(255, round(256 * math.log2(1 + m / 256))) for m in range(256)]
+EXPM = [round(256 * 2 ** (f / 256)) for f in range(256)]  # 256..511
 
-LM = 0x03B4        # log(960) in the LOG/EXP domain (from zonenative.py / zoneint.py)
-LX = 0x0356        # log(768) ... actually need to check these constants
+LFOC = 0x09E8      # log2(960) in 8.8 = round(256 * log2(960))
+
+
+def log88(x):
+    """8.8 fixed-point log2 of unsigned 16-bit x (0 → 0)."""
+    if x <= 0: return 0
+    hi = (x >> 8) & 0xFF
+    if hi:
+        lz = 7 - hi.bit_length() + 1
+        shifted = ((x << (lz + 1)) >> 8) & 0xFF
+        return ((15 - lz) << 8) | LOGM[shifted]
+    else:
+        lo = x & 0xFF
+        if lo == 0: return 0
+        lz = 7 - lo.bit_length() + 1
+        shifted = (lo << (lz + 1)) & 0xFF
+        return ((7 - lz) << 8) | LOGM[shifted]
+
+
+def exp88(v):
+    """2^(v/256) for 8.8 fixed-point v → unsigned 16-bit."""
+    if v < 0: return 0
+    i, f = (v >> 8) & 0xFF, v & 0xFF
+    m = EXPM[f]
+    if i == 0: return 1
+    elif i < 8: return m >> (8 - i)
+    elif i == 8: return m
+    elif i < 16: return min(0xFFFF, m << (i - 8))
+    else: return 0xFFFF
+
+
+def logdiv(num, den):
+    """Compute num / den via LOG/EXP (unsigned, as the native code does)."""
+    if num == 0 or den == 0: return 0
+    return exp88(log88(num) - log88(den))
+
+
+def foc_div(val, z):
+    """Compute FOC * val / z via LOG/EXP (signed val, unsigned z > 0)."""
+    if val == 0 or z == 0: return 0
+    mag = exp88(log88(abs(val)) + LFOC - log88(z))
+    return mag if val >= 0 else -mag
 
 def byte_sin():
     """The byte SIN table (SIN[k] >> 7, clamped to ±127)."""
@@ -476,10 +751,10 @@ def byte_render(fmt, zb, offs, z0, px, py, a, E, outside=frozenset()):
                 h0 = [16 * u for u in h0]
         else:
             h0 = [16 * u for u in h0]; h1 = [16 * v for v in h1]
-        X0 = 768 + (FI.FOC * c0 + (z0_ >> 1)) // z0_
-        X1 = 768 + (FI.FOC * c1 + (z1 >> 1)) // z1
-        Y0 = [512 + (FI.FOC * (E - u) + (z0_ >> 1)) // z0_ for u in h0]
-        Y1 = [512 + (FI.FOC * (E - v) + (z1 >> 1)) // z1 for v in h1]
+        X0 = 768 + foc_div(c0, z0_)
+        X1 = 768 + foc_div(c1, z1)
+        Y0 = [512 + foc_div(E - u, z0_) for u in h0]
+        Y1 = [512 + foc_div(E - v, z1) for v in h1]
         if X0 > X1: X0, X1, Y0, Y1 = X1, X0, Y1, Y0
         k_lo = max(0, (X0 - 8 + 15) // 16); k_hi = min(FI.W - 1, (X1 - 8 - 1) // 16)
         if X1 <= X0 or k_hi < k_lo: return None
@@ -585,6 +860,123 @@ def test_byte_vs_int():
           f"min={min(diffs)}, max={max(diffs)}, avg={sum(diffs)/len(diffs):.1f} differing pixels")
 
 
+def test_side():
+    """Test SIDE projection on emulator against byte model's project()."""
+    chunks, fmt, zb, offs, outside = build_data()
+    poses = json.load(open("/tmp/claude-0/e1/poses.json"))
+    sb = fmt["sb"]; verts = fmt["verts"]; hts = fmt["hts"]
+
+    errors = 0
+    for idx in [0]:
+        px_v, py_v, a_v, z_v, E_v = [int(v) for v in poses[idx]]
+        sn = BSIN[a_v % FI.NA]; cs = BSIN[(a_v + FI.NA // 4) % FI.NA]
+
+        # Pick sides from zone 0
+        o = offs[0]; nsides = zb[o]
+        side_indices = [int.from_bytes(zb[o + 1 + 2 * i:o + 3 + 2 * i], "little") for i in range(nsides)]
+
+        for g in side_indices[:10]:
+            # --- Python reference ---
+            b = sb[FZ.SIDE_BYTES * g:FZ.SIDE_BYTES * (g + 1)]
+            k0 = int.from_bytes(b[0:2], "little"); k1 = int.from_bytes(b[2:4], "little")
+            far = b[4]; run = int.from_bytes(b[5:7], "little"); h_idx = list(b[7:15])
+            h = [hts[i] for i in h_idx]
+            (vx0, vy0), (vx1, vy1) = verts[k0], verts[k1]
+            (c0, z0_), (c1, z1) = byte_vert(int(vx0), int(vy0), px_v, py_v, sn, cs), byte_vert(int(vx1), int(vy1), px_v, py_v, sn, cs)
+            # View-space face test: c0_hi * z1 - c1_hi * z0 >= 0
+            c0_hi = ((c0 & 0xFFFF) >> 8); c0_hi = c0_hi - 256 if c0_hi >= 128 else c0_hi
+            c1_hi = ((c1 & 0xFFFF) >> 8); c1_hi = c1_hi - 256 if c1_hi >= 128 else c1_hi
+            face_ok = c0_hi * z1 - c1_hi * z0_ >= 0
+            if not face_ok:
+                py_visible = False; py_x0 = py_x1 = 0; py_y0 = py_y1 = [0]*4, [0]*4
+            elif z0_ < FI.NEAR and z1 < FI.NEAR:
+                py_visible = False; py_x0 = py_x1 = 0; py_y0 = py_y1 = [0]*4, [0]*4
+            else:
+                py_visible = True
+                h0, h1 = h[0:4], h[4:8]
+                if z0_ < FI.NEAR or z1 < FI.NEAR:
+                    pass  # TODO: near clip test
+                else:
+                    h0 = [16 * u for u in h0]; h1 = [16 * v for v in h1]
+                py_x0 = 768 + foc_div(c0, z0_)
+                py_x1 = 768 + foc_div(c1, z1)
+                py_y0 = [512 + foc_div(E_v - u, z0_) for u in h0]
+                py_y1 = [512 + foc_div(E_v - v, z1) for v in h1]
+
+            # --- Emulator ---
+            a = Asm(CODE); a.pst("IE", 0)
+            a.label("A")
+            N.emit_qsq_init(a)
+            a.ldw(2, POSE); a.ldm(PX, 0x37, ireg=2, bank1=False)
+            a.cal("FRAME"); a.cal("CLR_VC")
+            # Set SIDX and call SIDE
+            a.ld(SIDX, g & 0xFF)
+            a.cal("SIDE")
+            # Save carry (visible) to RAMBUF[0]: 1 if carry set, 0 if clear
+            a.ld(0x50, 0)
+            sk = L("sc"); a.jmp(sk, cc="C", neg=True)
+            a.ld(0x50, 1)
+            a.label(sk)
+            a.ldw(2, RAMBUF - 1); a.st_inc(0x50, 2)
+            # Dump SP_CZ (8 bytes: c0,z0,c1,z1) to RAMBUF+1
+            a.ldw(0, SP_CZ); a.ldw(2, RAMBUF)
+            for _ in range(8):
+                a.ldm(0x48, 0x48, ireg=0, bank1=True)
+                a.st_inc(0x48, 2)
+            # Dump SP_X0..SP_Y1 (20 bytes) to RAMBUF+9
+            a.ldw(0, SP_X0)
+            for _ in range(20):
+                a.ldm(0x48, 0x48, ireg=0, bank1=True)
+                a.st_inc(0x48, 2)
+            a.label("B"); a.jmp("B")
+            emit_subs(a)
+            code = a.assemble()
+
+            pose_data = pose_bytes([(px_v, py_v, a_v, E_v)])
+            dst = N.make_rom([(CODE, code), (POSE, pose_data)] + chunks + rom_tables(a.labels), "rom-freeside")
+            cyc, ram = N.run(dst, a.labels, ram=(RAMBUF, 29))
+
+            emu_visible = ram[0] == 1
+            if py_visible != emu_visible:
+                print(f"  side {g}: visibility mismatch: py={py_visible}, emu={emu_visible}")
+                errors += 1; continue
+            if not py_visible:
+                print(f"  side {g}: both reject, {cyc} cycles"); continue
+
+            # SP_CZ: c0(2), z0(2), c1(2), z1(2)
+            emu_c0 = int.from_bytes(ram[1:3], "little", signed=True)
+            emu_z0 = int.from_bytes(ram[3:5], "little", signed=True)
+            emu_c1 = int.from_bytes(ram[5:7], "little", signed=True)
+            emu_z1 = int.from_bytes(ram[7:9], "little", signed=True)
+
+            emu_x0 = int.from_bytes(ram[9:11], "little", signed=True)
+            emu_x1 = int.from_bytes(ram[11:13], "little", signed=True)
+            emu_y0 = [int.from_bytes(ram[13+2*i:15+2*i], "little", signed=True) for i in range(4)]
+            emu_y1 = [int.from_bytes(ram[21+2*i:23+2*i], "little", signed=True) for i in range(4)]
+
+            x_ok = emu_x0 == py_x0 and emu_x1 == py_x1
+            y0_ok = all(a == b for a, b in zip(emu_y0, py_y0))
+            y1_ok = all(a == b for a, b in zip(emu_y1, py_y1))
+            # Compare c,z with byte model
+            (c0_ref, z0_ref) = byte_vert(int(verts[k0][0]), int(verts[k0][1]), px_v, py_v, sn, cs)
+            (c1_ref, z1_ref) = byte_vert(int(verts[k1][0]), int(verts[k1][1]), px_v, py_v, sn, cs)
+            cz_ok = emu_c0 == c0_ref and emu_z0 == z0_ref and emu_c1 == c1_ref and emu_z1 == z1_ref
+
+            if x_ok and y0_ok and y1_ok:
+                print(f"  side {g}: OK, X=[{emu_x0},{emu_x1}], {cyc} cycles")
+            else:
+                errors += 1
+                print(f"  side {g}: MISMATCH, {cyc} cycles")
+                if not cz_ok:
+                    print(f"    CZ: emu=({emu_c0},{emu_z0},{emu_c1},{emu_z1}) py=({c0_ref},{z0_ref},{c1_ref},{z1_ref})")
+                if not x_ok: print(f"    X: emu=({emu_x0},{emu_x1}) py=({py_x0},{py_x1})")
+                if not y0_ok: print(f"    Y0: emu={emu_y0} py={py_y0}")
+                if not y1_ok: print(f"    Y1: emu={emu_y1} py={py_y1}")
+
+    print(f"Total side errors: {errors}")
+    return errors
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "setup"
     if cmd == "setup":
@@ -592,3 +984,5 @@ if __name__ == "__main__":
         test_byte_vs_int()
     elif cmd == "vert":
         test_vert()
+    elif cmd == "side":
+        test_side()
