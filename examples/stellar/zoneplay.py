@@ -197,7 +197,7 @@ def build(name="rom-zoneplay", keys=None, s0=None):
     if keys is None: poll(a)
     a.cal("WALK")
     if keys is None: poll(a)
-    a.label("FW"); SN.emit_finish(a)
+    a.label("FW"); W.emit_finish(a)
     a.label("FD"); a.jmp("A")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)

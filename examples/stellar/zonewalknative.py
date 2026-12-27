@@ -614,6 +614,35 @@ def emit_walk(a, o=None, w=None):
     a.label("RW_x"); a.rtn()
 
 
+def emit_finish(a):
+    """zonescreennative.py's fill and LCD, with bytes holding no toggle skipped: such a byte only carries the column's
+    colour on (state 0: written $FF; state 1: left 0), so needs no table and keeps the state."""
+    a.ldw(1, ZN.PFX0); a.ldw(2, ZN.PFX1); a.ld(0x5F, 0); a.ld0(0x06, 0xFF)
+    a.label("FP")
+    a.movrr0(0x38, 0x5F)
+    for c in (0, 1):
+        for b in range(c, 8):
+            nxt = lambda k: f"FP{b + 1}{k}" if b < 7 else "FPn"
+            a.label(f"FP{b}{c}")
+            a.ld(0x78, ZN.BM + b); a.ld_io(0x07, 0, 0); a.an0(0x07, 0xFF)
+            if c == 1: a.jmp(nxt(1), cc="NZ", neg=True)
+            else: z = L("fz"); a.jmp(z, cc="NZ", neg=True)
+            a.ld_ro(0x56, 0x07, ireg=1 + c); a.movrr0(0x07, 0x56); a.st_io(0x07, 0, 0)
+            if b < 7:
+                a.bit_i(0x56, 0x10); a.jmp(f"FP{b + 1}1", cc="NZ"); a.jmp(f"FP{b + 1}0")
+            else: a.jmp("FPn")
+            if c == 0: a.label(z); a.st_io(0x06, 0, 0); a.jmp(nxt(0))
+    a.label("FPn")
+    a.sb(0x5F, 0xFF); a.movrr0(0x1D, 0x5F); a.movrr(0x57, 0x1D); a.xr(0x57, 96); a.jmp("FP", cc="NZ")
+    import drawkernel as DK
+    for b in range(8):
+        if b % 4 == 0: DK.gfx_cmd(a, b // 4)
+        a.ldw(1, (ZN.BM + b) << 8); a.ld(0x47, 4)
+        g = L("lc"); a.label(g)
+        for _ in range(3): a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.stlem(0x48, 0x4F, ZN.DAT)
+        a.sb(0x47, 1); a.jmp(g, cc="NZ")
+
+
 def emit_frame_start(a):
     """The bitmap cleared; the screen's window at ARENA; no vertex projected yet."""
     a.ldm_fill(0x48, 0x4F, 0)
@@ -680,7 +709,7 @@ def build_walk(n=80, name="rom-zoneramps"):
     b1(a, 0x57, 0x60); a.xr(0x57, end & 0xFF); a.jmp(w, cc="NZ"); b1(a, 0x57, 0x61); a.xr(0x57, end >> 8); a.jmp(w, cc="NZ")
     a.ld(0x60, WDAT & 0xFF); a.ld(0x61, WDAT >> 8)
     a.label(w); st_ptr(a, 0x60, WPP)
-    Z.emit_vsetup(a); emit_frame_start(a); a.cal("WALK"); a.label("FW"); SN.emit_finish(a)
+    Z.emit_vsetup(a); emit_frame_start(a); a.cal("WALK"); a.label("FW"); emit_finish(a)
     a.label("FD"); a.jmp("A")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
