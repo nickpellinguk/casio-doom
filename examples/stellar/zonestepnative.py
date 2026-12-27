@@ -400,7 +400,7 @@ def emit_eside(a):
     a.stm(0x1B, 0x1B, ireg=2, bank1=False); a.stm(0x1D, 0x1D, ireg=2, bank1=False); a.rtn()
 
 
-CELLS2 = 0x8CF4                                   # ROM: the clamped chains (emit_cells' second part)
+CELLS2 = 0x8D80                                   # ROM: the clamped chains (emit_cells' second part)
 CELLS, NCELL = 0xBD10, 4                          # ROM: the column cells (emit_cells): per chain its entry table, then the cells
 
 

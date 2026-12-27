@@ -103,9 +103,32 @@ def build_sectors(step=64, na=6):
 
 
 def sectors():
-    fn = os.path.join(HERE, "zonestep_sectors%s.pkl" % ("_ramps" if D.RAMPS else ""))
+    fn = os.path.join(HERE, "zonestep_sectors%s_%s.pkl" % ("_ramps" if D.RAMPS else "", D.LEVEL_KEY))
     if os.path.exists(fn): return pickle.load(open(fn, "rb"))
     out = build_sectors(); pickle.dump(out, open(fn, "wb")); return out
+
+
+# ---------------------------------------------------------------- the walk's level data
+def hybrid_level():
+    """Per side (zonepolyflat.py's ids): its axis (0: x), pos, inward sign, far zone (an opening: the far zone
+    shows through it at its middle; else None) and the far zone's side behind it; per zone its sides."""
+    import zonepolyflat as PF
+    GID = PF.GID; ng = len(SIDEP); ZS = {g: zs for zs, g in GID.items()}
+    h = dict(ax=[0] * ng, pos=[0] * ng, sgn=[0] * ng, far=[None] * ng, back=[None] * ng, zs={})
+    for (z, si), g in GID.items():
+        ax, pos, a0, a1, sg, far = ZP.SIDES[z][si]; sd = ZP.SIDES[z][si]
+        h["zs"].setdefault(z, []).append(g); h["ax"][g] = 0 if ax == "x" else 1; h["pos"][g] = pos; h["sgn"][g] = sg
+        if far is not None and ZP.faces(z, far, ZP.side_pt(sd, 0.5))[1] is not None: h["far"][g] = far
+    for g in range(ng):
+        if h["far"][g] is None: continue
+        z, si = ZS[g]; sd = ZP.SIDES[z][si]; f = h["far"][g]
+        bs = [GID[(f, s2)] for s2, sd2 in enumerate(ZP.SIDES[f])
+              if sd2[0] == sd[0] and sd2[1] == sd[1] and sd2[5] == z and sd2[2] < sd[3] and sd[2] < sd2[3]]
+        assert len(bs) == 1; h["back"][g] = bs[0]
+    return h
+
+
+HYB = hybrid_level()
 
 
 # ---------------------------------------------------------------- per frame
@@ -250,48 +273,60 @@ def render(px, pz, a, eyh, SEC, stats=None):
 
     def T(c, v): tog[min(max((v + 2) >> 2, 0), H), c] ^= True; op("toggle")
 
-    tb = SEC[(z0, sector(a))]
+    def draw(g, win):
+        p = project(g)
+        if p is None: return
+        ax, pos, E0, E1, a0, a1, hs, opn, faces, creases, ends = SIDEP[g]
+        if p["X"][1] > p["X"][0]:
+            for f in faces:
+                for c, (lo, hi) in cut(*quad_cols(p, *f), win).items(): T(c, lo); T(c, hi)
+            for sl, cond in creases:
+                hgt = M.HEIGHTS[hs[sl]]
+                if cond == 1 and not hgt >= eyh or cond == 2 and not hgt <= eyh: continue
+                ca, cb = col(p["X"][0]), col(p["X"][1])
+                if cb <= ca: continue
+                for c, v in edge((ca, y8(p, 0, hgt)), (cb, y8(p, 1, hgt))).items():
+                    if c in win and win[c][0] <= v <= win[c][1]: T(c, 4 * (v >> 2)); T(c, 4 * (v >> 2) + 4)
+        for k in (0, 1):
+            if not p["true"][k]: continue
+            cc = p["X"][k] >> 4
+            if cc not in win: continue
+            rg = win[cc]; op("corner")
+            for ht, lt in X.OWN[(g, p["orig"][k])]:
+                ya = max(rg[0], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[ht]))))
+                yb = min(rg[1], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[lt]))))
+                a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
+                if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)
+
+    def opening(g_op, win):                       # the window through opening g_op (the camera in it: win), or None
+        ax, pos, E0, E1, a0, a1, hs, opn = SIDEP[g_op][:8]
+        d, along = (2 * px - 512 * pos, pz) if ax == 0 else (2 * pz - 512 * pos, px)
+        if abs(d) < M.NEAR and 256 * a0 <= along <= 256 * a1: return win
+        p = project(g_op)
+        if p is None or p["X"][1] <= p["X"][0]: return None
+        return cut(*quad_cols(p, opn[0], opn[1]), win) or None
+
+    def facing(g):                                # the camera on the side's inside (zonewalknative.py: FACING)
+        ax, pos, sgn = HYB["ax"][g], HYB["pos"][g], HYB["sgn"][g]
+        return sgn * ((px if ax == 0 else pz) - 256 * pos) > 0
+
+    def zone(z, win, came):                       # a zone at run time: its sides but the one came through and back-facing ones
+        op("node")
+        for g in HYB["zs"][z]:
+            if g == came or not facing(g): continue
+            draw(g, win)
+            if HYB["far"][g] is not None:
+                w = opening(g, win)
+                if w: zone(HYB["far"][g], w, HYB["back"][g])
+
+    # the camera's zone from its sector list: its sides, and the openings walked into (depth 1); beyond, at run time
     screen = {c: (0, 4 * H - 1) for c in range(W)}
-    stack, o = [], 0
-    while o < len(tb):
-        depth, skip, g_op, n = tb[o:o + 4]; op("node")
-        sides = tb[o + 4:o + 4 + n]
-        del stack[depth:]
-        win = stack[depth - 1] if depth else screen
-        if depth:
-            ax, pos, E0, E1, a0, a1, hs, opn = SIDEP[g_op][:8]
-            d, along = (2 * px - 512 * pos, pz) if ax == 0 else (2 * pz - 512 * pos, px)
-            if not (abs(d) < M.NEAR and 256 * a0 <= along <= 256 * a1):
-                p = project(g_op)
-                if p is None or p["X"][1] <= p["X"][0]: o += skip; continue
-                win = cut(*quad_cols(p, opn[0], opn[1]), win)
-                if not win: o += skip; continue
-        stack.append(win)
-        for g in sides:
-            p = project(g)
-            if p is None: continue
-            ax, pos, E0, E1, a0, a1, hs, opn, faces, creases, ends = SIDEP[g]
-            if p["X"][1] > p["X"][0]:
-                for f in faces:
-                    for c, (lo, hi) in cut(*quad_cols(p, *f), win).items(): T(c, lo); T(c, hi)
-                for sl, cond in creases:
-                    hgt = M.HEIGHTS[hs[sl]]
-                    if cond == 1 and not hgt >= eyh or cond == 2 and not hgt <= eyh: continue
-                    ca, cb = col(p["X"][0]), col(p["X"][1])
-                    if cb <= ca: continue
-                    for c, v in edge((ca, y8(p, 0, hgt)), (cb, y8(p, 1, hgt))).items():
-                        if c in win and win[c][0] <= v <= win[c][1]: T(c, 4 * (v >> 2)); T(c, 4 * (v >> 2) + 4)
-            for k in (0, 1):
-                if not p["true"][k]: continue
-                cc = p["X"][k] >> 4
-                if cc not in win: continue
-                rg = win[cc]; op("corner")
-                for ht, lt in X.OWN[(g, p["orig"][k])]:
-                    ya = max(rg[0], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[ht]))))
-                    yb = min(rg[1], max(YMIN, min(YMAX, y8(p, k, M.HEIGHTS[lt]))))
-                    a_, b_ = max(0, (ya + 2) >> 2), min(H, (yb + 2) >> 2)
-                    if b_ > a_: T(cc, 4 * a_); T(cc, 4 * b_)
-        o += 4 + n
+    for o, depth, g_op, sides in parse(SEC[(z0, sector(a))]):
+        if depth == 0:
+            for g in sides: draw(g, screen)
+        elif depth == 1:
+            w = opening(g_op, screen)
+            if w: zone(HYB["far"][g_op], w, HYB["back"][g_op])
     global LAST_TOG; LAST_TOG = tog
     img = ~np.logical_xor.accumulate(tog[:H], axis=0)
     if stats is not None: stats.append(dict(OPS))

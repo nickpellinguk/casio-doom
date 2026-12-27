@@ -10,7 +10,7 @@ A side (PROJ, zonestepnative.py's vertices, clipping and ESIDE) draws:
   - creases: one edge, per column a dot (two toggles) where window top <= y <= bottom (CREASE);
   - corners: at a true end's column X >> 4, per owner pair the window-clamped span's two toggles.
 The walk (a hybrid): the camera's zone from stored lists (its sides, its openings walked into: each with a mask of
-the view sectors that keep it); beyond, each zone's sides at run time, back-facing ones skipped (FACING; JAMBS).
+the view sectors that keep it); beyond, each zone's sides at run time, back-facing ones skipped (FACING).
 An opening: its camera test, else its quad cut to the parent window (empty: not walked into).
 Toggles: the byte y's bitmap page and bit (TPG, TBT), XOR into the bitmap (the fill as zonescreennative.py's).
 
@@ -38,10 +38,10 @@ from zonescreenbyte import SIDEP
 TCR = 0xAE00                                      # ROM: per crease dot's y (a multiple of 4): its bit(s) in its page, the next page's bit, the page
 TPG, TBT = 0x1600, 0x1700                         # ROM: per byte y, its toggle row's bitmap page and bit (row 64: dummy)
 POSK = 0x9580                                     # ROM (the hybrid walk): per side its facing key (FACING)
-FARS, ZLT, JAMB, SBT = 0x9600, 0x9700, 0x9780, 0x97E0   # ROM: per side its far zone ($1F: not an opening) | $80 on
+FARS, ZLT, SBT = 0x9600, 0x9700, 0x97E0   # ROM: per side its far zone ($1F: not an opening) | $80 on
                                                   # z | $40 when its inside is below its plane, and (+ $80) the
                                                   # far zone's side behind it; per zone its side list (lo, hi + $20) and
-                                                  # its stored lists (+ $40, + $60); per opening its jamb; per sector its mask bits
+                                                  # its stored lists (+ $40, + $60); per sector its mask bits
 ZDAT, HYBC = 0x9800, 0x9A30                       # ROM: the lists; the walk's code (to $9FD0)
 SIDT = 0x8400                                     # ROM: per side its record's address (lo: SIDT, hi: SIDT + $80); records
 EB = 0x4000                                       # RAM: the column buffer: per column the top edge's y, the bottom's (+ $8000)
@@ -49,18 +49,19 @@ ARENA, ARENA_END = 0x4180, 0x4800                 # RAM: windows
 WPT = 0x5A30                                      # RAM: per depth its window's address
 NO, SG, SNN, WD, CW, SR, NW, FP, FN = 0x5A50, 0x5A52, 0x5A54, 0x5A56, 0x5A5A, 0x5A5C, 0x5A5E, 0x5A60, 0x5A62
 CC, RG, CK = 0x5A63, 0x5A64, 0x5A66               # a corner: its column, its window pair; the end
-OSLOT, SLT, PLT = 0x9100, 0x9180, 0x9040           # ROM: per side its cache slot ($FF: none); slot addresses (lo, hi + $40); pool (lo, hi + $10)
+OSLOT, SLT, PLT = 0x9100, 0x9180, 0x90E0           # ROM: per side its cache slot ($FF: none); slot addresses (lo, hi + $40); pool (lo, hi + $10)
 VAL, POOLN, GSIDE = 0x5DA0, 0x5A88, 0x5A89         # RAM: per slot 1 once cached this frame; clipped records used; the side
 NPOOL = 8
-DEP, BLH, RBP, ZCAM, CAM4, RST = 0x5930, 0x5934, 0x5936, 0x5938, 0x593C, 0x5940   # RAM: the depth; the sector's mask
-                                                  # bits; the stored lists' pointer; the camera's zone; its facing bytes;
-                                                  # per depth (list lo, hi, came, jamb) kept while deeper
-CUR = 0x5A72                                      # RAM: the depth's list pointer (lo, hi), came, jamb
+DEP, ZCAM, BLH, RBP, CAM4, RST = 0x5A76, 0x5A77, 0x5A78, 0x5A7A, 0x5A7C, 0x5940   # RAM: the depth; the camera's zone;
+                                                  # the sector's mask bits; the stored lists' pointer; its facing bytes;
+                                                  # per depth (list lo, hi, came, -) kept while deeper (the CPU stack
+                                                  # grows down from $5940)
+CUR = 0x5A72                                      # RAM: the depth's list pointer (lo, hi), came, -
 # FACING: a side at pos on axis ax faces the camera (coordinate p, 1/256ths) when p > 256 pos (its inside above), i.e.
 # (p - 1) >> 8 >= pos; or p < 256 pos (below), i.e. 255 - (p >> 8) >= 256 - pos. Per frame CAM4 = those bytes for x
 # (above, below), z (above, below); per side its key (pos, or 256 - pos) and (FARS bits 7, 6) which byte.
 MAXD = 11                                         # (RST to HE)
-WX = 0x5932                                       # RAM: the node's window x0, x1 (set with its CW)
+WX = 0x5A80                                       # RAM: the node's window x0, x1 (set with its CW)
 HDR = 15                                          # side record: id0, id1, ax, 512 pos, 256 a0, 256 a1, opening top, bottom,
                                                   # creases' offset, owners' offsets (end 0, 1), faces; then the lists
 
@@ -81,46 +82,32 @@ def tog_tables():
 
 
 def hybrid():
-    """The hybrid walk's level data: per side its zone, far zone (an opening: the far zone shows through it at
-    its middle), the side behind it, its sign; per zone its sides; the stored lists from the sector lists (the
-    camera zone's sides and its openings walked into, each with a mask of the sectors that keep it)."""
-    import zonepolyflat as PF
-    GID = PF.GID; ng = len(SIDEP); ZS = {g: zs for zs, g in GID.items()}
-    far, back, sgn, zs = [0x7F] * ng, [0xFF] * ng, [0] * ng, {}
-    for (z, si), g in GID.items():
-        sd = ZP.SIDES[z][si]; zs.setdefault(z, []).append(g); sgn[g] = sd[4]
-        if sd[5] is not None and ZP.faces(z, sd[5], ZP.side_pt(sd, 0.5))[1] is not None: far[g] = sd[5]
-    for g in range(ng):
-        if far[g] == 0x7F: continue
-        z, si = ZS[g]; sd = ZP.SIDES[z][si]
-        bs = [GID[(far[g], s2)] for s2, sd2 in enumerate(ZP.SIDES[far[g]])
-              if sd2[0] == sd[0] and sd2[1] == sd[1] and sd2[5] == z and sd2[2] < sd[3] and sd[2] < sd2[3]]
-        assert len(bs) == 1; back[g] = bs[0]
-    SEC = S.sectors(); root = {}
-    for (z, sec), tb in SEC.items():
+    """The hybrid walk's level data (zonestep.py's HYB) and the stored lists from the sector lists: the camera
+    zone's sides and its openings walked into, each with a mask of the sectors that keep it."""
+    h = S.HYB
+    out = dict(far=[0x7F if f is None else f for f in h["far"]], back=[0xFF if b is None else b for b in h["back"]],
+               sgn=h["sgn"], zs=h["zs"], nz=len(h["zs"]), root={})
+    for (z, sec), tb in S.sectors().items():
         for o, d, g, sd in S.parse(tb):
             if d == 0:
-                for x in sd: root.setdefault((z, 0, x), 0); root[(z, 0, x)] |= 1 << sec
-            elif d == 1: root.setdefault((z, 1, g), 0); root[(z, 1, g)] |= 1 << sec
-    return dict(far=far, back=back, sgn=sgn, zs=zs, root=root, nz=len(zs))
+                for x in sd: out["root"][(z, 0, x)] = out["root"].get((z, 0, x), 0) | 1 << sec
+            elif d == 1: out["root"][(z, 1, g)] = out["root"].get((z, 1, g), 0) | 1 << sec
+    return out
 
 
 HY = hybrid()
-JAMBS = {7: 32}           # a back-facing side whose corners show at the edge of the opening walked through (measured:
-                          # the sector lists' rays draw it; the other jambs' corners they leave to the near zone)
 
 
 def hybrid_tables():
     ng, nz = len(SIDEP), HY["nz"]
     assert ng <= 0x80 and nz <= 0x20
-    fars = bytearray(0x100); posk = bytearray(0x80); jamb = bytearray([0xFF] * 0x60); zlt = bytearray(0x80); data = bytearray()
+    fars = bytearray(0x100); posk = bytearray(0x80); zlt = bytearray(0x80); data = bytearray()
     import zonepolyflat as PF
     assert nz < 0x1F
     for (z, si), g in PF.GID.items():
         ax, pos, a0, a1, sg, fz = ZP.SIDES[z][si]; neg = sg < 0; assert 1 <= pos <= 255
         fars[g] = (0x1F if HY["far"][g] == 0x7F else HY["far"][g]) | (0x80 if ax == "z" else 0) | (0x40 if neg else 0)
         fars[0x80 + g] = HY["back"][g]; posk[g] = 256 - pos if neg else pos
-    for k, v in JAMBS.items(): jamb[k] = v
     for z in range(nz):
         adr = ZDAT + len(data); zlt[z], zlt[0x20 + z] = adr & 0xFF, adr >> 8; data += bytes(HY["zs"][z]) + b"\xFF"
     for z in range(nz):
@@ -131,7 +118,7 @@ def hybrid_tables():
             data += b"\xFF"
     sbt = b"".join(bytes([1 << s if s < 8 else 0, 1 << (s - 8) if s >= 8 else 0]) for s in range(16))
     assert ZDAT + len(data) <= HYBC, hex(ZDAT + len(data))
-    return [(POSK, bytes(posk)), (FARS, bytes(fars)), (ZLT, bytes(zlt)), (JAMB, bytes(jamb)), (SBT, sbt), (ZDAT, bytes(data))]
+    return [(POSK, bytes(posk)), (FARS, bytes(fars)), (ZLT, bytes(zlt)), (SBT, sbt), (ZDAT, bytes(data))]
 
 
 def cache_tables():
@@ -518,9 +505,6 @@ def emit_walk(a, o=None, w=None):
         a.label(nk)
     a.label("SD_x"); a.rtn()
 
-    # SIDEK: side record SR's corners only (a back-facing jamb, JAMB)
-    a.label("SIDEK")
-    a.cal("SPROJC"); a.an(0x72, 0xFF); a.jmp("SD_x", cc="NZ", neg=True); a.jmp("SD_c")
 
     # OPT: opening GSIDE (record SR) in window CW -> bank-1 $72 = 1 and its window at NW (the camera in it: CW), or 0
     a = w
@@ -554,9 +538,9 @@ def emit_walk(a, o=None, w=None):
 
     # WALK: the camera's zone ZCAM from its stored lists (ZLT + $40): its sides, then the openings walked into,
     # each kept when its sector mask has the view sector's bit. Beyond, each zone from its side list at run
-    # time (FARS, BACK, JAMB): the side came through skipped; a back-facing side skipped (its corners drawn
-    # when it is the opening's jamb); the rest drawn (SIDE), an opening walked into when its window isn't empty.
-    # The depth's list pointer, the side came through, the jamb at CUR (RST + 4 depth while deeper). WPT[depth]: the window.
+    # time (zonestep.py's render; FARS, BACK): the side came through and back-facing sides skipped; the rest drawn
+    # (SIDE), an opening walked into when its window isn't empty. The depth's list pointer and the side came through
+    # at CUR (RST + 4 depth while deeper). WPT[depth]: the window.
     def sidt(g):                                 # SR, GSIDE = side bank-1 g's record, g
         st8(g, GSIDE); b1(a, 0x40, g); a.ld(0x41, SIDT >> 8); set_ireg(a, 0, 0x40, 0x41)
         a.ld_io(0x08, 0, 0); a.ld_io(0x09, 0, 0x80); a.movrr(0x40, 0x08); a.movrr(0x41, 0x09); st_ptr(a, 0x40, SR)
@@ -606,7 +590,7 @@ def emit_walk(a, o=None, w=None):
     a.ldw(0, CUR); a.ldm(0x40, 0x43, ireg=0, bank1=True); rst_i(0x44, 2, 1); a.stm(0x40, 0x43, ireg=2, bank1=True)
     tab(0x4D, 0x4C, FARS); a.an(0x4D, 0x1F)
     tab(0x40, 0x4D, ZLT); tab(0x41, 0x4D, ZLT + 0x20)
-    tab(0x42, 0x4C, FARS + 0x80); tab(0x43, 0x4C, JAMB)
+    tab(0x42, 0x4C, FARS + 0x80)
     a.ldw(0, CUR - 1); a.stm(0x40, 0x43, ireg=0, bank1=True)
     ld_ptr(a, 0x40, NW); wpt_i(0x44, 2, 1); a.stm(0x40, 0x41, ireg=2, bank1=True); set_cw(0x40)
     a.label("RW_n")                                                                 # the next side of the zone at DEP
@@ -615,18 +599,14 @@ def emit_walk(a, o=None, w=None):
     b1(a, 0x57, 0x4C); a.xr(0x57, 0xFF); a.jmp("RW_u", cc="NZ", neg=True)
     a.movrr(0x40, 0x39); b1(a, 0x41, 0x79); a.ldw(0, CUR - 1); a.stm(0x40, 0x41, ireg=0, bank1=True)
     a.movrr0(0x1C, 0x42); b1(a, 0x57, 0x4C); a.subrr(0x57, 0x1C); a.jmp("RW_n", cc="NZ", neg=True)   # came through it
-    b1(a, 0x4E, 0x43)
     # FACING: CAM4[FARS >> 6] >= POSK
-    bk = L("fb")
     tab(0x4D, 0x4C, FARS); b1(a, 0x57, 0x4D); a.shr(0x57, 6); a.sb(0x57, (-(CAM4 & 0xFF)) & 0xFF)
     a.movrr0(0x38, 0x57); a.ld(0x78, CAM4 >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x57, 0x1C)
-    a.movrr0(0x38, 0x4C); a.ld(0x78, POSK >> 8); a.ld_io(0x1C, 0, 0x80); a.subrr(0x57, 0x1C); a.jmp(bk, cc="C")
+    a.movrr0(0x38, 0x4C); a.ld(0x78, POSK >> 8); a.ld_io(0x1C, 0, 0x80); a.subrr(0x57, 0x1C)
+    a.jmp("RW_n", cc="C")
     sidt(0x4C); a.cal("SIDE")
     ld8(0x4C, GSIDE); tab(0x4D, 0x4C, FARS); a.an(0x4D, 0x1F); a.xr(0x4D, 0x1F); a.jmp("RW_n", cc="NZ", neg=True)
     a.cal("OPT"); a.an(0x72, 0xFF); a.jmp("RW_n", cc="NZ", neg=True); a.jmp("RW_p")
-    a.label(bk)                                                                     # back-facing: the jamb's corners
-    b1(a, 0x57, 0x4C); a.movrr0(0x1C, 0x4E); a.subrr(0x57, 0x1C); a.jmp("RW_n", cc="NZ")
-    sidt(0x4C); a.cal("SIDEK"); a.jmp("RW_n")
     a.label("RW_u")                                                                 # the zone's end: back out
     ld8(0x44, DEP); rst_i(0x44, 0, 0); a.ldm(0x40, 0x43, ireg=0, bank1=True); a.ldw(0, CUR - 1); a.stm(0x40, 0x43, ireg=0, bank1=True)
     a.sb(0x44, 1); st8(0x44, DEP); wpt_i(0x44, 0, 0); a.ldm(0x40, 0x41, ireg=0, bank1=True); set_cw(0x40)
@@ -670,7 +650,7 @@ def build(pose, name="rom-zonewalkv"):
     for x in (b, c, d, e, f, g, g2, y, h): x.labels.update(a.labels)
     code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
     code7 = g.assemble(); Z.cell_table(g, a.labels); code7 = bytes(g.buf); assert Z.CELLS + len(code7) <= 0xC000, hex(Z.CELLS + len(code7))
-    code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= 0x9040, hex(Z.CELLS2 + len(code8))
+    code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= PLT, hex(Z.CELLS2 + len(code8))
     y.assemble(); Z.yq_table(y, a.labels); code9 = bytes(y.buf); assert Z.YSHT + len(code9) <= 0xB120, hex(Z.YSHT + len(code9))
     assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     codeh = h.assemble(); assert HYBC + len(codeh) <= 0x9FD0, hex(HYBC + len(codeh))
@@ -713,7 +693,7 @@ def build_walk(n=80, name="rom-zoneramps"):
     for x in (b, c, d, e, f, g, g2, y, h): x.labels.update(a.labels)
     code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
     code7 = g.assemble(); Z.cell_table(g, a.labels); code7 = bytes(g.buf); assert Z.CELLS + len(code7) <= 0xC000, hex(Z.CELLS + len(code7))
-    code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= 0x9040, hex(Z.CELLS2 + len(code8))
+    code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= PLT, hex(Z.CELLS2 + len(code8))
     y.assemble(); Z.yq_table(y, a.labels); code9 = bytes(y.buf); assert Z.YSHT + len(code9) <= 0xB120, hex(Z.YSHT + len(code9))
     assert CODE6 + len(code6) <= TCR, hex(CODE6 + len(code6))
     codeh = h.assemble(); assert HYBC + len(codeh) <= 0x9FD0, hex(HYBC + len(codeh))
