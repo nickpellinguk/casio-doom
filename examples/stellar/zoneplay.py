@@ -26,7 +26,7 @@ from mac import cmp16
 CELLZ, ZK, DIRT, KEYT = 0x9200, 0x9780, 0xBB00, 0xB018      # ROM: per cell its zone; per zone kind, base; per view dx, dz; a script
 FLC = 0x8260                                                 # ROM: FLOOR, FITS (past CODE5)
 ST = 0x5A90                                                  # RAM: px, pz (16-bit), view, -, floor (16-bit), keys seen, script offset
-NV, STEP, RAD, CLIMB, EYE = 32, 120, 64, 128, 384
+NV, STEP, RAD, CLIMB, EYE = 32, 96, 64, 128, 384
 K_L, K_R, K_U, K_D, K_7, K_9 = 0x08, 0x10, 0x20, 0x40, 0x01, 0x04
 
 
