@@ -317,10 +317,18 @@ def emit_walk(a, o=None, w=None):
         a.label(ne); a.an0(0x0D, 0xFF); a.jmp(nf, cc="NZ", neg=True)
         a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x46); a.ld0(0x0D, 0)                                  # the first
         a.label(nf)
-        a.tsbm(0x46, 0x0E, 1); a.jmp(s1, cc="NZ", neg=True); b1(a, 0x5A, 0x46); a.movrr(0x5B, 0x0E); a.cal("RTR")
-        a.label(s1)
-        a.tsbm(0x47, 0x0F, 1); a.jmp(s2, cc="NZ", neg=True); b1(a, 0x5A, 0x47); a.movrr(0x5B, 0x0F); a.cal("RTR")
-        a.label(s2); a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
+        for v, pv, sk in ((0x46, 0x0E, s1), (0x47, 0x0F, s2)):
+            a.tsbm(v, pv, 1); a.jmp(sk, cc="NZ", neg=True)
+            # rows v, pv in one byte (most): its bits SUF[v] ^ SUF[pv] (either order), else RTR
+            sl = L("fl")
+            a.ldw(0, TBT + 0x80); a.movrr0(0x06, v); a.ld_ro(0x5E, 0x06, ireg=0); a.ld_ro(0x5F, pv, ireg=0)
+            a.movrr0(0x1C, 0x5F); b1(a, 0x57, 0x5E); a.subrr(0x57, 0x1C); a.jmp(sl, cc="NZ")
+            a.ldw(0, TBT); a.ld_ro(0x5C, 0x06, ireg=0); a.ld_ro(0x5D, pv, ireg=0); a.movrr0(0x1C, 0x5D); a.xorrr(0x5C, 0x1C)
+            a.movrr0(0x38, 0x74); b1(a, 0x78, 0x5E); a.movrr0(0x1C, 0x5C); a.ld_dec(0x57, 0); a.xorrr(0x57, 0x1C); a.st_inc(0x57, 0)
+            a.jmp(sk)
+            a.label(sl); b1(a, 0x5A, v); a.movrr(0x5B, pv); a.cal("RTR")
+            a.label(sk)
+        a.movrr0(0x0E, 0x46); a.movrr0(0x0F, 0x47)
     def close(a):                                # after the last column: its span toggled once more (on the screen)
         k = L("fc"); a.an0(0x0D, 0xFF); a.jmp(k, cc="NZ"); b1(a, 0x57, 0x74); a.sb(0x57, 96); a.jmp(k, cc="C", neg=True)
         a.movrr(0x5A, 0x0E); a.movrr(0x5B, 0x0F); a.cal("RTR")
