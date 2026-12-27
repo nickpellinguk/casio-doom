@@ -262,6 +262,20 @@ def emit_yq(a):
     a.label(ng + "d"); a.movrr0(0x24, 0x44); a.movrr0(0x25, 0x45); a.rtn()
 
 
+def emit_cdv(a):
+    """CDV: bank-1 $40:$41 P, bank-0 $18:$19 D (0 < P <= D) -> bank-0 $10:$11 = ceil(256 P / D) (0..256):
+    8 restoring steps (the remainder R <= D throughout), + 1 when R is not 0. (Uses bank 1 $44, $45, $47.)"""
+    a.label("CDV"); lp, sk, ok = L("cv"), L("cs"), L("co")
+    a.ld(0x44, 0); a.ld(0x45, 8)
+    a.label(lp); a.biu(0x44); a.biu(0x40); a.rou(0x41); a.jmp(sk + "o", cc="C")         # (2 R past 16 bits: >= D)
+    a.tsbm(0x40, 0x18, 2); a.jmp(sk, cc="C")
+    a.label(sk + "o"); a.subm(0x40, 0x18, 2); a.sb(0x44, 0xFF)
+    a.label(sk); a.sb(0x45, 1); a.jmp(lp, cc="NZ")
+    a.ld(0x47, 0); b1(a, 0x57, 0x40); a.an(0x57, 0xFF); a.jmp(ok + "r", cc="NZ"); b1(a, 0x57, 0x41); a.an(0x57, 0xFF); a.jmp(ok, cc="NZ", neg=True)
+    a.label(ok + "r"); a.sb(0x44, 0xFF); a.jmp(ok, cc="C"); a.ld(0x47, 1)
+    a.label(ok); a.movrr0(0x10, 0x44); a.movrr0(0x11, 0x47); a.rtn()
+
+
 def emit_heb(a):
     """HEB: HE[i] = eye - HT[i] for every height (once a frame, before the walk)."""
     a.label("HEB"); lp = L("hb")
@@ -294,7 +308,9 @@ def emit_clip(a):
             if fp == 0x2A: a.label(nb); test8(a, 0x2B, 0x80); a.jmp(done, cc="NZ", neg=True)
             # t = -floor((fp << 8) / (fq - fp)): 8 fractional bits, rounded up (a short DIV)
             mov16(a, 0x18, fq); sub16(a, 0x18, fp)
-            a.ld0(0x14, 0); mov16(a, 0x15, fp); a.cal("DIV"); neg16(a, 0x10)
+            p_ = 0x40 | (fp & 7); a.ld(p_, 0); a.ld(p_ + 1, 0); a.subm(p_, fp, 2)       # P = -fp
+            if p_ != 0x40: b1(a, 0x40, p_); b1(a, 0x41, p_ + 1)
+            a.cal("CDV")
             mx = L("cx"); src = 0x08 | (tr & 7)                                  # (array: same low bits)
             mov16(a, src, 0x10); a.tsbm(tr, src, 2); a.jmp(mx, cc="C", neg=True)     # t >= q: keep (unsigned)
             a.movrr(tr, src); a.movrr(tr + 1, src + 1)
@@ -399,7 +415,7 @@ def emit_cells(c, c2):
     c.label(ng + "e"); c.addrr(0x57, 0x10); c.movrr0(0x10, 0x57); c.jmp("CELLEc")
     c.label(fl); test8(c, 0x10); c.jmp("EOLD0", cc="NZ", neg=True); c.jmp("EOLD1")
     c = c0
-    emit_heb(c)
+    emit_heb(c); emit_cdv(c)
     # the entry: bank-0 $10 = NCELL chain; $04 = q + 1 (or |q| - 1)
     c.label("CELLE"); c.movrr(0x58, 0x02); c.sb(0x58, 0xFF)
     c.label("CELLEc"); c.movrr0(0x04, 0x58)
@@ -718,7 +734,7 @@ def build(pose, jobs, name="rom-zonestepv"):
     for _ in range((len(VERTS) + 7) // 8): a.stm(0x48, 0x4F, ireg=2)
     emit_jobs(a)
     a.label("B"); a.jmp("B")
-    emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); emit_heb(a); SN.emit_arith(a)
+    emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); emit_heb(a); emit_cdv(a); SN.emit_arith(a)
     b = Asm(CODE2); B.emit_subs(b)
     a.labels.update(b.labels); b.labels.update(a.labels)
     code, code2 = a.assemble(), b.assemble()
