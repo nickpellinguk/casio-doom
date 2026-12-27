@@ -600,6 +600,7 @@ def emit_edge(a, stream=True):
 def emit_jobs(a):
     """(test) Per job (ROM): ids E0, E1, edge count, then per edge h0, h1 (the side's end order); $FF ends.
     Out: 1 (projected) or 0; then per edge EDGE's stream (or 0 when cb <= ca)."""
+    a.cal("HEB")                                                                  # e = eye - h per height (YQ)
     a.ld(0x60, JOBS & 0xFF); a.ld(0x61, JOBS >> 8); st_ptr(a, 0x60, JP)
     a.ld(0x60, (OUT - 1) & 0xFF); a.ld(0x61, (OUT - 1) >> 8); st_ptr(a, 0x60, OPV)
     a.label("J")
@@ -717,7 +718,7 @@ def build(pose, jobs, name="rom-zonestepv"):
     for _ in range((len(VERTS) + 7) // 8): a.stm(0x48, 0x4F, ireg=2)
     emit_jobs(a)
     a.label("B"); a.jmp("B")
-    emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); SN.emit_arith(a)
+    emit_vtx(a); emit_yqc(a); emit_yq(a); emit_clip(a); emit_eside(a); emit_edge(a); emit_heb(a); SN.emit_arith(a)
     b = Asm(CODE2); B.emit_subs(b)
     a.labels.update(b.labels); b.labels.update(a.labels)
     code, code2 = a.assemble(), b.assemble()
