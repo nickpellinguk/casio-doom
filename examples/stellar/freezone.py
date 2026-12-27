@@ -469,3 +469,77 @@ def simplify(zones, sd, tol):
         c = clean(poly)
         if len(c) >= 3 and area(c) > 1.0: out.append(dict(z, poly=c))
     return out, moved
+
+
+# ================================================================ stage 3: walking openings at run time
+def zone_bytes(sd, gid):
+    """Per zone: n (8), then its side ids (16 each); no draw trees."""
+    zb, offs = bytearray(), []
+    for zi, ss in enumerate(sd):
+        offs.append(len(zb)); zb.append(len(ss))
+        for k in range(len(ss)): zb += gid[(zi, k)].to_bytes(2, "little")
+    return bytes(zb), offs
+
+
+def render_walk(fmt, zb, offs, z0, x, y, ang, eye, stats=None):
+    """From the bytes alone: draw the camera zone's sides that face the eye inside the window (the whole
+    screen at first); through each opening whose window is not empty, the zone beyond, with the window
+    narrowed to the opening (per column: below its lower top, above its higher bottom). Exact: nothing is
+    sampled offline. stats: counts of zones entered, sides drawn and window columns."""
+    sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
+    img = np.zeros((H, W), bool)
+    fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
+    Y = lambda h, d: H / 2 + F * (eye - h) / d
+    lerp = lambda a, b, u: a + u * (b - a)
+    lastrun = [None] * W
+    if stats is not None: stats.update(zones=0, sides=0, columns=0, depth=0)
+    def side(g):
+        b = sb[SIDE_BYTES * g:SIDE_BYTES * (g + 1)]
+        return (verts[int.from_bytes(b[0:2], "little")], verts[int.from_bytes(b[2:4], "little")], b[4],
+                int.from_bytes(b[5:7], "little"), [hts[i] for i in b[7:15]])
+    def cols(p, q, win):
+        ex, ey = q[0] - p[0], q[1] - p[1]; out = {}
+        if (ex * (y - p[1]) - ey * (x - p[0])) < -1e-9: return out             # faces away
+        for c in win:
+            t = (c + 0.5 - W / 2) / F; dx, dy = fx + t * rx, fy + t * ry
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-12: continue
+            s = ((p[0] - x) * ey - (p[1] - y) * ex) / den; u = ((p[0] - x) * dy - (p[1] - y) * dx) / den
+            if s > 1e-9 and -1e-9 <= u <= 1 + 1e-9: out[c] = (s, u)
+        return out
+    def walk(zi, win, depth):
+        if stats is not None:
+            stats["zones"] += 1; stats["columns"] += len(win); stats["depth"] = max(stats["depth"], depth)
+        o = offs[zi]; n = zb[o]
+        for i in range(n):
+            g = int.from_bytes(zb[o + 1 + 2 * i:o + 3 + 2 * i], "little")
+            p, q, far, run, h = side(g); cw = cols(p, q, win)
+            if not cw: continue
+            if stats is not None: stats["sides"] += 1
+            nw = {}
+            for c, (s, u) in cw.items():
+                top, bot = win[c]
+                ff, fc, bf, bc = lerp(h[0], h[4], u), lerp(h[1], h[5], u), lerp(h[2], h[6], u), lerp(h[3], h[7], u)
+                if far == 0xFF:
+                    a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    lastrun[c] = run; continue
+                if bc < fc:
+                    a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    yl = Y(bc, s)
+                    if top <= yl < bot and c % 2 == 0 and bc > ff: img[min(H - 1, int(round(yl))), c] = True
+                if bf > ff:
+                    a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                elif bf < ff:
+                    yl = Y(ff, s)
+                    if top <= yl < bot and c % 2 == 0: img[min(H - 1, int(round(yl))), c] = True
+                tp, bt = max(top, Y(min(fc, bc), s)), min(bot, Y(max(ff, bf), s))
+                if bt > tp: nw[c] = (tp, bt)
+            if far != 0xFF and nw: walk(far, nw, depth + 1)
+    walk(z0, {c: (0.0, float(H)) for c in range(W)}, 0)
+    for c in range(1, W):
+        if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
+            col = img[:, c] & img[:, c - 1]; img[col, c] = False
+    return img
