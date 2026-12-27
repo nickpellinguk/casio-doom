@@ -147,6 +147,8 @@ python3 doom/ngame.py         # single frames: walls and floor checked exactly a
 
 ## A level of ramps and drops
 
+![Walking the ramps level's loop, about the calculator's real speed](examples/stellar/zoneplay-walk.gif)
+
 `examples/stellar/zoneplay.py` is a small 3D level you can walk round on the calculator. It has a tall
 atrium under a balcony, a ramp down into a sunken hall, a long ramp up to a gallery over the hall, a
 twisting passage out onto a high ledge, a drop into a cavern, and a ramp back up to the balcony. The
