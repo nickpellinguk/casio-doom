@@ -5,7 +5,7 @@ dodecahedra; fly into tetrahedra to collect them.  Solids are drawn filled, one 
 tone per face by a fixed light, far to near: each solid's columns are cleared to the sky,
 then its faces' edges toggled and the column XOR-filled (faces of one convex solid never
 overlap once back faces are dropped).  Idle, an autopilot plays (the attract run).
-    python3 examples/solids/solidsmodel.py out.gif [frames]
+    python3 examples/field/fieldmodel.py out.gif [frames]
 """
 import sys, math, random
 import numpy as np
