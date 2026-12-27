@@ -161,11 +161,11 @@ def emit_vtx(a):
     a.label(hz)
     # z - (c >> 2) > 0 and z + (c >> 2) > 0
     a.movrr0(0x08, 0x49); a.movrr0(0x09, 0x4A); sar2(a, 0x0C, 0x08)               # bank 0 $0C:$0D = c >> 2
-    a.movrr0(0x0A, 0x4D); a.movrr0(0x0B, 0x4E)                                   # z
-    for op_ in ("sub", "add"):
-        mov16(a, 0x0E, 0x0A); (sub16 if op_ == "sub" else add16)(a, 0x0E, 0x0C)
-        test8(a, 0x0F, 0x80); a.jmp(no, cc="NZ")
-        nz = L("vq"); test8(a, 0x0F); a.jmp(nz, cc="NZ"); test8(a, 0x0E); a.jmp(no, cc="NZ", neg=True)
+    for op_ in ("sub", "add"):                                                   # bank 1 $44:$45 = z -+ (c >> 2)
+        b1(a, 0x44, 0x4D); b1(a, 0x45, 0x4E); (a.subm if op_ == "sub" else a.addm)(0x44, 0x0C, 2)
+        a.bit_i(0x45, 0x80); a.jmp(no, cc="NZ", neg=True)                       # (bit_i: Z when set) negative
+        nz = L("vq"); b1(a, 0x57, 0x45); a.an(0x57, 0xFF); a.jmp(nz, cc="NZ")
+        b1(a, 0x57, 0x44); a.an(0x57, 0xFF); a.jmp(no, cc="NZ", neg=True)        # zero
         a.label(nz)
     a.jmp("VC_b")
     a.label(no); a.ld0(0x1C, 0); st(0x1C, 4); a.rtn()
