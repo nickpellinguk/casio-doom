@@ -202,3 +202,178 @@ def render(zones, sd, rn, x, y, ang, eye):
             col = img[:, c] & img[:, c - 1]
             img[col, c] = False
     return img
+
+
+# ================================================================ stage 2: draw trees and the byte format
+def opens(zones, zi, side):
+    """Can a ray see through this side at all (some height range shared somewhere along it)?"""
+    p, q, far = side
+    if far is None: return False
+    a, b = zones[zi], zones[far]
+    for t in (0.0, 0.5, 1.0):
+        x, y = p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])
+        if min(height(a["ceil"], x, y), height(b["ceil"], x, y)) > max(height(a["floor"], x, y), height(b["floor"], x, y)) + EPS:
+            return True
+    return False
+
+
+def exit_side(zones, sd, zi, x, y, dx, dy):
+    best = None
+    for k, (p, q, far) in enumerate(sd[zi]):
+        ex, ey = q[0] - p[0], q[1] - p[1]; den = dx * ey - dy * ex
+        if den <= 1e-12: continue                                # (leaving only: the ray crosses the side outward)
+        s = ((p[0] - x) * ey - (p[1] - y) * ex) / den; u = ((p[0] - x) * dy - (p[1] - y) * dx) / den
+        if s >= -1e-9 and -1e-9 <= u <= 1 + 1e-9 and (best is None or s < best[0]): best = (s, k)
+    return best
+
+
+def build_tree(zones, sd, zi, spacing=8.0, rays=720, depth=32):
+    """{chain (opening side ids crossed, as (zone, side)): set of side indices of the zone reached, drawn}.
+    Plan rays from points across the zone (a lattice, plus points just inside each corner), every direction."""
+    p = zones[zi]["poly"]; xs = [v[0] for v in p]; ys = [v[1] for v in p]
+    pts = [(x, y) for x in np.arange(min(xs) + spacing / 2, max(xs), spacing) for y in np.arange(min(ys) + spacing / 2, max(ys), spacing)
+           if all(cross(p[i], p[(i + 1) % len(p)], (x, y)) > 1e-6 for i in range(len(p)))]
+    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+    pts += [(v[0] + 0.02 * (cx - v[0]), v[1] + 0.02 * (cy - v[1])) for v in p] + [(cx, cy)]
+    tree = {}
+    for x0, y0 in pts:
+        for k in range(rays):
+            a = 2 * math.pi * (k + 0.5) / rays; dx, dy = math.sin(a), math.cos(a)
+            z, x, y, chain = zi, x0, y0, ()
+            for _ in range(depth):
+                r = exit_side(zones, sd, z, x, y, dx, dy)
+                if r is None: break
+                s, k2 = r; tree.setdefault(chain, set()).add(k2)
+                if not opens(zones, z, sd[z][k2]): break
+                chain += ((z, k2),); x, y = x + dx * (s + 1e-7), y + dy * (s + 1e-7); z = sd[z][k2][2]
+    return tree
+
+
+# ---- the byte format (little-endian 16-bit fields where a count can pass 255)
+#   vertices:  x, y (16-bit signed, level units)
+#   heights:   value (16-bit signed)
+#   side:      v0, v1 (16), far zone (8; 0xFF: a wall), run (16; 0xFFFF: not a wall),
+#              heights at v0 and v1: own floor, own ceiling, far floor, far ceiling (8 indices)
+#   zone:      floor, ceiling planes are only offline; the sides carry their end heights
+#   tree node: depth (8), skip to the next node of depth <= this one (16), opening side (16; 0xFFFF at
+#              the root), n (8), side ids (16 each)
+def build_format(zones, sd, rn, trees):
+    verts, vid = [], {}
+    def V(p):
+        k = (round(p[0]), round(p[1]))
+        if k not in vid: vid[k] = len(verts); verts.append(k)
+        return vid[k]
+    hts, hid = [], {}
+    def Hh(h):
+        k = round(h)
+        if k not in hid: hid[k] = len(hts); hts.append(k)
+        return hid[k]
+    gid, sides = {}, []
+    for zi in range(len(sd)):
+        for k, (p, q, far) in enumerate(sd[zi]):
+            gid[(zi, k)] = len(sides); z = zones[zi]
+            hs = []
+            for (x, y) in (p, q):
+                hs += [Hh(height(z["floor"], x, y)), Hh(height(z["ceil"], x, y))]
+                o = zones[far] if far is not None else z
+                hs += [Hh(height(o["floor"], x, y)), Hh(height(o["ceil"], x, y))]
+            sides.append((V(p), V(q), 0xFF if far is None else far, rn.get((zi, k), 0xFFFF), hs))
+    assert len(hts) <= 255 and len(zones) < 255 and len(sides) < 0xFFFF
+    sb = bytearray()
+    for v0, v1, far, run, hs in sides:
+        sb += v0.to_bytes(2, "little") + v1.to_bytes(2, "little") + bytes([far]) + run.to_bytes(2, "little") + bytes(hs)
+    tb_all = []
+    for zi, tree in enumerate(trees):
+        kids = {}
+        for ch in tree:
+            if ch: kids.setdefault(ch[:-1], []).append(ch)
+        out = bytearray()
+        def node(ch):
+            start = len(out); ss = sorted(tree[ch]); zz = ch[-1] and sd[ch[-1][0]][ch[-1][1]][2] if ch else zi
+            g = gid[ch[-1]] if ch else 0xFFFF
+            out.extend(bytes([len(ch)]) + b"\0\0" + g.to_bytes(2, "little") + bytes([len(ss)]))
+            for s in ss: out.extend(gid[(zz, s)].to_bytes(2, "little"))
+            for k2 in sorted(kids.get(ch, [])): node(k2)
+            out[start + 1:start + 3] = (len(out) - start).to_bytes(2, "little")
+        node(())
+        tb_all.append(bytes(out))
+    vb = b"".join(int(x).to_bytes(2, "little", signed=True) + int(y).to_bytes(2, "little", signed=True) for x, y in verts)
+    hb = b"".join(int(h).to_bytes(2, "little", signed=True) for h in hts)
+    return dict(verts=verts, hts=hts, sides=sides, sb=bytes(sb), tb=tb_all, vb=vb, hb=hb, gid=gid)
+
+
+SIDE_BYTES = 15
+
+
+def render_bytes(fmt, z0, x, y, ang, eye):
+    """From the bytes alone: walk the camera zone's tree; per node, the window is its chain of openings,
+    each an x range and a top and a bottom (per column, from the opening's end heights); draw its sides'
+    white faces inside it; floors and ceilings are whatever is left. Dots and corner lines as render()."""
+    sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
+    def side(g):
+        b = sb[SIDE_BYTES * g:SIDE_BYTES * (g + 1)]
+        v0, v1 = int.from_bytes(b[0:2], "little"), int.from_bytes(b[2:4], "little")
+        far, run = b[4], int.from_bytes(b[5:7], "little")
+        h = [hts[i] for i in b[7:15]]
+        return verts[v0], verts[v1], far, run, h
+    img = np.zeros((H, W), bool)
+    fx, fy = math.sin(ang), math.cos(ang); rx, ry = fy, -fx
+    Y = lambda h, d: H / 2 + F * (eye - h) / d
+    def cols(g):
+        """Per column the side covers: (depth, t along it), by the column's ray (as the caster's)."""
+        p, q, far, run, h = side(g); out = {}
+        ex, ey = q[0] - p[0], q[1] - p[1]
+        if (ex * (y - p[1]) - ey * (x - p[0])) < -1e-9: return out              # seen from behind
+        for c in range(W):
+            t = (c + 0.5 - W / 2) / F; dx, dy = fx + t * rx, fy + t * ry
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-12: continue
+            s = ((p[0] - x) * ey - (p[1] - y) * ex) / den; u = ((p[0] - x) * dy - (p[1] - y) * dx) / den
+            if s > 1e-9 and -1e-9 <= u <= 1 + 1e-9: out[c] = (s, u)
+        return out
+    lerp = lambda a, b, u: a + u * (b - a)
+    lastrun = [None] * W; lastdepth = [1e30] * W
+    tb = fmt["tb"][z0]; o = 0; stack = []                       # stack[d]: the window at depth d: {c: (top, bot)}
+    full = {c: (0.0, float(H)) for c in range(W)}
+    while o < len(tb):
+        d = tb[o]; skip = int.from_bytes(tb[o + 1:o + 3], "little"); g = int.from_bytes(tb[o + 3:o + 5], "little"); n = tb[o + 5]
+        ss = [int.from_bytes(tb[o + 6 + 2 * i:o + 8 + 2 * i], "little") for i in range(n)]
+        del stack[d:]
+        win = full if d == 0 else stack[d - 1]
+        if d > 0:                                               # this node's window: the parent's, cut by the opening
+            p, q, far, run, h = side(g); cw = cols(g); nw = {}
+            for c, (s, u) in cw.items():
+                if c not in win: continue
+                ff, fc, bf, bc = lerp(h[0], h[4], u), lerp(h[1], h[5], u), lerp(h[2], h[6], u), lerp(h[3], h[7], u)
+                tp, bt = max(win[c][0], Y(min(fc, bc), s)), min(win[c][1], Y(max(ff, bf), s))
+                if bt > tp: nw[c] = (tp, bt)
+            win = nw
+            if not win: o += skip; continue
+        stack.append(win)
+        for gg in ss:
+            p, q, far, run, h = side(gg); cw = cols(gg)
+            for c, (s, u) in cw.items():
+                if c not in win: continue
+                top, bot = win[c]
+                ff, fc, bf, bc = lerp(h[0], h[4], u), lerp(h[1], h[5], u), lerp(h[2], h[6], u), lerp(h[3], h[7], u)
+                if far == 0xFF:
+                    a, b = max(top, Y(fc, s)), min(bot, Y(ff, s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    if bot > top: lastrun[c] = run
+                    continue
+                if bc < fc:
+                    a, b = max(top, Y(fc, s)), min(bot, Y(max(bc, ff), s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                    yl = Y(bc, s)
+                    if top <= yl < bot and c % 2 == 0 and bc > ff: img[min(H - 1, int(round(yl))), c] = True
+                if bf > ff:
+                    a, b = max(top, Y(min(bf, fc), s)), min(bot, Y(ff, s))
+                    if b > a: img[int(round(a)):int(round(b)), c] = True
+                elif bf < ff:
+                    yl = Y(ff, s)
+                    if top <= yl < bot and c % 2 == 0: img[min(H - 1, int(round(yl))), c] = True
+        o += 6 + 2 * n
+    for c in range(1, W):
+        if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
+            col = img[:, c] & img[:, c - 1]; img[col, c] = False
+    return img
