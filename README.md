@@ -244,6 +244,26 @@ The FX-8000G is the fx-7000G's sibling: same 96×64 screen, keyboard and
 programming language, but with more program memory. Anything drawn here works
 the same way on an fx-7000G, as long as it fits in that model's 422 steps.
 
+## Frak! (playable)
+
+![Frak! on the calculator](frak/frak_a1.gif)
+
+Frak! at quarter scale, as a native game from the external ROM: a menu of nine levels, the Trogg,
+his yoyo, ladders, meanies and hazards. `python3 frak/frakrom.py` builds `out/rom-frak`. It reads the levels from a
+[steamfrak-8bit](https://github.com/nickpellinguk/steamfrak-8bit) checkout, which it expects at
+`../nickpellinguk/steamfrak-8bit`; set `FRAK8` to use another path.
+
+[**Play it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-frak&title=Frak!)
+
+| Calculator | Browser | |
+|---|---|---|
+| ↑ ↓, EXE | ↑ ↓, Enter | menu: choose a level, start it |
+| ← → | ← → | walk |
+| ↑ ↓ | ↑ ↓ | climb ladders |
+| SHIFT | Shift | jump the way he faces |
+| EXE | Enter | throw the yoyo (hold it for longer) |
+| AC | Esc | back to the menu |
+
 ## Frak! front screen
 
 ![The Frak! level 1 front screen drawn on the calculator](media/frak.gif)
