@@ -198,16 +198,17 @@ def _idx_times_4_b0(a, idx_b1, dst_lo, dst_hi):
     """Compute idx*4 → bank-0 dst_lo:dst_hi. idx_b1 is a bank-1 register."""
     a.movrr0(dst_lo, idx_b1); a.ld0(dst_hi, 0)
     # Shift left 2 via bank-1 bounce (biu/rou are bank-1)
-    a.movrr(0x57, dst_lo); a.movrr(0x58, dst_hi)
-    a.biu(0x57); a.rou(0x58); a.biu(0x57); a.rou(0x58)
+    a.movrr(0x57, dst_lo); a.ld(0x58, 0)
+    a.shl16(0x57, 0x58, 2)
+    a.movrr0(dst_lo, 0x57); a.movrr0(dst_hi, 0x58)
     a.movrr0(dst_lo, 0x57); a.movrr0(dst_hi, 0x58)
 
 
 def _shift_left_4_b0(a, lo, hi):
     """Shift bank-0 lo:hi left by 4 (multiply by 16) via bank-1 bounce."""
-    a.movrr(0x57, lo); a.movrr(0x58, hi)
-    for _ in range(4): a.biu(0x57); a.rou(0x58)
-    a.movrr0(lo, 0x57); a.movrr0(hi, 0x58)
+    a.movrr(0x56, lo); a.movrr(0x57, hi)
+    a.shl16(0x56, 0x57, 4)
+    a.movrr0(lo, 0x56); a.movrr0(hi, 0x57)
 
 
 def _mul_dx_trig(a, abs_b0, sign_b1, trig_b1):
@@ -235,7 +236,9 @@ def emit_vert(a):
 
     # --- Check cache: VCACHE + 4*VIDX, sentinel at offset 3 ---
     _idx_times_4_b0(a, VIDX, 0x1E, 0x1F)                  # bank-0 $1E:$1F = idx*4
-    a.ad(0x1F, VCACHE >> 8)                                # $1E:$1F = VCACHE base
+    a.ad(0x1E, VCACHE & 0xFF)                              # add VCACHE lo
+    sk_vc = L("vcc"); a.jmp(sk_vc, cc="C", neg=True); a.ad(0x1F, 1); a.label(sk_vc)
+    a.ad(0x1F, VCACHE >> 8)                                # add VCACHE hi → $1E:$1F = VCACHE + idx*4
     # Save base to $2C:$2D (safe from MUL which clobbers $28-$2B)
     mov16(a, 0x2C, 0x1E)                                   # $2C:$2D = cache base
     # Read z_hi at base + 3: ldm post-inc reads from IR0, so IR0 = base+3
@@ -510,6 +513,37 @@ def emit_side(a):
         a.cal("PROJY")
         _store16_iz(a, 0x00, 0x01)
 
+    # --- 7. Swap if X0 > X1 ---
+    a.ldw(0, SP_X0)
+    _load16_ir0(a, 0x08, 0x09)                             # X0
+    _load16_ir0(a, 0x0A, 0x0B)                             # X1
+    mov16(a, 0x26, 0x08); sub16(a, 0x26, 0x0A)
+    noswap = L("nsw")
+    N.isneg(a, 0x26); a.jmp(noswap, cc="NZ")              # X0 - X1 < 0 → no swap
+    # X0 - X1 >= 0: check if == 0 (both bytes zero)
+    test8(a, 0x27); a.jmp(noswap + "s", cc="NZ")          # hi != 0 → X0 > X1, swap
+    a.an0(0x26, 0xFF); a.jmp(noswap, cc="NZ")             # lo also 0 → equal, no swap
+    a.label(noswap + "s")
+    # X0 > X1: swap X and Y
+    a.ldw(2, SP_X0 - 1)
+    a.movrr(0x50, 0x0A); a.st_inc(0x50, 2)
+    a.movrr(0x50, 0x0B); a.st_inc(0x50, 2)
+    a.movrr(0x50, 0x08); a.st_inc(0x50, 2)
+    a.movrr(0x50, 0x09); a.st_inc(0x50, 2)
+    # Swap Y0[8 bytes] and Y1[8 bytes] via registers
+    a.ldw(0, SP_Y0)
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                 # Y0[0..3] (8 bytes)
+    # Save Y0 to bank-0 scratch $00-$07
+    for i in range(8): a.movrr0(i, 0x48 + i)
+    a.ldw(0, SP_Y1)
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                 # Y1[0..3] (8 bytes)
+    # Write Y1 → SP_Y0
+    a.ldw(2, SP_Y0 - 1); a.stm(0x48, 0x4F, ireg=2, bank1=True)
+    # Write saved Y0 → SP_Y1
+    for i in range(8): a.movrr(0x48 + i, i)               # reload Y0 from bank-0
+    a.ldw(2, SP_Y1 - 1); a.stm(0x48, 0x4F, ireg=2, bank1=True)
+    a.label(noswap)
+
     # Visible — set carry
     a.stc()
     a.rtn()
@@ -717,8 +751,8 @@ def emit_face(a):
     set_ireg(a, 1, 0x48, 0x49)
 
     # Set up I2 → edge buffer at EB + 4*col0
-    b1(a, 0x56, 0x74)                                        # col0 (b1)
-    a.shl(0x56, 2); a.ld(0x57, 0); a.rou(0x57)              # *4 → $56:$57
+    b1(a, 0x56, 0x74); a.ld(0x57, 0)                          # col0 (b1) lo:hi
+    a.shl16(0x56, 0x57, 2)                                    # *4 → $56:$57
     a.movrr0(0x28, 0x56); a.movrr0(0x29, 0x57)              # offset in b0 $28:$29
     a.ld(0x48, EB & 0xFF); a.ld(0x49, EB >> 8)
     a.addm(0x48, 0x28, 2)
@@ -775,71 +809,185 @@ def emit_face(a):
     a.label("FA_x"); a.rtn()
 
 
+def emit_div16(a):
+    """EDIV: unsigned 16-bit / 8-bit floor divide.
+    Input: bank-1 $4A:$4B = dividend (unsigned 16-bit), bank-0 $08 = divisor (> 0).
+    Output: bank-0 $10:$11 = quotient, $12 = remainder.
+    Uses: bank-1 $4C, $4D, $57."""
+    a.label("EDIV")
+    # Shift-and-subtract: 16 iterations
+    # Remainder in $4C (single byte since divisor < 128), quotient builds in $4A:$4B
+    a.ld(0x4C, 0); a.ld(0x57, 16)
+    a.label("ED_dv")
+    # Shift dividend left, MSB into remainder
+    a.clc(); a.biu(0x4A); a.rou(0x4B); a.rou(0x4C)
+    # remainder >= divisor?
+    b1(a, 0x4D, 0x4C); a.movrr(0x55, 0x08); a.subrr(0x4D, 0x55)
+    sk = L("dvs"); a.jmp(sk, cc="C", neg=True)               # remainder < divisor: skip
+    b1(a, 0x4C, 0x4D); a.xr(0x4A, 1)                        # remainder -= divisor, set bit
+    a.label(sk); a.sb(0x57, 1); a.jmp("ED_dv", cc="NZ")
+    a.movrr0(0x10, 0x4A); a.movrr0(0x11, 0x4B); a.movrr0(0x12, 0x4C)
+    a.rtn()
+
+
 def emit_edge(a):
-    """EDGE: interpolate Y linearly across columns from (SP_X0, ya) to (SP_X1, yb).
-    Input: bank-0 $22:$23 = ya (16-bit Y), $26:$27 = yb (16-bit Y).
-           SP_X0, SP_X1 in RAM.
-    Output: at I2 (pre-set): per column 2 bytes (y_byte, overflow).
-    Uses Bresenham: y0, then step q per column with remainder accumulation."""
+    """EDGE: interpolate Y from ya to yb across dc columns using Bresenham.
+    Input: bank-0 $22:$23 = ya, $26:$27 = yb (16-bit signed Y).
+           I2 pre-set by caller. Writes 2 bytes per column with 4-byte stride.
+           dc = col1 - col0 + 1 from FACE's bank-1 $74:$75.
+    Following the ramp renderer's approach:
+    - Both off-screen same side → constant fill
+    - |dy| < dc → shallow shortcut (no divide)
+    - Otherwise → EDIV for q, r
+    - On-screen fast path (8-bit y) vs clamped path
+    Loop regs: bank-0 $00:$01 = 2r, $02:$03 = q (signed), $08:$09 = 2dc.
+    Bank-1 $62:$63 = current y, $60:$61 = frac, $6C = loop counter."""
     a.label("EDGE")
-    # dy = yb - ya (signed 16-bit)
+    # dc
+    b1(a, 0x56, 0x75); b1(a, 0x57, 0x74); a.subrr(0x56, 0x57)
+    a.movrr0(0x18, 0x56); a.ad(0x18, 1); a.ld0(0x19, 0)    # dc in $18:$19 (bank-0)
+
+    # Both ends on screen? ($1B: 0 = need clamps, 1 = both on screen)
+    a.ld0(0x1B, 0)
+    test8(a, 0x23); sk = L("ec"); a.jmp(sk, cc="NZ")        # ya hi != 0 → off screen
+    test8(a, 0x27); a.jmp(sk, cc="NZ")                       # yb hi != 0 → off screen
+    a.ld0(0x1B, 1)
+    a.label(sk)
+
+    # Both above (ya < 0 and yb < 0) or both below (ya > 255 and yb > 255)?
+    off = L("eOff"); fill = L("eFill")
+    # Both above: both hi bytes have bit 7 set
+    test8(a, 0x23, 0x80); a.jmp(off + "b", cc="NZ", neg=True)
+    test8(a, 0x27, 0x80); a.jmp(off, cc="NZ", neg=True)
+    # Both above → store (0, 0xFF) for each column (Y=0, flag=above)
+    a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF); a.jmp(fill)
+    a.label(off + "b")
+    # Check both below: both hi > 0 (hi != 0 and not negative)
+    test8(a, 0x23); a.jmp(off, cc="NZ", neg=True)
+    test8(a, 0x27, 0x80); a.jmp(off, cc="NZ")
+    test8(a, 0x27); a.jmp(off, cc="NZ", neg=True)
+    a.ld0(0x0A, 0xFF); a.ld0(0x0B, 1)                       # ($FF, 1) = below
+    a.label(fill)
+    a.movrr(0x6C, 0x18)                                       # count = dc
+    a.label(fill + "l")
+    a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.adw(2, 2)
+    a.sb(0x6C, 1); a.jmp(fill + "l", cc="NZ"); a.jmp("EDGE_z")
+    a.label(off)
+
+    # dy = yb - ya
     a.movrr(0x42, 0x26); a.movrr(0x43, 0x27)
-    a.subm(0x42, 0x22, 2)                                   # dy = $42:$43
-    a.movrr0(0x26, 0x42); a.movrr0(0x27, 0x43)              # save dy to bank-0
+    a.subm(0x42, 0x22, 2)                                   # dy lo:hi → b1 $42:$43
 
-    # dc from SP_X0, SP_X1: column count
-    a.ldw(0, SP_X0); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
-    # col0 = (X0 + 7) >> 4, col1 = (X1 - 9) >> 4
-    a.movrr0(0x08, 0x48); a.movrr0(0x09, 0x49)
-    a.ad(0x08, 7); sk = L("e0"); a.jmp(sk, cc="C", neg=True); a.ad(0x09, 1); a.label(sk)
-    a.movrr(0x56, 0x08); a.movrr(0x57, 0x09)
-    for _ in range(4): a.rodm(0x57, 0x56)
-    a.movrr0(0x08, 0x56); a.movrr0(0x09, 0x57)              # col0
+    # |dy| and sign → bank-1 $40:$41 = |dy|, bank-0 $16 = sign (0=pos, FF=neg)
+    b1(a, 0x40, 0x42); b1(a, 0x41, 0x43)
+    a.ld0(0x16, 0)
+    a.bit_i(0x41, 0x80); sk = L("sg"); a.jmp(sk, cc="NZ")
+    a.ld0(0x16, 0xFF); a.inv(0x40); a.inv(0x41)
+    a.sb(0x40, 0xFF); a.jmp(sk, cc="C"); a.sb(0x41, 0xFF)   # +1 to complete negate
+    a.label(sk)
 
-    a.movrr0(0x0C, 0x4A); a.movrr0(0x0D, 0x4B)
-    a.ld0(0x1E, 9); sub16(a, 0x0C, 0x1E)
-    a.movrr(0x56, 0x0C); a.movrr(0x57, 0x0D)
-    for _ in range(4): a.rodm(0x57, 0x56)
-    a.movrr0(0x0C, 0x56); a.movrr0(0x0D, 0x57)              # col1
+    # Shallow edge? |dy| < dc → q = 0, r = |dy| (positive dy) or q = -1, r = dc - |dy| (negative dy)
+    a.tsbm(0x40, 0x18, 2)                                   # |dy| >= dc?
+    dv = L("eDiv"); a.jmp(dv, cc="C", neg=True)              # yes → need divide
+    # Shallow: positive dy → q = 0, r = |dy|
+    sh = L("eSh")
+    a.an0(0x16, 0xFF); sk = L("sn"); a.jmp(sk, cc="NZ", neg=True)
+    # Negative shallow: q = -1, r = dc - |dy|
+    a.ld0(0x02, 0xFF); a.ld0(0x03, 0xFF)                    # q = -1
+    a.movrr(0x56, 0x18); a.subrr(0x56, 0x40)                # dc - |dy| (both bank-1 via movrr)
+    a.movrr0(0x00, 0x56); a.ld0(0x01, 0)                    # r = dc - |dy|
+    a.jmp(sh)
+    a.label(sk)
+    # Positive shallow: q = 0, r = |dy|
+    a.ld0(0x02, 0); a.ld0(0x03, 0)
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41)              # r = |dy|
+    a.jmp(sh)
 
-    # dc = col1 - col0 + 1 (at least 1)
-    mov16(a, 0x18, 0x0C); sub16(a, 0x18, 0x08)
-    a.ad(0x18, 1); sk = L("e1"); a.jmp(sk, cc="C", neg=True); a.ad(0x19, 1); a.label(sk)
-    # n = dc (column count), saved in bank-0 $18
-    # For dc=1: every column gets ya (no interpolation needed)
-    test8(a, 0x19); sk = L("e2"); a.jmp(sk, cc="NZ")
-    a.movrr(0x57, 0x18); a.sb(0x57, 2); a.jmp(sk, cc="C", neg=True)
-    # dc = 1: just store ya and return
-    a.movrr(0x57, 0x22); a.an(0x57, 0xFF); sk2 = L("e3"); a.jmp(sk2, cc="NZ", neg=True)
-    a.movrr(0x57, 0x23); a.bit_i(0x57, 0x80); a.jmp(sk2, cc="NZ")
-    a.ld(0x57, 0xFF)                                          # below screen
+    # Steep: divide |dy| / dc
+    a.label(dv)
+    b1(a, 0x4A, 0x40); b1(a, 0x4B, 0x41)                    # dividend
+    a.cal("EDIV")                                             # q → $10:$11, r → $12
+    # q is unsigned; apply sign
+    a.an0(0x16, 0xFF); sk = L("qs"); a.jmp(sk, cc="NZ", neg=True)
+    # Negative: q = -(q+1), r = dc - r (when r > 0)
+    # Floor divide: for negative dy, q_signed = -(q_unsigned) if r==0, else -(q_unsigned+1)
+    a.movrr(0x56, 0x12); a.an(0x56, 0xFF); sk2 = L("qr0"); a.jmp(sk2, cc="NZ", neg=True)
+    # r > 0: q = -(q+1), r = dc - r
+    a.ad(0x10, 1); a.jmp(sk2 + "c", cc="C", neg=True); a.ad(0x11, 1)
+    a.label(sk2 + "c")
+    a.movrr(0x56, 0x18); a.movrr(0x57, 0x12); a.subrr(0x56, 0x57)
+    a.movrr0(0x12, 0x56)                                     # r = dc - r
     a.label(sk2)
-    # Saturate: Y < 0 → 0, Y > 255 → 255
-    a.movrr(0x40, 0x22); a.ld(0x41, 0)
-    a.stm(0x40, 0x41, ireg=2, bank1=True)
-    a.rtn()
+    # Negate q
+    a.movrr(0x56, 0x10); a.inv(0x56); a.movrr0(0x10, 0x56)
+    a.movrr(0x56, 0x11); a.inv(0x56); a.movrr0(0x11, 0x56)
+    a.ad(0x10, 1); a.jmp(sk + "n", cc="C", neg=True); a.ad(0x11, 1)
+    a.label(sk + "n")
     a.label(sk)
+    # Move bank-0 $10:$11 → bank-0 $02:$03 via bank-1 bounce
+    a.movrr(0x56, 0x10); a.movrr0(0x02, 0x56)
+    a.movrr(0x56, 0x11); a.movrr0(0x03, 0x56)               # q (signed)
+    a.movrr(0x56, 0x12); a.movrr0(0x00, 0x56); a.ld0(0x01, 0) # r (unsigned, < dc)
 
-    # Proper interpolation: for each column j in [0, dc-1], Y_j = ya + dy * (2j+1) / (2*dc)
-    # This is Bresenham: q, r = divmod(dy, dc); y += q per step, accumulate 2r, add 1 when >= 2*dc
-    # For simplicity in this first version, we do linear interpolation per column in a loop:
-    # y = ya + (dy * t + dc/2) / dc, where t = j for column j
-    # But the proper way (matching the ramp renderer) uses an integer divide for the initial step.
-
-    # For now, store ya at every column (placeholder — real interpolation will come next)
-    # This gets the pipeline testable with flat edges
-    a.movrr(0x5C, 0x18)                                      # count in b1 $5C
-    a.label("ED_l")
-    # Saturate ya to byte
-    a.movrr(0x40, 0x22); a.movrr(0x41, 0x23)
-    a.an(0x41, 0xFF); sk = L("e4"); a.jmp(sk, cc="NZ", neg=True)
-    a.bit_i(0x41, 0x80); sk2 = L("e5"); a.jmp(sk2, cc="NZ")
-    a.ld(0x40, 0xFF); a.jmp(sk); a.label(sk2); a.ld(0x40, 0)
+    a.label(sh)
+    # First column: y0 = ya + q/2 (signed), f0 = r (+dc if q is odd)
+    # Using the ramp renderer's formula: y0 = ya + (q >> 1), f0 = r + (q & 1 ? dc : 0)
+    a.movrr(0x60, 0x00); a.movrr(0x61, 0x01)                # f = r
+    test8(a, 0x02, 1); sk = L("qo"); a.jmp(sk, cc="NZ", neg=True)
+    a.addm(0x60, 0x18, 2)                                    # q odd: f += dc (use 2-byte to handle overflow)
     a.label(sk)
-    a.ld(0x41, 0)
-    a.stm(0x40, 0x41, ireg=2, bank1=True)
-    a.sb(0x5C, 1); a.jmp("ED_l", cc="NZ")
-    a.rtn()
+    a.movrr(0x62, 0x02); a.movrr(0x63, 0x03)                # y0 = q (will add ya after shift)
+    # Arithmetic right shift q by 1: sign-extend
+    a.movrr(0x42, 0x03); a.biu(0x42)                        # sign bit into carry
+    a.rod(0x63); a.rod(0x62)                                  # q >> 1 (arithmetic)
+    a.addm(0x62, 0x22, 2)                                    # y0 = ya + q/2
+
+    # 2r, 2dc for Bresenham loop (shift in bank-1, store to bank-0)
+    a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
+    a.clc(); a.biu(0x56); a.rou(0x57)
+    a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)              # 2r in $00:$01
+    a.movrr(0x56, 0x18); a.movrr(0x57, 0x19)
+    a.clc(); a.biu(0x56); a.rou(0x57)
+    a.movrr0(0x08, 0x56); a.movrr0(0x09, 0x57)              # 2dc in $08:$09
+
+    # Loop counter
+    a.movrr(0x6C, 0x18)                                      # dc
+
+    # On-screen fast path vs clamped
+    test8(a, 0x1B, 1); a.jmp("ED_s", cc="NZ", neg=True)
+
+    # === On-screen fast path: y is a byte in $62, $63 = 0 ===
+    a.label("ED_fl")
+    a.stm(0x62, 0x63, ireg=2, bank1=True); a.adw(2, 2)      # store y, skip 2 bytes
+    a.addrr(0x62, 0x02)                                       # y += q (8-bit signed add!)
+    a.addm(0x60, 0x00, 2)                                     # frac += 2r
+    a.tsbm(0x60, 0x08, 2)                                     # frac >= 2dc?
+    sk = L("fn"); a.jmp(sk, cc="C")
+    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF)                  # frac -= 2dc, y++
+    a.label(sk); a.sb(0x6C, 1); a.jmp("ED_fl", cc="NZ"); a.jmp("EDGE_z")
+
+    # === Clamped path: y is 16-bit in $62:$63 ===
+    a.label("ED_s")
+    a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF)                       # above = (0, $FF)
+    a.ld0(0x14, 0xFF); a.ld0(0x15, 1)                        # below = ($FF, 1)
+    a.label("ED_cl")
+    # Store: check hi byte
+    lo = L("elo"); hi = L("ehi")
+    a.an(0x63, 0xFF); a.jmp(hi + "t", cc="NZ")
+    a.stm(0x62, 0x63, ireg=2, bank1=True); a.jmp(lo)        # on screen
+    a.label(hi + "t"); a.bit_i(0x63, 0x80); a.jmp(hi, cc="NZ")
+    a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(lo)       # above
+    a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)      # below
+    a.label(lo); a.adw(2, 2)                                   # skip 2 bytes for 4-byte stride
+    # Step
+    a.addm(0x62, 0x02, 2)                                     # y += q (16-bit)
+    a.addm(0x60, 0x00, 2)                                     # frac += 2r
+    a.tsbm(0x60, 0x08, 2); sk = L("cn"); a.jmp(sk, cc="C")
+    a.subm(0x60, 0x08, 2)
+    a.sb(0x62, 0xFF); a.jmp(sk, cc="C"); a.sb(0x63, 0xFF)    # y++ (16-bit)
+    a.label(sk); a.sb(0x6C, 1); a.jmp("ED_cl", cc="NZ")
+
+    a.label("EDGE_z"); a.rtn()
 
 
 def emit_frame_start(a):
@@ -963,6 +1111,7 @@ def emit_subs(a):
     emit_side(a)
     emit_rt(a)
     emit_face(a)
+    emit_div16(a)
     emit_edge(a)
     emit_draw_side(a)
     emit_frame_start(a)
