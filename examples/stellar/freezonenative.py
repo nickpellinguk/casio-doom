@@ -57,19 +57,20 @@ ROWBIT = 0x0E80                         # 65 bytes: row → bit mask
 # RAM
 BM = 0x48                              # bitmap pages $48..$4F (8 bands × 96 bytes = 768)
 EB = 0x4000                             # edge buffer: 96 × 4 bytes (top_lo, top_hi, bot_lo, bot_hi)
-VCACHE = 0x4180                         # 81 × 4 bytes = 324 bytes
+VCACHE = 0x4180                         # up to 96 × 4 bytes = 384 bytes (to ARENA)
 ARENA = 0x4300                          # windows: x0, x1, then per column (top, bot) byte pairs; + bounds
 ARENA_END = 0x4800                      # end of window area (1280 bytes for ~5 depth levels)
-CW = 0x5900                             # 2 bytes: current window pointer
-NW = 0x5902                             # 2 bytes: next (child) window pointer
-WPT = 0x5904                            # per depth: 2-byte window address (max 8 depths = 16 bytes)
-WDEP = 0x5920                           # current walk depth (1 byte)
-CURZI = 0x5921                          # current zone index (1 byte)
-ZCAM = 0x5922                           # camera's zone (1 byte)
+CW = 0x5A00                             # 2 bytes: current window pointer
+NW = 0x5A02                             # 2 bytes: next (child) window pointer
+WPT = 0x5A04                            # per depth: 2-byte window address (max 8 depths = 16 bytes)
+WDEP = 0x5A20                           # current walk depth (1 byte)
+CURZI = 0x5A21                          # current zone index (1 byte)
+ZCAM = 0x5A22                           # camera's zone (1 byte)
 AWPT = 0x5588                           # arena write pointer (2 bytes) — next free in arena
 WVIS = 0x558A                           # visited zone array (1 byte per zone, 0/1, max 40 zones)
-WSTK = 0x5940                           # walk stack: 6 bytes per level (IR0 lo,hi; count; CW lo,hi; zone), max 8 = 48 bytes
-CAB = 0x5924                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
+WSTK = 0x5A40                           # walk stack: 6 bytes per level (IR0 lo,hi; count; CW lo,hi; zone), max 8 = 48 bytes
+CAB = 0x5A24                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
+SVSC = 0x5A30                           # 2 bytes: SN_REG, CS_REG saved across EDGE (which uses $60..$63)
 VARS = 0x5280
 # Side projection scratch in RAM
 SP_K1 = 0x5560                           # k1 vertex index (1 byte)
@@ -113,6 +114,7 @@ def load_level(pkl_path="/tmp/claude-0/e1/free.pkl"):
 
 def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
     zones, sd, rn, outside, fmt, zb, offs = load_level(pkl_path)
+    assert len(fmt["verts"]) <= (ARENA - VCACHE) // 4, "too many vertices for VCACHE"
     chunks = []
     # SIN table: 1024 entries, each SIN[k] >> 7 (signed byte, ±128)
     sint = bytearray(min(127, FI.SIN[k] >> 7) if FI.SIN[k] >= 0 else ((FI.SIN[k] >> 7) & 0xFF) for k in range(FI.NA))
@@ -332,9 +334,9 @@ def _neg24(a):
 
 
 def emit_clear_vcache(a):
-    """Clear vertex cache: set z_hi byte to $80 sentinel for all 81 entries."""
+    """Clear vertex cache: set z_hi byte to $80 sentinel for every entry that fits before ARENA."""
     a.label("CLR_VC")
-    a.ld(0x57, 81)                                       # counter (bank-1)
+    a.ld(0x57, (ARENA - VCACHE) // 4)                    # counter (bank-1): 96 entries
     a.ldw(2, VCACHE + 3 - 1)                             # IY = first z_hi - 1 (st_inc pre-increments)
     lp = L("cvc")
     a.label(lp)
@@ -551,6 +553,18 @@ def emit_side(a):
     a.ldw(2, SP_Y1 - 1); a.stm(0x48, 0x4F, ireg=2, bank1=True)
     a.label(noswap)
 
+    # --- 8. Columns: those whose centre 16k+8 lies in [X0, X1), on screen; none → reject ---
+    a.ldw(0, SP_X0)
+    _load16_ir0(a, 0x08, 0x09)                             # X0
+    _load16_ir0(a, 0x0A, 0x0B)                             # X1
+    mov16(a, 0x26, 0x08); ld16(a, 0x1E, 16 * FI.W - 7); sub16(a, 0x26, 0x1E)
+    N.isneg(a, 0x26); a.jmp(fail, cc="NZ", neg=True)       # X0 >= 1529 → first centre right of the screen
+    mov16(a, 0x26, 0x0A); ld16(a, 0x1E, 9); sub16(a, 0x26, 0x1E)
+    N.isneg(a, 0x26); a.jmp(fail, cc="NZ")                 # X1 < 9 → last centre left of the screen
+    _x_to_col(a, 0x08, 0x09, 7, 0x08)                      # k_lo
+    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                     # k_hi
+    a.movrr(0x57, 0x0A); a.subrr(0x57, 0x08); a.jmp(fail, cc="C")   # k_hi < k_lo → between centres
+
     # Visible — set carry
     a.stc()
     a.rtn()
@@ -600,7 +614,7 @@ def emit_proj_y(a):
     # Shift EXP result right by 2: $00:$01 >>= 2 (unsigned)
     a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
     for _ in range(2):
-        a.clc(); a.rou(0x57); a.rou(0x56)
+        a.clc(); a.rod(0x57); a.rod(0x56)                  # (rod: rotate right through carry, hi first)
     a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)
     ld16(a, 0x26, 128)
     sk = L("py"); a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ")
@@ -1069,6 +1083,7 @@ def emit_draw_side(a):
     a.movrr(0x56, 0x0A); a.subrr(0x56, 0x08)                 # col1 - col0
     ds_skip = L("dsk"); a.jmp(ds_skip, cc="C")                # carry = borrow → col1 < col0 → skip
     a.movrr(0x74, 0x08); a.movrr(0x75, 0x0A)                 # save to bank-1
+    st_ptr(a, SN_REG, SVSC)                                   # EDGE uses $60..$63: keep SN, CS
 
     # I2 base = EB + 4*col0 - 1 (pre-increment for stm)
     b1(a, 0x56, 0x74); a.ld(0x57, 0)
@@ -1097,6 +1112,8 @@ def emit_draw_side(a):
     a.ld0(0x28, 2); a.ld0(0x29, 0); a.addm(0x48, 0x28, 2)
     set_ireg(a, 2, 0x48, 0x49)
     a.cal("EDGE")
+
+    ld_ptr(a, SN_REG, SVSC)                                   # SN, CS back
 
     # Now FACE reads top and bottom from edge buffer
     a.cal("FACE")
@@ -1133,7 +1150,7 @@ def emit_walk(a):
         b1(a, 0x4A, 0x48); b1(a, 0x4B, 0x49)
 
     def _push_state(a):
-        """Push IR0, count($75), CW onto stack. I2 clobbered."""
+        """Push IR0 (from its copy in $72/$73), count($75), CW onto stack. I0, I2 clobbered."""
         _stk_addr(a)
         # stm pre-increments, so set IZ = stk_addr - 1
         a.movrr0(0x1C, 0x4A); a.movrr0(0x1D, 0x4B)  # 16-bit addr to bank-0
@@ -1141,7 +1158,7 @@ def emit_walk(a):
         sub16(a, 0x1C, 0x1E)                          # addr - 1
         a.movrr(0x4A, 0x1C); a.movrr(0x4B, 0x1D)
         set_ireg(a, 2, 0x4A, 0x4B)
-        a.movrr(0x48, 0x38); b1(a, 0x49, 0x78)
+        b1(a, 0x48, 0x72); b1(a, 0x49, 0x73)          # IR0 as saved at WK_l ($38/$78 itself: clobbered by ld8)
         b1(a, 0x4A, 0x75)
         ld_ptr(a, 0x4B, CW)
         a.stm(0x48, 0x4C, ireg=2, bank1=True)
@@ -1151,9 +1168,9 @@ def emit_walk(a):
         _stk_addr(a)
         set_ireg(a, 0, 0x4A, 0x4B)
         a.ldm(0x48, 0x4C, ireg=0, bank1=True)
+        st_ptr(a, 0x4B, CW)                           # (st_ptr uses I0: before IR0 is restored)
         a.movrr0(0x38, 0x48); b1(a, 0x78, 0x49)
         b1(a, 0x75, 0x4A)
-        st_ptr(a, 0x4B, CW)
 
     def _set_vis(a, zone_b1, val):
         """Set WVIS[zone] = val (0 or 1). zone_b1 is a bank-1 register."""
@@ -1166,18 +1183,11 @@ def emit_walk(a):
         a.movrr0(0x38, zone_b1)
         a.ad(0x38, WVIS & 0xFF); a.ld(0x78, WVIS >> 8)
         a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C); a.an(0x48, 0xFF)
-        a.jmp(skip_label, cc="NZ", neg=True)
+        a.jmp(skip_label, cc="NZ")                                # visited (non-zero) → skip
 
     a.label("WALK")
-    # Clear WVIS (40 bytes)
-    a.ldm_fill(0x48, 0x4F, 0)
-    a.ldw(2, WVIS - 1)
-    for _ in range(5): a.stm(0x48, 0x4F, ireg=2, bank1=True)
     # Init depth
     a.ld(0x48, 0); st8(a, 0x48, WDEP)
-    # Mark camera zone as visited and enter it
-    ld8(a, 0x40, ZCAM)
-    _set_vis(a, 0x40, 1)
     ld8(a, 0x40, ZCAM)
     _enter_zone(a, 0x40)
     a.an(0x75, 0xFF); a.jmp("WK_x", cc="NZ", neg=True)
@@ -1202,9 +1212,10 @@ def emit_walk(a):
     a.label("WK_p")
     ld8(a, 0x56, WDEP); a.sb(0x56, 6)
     a.jmp("WK_n", cc="NZ", neg=True)                           # depth >= 6 → skip
-    # Check if far zone already visited
-    a.ldw(0, SP_FAR); a.ldm(0x40, 0x40, ireg=0, bank1=True)
-    _check_vis(a, 0x40, "WK_n")                                # already visited → skip
+    # Arena full (no room for a full-width child window) → skip
+    ld_ptr(a, 0x48, AWPT); a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
+    ld16(a, 0x1E, ARENA_END - (2 + 2 * FI.W)); sub16(a, 0x1C, 0x1E)
+    N.isneg(a, 0x1C); a.jmp("WK_n", cc="NZ", neg=True)
 
     # Child col range from SP_X0, SP_X1
     a.ldw(0, SP_X0)
@@ -1270,10 +1281,8 @@ def emit_walk(a):
     ld8(a, 0x48, WDEP); a.movrr0(0x1C, 0x48); a.ad(0x1C, 1)
     a.movrr(0x48, 0x1C); st8(a, 0x48, WDEP)
 
-    # Enter child zone — mark visited
+    # Enter child zone
     a.ldw(0, SP_FAR); a.ldm(0x40, 0x40, ireg=0, bank1=True)
-    _set_vis(a, 0x40, 1)
-    a.ldw(0, SP_FAR); a.ldm(0x40, 0x40, ireg=0, bank1=True)   # reload (set_vis clobbered I0)
     _enter_zone(a, 0x40)
     a.an(0x75, 0xFF); a.jmp("WK_up", cc="NZ", neg=True)
     a.jmp("WK_l")
@@ -1290,6 +1299,7 @@ def emit_walk(a):
     a.jmp("WK_x", cc="NZ", neg=True)                           # depth 0 → done
     a.movrr0(0x1C, 0x48); a.ad(0x1C, 0xFF)                    # depth - 1
     a.movrr(0x48, 0x1C); st8(a, 0x48, WDEP)
+    ld_ptr(a, 0x48, CW); st_ptr(a, 0x48, AWPT)                 # free the child's window
     _pop_state(a)
     # After pop: IR0, $75, CW restored. Decrement count and continue.
     a.sb(0x75, 1); a.jmp("WK_l", cc="NZ")
