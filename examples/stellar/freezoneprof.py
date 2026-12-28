@@ -46,6 +46,7 @@ def profile(idx, poses):
     for line in open(prof):
         adr, c = line.split(); adr, c = int(adr, 16), int(c)
         if not any(org <= adr < end for org, end in segs) or adr == labels["B"]: continue   # (B: the idle loop)
+        if F.CODE <= adr < labels["A"]: continue   # start-up (before the frame)
         n = next((n for m, n in reversed(named) if m <= adr and (m >= 0x8000) == (adr >= 0x8000)), "?")
         fine[n] = fine.get(n, 0) + c
     hits = {}                                 # executions of each label's first instruction: its calls / passes

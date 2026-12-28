@@ -46,6 +46,8 @@ POSE = 0x8000                           # per frame: px, py, a, eye (2 bytes eac
 ZB = 0x8800                             # zone-side lists (n, then n side-id pairs)
 ZOFFS = 0x8A00                          # per zone: 2-byte offset into ZB
 OUTSIDE = 0x8B00                        # 1 bit per zone (byte i bit j = zone 8i+j)
+SFACE = 0x9700                          # per side, 8 bytes: facing type, flags, d (2 bytes) (page-aligned)
+F_LINTEL, F_STEP, F_CREASE, F_SAME = 1, 2, 4, 8         # flags: what the side can draw; far lines = own
 SREC = 0x8C00                           # side records, 15 bytes each
 
 # ROM tables
@@ -71,6 +73,8 @@ WVIS = 0x558A                           # visited zone array (1 byte per zone, 0
 WSTK = 0x5A40                           # walk stack: 5 bytes per level (IR0 lo,hi; count; CW lo,hi), MAXDEP levels
 MAXDEP = 8                              # openings deeper than this are not entered (WSTK: 40 bytes, to $5A67)
 CAB = 0x5A24                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
+SP_FF = 0x5A9B                          # 1 byte: the side's flags (SFACE byte 1)
+SP_FT = 0x5A9A                          # 1 byte: the side's facing type (4: tested in view space)
 FEB = 0x5A34                            # 2 bytes: FACE's edge buffer base (EB, EB2 or EB2 + 1)
 WCNT = 0x5A36                           # 1 byte: the side count ($75) across DRAWSIDE/DRAWPORTAL
 ENDN = 0x5A37                           # 1 byte: lines ENDS corrects (2: a wall's, 4: an opening's)
@@ -164,7 +168,34 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
     for zi in outside:
         obits[zi >> 3] |= 1 << (zi & 7)
     chunks.append((OUTSIDE, bytes(obits)))
+    chunks.append((SFACE, face_bytes(fmt)))
     return chunks, fmt, zb, offs, outside
+
+
+def face_bytes(fmt):
+    """Per side, 8 bytes: the facing type and d (1/16 unit). A side faces the eye when the eye is on its inner
+    (left) side; for a side along an axis that is one compare (freezoneint.py's test, exactly):
+    0: along +x, py >= d; 1: along -x, py <= d; 2: along +y, px <= d; 3: along -y, px >= d (d = 16 y0 or 16 x0).
+    4: any other direction (tested in view space after VERT).
+    Flags: F_LINTEL / F_STEP: an opening's far ceiling lower / far floor higher at an end; F_CREASE: a far floor
+    lower, far ceiling higher or a fold bit (a crease without a face); F_SAME: the far lines are the own lines
+    (every wall; an opening between equal heights): Y[2], Y[3] = Y[0], Y[1], and no far edges."""
+    out = bytearray()
+    for g in range(len(fmt["sb"]) // FZ.SIDE_BYTES):
+        b = fmt["sb"][FZ.SIDE_BYTES * g:FZ.SIDE_BYTES * (g + 1)]
+        (x0, y0), (x1, y1) = fmt["verts"][b[0] | b[1] << 8], fmt["verts"][b[2] | b[3] << 8]
+        dx, dy = x1 - x0, y1 - y0
+        t, d = (0, 16 * y0) if dy == 0 and dx > 0 else (1, 16 * y0) if dy == 0 and dx < 0 else \
+               (2, 16 * x0) if dx == 0 and dy > 0 else (3, 16 * x0) if dx == 0 and dy < 0 else (4, 0)
+        h = [fmt["hts"][i] for i in b[7:15]]; run = b[5] | b[6] << 8; f = 0
+        if b[4] != 0xFF:
+            if h[3] < h[1] or h[7] < h[5]: f |= F_LINTEL
+            if h[2] > h[0] or h[6] > h[4]: f |= F_STEP
+            if h[2] < h[0] or h[6] < h[4] or h[3] > h[1] or h[7] > h[5] or run & 3: f |= F_CREASE
+        if h[2] == h[0] and h[3] == h[1] and h[6] == h[4] and h[7] == h[5] and not f: f |= F_SAME
+        out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes(4)
+    assert SFACE + len(out) <= 0x9FD0
+    return bytes(out)
 
 
 def tog_tables():
@@ -418,6 +449,23 @@ def emit_side(a):
     # k0 in $48 (lo); save to bank-0 $0C for the face test
     a.movrr0(0x0C, 0x48)
 
+    # --- 1b. Facing, by the side's line (SFACE): an axis side is one compare, before any vertex work ---
+    b1(a, 0x56, SIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)              # 8 SIDX
+    a.movrr0(0x1E, 0x56); a.movrr0(0x1F, 0x57); a.ad(0x1F, SFACE >> 8)
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4B, ireg=0, bank1=True)       # type, -, d
+    st8(a, 0x48, SP_FT); st8(a, 0x49, SP_FF)
+    fdone = L("fd")
+    for t, (v, sense) in enumerate([(PY, +1), (PY, -1), (PX, -1), (PX, +1)]):
+        nt = L("ft")
+        b1(a, 0x56, 0x48); a.xr(0x56, t); a.jmp(nt, cc="NZ")
+        if sense > 0:                                                     # v - d >= 0
+            mov16(a, 0x00, v); a.movrr0(0x1C, 0x4A); a.movrr0(0x1D, 0x4B)
+        else:                                                             # d - v >= 0
+            a.movrr0(0x00, 0x4A); a.movrr0(0x01, 0x4B); mov16(a, 0x1C, v)
+        sub16(a, 0x00, 0x1C); N.isneg(a, 0x00); a.jmp(fail, cc="NZ"); a.jmp(fdone)
+        a.label(nt)
+    a.label(fdone)
+
     # --- 2. Project endpoints via VERT ---
     a.movrr(VIDX, 0x0C)                                   # VIDX = k0
     a.cal("VERT")
@@ -431,8 +479,9 @@ def emit_side(a):
     a.st_inc(CRES, 2); a.st_inc(CRES + 1, 2)              # c1
     a.st_inc(ZRES, 2); a.st_inc(ZRES + 1, 2)              # z1
 
-    # --- 3. Face test in view space: c0*z1 - c1*z0 >= 0 ---
+    # --- 3. Face test in view space: c0*z1 - c1*z0 >= 0 (only sides off the axes: SP_FT = 4) ---
     # Use c_hi (signed byte) × z (unsigned 16) via MUL for each term.
+    ftk = L("fk"); ld8(a, 0x56, SP_FT); a.xr(0x56, 4); a.jmp(ftk, cc="NZ")
     a.ldw(0, SP_CZ)
     _load16_ir0(a, 0x08, 0x09)                             # c0
     _load16_ir0(a, 0x0A, 0x0B)                             # z0
@@ -467,6 +516,7 @@ def emit_side(a):
     for r in range(3): a.movrr(0x50 + r, 0x18 + r)
     a.subm(0x50, 0x00, 3)
     a.movrr0(0x00, 0x52); test8(a, 0x00, 0x80); a.jmp(fail, cc="NZ")
+    a.label(ftk)
 
     # --- 4. Near test ---
     # SP_CZ layout: c0(2), z0(2), c1(2), z1(2)
@@ -502,13 +552,20 @@ def emit_side(a):
     # Y0[4]: height indices at SP_HTS
     a.ldw(1, SP_H + 0)                                  # 16 h (HPREP; near-clipped)
     a.ldw(2, SP_Y0 - 1)
+    ydone = L("yd")
     for i in range(4):
+        if i == 2:                                         # F_SAME: the far lines are the own lines
+            yf = L("yf"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(yf, cc="NZ", neg=True)
+            for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
+            a.jmp(ydone); a.label(yf)
         a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
         a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
         mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
         mov16(a, 0x00, 0x26)
         a.cal("PROJY")
         _store16_iz(a, 0x00, 0x01)
+        if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
+    a.label(ydone)
 
     # --- 6. End 1: LOG(z1), X1, Y1[4] ---
     a.ldw(0, SP_CZ + 6); _load16_ir0(a, 0x00, 0x01)      # reload z1 from RAM
@@ -524,13 +581,20 @@ def emit_side(a):
     # Y1[4]
     a.ldw(1, SP_H + 8)                                  # 16 h (HPREP; near-clipped)
     a.ldw(2, SP_Y1 - 1)
+    ydone = L("yd")
     for i in range(4):
+        if i == 2:                                         # F_SAME: the far lines are the own lines
+            yf = L("yf"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(yf, cc="NZ", neg=True)
+            for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
+            a.jmp(ydone); a.label(yf)
         a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
         a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
         mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
         mov16(a, 0x00, 0x26)
         a.cal("PROJY")
         _store16_iz(a, 0x00, 0x01)
+        if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
+    a.label(ydone)
 
     # --- 7. Swap if X0 > X1 ---
     a.ldw(0, SP_X0)
@@ -1231,22 +1295,23 @@ def emit_corner(a):
     the screen). FLIP: the pixel of y (bank-1 $50) in column $4D."""
     a.label("CORNER")
     a.ld(0x4D, 1); a.ld(0x4F, 0)                           # k, k - 1
-    lp, nx = L("cl"), L("cn")
+    a.ldw(0, LRUN); a.ldm(0x40, 0x41, ireg=0, bank1=True)  # run(0); I0 streams LRUN
+    lp, nx, ch = L("cl"), L("cn"), L("cc")
     a.label(lp)
-    a.movrr0(0x1C, 0x4F); a.movrr(0x56, 0x1C); a.shl(0x56, 1); a.movrr0(0x38, 0x56)
-    a.ld(0x78, LRUN >> 8); a.ldm(0x40, 0x43, ireg=0, bank1=True)    # run(k - 1), run(k)
-    a.movrr0(0x38, 0x56); a.ld(0x78, LSPAN >> 8); a.ldm(0x44, 0x47, ireg=0, bank1=True)   # spans
+    a.ldm(0x42, 0x43, ireg=0, bank1=True)                  # run(k)
+    b1(a, 0x56, 0x40); a.movrr0(0x1C, 0x42); a.xorrr(0x56, 0x1C); a.jmp(ch, cc="NZ")
+    b1(a, 0x56, 0x41); a.movrr0(0x1C, 0x43); a.xorrr(0x56, 0x1C); a.jmp(nx, cc="NZ", neg=True)   # same run
+    a.label(ch)
     for r in (0x40, 0x42):                                 # none ($FFFF) → no line
         b1(a, 0x56, r); a.movrr0(0x1C, r + 1); a.andrr(0x56, 0x1C); a.xr(0x56, 0xFF)
         a.jmp(nx, cc="NZ", neg=True)
-    df = L("cd")
-    b1(a, 0x56, 0x40); a.movrr0(0x1C, 0x42); a.xorrr(0x56, 0x1C); a.jmp(df, cc="NZ")
-    b1(a, 0x56, 0x41); a.movrr0(0x1C, 0x43); a.xorrr(0x56, 0x1C); a.jmp(nx, cc="NZ", neg=True)   # same run
-    a.label(df)
+    a.movrr(0x6C, 0x38); b1(a, 0x6D, 0x78)                 # keep the stream
+    b1(a, 0x56, 0x4F); a.shl(0x56, 1); a.movrr0(0x38, 0x56)
+    a.ld(0x78, LSPAN >> 8); a.ldm(0x44, 0x47, ireg=0, bank1=True)   # spans of k - 1, k
     _umax(a, 0x44, 0x46); _umin(a, 0x45, 0x47)            # rows [r0, r1)
-    rl, rn = L("cr"), L("cx")
+    rl, rn, rd = L("cr"), L("cx"), L("ce")
     a.label(rl)
-    a.movrr0(0x1C, 0x45); b1(a, 0x56, 0x44); a.subrr(0x56, 0x1C); a.jmp(nx, cc="C", neg=True)   # r0 >= r1 → done
+    a.movrr0(0x1C, 0x45); b1(a, 0x56, 0x44); a.subrr(0x56, 0x1C); a.jmp(rd, cc="C", neg=True)   # r0 >= r1 → done
     a.movrr0(0x06, 0x44)
     a.ldw(0, ROWPG); a.ld_ro(0x5A, 0x06, ireg=0)
     a.ldw(0, ROWBIT); a.ld_ro(0x5B, 0x06, ireg=0)
@@ -1257,7 +1322,10 @@ def emit_corner(a):
     a.xorrr(0x49, 0x1C)                                    # black in column k
     b1(a, 0x78, 0x5A); a.movrr0(0x38, 0x4F); a.stm(0x49, 0x49, ireg=0, bank1=True)   # (pre-increment: column k)
     a.label(rn); a.sb(0x44, 0xFF); a.jmp(rl)
+    a.label(rd)
+    a.movrr0(0x38, 0x6C); b1(a, 0x78, 0x6D)                # the stream again
     a.label(nx)
+    b1(a, 0x40, 0x42); b1(a, 0x41, 0x43)
     a.sb(0x4F, 0xFF); a.sb(0x4D, 0xFF)
     b1(a, 0x56, 0x4D); a.sb(0x56, FI.W); a.jmp(lp, cc="C")
     a.rtn()
@@ -1441,17 +1509,30 @@ def emit_draw_side(a):
     dp_skip = L("dpk")
     _side_cols(a, dp_skip)
     st_ptr(a, SN_REG, SVSC)
+    def flag(m, no):                                          # flags & m == 0 → no
+        ld8(a, 0x56, SP_FF); a.an(0x56, m); a.jmp(no, cc="NZ", neg=True)
+    same, e4, e2 = L("dsm"), L("de4"), L("de2")
+    flag(F_SAME, e4)
+    a.cal("ENDS2"); _edge(a, 1, EB); _edge(a, 0, EB + 2); a.jmp(e2)   # equal heights: own lines only
+    a.label(e4)
     a.cal("ENDS4")
     _edge(a, 1, EB)                                           # yc
     _edge(a, 0, EB + 2)                                       # yf
     _edge(a, 3, EB2)                                          # ybc
     _edge(a, 2, EB2 + 2)                                      # ybf
+    a.label(e2)
     ld_ptr(a, SN_REG, SVSC)
+    nc = L("dnc"); flag(F_LINTEL | F_STEP | F_CREASE, nc)     # nothing to crease
     b1(a, 0x6E, 0x74); b1(a, 0x6F, 0x75); a.cal("CREASE"); b1(a, 0x74, 0x6E); b1(a, 0x75, 0x6F)
+    a.label(nc)
     # Per column: EB (yc, -, yf, -), EB2 (ybc, -, ybf, -) → EB2 (L top, S top, L bot, S bot):
     #   L = (yc, min(ybc, yf)), S = (max(ybf, yc), yf)
+    ld8(a, 0x4E, SP_FF)                                       # (before I0 becomes a stream)
     _col_ptr(a, EB, 0x48); set_ireg(a, 0, 0x48, 0x49)
-    _col_ptr(a, EB2, 0x48); set_ireg(a, 1, 0x48, 0x49)
+    _col_ptr(a, EB2, 0x48)
+    sm = L("dsf"); a.an(0x4E, F_SAME); a.jmp(sm, cc="NZ", neg=True)
+    a.sb(0x49, (EB2 - EB) >> 8); a.label(sm)                  # far lines: EB2 (F_SAME: EB, the own lines)
+    set_ireg(a, 1, 0x48, 0x49)
     _col_ptr(a, EB2 - 1, 0x48); set_ireg(a, 2, 0x48, 0x49)
     b1(a, 0x4C, 0x75); a.movrr0(0x1D, 0x74); a.subrr(0x4C, 0x1D)   # count - 1
     a.movrr0(0x1C, 0x4C); a.ad(0x1C, 1); a.movrr(0x4C, 0x1C)
@@ -1464,8 +1545,9 @@ def emit_draw_side(a):
     b1(a, 0x4B, 0x42)                                         # S bot = yf
     a.stm(0x48, 0x4B, ireg=2, bank1=True)
     a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
-    _face(a, EB2)                                             # the lintel
-    _face(a, EB2 + 1)                                         # the step
+    nl, ns_ = L("dnl"), L("dns")
+    flag(F_LINTEL, nl); _face(a, EB2); a.label(nl)            # the lintel
+    flag(F_STEP, ns_); _face(a, EB2 + 1); a.label(ns_)        # the step
     a.label(dp_skip); a.rtn()
 
 
@@ -2109,8 +2191,8 @@ def build_frame(pose, z0, name="rom-freezone"):
 
     a = Asm(CODE); a.pst("IE", 0)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    N.emit_qsq_init(a)                                     # once, at start-up (not part of a frame)
     a.label("A")
-    N.emit_qsq_init(a)
     a.ldw(2, POSE); a.ldm(PX, 0x37, ireg=2, bank1=False)
     a.cal("FRAME")
     a.cal("CLR_VC")
