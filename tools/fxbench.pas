@@ -59,7 +59,8 @@ var
   marklog: boolean;
   ring: array[0..63] of word; ringi: integer = 0; ringdone: boolean = false; ringon: boolean = false;
   prof: array[0..65535] of Int64;
-  profon: boolean;
+  profn: array[0..65535] of Int64;      { PROFN: instructions executed per address }
+  profon, profnon: boolean;
   ca: int64 = -1; cb: int64 = -1; tot: int64 = 0;
   rs, rline: string; ri, rp, rix: integer;
 
@@ -157,6 +158,7 @@ begin
     x := x * CpuRun;
     Inc (tot, x);
     if profon then Inc (prof[savepc], x);
+    if profnon then Inc (profn[savepc]);
     if (savepc = benchA) and (ca < 0) then ca := tot;
     if (savepc = benchB) and (ca >= 0) and (cb < 0) then cb := tot;
     if ringon and not ringdone then begin
@@ -555,12 +557,14 @@ begin
   benchA := StrToInt('$'+GetEnvironmentVariable('BENCH_A'));
   benchB := StrToInt('$'+GetEnvironmentVariable('BENCH_B'));
   profon := GetEnvironmentVariable('PROF') <> '';
+  profnon := GetEnvironmentVariable('PROFN') <> '';
   if GetEnvironmentVariable('BENCH_RAM2K') <> '' then ramMask := $07FF;
   marklog := GetEnvironmentVariable('BENCH_M') <> '';
   ringon := GetEnvironmentVariable('BENCH_RING') <> '';
   if marklog then benchM := StrToInt('$'+GetEnvironmentVariable('BENCH_M'));
   if GetEnvironmentVariable('BENCH_SHOT') <> '' then ShotPC := StrToInt('$'+GetEnvironmentVariable('BENCH_SHOT'));
   FillChar (prof, SizeOf(prof), 0);
+  FillChar (profn, SizeOf(profn), 0);
   LcdInit;
   ResetAll;
 
@@ -610,6 +614,14 @@ begin
     Rewrite (t);
     for rix := 0 to 65535 do
       if prof[rix] <> 0 then Writeln (t, IntToHex(rix, 4), ' ', prof[rix]);
+    CloseFile (t);
+  end;
+  if profnon then
+  begin
+    AssignFile (t, GetEnvironmentVariable('PROFN'));
+    Rewrite (t);
+    for rix := 0 to 65535 do
+      if profn[rix] <> 0 then Writeln (t, IntToHex(rix, 4), ' ', profn[rix]);
     CloseFile (t);
   end;
   if save then MemSave;
