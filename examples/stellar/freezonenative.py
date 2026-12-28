@@ -139,7 +139,7 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
     assert len(fmt["verts"]) <= (ARENA - VCACHE) // 4, "too many vertices for VCACHE"
     chunks = []
     # SIN table: 1024 entries, each SIN[k] >> 7 (signed byte, ±128)
-    sint = bytearray(min(127, FI.SIN[k] >> 7) if FI.SIN[k] >= 0 else ((FI.SIN[k] >> 7) & 0xFF) for k in range(FI.NA))
+    sint = bytearray(v & 0xFF for v in byte_sin())       # (rounded: freezoneacc.py, 85 -> 65 pixels off the exact model)
     chunks.append((SINT, bytes(sint)))
     # Heights: 14 entries, 2 bytes each (signed 16-bit, in level units)
     hts_data = bytearray()
@@ -1903,8 +1903,8 @@ def foc_div(val, z):
     return mag if val >= 0 else -mag
 
 def byte_sin():
-    """The byte SIN table (SIN[k] >> 7, clamped to ±127)."""
-    return [min(127, FI.SIN[k] >> 7) if FI.SIN[k] >= 0 else max(-128, FI.SIN[k] >> 7) for k in range(FI.NA)]
+    """The byte SIN table: SIN[k] / 128, rounded, clamped to -128..127."""
+    return [max(-128, min(127, (FI.SIN[k] + 64) >> 7)) for k in range(FI.NA)]
 
 BSIN = byte_sin()
 
@@ -2034,7 +2034,7 @@ def test_data():
     chunk_map = {addr: data for addr, data in chunks}
     sint = chunk_map[SINT]
     for k in range(FI.NA):
-        expected = min(127, FI.SIN[k] >> 7) if FI.SIN[k] >= 0 else max(-128, FI.SIN[k] >> 7)
+        expected = BSIN[k]
         got = sint[k] if sint[k] < 128 else sint[k] - 256
         assert got == expected, f"SIN[{k}]: expected {expected}, got {got}"
     vdata = chunk_map[VERTS]
