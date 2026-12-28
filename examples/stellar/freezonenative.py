@@ -73,6 +73,12 @@ WVIS = 0x558A                           # visited zone array (1 byte per zone, 0
 WSTK = 0x5A40                           # walk stack: 5 bytes per level (IR0 lo,hi; count; CW lo,hi), MAXDEP levels
 MAXDEP = 8                              # openings deeper than this are not entered (WSTK: 40 bytes, to $5A67)
 CAB = 0x5A24                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
+SP_K0 = 0x5A9C                          # 1 byte: the side's k0 (SP_K1: k1)
+SP_CL = 0x5A9D                          # 2 bytes: per end, clipped (near or guard): not the vertex's own X, z
+SP_HP = 0x5A9F                          # 1 byte: HPREP done for this side
+VX = 0x5C00                             # per vertex, 4 bytes: X (2), log2 z (2; hi $80: not yet this frame)
+LH = 0x5E00                             # per height, 4 bytes: log2|E - 16 h| (2), E - 16 h < 0, - (page-aligned)
+HTSN = 0x02FF                           # ROM: the number of heights
 SP_FF = 0x5A9B                          # 1 byte: the side's flags (SFACE byte 1)
 SP_FT = 0x5A9A                          # 1 byte: the side's facing type (4: tested in view space)
 FEB = 0x5A34                            # 2 bytes: FACE's edge buffer base (EB, EB2 or EB2 + 1)
@@ -147,6 +153,7 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
         v = int(h) & 0xFFFF
         hts_data += v.to_bytes(2, "little")
     chunks.append((HTS, bytes(hts_data)))
+    assert len(fmt["hts"]) <= 64; chunks.append((HTSN, bytes([len(fmt["hts"])])))
     # Vertices: 4 bytes each (x lo, x hi, y lo, y hi — in level units, signed 16-bit)
     verts_data = bytearray()
     for vx, vy in fmt["verts"]:
@@ -398,6 +405,20 @@ def emit_clear_vcache(a):
     a.movrr0(0x1E, 0x7A); a.ad(0x1E, 1); a.movrr(0x7A, 0x1E)  # carry into IZ hi
     a.label(nb)
     a.sb(0x57, 1); a.jmp(lp, cc="NZ")
+    a.ld(0x50, 0x80); a.ldw(2, VX + 3 - 1); a.ld(0x57, (ARENA - VCACHE) // 4)   # VX: log z hi = $80
+    lp = L("cvx"); a.label(lp)
+    a.st_inc(0x50, 2); a.adw(2, 3)
+    a.sb(0x57, 1); a.jmp(lp, cc="NZ")
+    # LH: log2|E - 16 h| and its sign, per height, for this frame's eye
+    a.ldw(0, HTSN); a.ldm(0x4E, 0x4E, ireg=0, bank1=True)
+    a.ldw(1, HTS); a.ldw(2, LH - 1)
+    lp = L("clh"); a.label(lp)
+    a.ldm(0x4C, 0x4D, ireg=1, bank1=True); a.shl16(0x4C, 0x4D, 4)
+    a.movrr0(0x1C, 0x4C); a.movrr0(0x1D, 0x4D); mov16(a, 0x00, EYH); sub16(a, 0x00, 0x1C)
+    a.cal("LOGPOS")
+    a.movrr(0x48, 0x02); a.movrr(0x49, 0x03); b1(a, 0x4A, 0x5F); a.ld(0x4B, 0)
+    a.stm(0x48, 0x4B, ireg=2, bank1=True)
+    a.sb(0x4E, 1); a.jmp(lp, cc="NZ")
     a.rtn()
 
 
@@ -447,7 +468,7 @@ def emit_side(a):
     for r in [0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56]:
         a.st_inc(r, 2)                                     # h[0..7]
     # k0 in $48 (lo); save to bank-0 $0C for the face test
-    a.movrr0(0x0C, 0x48)
+    a.movrr0(0x0C, 0x48); st8(a, 0x48, SP_K0)
 
     # --- 1b. Facing, by the side's line (SFACE): an axis side is one compare, before any vertex work ---
     b1(a, 0x56, SIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)              # 8 SIDX
@@ -465,6 +486,7 @@ def emit_side(a):
         sub16(a, 0x00, 0x1C); N.isneg(a, 0x00); a.jmp(fail, cc="NZ"); a.jmp(fdone)
         a.label(nt)
     a.label(fdone)
+    a.ld(0x48, 0); a.ld(0x49, 0); st_ptr(a, 0x48, SP_CL); st8(a, 0x48, SP_HP)   # unclipped; SP_H not built
 
     # --- 2. Project endpoints via VERT ---
     a.movrr(VIDX, 0x0C)                                   # VIDX = k0
@@ -525,7 +547,6 @@ def emit_side(a):
     a.ldw(0, SP_CZ + 6)
     _load16_ir0(a, 0x0A, 0x0B)                             # z1
     near_ok, n0, c1 = L("nok"), L("n0"), L("c1")
-    a.cal("HPREP")                                         # SP_H = 16 h, both ends
     def lt_near(lo, hi, yes):                              # z (signed) < NEAR → yes
         no = L("nn")
         test8(a, hi, 0x80); a.jmp(yes, cc="NZ"); test8(a, hi); a.jmp(no, cc="NZ")
@@ -537,64 +558,67 @@ def emit_side(a):
     a.label(c1); a.cal("NCL1")                             # end 1
     a.label(near_ok)
     a.cal("GUARD"); a.jmp(fail, cc="C")                    # keep X within 16 bits; wholly beyond → off screen
-    a.ldw(0, SP_CZ + 2); _load16_ir0(a, 0x08, 0x09)       # z0 (clipped)
 
-    # --- 5. End 0: LOG(z0), X0, Y0[4] ---
-    mov16(a, 0x00, 0x08); a.cal("LOG")                    # $02,$03 = log2(z0) in 8.8
-    a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8)
-    a.subm(0x42, 0x02, 2)                                 # $42,$43 = LFOC - lz0
+    # --- 5, 6. Each end: X and Y[4]. An unclipped end is its vertex: X and log z from VX (computed once a
+    #     frame), each Y one EXP from LH. A clipped end (near or guard): LOG z, PROJX, PROJY of SP_H. ---
+    for e in (0, 1):
+        slow, done, ys = L("ps"), L("pd"), L("py")
+        ld8(a, 0x56, SP_CL + e); a.an(0x56, 0xFF); a.jmp(slow, cc="NZ")
+        ld8(a, 0x48, SP_K1 if e else SP_K0)
+        _idx_times_4_b0(a, 0x48, 0x1E, 0x1F); a.ad(0x1F, VX >> 8); mov16(a, 0x2C, 0x1E)
+        _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4B, ireg=0, bank1=True)   # X, log z
+        miss = L("pm"); b1(a, 0x56, 0x4B); a.xr(0x56, 0x80); a.jmp(miss, cc="NZ", neg=True)
+        a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B)
+        a.subm(0x42, 0x02, 2)                              # $42,$43 = LFOC - lz
+        a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(ys)
+        a.label(miss)
+        a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
+        a.movrr(0x4C, 0x02); a.movrr(0x4D, 0x03)
+        a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)
+        a.ldw(0, SP_CZ + 4 * e); _load16_ir0(a, 0x00, 0x01); a.cal("PROJX")
+        _set_ir0(a, 0x2C, 0x2D); a.sbw(0, 1)
+        a.movrr(0x48, 0x00); a.movrr(0x49, 0x01); b1(a, 0x4A, 0x4C); b1(a, 0x4B, 0x4D)
+        a.stm(0x48, 0x4B, ireg=0, bank1=True)              # VX: X, log z
+        a.label(ys)
+        a.ldw(2, (SP_X1 if e else SP_X0) - 1); _store16_iz(a, 0x00, 0x01)
+        a.ldw(1, SP_HTS + 4 * e); a.ldw(2, SP_Y0 + 8 * e - 1)
+        ydone = L("yd")
+        for i in range(4):
+            if i == 2:                                     # F_SAME: the far lines are the own lines
+                yf = L("yf"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(yf, cc="NZ", neg=True)
+                for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
+                a.jmp(ydone); a.label(yf)
+            a.ldm(0x4E, 0x4E, ireg=1, bank1=True)          # height index
+            _idx_times_4_b0(a, 0x4E, 0x1E, 0x1F); a.ad(0x1F, LH >> 8); _set_ir0(a, 0x1E, 0x1F)
+            a.ldm(0x48, 0x4A, ireg=0, bank1=True)          # log|E - 16 h|, sign
+            a.movrr0(0x02, 0x48); a.movrr0(0x03, 0x49); a.addm0(0x02, 0x42, 2); b1(a, 0x5F, 0x4A)
+            a.cal("PROJYE")
+            _store16_iz(a, 0x00, 0x01)
+            if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
+        a.label(ydone); a.jmp(done)
 
-    # X0
-    a.ldw(0, SP_CZ); _load16_ir0(a, 0x00, 0x01)
-    a.cal("PROJX")
-    a.ldw(2, SP_X0 - 1); _store16_iz(a, 0x00, 0x01)
-
-    # Y0[4]: height indices at SP_HTS
-    a.ldw(1, SP_H + 0)                                  # 16 h (HPREP; near-clipped)
-    a.ldw(2, SP_Y0 - 1)
-    ydone = L("yd")
-    for i in range(4):
-        if i == 2:                                         # F_SAME: the far lines are the own lines
-            yf = L("yf"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(yf, cc="NZ", neg=True)
-            for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
-            a.jmp(ydone); a.label(yf)
-        a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
-        a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
-        mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
-        mov16(a, 0x00, 0x26)
-        a.cal("PROJY")
-        _store16_iz(a, 0x00, 0x01)
-        if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
-    a.label(ydone)
-
-    # --- 6. End 1: LOG(z1), X1, Y1[4] ---
-    a.ldw(0, SP_CZ + 6); _load16_ir0(a, 0x00, 0x01)      # reload z1 from RAM
-    a.cal("LOG")
-    a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8)
-    a.subm(0x42, 0x02, 2)                                 # $42,$43 = LFOC - lz1
-
-    # X1
-    a.ldw(0, SP_CZ + 4); _load16_ir0(a, 0x00, 0x01)
-    a.cal("PROJX")
-    a.ldw(2, SP_X1 - 1); _store16_iz(a, 0x00, 0x01)
-
-    # Y1[4]
-    a.ldw(1, SP_H + 8)                                  # 16 h (HPREP; near-clipped)
-    a.ldw(2, SP_Y1 - 1)
-    ydone = L("yd")
-    for i in range(4):
-        if i == 2:                                         # F_SAME: the far lines are the own lines
-            yf = L("yf"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(yf, cc="NZ", neg=True)
-            for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
-            a.jmp(ydone); a.label(yf)
-        a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
-        a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
-        mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
-        mov16(a, 0x00, 0x26)
-        a.cal("PROJY")
-        _store16_iz(a, 0x00, 0x01)
-        if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
-    a.label(ydone)
+        a.label(slow)
+        a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
+        a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # $42,$43 = LFOC - lz
+        a.ldw(0, SP_CZ + 4 * e); _load16_ir0(a, 0x00, 0x01); a.cal("PROJX")
+        a.ldw(2, (SP_X1 if e else SP_X0) - 1); _store16_iz(a, 0x00, 0x01)
+        a.ldw(1, SP_H + 8 * e)                             # 16 h (HPREP; clipped)
+        a.ldw(2, SP_Y0 + 8 * e - 1)
+        ydone = L("yd")
+        for i in range(4):
+            if i == 2:
+                yf = L("yf"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(yf, cc="NZ", neg=True)
+                for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
+                a.jmp(ydone); a.label(yf)
+            a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
+            a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
+            mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
+            mov16(a, 0x00, 0x26)
+            a.cal("PROJY")
+            _store16_iz(a, 0x00, 0x01)
+            if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
+        a.label(ydone)
+        a.label(done)
 
     # --- 7. Swap if X0 > X1 ---
     a.ldw(0, SP_X0)
@@ -655,6 +679,8 @@ def emit_nclip(a):
     NCL0 / NCL1: the end nearer than NEAR moves to z = NEAR along the side: c and its four 16 h by
     (NEAR - z_e) / (z_o - z_e), as freezoneint.py's project()."""
     a.label("HPREP")
+    hgo = L("hg"); ld8(a, 0x56, SP_HP); a.an(0x56, 0xFF); a.jmp(hgo, cc="NZ", neg=True); a.rtn()
+    a.label(hgo); a.ld(0x56, 1); st8(a, 0x56, SP_HP)
     a.ldw(1, SP_HTS); a.ldw(2, SP_H - 1); a.ld(0x4E, 8)
     lp = L("hp"); a.label(lp)
     a.ldm(0x48, 0x48, ireg=1, bank1=True)
@@ -713,6 +739,7 @@ def emit_guard(a):
             for v in (b_, o_, b_ - 1): a.raw(v & 0xFF, v >> 8)
     for e in (0, 1):
         a.label("GCL%d" % e)
+        a.cal("HPREP"); a.ld(0x56, 1); st8(a, 0x56, SP_CL + e)   # SP_H built; this end is not its vertex now
         a.ldw(1, tabs[e]); a.ld(0x6E, 6)                   # $6E: count (LRP leaves $6C..$6F alone)
         lp = L("gl"); a.label(lp)
         a.ldm(0x48, 0x4D, ireg=1, bank1=True)              # b, o, b - 1
@@ -807,6 +834,7 @@ def emit_proj_y(a):
     a.label("PROJY")
     a.cal("LOGPOS")
     a.addm0(0x02, 0x42, 2)
+    a.label("PROJYE")                                      # (from a cached log: $02,$03 = log total, $5F = sign)
     a.cal("EXP")
     # Shift EXP result right by 2: $00:$01 >>= 2 (unsigned)
     a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
