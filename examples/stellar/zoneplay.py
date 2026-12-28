@@ -1,4 +1,4 @@
-"""The ramps level, playable: zonewalknative.py's renderer driven by the keys.
+"""(An FX-8000G demo: about 5.4 KB of the 8 KB RAM; not for the 2 KB fx-7000G.) The ramps level, playable: zonewalknative.py's renderer driven by the keys.
 
 LEFT and RIGHT turn 11.25 degrees a frame while held, UP and DOWN walk forward and back, 7 and 9 walk forward
 turning. The camera keeps a quarter cell from walls (its four corners are tested, an axis at a time, so it
@@ -26,7 +26,7 @@ from mac import cmp16
 CELLZ, ZK, DIRT, KEYT = 0x9200, 0x9780, 0xBB00, 0xB018      # ROM: per cell its zone; per zone kind, base; per view dx, dz; a script
 FLC = 0x8260                                                 # ROM: FLOOR, FITS (past CODE5)
 ST = 0x5A90                                                  # RAM: px, pz (16-bit), view, -, floor (16-bit), keys seen, script offset
-NV, STEP, RAD, CLIMB, EYE = 32, 48, 64, 128, 384
+NV, STEP, RAD, CLIMB, EYE = 32, 96, 64, 128, 384
 K_L, K_R, K_U, K_D, K_7, K_9 = 0x08, 0x10, 0x20, 0x40, 0x01, 0x04
 
 
@@ -197,26 +197,25 @@ def build(name="rom-zoneplay", keys=None, s0=None):
     if keys is None: poll(a)
     a.cal("WALK")
     if keys is None: poll(a)
-    a.label("FW"); SN.emit_finish(a)
+    a.label("FW"); W.emit_finish(a)
     a.label("FD"); a.jmp("A")
     a.label("B"); a.jmp("B")
     Z.emit_vtx(a); Z.emit_yqc(a); Z.emit_yq(a); Z.emit_clip(a)
     f = Asm(CODE6); h = Asm(HYBC); emit_walk(a, o=f, w=h)
     b = Asm(CODE2); B.emit_subs(b); fl = Asm(FLC); emit_floor(fl)
     d = Asm(CODE4); Z.emit_edge(d, stream=False); e = Asm(CODE5); Z.emit_eside(e); emit_sprojc(e)
-    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2); y = Asm(Z.YSHT); Z.emit_ysh(y)
+    g = Asm(Z.CELLS); g2 = Asm(Z.CELLS2); Z.emit_cells(g, g2)
     c = Asm(CODE3); SN.emit_arith(c)
-    for x in (b, c, d, e, f, g, g2, y, h, fl): a.labels.update(x.labels)
-    for x in (b, c, d, e, f, g, g2, y, h, fl): x.labels.update(a.labels)
+    for x in (b, c, d, e, f, g, g2, h, fl): a.labels.update(x.labels)
+    for x in (b, c, d, e, f, g, g2, h, fl): x.labels.update(a.labels)
     code, code2, code3, code4, code5, code6 = a.assemble(), b.assemble(), c.assemble(), d.assemble(), e.assemble(), f.assemble()
     g.assemble(); Z.cell_table(g, a.labels); code7 = bytes(g.buf)
     code8 = g2.assemble(); assert Z.CELLS2 + len(code8) <= PLT
-    y.assemble(); Z.yq_table(y, a.labels); code9 = bytes(y.buf)
     codefl = fl.assemble(); assert FLC + len(codefl) <= 0x8400, hex(FLC + len(codefl))
     codeh = h.assemble(); assert HYBC + len(codeh) <= 0x9FD0 and CODE6 + len(code6) <= TCR
     assert CODE + len(code) <= 0x4000, hex(CODE + len(code))
     blobs = [(CODE, code), (CODE2, code2), (CODE3, code3), (CODE4, code4), (CODE5, code5), (CODE6, code6), (Z.CELLS, code7),
-             (Z.CELLS2, code8), (Z.YSHT, code9), (HYBC, codeh), (FLC, codefl), (CELLZ, CZ), (ZK, ZKB), (DIRT, DT), (SN.QSQ, SN.qsq_bytes())]
+             (Z.CELLS2, code8), (HYBC, codeh), (FLC, codefl), (CELLZ, CZ), (ZK, ZKB), (DIRT, DT), (SN.QSQ, SN.qsq_bytes())]
     if keys is not None: assert len(keys) < 200; blobs.append((KEYT, bytes(keys) + b"\xff"))
     dst = ZN.make_rom(blobs + ZN.rom_tables(a.labels) + Z.vtables() + tog_tables() + cache_tables() + side_records()
                       + hybrid_tables(), name)
@@ -229,7 +228,7 @@ def plan():
     for tx, tz in ways:
         for _ in range(400):
             dx, dz = tx - s["px"], tz - s["pz"]
-            if dx * dx + dz * dz < 80 ** 2: break
+            if dx * dx + dz * dz < max(80, STEP) ** 2: break
             want = round(math.atan2(dx, dz) / (2 * math.pi) * NV) % NV; d = (want - s["v"]) % NV
             k = K_U if d == 0 else K_9 if d < NV // 2 else K_7
             if abs(((d + NV // 2) % NV) - NV // 2) > 3: k = K_R if d < NV // 2 else K_L

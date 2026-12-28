@@ -147,12 +147,19 @@ python3 doom/ngame.py         # single frames: walls and floor checked exactly a
 
 ## A level of ramps and drops
 
+![Walking the ramps level's loop, about the calculator's real speed](examples/stellar/zoneplay-walk.gif)
+
 `examples/stellar/zoneplay.py` is a small 3D level you can walk round on the calculator. It has a tall
 atrium under a balcony, a ramp down into a sunken hall, a long ramp up to a gallery over the hall, a
 twisting passage out onto a high ledge, a drop into a cavern, and a ramp back up to the balcony. The
 renderer (`examples/stellar/zonewalknative.py`) draws the level's rectangular zones as solid faces with
 dotted creases where floors and ceilings step. It walks from the camera's zone through the openings it can
 see, culling sides that face away.
+
+It is an **FX-8000G** demo: it needs that model's 8 KB of RAM (it uses about 5.4 KB: the toggle bitmap, the
+portal windows' per-column bounds, vertex records and height caches, the grid-corner tables and the edge
+buffer). The fx-7000G is assumed throughout this repo to have 2 KB (`BENCH_RAM2K=1`), so the ROM won't run
+there. The emulator is Piotr Piatek's FX-8000G emulator, which models the 8 KB directly.
 
 [**Play it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-zoneplay&title=Ramps%20and%20drops)
 (the emulator's keys: arrow keys to turn and walk, 7 and 9 to walk forward turning).
