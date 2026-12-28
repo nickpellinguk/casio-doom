@@ -453,12 +453,15 @@ def emit_side(a):
     _load16_ir0(a, 0x08, 0x09)                             # z0
     a.ldw(0, SP_CZ + 6)
     _load16_ir0(a, 0x0A, 0x0B)                             # z1
-    near_ok = L("nok")
-    # z0 >= NEAR?
-    test8(a, 0x09); a.jmp(near_ok, cc="NZ")               # z0_hi != 0 → z0 >= 256
+    near_ok = L("nok"); z0bad = L("z0b")
+    # z0 >= NEAR?  (signed: negative → definitely < NEAR)
+    test8(a, 0x09, 0x80); a.jmp(z0bad, cc="NZ")           # z0 negative → bad
+    test8(a, 0x09); a.jmp(near_ok, cc="NZ")               # z0_hi > 0 → z0 >= 256
     a.movrr(0x57, 0x08); a.sb(0x57, FI.NEAR); a.jmp(near_ok, cc="C", neg=True)
+    a.label(z0bad)
     # z0 < NEAR — check z1
-    test8(a, 0x0B); a.jmp(near_ok, cc="NZ")
+    test8(a, 0x0B, 0x80); a.jmp(fail, cc="NZ")            # z1 negative too → both behind
+    test8(a, 0x0B); a.jmp(near_ok, cc="NZ")               # z1_hi > 0 → ok
     a.movrr(0x57, 0x0A); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # both behind
     a.label(near_ok)
     # TODO: one-sided near clip (z0<NEAR, z1>=NEAR or vice versa)
@@ -1037,11 +1040,15 @@ def emit_finish(a):
     a.label("FINISH")
     for b in range(8):
         if b % 4 == 0: DK.gfx_cmd(a, b // 4)
-        a.ldw(1, (BM + b) << 8); a.ld(0x47, 12); a.ld0(0x1D, 0x00)
+        base = (BM + b) << 8
+        a.ldw(1, base); a.ldw(0, base - 1)  # IY=read, IX=write (stm pre-inc)
+        a.ld(0x47, 12); a.ld0(0x1D, 0x00)
         g = L("lc"); a.label(g)
         a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.xorrr(0x48, 0x1D)
         for k in range(1, 8): a.movrr0(0x1D, 0x47 + k); a.xorrr(0x48 + k, 0x1D)
-        a.movrr0(0x1D, 0x4F); a.stlem(0x48, 0x4F, DAT)
+        a.movrr0(0x1D, 0x4F)
+        a.stm(0x48, 0x4F, ireg=0, bank1=True)   # write back to bitmap RAM
+        a.stlem(0x48, 0x4F, DAT)                 # write to LCD
         a.sb(0x47, 1); a.jmp(g, cc="NZ")
 
 
@@ -1179,7 +1186,7 @@ def emit_walk(a):
     a.ldm(0x48, 0x49, ireg=0, bank1=True)                     # read side index (advances IR0)
     a.movrr(0x72, 0x38); b1(a, 0x73, 0x78)                    # save IR0
 
-    a.movrr(SIDX, 0x48)
+    b1(a, SIDX, 0x48)
     a.cal("SIDE")
     a.jmp("WK_n", cc="C", neg=True)                            # not visible → next side
 
@@ -1305,6 +1312,7 @@ def emit_subs(a):
     emit_div16(a)
     emit_edge(a)
     emit_draw_side(a)
+    emit_finish(a)
     emit_frame_start(a)
     emit_walk(a)
 
@@ -1728,7 +1736,7 @@ def build_frame(pose, z0, name="rom-freezone"):
     # Set camera zone
     a.ld(0x40, z0 & 0xFF); st8(a, 0x40, ZCAM)
     a.cal("WALK")
-    emit_finish(a)
+    a.cal("FINISH")
     a.label("B"); a.jmp("B")
     emit_subs(a)
     code = a.assemble()
