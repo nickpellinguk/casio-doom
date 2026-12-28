@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E1M1 zone walk viewer</title>
+<meta name="claude:search" content="An interactive viewer for a one-bit, 96 by 64 pixel first-person renderer walking through a converted level of convex zones. Step through numbered frames of a recorded walkthrough or walk freely with touch buttons, tap a pixel to see which numbered side or zone drew it, and follow your position on a plan with every side numbered.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#141517,#e9eaec);--mut:light-dark(#5b5e63,#9a9ea5);--line:light-dark(#c9cbcf,#2c2e32);--acc:#ff4f00;--btn:light-dark(#fff,#1f2124)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Geist",system-ui,sans-serif;overflow-x:clip}
+main{max-width:720px;margin:0 auto;padding:12px 14px 40px}
+h1{font-size:22px;line-height:1.1;margin:4px 0 10px;font-weight:600}
+canvas{display:block;width:100%;image-rendering:pixelated;touch-action:none}
+#view{aspect-ratio:3/2;background:#000;border-radius:6px}
+.read{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 0;font-variant-numeric:tabular-nums;font-size:15px}
+.read b{font-weight:600}
+#frame b{color:var(--acc)}
+#pick{min-height:24px;font-size:15px;color:var(--ink)}
+#pick:empty::before{content:"Tap the view to see which side or zone drew a pixel.";color:var(--mut)}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+input[type=range]{flex:1;accent-color:var(--acc);height:44px}
+button{font:inherit;font-size:16px;min-height:44px;min-width:44px;padding:0 12px;border:1px solid var(--line);background:var(--btn);color:var(--ink);border-radius:8px;touch-action:manipulation}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+.pad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.pad button{min-height:56px;font-size:20px}
+h2{font-size:17px;margin:18px 0 6px;font-weight:600}
+#plan{aspect-ratio:1/1;background:light-dark(#fff,#0c0d0e);border:1px solid var(--line);border-radius:6px}
+.note{color:var(--mut);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>E1M1 zone walk</h1>
+<canvas id="view" width="384" height="256" aria-label="Rendered view, 96 by 64 pixels"></canvas>
+<div class="read"><span id="frame"></span><span id="pose"></span></div>
+<div id="pick" aria-live="polite"></div>
+<div class="row">
+  <button id="prev" aria-label="Previous frame">◀</button>
+  <input id="slider" type="range" min="0" max="0" value="0" aria-label="Walkthrough frame">
+  <button id="next" aria-label="Next frame">▶</button>
+  <button id="play" aria-pressed="false">Play</button>
+</div>
+<div class="pad">
+  <button data-m="tl" aria-label="Turn left">↺</button>
+  <button data-m="fw" aria-label="Forward">▲</button>
+  <button data-m="tr" aria-label="Turn right">↻</button>
+  <button data-m="sl" aria-label="Step left">◀</button>
+  <button data-m="bk" aria-label="Back">▼</button>
+  <button data-m="sr" aria-label="Step right">▶</button>
+</div>
+<div class="row"><button id="copy">Copy frame details</button><span id="copied" class="note"></span></div>
+<h2>Plan</h2>
+<div class="row">
+  <button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button>
+  <button id="nums" aria-pressed="true">Side numbers</button><button id="znums" aria-pressed="false">Zone numbers</button>
+</div>
+<canvas id="plan" width="720" height="720" aria-label="Plan of the level with numbered sides"></canvas>
+<p class="note">Walls are solid, openings dashed. Tap near a side on the plan to select it; the selected side is orange in both views. Moving with the buttons leaves the recorded walkthrough; the slider returns to it.</p>
+</main>
+<script src="render.js"></script>
+<script>
+{
+const $ = i => document.getElementById(i);
+const {render, W, H} = FZRender;
+let L, pose, frame = 0, free = 0, sel = -1, zoom = 2.6, last = null, timer = null;
+const view = $("view"), vx = view.getContext("2d"), plan = $("plan"), px_ = plan.getContext("2d");
+const sideInfo = g => { const o = 15 * g, sb = L.sb;
+  return {v0: L.verts[sb[o] | sb[o+1] << 8], v1: L.verts[sb[o+2] | sb[o+3] << 8], far: sb[o+4], run: sb[o+5] | sb[o+6] << 8, zone: L.sideZone[g]}; };
+const height = (pl, x, y) => pl[0] + pl[1] * x + pl[2] * y;
+function zoneAt(x, y) {
+  for (let i = 0; i < L.zones.length; i++) { const p = L.zones[i].poly; let ok = true;
+    for (let j = 0; j < p.length && ok; j++) { const a = p[j], b = p[(j + 1) % p.length];
+      if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) < -1e-6) ok = false; }
+    if (ok) return i; }
+  return -1;
+}
+function setPose(px, py, a) {
+  const z = zoneAt(px / 16, py / 16); if (z < 0) return false;
+  pose = [px, py, ((a % 1024) + 1024) % 1024, z, Math.round(16 * height(L.zones[z].floor, px / 16, py / 16)) + 16 * 41];
+  return true;
+}
+function draw() {
+  const [px, py, a, z, E] = pose;
+  last = render(L, z, px, py, a, E, L._outside);
+  const im = vx.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const s = last.side[i], on = sel >= 0 && s === sel;
+    const c = on ? (last.img[i] ? [255, 160, 110] : [255, 79, 0]) : last.img[i] ? [235, 235, 235] : [16, 16, 16];
+    im.data.set([...c, 255], 4 * i);
+  }
+  const off = new OffscreenCanvas(W, H); off.getContext("2d").putImageData(im, 0, 0);
+  vx.imageSmoothingEnabled = false; vx.drawImage(off, 0, 0, view.width, view.height);
+  $("frame").innerHTML = free ? `Free step <b>${free}</b> (from frame ${frame})` : `Frame <b>${frame}</b> of ${L.poses.length - 1}`;
+  $("pose").textContent = `x ${(px / 16).toFixed(1)}  y ${(py / 16).toFixed(1)}  angle ${a}/1024  zone ${z}  eye ${(E / 16).toFixed(1)}`;
+  $("slider").value = frame;
+  drawPlan();
+}
+function describe(g) {
+  const s = sideInfo(g);
+  return `Side <b>${g}</b>: zone ${s.zone} → ${s.far === 255 ? "wall" : "zone " + s.far}` +
+    (s.far === 255 ? ` (panel ${s.run})` : s.run ? ` (fold: ${["", "floor", "ceiling", "floor and ceiling"][s.run]})` : "") +
+    `, from (${s.v0}) to (${s.v1})`;
+}
+function pick(e) {
+  const r = view.getBoundingClientRect(), k = Math.floor((e.clientX - r.left) / r.width * W), row = Math.floor((e.clientY - r.top) / r.height * H);
+  if (k < 0 || k >= W || row < 0 || row >= H) return;
+  const i = row * W + k, g = last.side[i], z = last.zone[i];
+  let t = `Column ${k}, row ${row}: `;
+  if (g >= 0) { sel = g; t += describe(g); }
+  else { sel = -1; t += z >= 0 ? `zone <b>${z}</b>'s ${row < 32 ? "ceiling" : "floor"}` : "nothing drawn"; }
+  $("pick").innerHTML = t; draw();
+}
+function drawPlan() {
+  const w = plan.width, h = plan.height, [px, py, a] = pose, cx = px / 16, cy = py / 16, s = zoom * w / 1600;
+  const T = (x, y) => [w / 2 + (x - cx) * s, h / 2 - (y - cy) * s];
+  const st = getComputedStyle(document.body), ink = st.color;
+  px_.clearRect(0, 0, w, h);
+  px_.font = `${Math.max(11, Math.min(16, 9 * zoom))}px system-ui,sans-serif`; px_.textAlign = "center"; px_.textBaseline = "middle";
+  L.zones.forEach((zn, i) => { px_.beginPath(); zn.poly.forEach((p, j) => px_[j ? "lineTo" : "moveTo"](...T(...p))); px_.closePath();
+    px_.fillStyle = i === pose[3] ? "rgba(255,79,0,.12)" : "rgba(128,128,128,.08)"; px_.fill();
+    if ($("znums").getAttribute("aria-pressed") === "true") { const c = zn.poly.reduce((m, p) => [m[0] + p[0] / zn.poly.length, m[1] + p[1] / zn.poly.length], [0, 0]);
+      px_.fillStyle = "#3b8fd8"; px_.fillText("z" + i, ...T(...c)); } });
+  const n = L.sideZone.length, nums = $("nums").getAttribute("aria-pressed") === "true";
+  for (let g = 0; g < n; g++) {
+    const s = sideInfo(g), [x0, y0] = T(...s.v0), [x1, y1] = T(...s.v1);
+    px_.setLineDash(s.far === 255 ? [] : [4, 4]); px_.lineWidth = g === sel ? 4 : s.far === 255 ? 2 : 1;
+    px_.strokeStyle = g === sel ? "#ff4f00" : s.far === 255 ? ink : "rgba(128,128,128,.7)";
+    px_.beginPath(); px_.moveTo(x0, y0); px_.lineTo(x1, y1); px_.stroke();
+    if (nums) { const L_ = Math.hypot(x1 - x0, y1 - y0) || 1, nx = -(y1 - y0) / L_, ny = (x1 - x0) / L_;   // inward (left of v0->v1 on screen)
+      const mx = (x0 + x1) / 2 - nx * 9, my = (y0 + y1) / 2 - ny * 9;
+      px_.fillStyle = g === sel ? "#ff4f00" : s.far === 255 ? ink : "#888"; px_.fillText(g, mx, my); }
+  }
+  px_.setLineDash([]);
+  const [ex, ey] = T(cx, cy), ang = 2 * Math.PI * a / 1024, dx = Math.sin(ang), dy = -Math.cos(ang), fov = Math.atan(48 / 60);
+  px_.fillStyle = "rgba(255,79,0,.18)"; px_.beginPath(); px_.moveTo(ex, ey);
+  for (const t of [-fov, fov]) px_.lineTo(ex + 120 * Math.sin(ang + t), ey - 120 * Math.cos(ang + t)); px_.fill();
+  px_.fillStyle = "#ff4f00"; px_.beginPath(); px_.arc(ex, ey, 6, 0, 7); px_.fill();
+  px_.strokeStyle = "#ff4f00"; px_.lineWidth = 3; px_.beginPath(); px_.moveTo(ex, ey); px_.lineTo(ex + 18 * dx, ey + 18 * dy); px_.stroke();
+}
+function planPick(e) {
+  const r = plan.getBoundingClientRect(), w = plan.width, s = zoom * w / 1600;
+  const sx = (e.clientX - r.left) / r.width * w, sy = (e.clientY - r.top) / r.height * plan.height;
+  const x = pose[0] / 16 + (sx - w / 2) / s, y = pose[1] / 16 - (sy - plan.height / 2) / s;
+  let best = -1, bd = 14 / s;
+  for (let g = 0; g < L.sideZone.length; g++) { const {v0, v1} = sideInfo(g), ux = v1[0] - v0[0], uy = v1[1] - v0[1];
+    const t = Math.max(0, Math.min(1, ((x - v0[0]) * ux + (y - v0[1]) * uy) / (ux * ux + uy * uy || 1)));
+    const d = Math.hypot(x - v0[0] - t * ux, y - v0[1] - t * uy); if (d < bd) { bd = d; best = g; } }
+  sel = best; $("pick").innerHTML = best >= 0 ? describe(best) : ""; draw();
+}
+function goFrame(f) { frame = Math.max(0, Math.min(L.poses.length - 1, f)); free = 0;
+  const [px, py, a, z, E] = L.poses[frame]; pose = [px, py, a, z, E]; draw(); }
+function move(m) {
+  let [px, py, a] = pose; const ang = 2 * Math.PI * a / 1024, f = 16 * 12;
+  if (m === "tl") a -= 12; else if (m === "tr") a += 12;
+  else { const [fx, fy] = {fw: [1, 0], bk: [-1, 0], sl: [0, -1], sr: [0, 1]}[m];
+    px += Math.round(f * (fx * Math.sin(ang) + fy * Math.cos(ang))); py += Math.round(f * (fx * Math.cos(ang) - fy * Math.sin(ang))); }
+  if (setPose(px, py, a)) { free++; draw(); }
+}
+let hold = null;
+document.querySelectorAll(".pad button").forEach(b => {
+  const go = () => move(b.dataset.m);
+  b.addEventListener("pointerdown", e => { e.preventDefault(); go(); clearInterval(hold); hold = setInterval(go, 110); });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => clearInterval(hold));
+});
+addEventListener("keydown", e => { const m = {ArrowUp: "fw", ArrowDown: "bk", ArrowLeft: "tl", ArrowRight: "tr", ",": "sl", ".": "sr"}[e.key];
+  if (m && e.target.tagName !== "INPUT") { e.preventDefault(); move(m); } });
+view.addEventListener("pointerdown", pick);
+plan.addEventListener("pointerdown", planPick);
+$("slider").addEventListener("input", e => goFrame(+e.target.value));
+$("prev").onclick = () => goFrame(frame - 1);
+$("next").onclick = () => goFrame(frame + 1);
+$("play").onclick = () => { const on = !timer; $("play").setAttribute("aria-pressed", on); $("play").textContent = on ? "Pause" : "Play";
+  if (on) timer = setInterval(() => { if (frame >= L.poses.length - 1) $("play").click(); else goFrame(frame + 1); }, 80); else { clearInterval(timer); timer = null; } };
+$("zin").onclick = () => { zoom = Math.min(8, zoom * 1.4); drawPlan(); };
+$("zout").onclick = () => { zoom = Math.max(0.6, zoom / 1.4); drawPlan(); };
+for (const id of ["nums", "znums"]) $(id).onclick = () => { const b = $(id); b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); drawPlan(); };
+$("copy").onclick = async () => { const [px, py, a, z, E] = pose;
+  const t = `${free ? `free step ${free} from frame ${frame}` : `frame ${frame}`}; pose px ${px} py ${py} a ${a} zone ${z} E ${E}` + (sel >= 0 ? `; side ${sel}` : "");
+  try { await navigator.clipboard.writeText(t); $("copied").textContent = "Copied"; } catch { $("copied").textContent = t; } };
+fetch("level.json").then(r => r.json()).then(d => { L = d; L._outside = new Set(d.outside || []); $("slider").max = L.poses.length - 1; goFrame(0); });
+}
+</script>
+</body>
+</html>
