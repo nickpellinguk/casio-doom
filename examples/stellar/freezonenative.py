@@ -210,6 +210,7 @@ def emit_frame(a):
     # cs = SINT[(ang+256) & 0x3FF]: same lo, page += ((ANG_hi+1)&3)
     mov8(a, 0x1E, ANG + 1); a.ad(0x1E, 1); a.an0(0x1E, 3); a.ad(0x1E, SINT >> 8)
     a.movrr(0x78, 0x1E)                                   # bank-1 IR0 hi = bank-0 $1E
+    mov8(a, 0x38, ANG)                                     # IR0 lo again (the ldm above post-incremented it)
     a.ldm(CS_REG, CS_REG, ireg=0, bank1=True)
     a.rtn()
 
