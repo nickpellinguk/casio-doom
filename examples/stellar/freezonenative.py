@@ -38,7 +38,7 @@ import freezone as FZ
 import freezoneint as FI
 
 # ================================================================ addresses
-CODE, CODE2 = 0x1800, 0xA0A0
+CODE, CODE2, CODE3 = 0x1800, 0xA0A0, 0xB140   # main code ($1800-$3FFF); more in the freed $A0A0-$B11F, $B140-$B9FF
 SINT = 0x0400                           # 1024 signed bytes (SIN[k] >> 7)
 HTS = 0x0300                            # heights, 2 bytes each (signed)
 VERTS = 0x0800                          # vertices, 4 bytes each (x16 lo, hi, y16 lo, hi)
@@ -77,6 +77,11 @@ LDX = 0x5A38                            # 2 bytes: log2(X1 - X0)
 LTA = 0x5A3A                            # 2 bytes: log2|16 col0 - X0| - log2(X1 - X0) ($8000: zero)
 LTB = 0x5A3C                            # 2 bytes: log2(16 col1 + 16 - X0) - log2(X1 - X0)
 SGNA = 0x5A3E                           # 1 byte: 16 col0 - X0 < 0
+SP_H = 0x5A80                           # 8 × 2 bytes: 16 h per end (h0[0..3], h1[0..3]; near-clipped in place)
+LTF = 0x5A90                            # 2 bytes: LRP's factor, log2 (8.8; $8000: zero)
+GU = 0x5A94                             # 4 bytes: per end, c/8 -+ z (GUARD)
+GO = 0x5A98                             # 2 bytes: per end, beyond the guard plane
+LTS = 0x5A92                            # 1 byte: LRP's factor < 0
 SP_YA = 0x5A70                          # 4 × 2 bytes: each line's y at x = 16 col0 (the first column's left edge)
 SP_YB = 0x5A78                          # 4 × 2 bytes: each line's y at x = 16 col1 + 16 (the last column's right edge)
 EB2 = 0x5000                            # second edge buffer: 96 × 4 bytes (far ceiling, far floor; then L/S)
@@ -465,19 +470,20 @@ def emit_side(a):
     _load16_ir0(a, 0x08, 0x09)                             # z0
     a.ldw(0, SP_CZ + 6)
     _load16_ir0(a, 0x0A, 0x0B)                             # z1
-    near_ok = L("nok"); z1chk = L("z1c")
-    # Both z0 AND z1 must be >= NEAR (no near-clip yet)
-    # z0 >= NEAR?
-    test8(a, 0x09, 0x80); a.jmp(fail, cc="NZ")            # z0 negative → reject
-    test8(a, 0x09); a.jmp(z1chk, cc="NZ")                 # z0_hi > 0 → z0 >= 256 → check z1
-    a.movrr(0x57, 0x08); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # z0 < NEAR → reject
-    a.label(z1chk)
-    # z1 >= NEAR?
-    test8(a, 0x0B, 0x80); a.jmp(fail, cc="NZ")            # z1 negative → reject
-    test8(a, 0x0B); a.jmp(near_ok, cc="NZ")               # z1_hi > 0 → ok
-    a.movrr(0x57, 0x0A); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # z1 < NEAR → reject
+    near_ok, n0, c1 = L("nok"), L("n0"), L("c1")
+    a.cal("HPREP")                                         # SP_H = 16 h, both ends
+    def lt_near(lo, hi, yes):                              # z (signed) < NEAR → yes
+        no = L("nn")
+        test8(a, hi, 0x80); a.jmp(yes, cc="NZ"); test8(a, hi); a.jmp(no, cc="NZ")
+        a.movrr(0x57, lo); a.sb(0x57, FI.NEAR); a.jmp(yes, cc="C"); a.label(no)
+    lt_near(0x08, 0x09, n0)
+    lt_near(0x0A, 0x0B, c1); a.jmp(near_ok)                # both in front
+    a.label(n0); lt_near(0x0A, 0x0B, fail)                 # both nearer than NEAR → reject
+    a.cal("NCL0"); a.jmp(near_ok)                          # end 0 moves to z = NEAR along the side
+    a.label(c1); a.cal("NCL1")                             # end 1
     a.label(near_ok)
-    # TODO: one-sided near clip (z0<NEAR, z1>=NEAR or vice versa)
+    a.cal("GUARD"); a.jmp(fail, cc="C")                    # keep X within 16 bits; wholly beyond → off screen
+    a.ldw(0, SP_CZ + 2); _load16_ir0(a, 0x08, 0x09)       # z0 (clipped)
 
     # --- 5. End 0: LOG(z0), X0, Y0[4] ---
     mov16(a, 0x00, 0x08); a.cal("LOG")                    # $02,$03 = log2(z0) in 8.8
@@ -490,16 +496,11 @@ def emit_side(a):
     a.ldw(2, SP_X0 - 1); _store16_iz(a, 0x00, 0x01)
 
     # Y0[4]: height indices at SP_HTS
-    a.ldw(0, SP_HTS); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+    a.ldw(1, SP_H + 0)                                  # 16 h (HPREP; near-clipped)
     a.ldw(2, SP_Y0 - 1)
     for i in range(4):
-        a.movrr0(0x1E, 0x48 + i); a.ld0(0x1F, 0)
-        a.movrr(0x57, 0x1E); a.biu(0x57); a.movrr0(0x1E, 0x57)
-        a.ad(0x1F, HTS >> 8)
-        _set_ir0(a, 0x1E, 0x1F)
-        a.ldm(0x4C, 0x4D, ireg=0, bank1=True)
+        a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
         a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
-        _shift_left_4_b0(a, 0x00, 0x01)
         mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
         mov16(a, 0x00, 0x26)
         a.cal("PROJY")
@@ -517,16 +518,11 @@ def emit_side(a):
     a.ldw(2, SP_X1 - 1); _store16_iz(a, 0x00, 0x01)
 
     # Y1[4]
-    a.ldw(0, SP_HTS + 4); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+    a.ldw(1, SP_H + 8)                                  # 16 h (HPREP; near-clipped)
     a.ldw(2, SP_Y1 - 1)
     for i in range(4):
-        a.movrr0(0x1E, 0x48 + i); a.ld0(0x1F, 0)
-        a.movrr(0x57, 0x1E); a.biu(0x57); a.movrr0(0x1E, 0x57)
-        a.ad(0x1F, HTS >> 8)
-        _set_ir0(a, 0x1E, 0x1F)
-        a.ldm(0x4C, 0x4D, ireg=0, bank1=True)
+        a.ldm(0x4C, 0x4D, ireg=1, bank1=True)
         a.movrr0(0x00, 0x4C); a.movrr0(0x01, 0x4D)
-        _shift_left_4_b0(a, 0x00, 0x01)
         mov16(a, 0x26, EYH); sub16(a, 0x26, 0x00)
         mov16(a, 0x00, 0x26)
         a.cal("PROJY")
@@ -583,6 +579,129 @@ def emit_side(a):
     a.label(fail)
     a.clc()
     a.rtn()
+
+
+def emit_nclip(a):
+    """HPREP: SP_H[j] = 16 HTS[SP_HTS[j]], j = 0..7.
+    LRP: bank-0 $10:$11 += ($12:$13 - $10:$11) f, f from LTF (log2, 8.8) and LTS (its sign), by LOG/EXP.
+    NCL0 / NCL1: the end nearer than NEAR moves to z = NEAR along the side: c and its four 16 h by
+    (NEAR - z_e) / (z_o - z_e), as freezoneint.py's project()."""
+    a.label("HPREP")
+    a.ldw(1, SP_HTS); a.ldw(2, SP_H - 1); a.ld(0x4E, 8)
+    lp = L("hp"); a.label(lp)
+    a.ldm(0x48, 0x48, ireg=1, bank1=True)
+    a.movrr0(0x1E, 0x48); a.ld0(0x1F, 0)
+    a.movrr(0x57, 0x1E); a.biu(0x57); a.movrr0(0x1E, 0x57)
+    a.ad(0x1F, HTS >> 8)
+    _set_ir0(a, 0x1E, 0x1F)
+    a.ldm(0x4C, 0x4D, ireg=0, bank1=True)
+    a.shl16(0x4C, 0x4D, 4)
+    a.stm(0x4C, 0x4D, ireg=2, bank1=True)
+    a.sb(0x4E, 1); a.jmp(lp, cc="NZ")
+    a.rtn()
+
+    a.label("LRP")
+    mov16(a, 0x00, 0x12); sub16(a, 0x00, 0x10)            # o - b
+    nz = L("lz"); test8(a, 0x00); a.jmp(nz, cc="NZ"); test8(a, 0x01); a.jmp(nz, cc="NZ"); a.rtn()
+    a.label(nz)
+    a.cal("LOGPOS")                                        # log|o - b|, sign → $5F
+    ld_ptr(a, 0x4A, LTF); a.addm0(0x02, 0x4A, 2)
+    a.cal("EXP")
+    ld8(a, 0x48, LTS); a.movrr0(0x1C, 0x48); b1(a, 0x4F, 0x5F); a.xorrr(0x4F, 0x1C)
+    sk = L("ls"); a.an(0x4F, 0xFF); a.jmp(sk, cc="NZ", neg=True); N.neg16(a, 0x00); a.label(sk)
+    add16(a, 0x10, 0x00)
+    a.rtn()
+
+    for e in (0, 1):
+        o = 1 - e; ze, zo = SP_CZ + 4 * e + 2, SP_CZ + 4 * o + 2
+        a.label("NCL%d" % e)
+        a.ldw(0, ze); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+        a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
+        ld16(a, 0x00, FI.NEAR); sub16(a, 0x00, 0x1C)       # n = NEAR - z_e > 0
+        a.cal("LOG"); a.movrr(0x4C, 0x02); a.movrr(0x4D, 0x03)
+        a.ldw(0, zo); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+        a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
+        a.ldw(0, ze); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+        a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
+        sub16(a, 0x00, 0x1C)                               # d = z_o - z_e > 0
+        a.cal("LOG")
+        b1(a, 0x4A, 0x4C); b1(a, 0x4B, 0x4D); a.subm(0x4A, 0x02, 2)   # log n - log d
+        st_ptr(a, 0x4A, LTF); a.ld(0x48, 0); st8(a, 0x48, LTS)
+        a.cal("GCL%d" % e)                                 # c, z and the four 16 h
+        a.ld(0x48, FI.NEAR); a.ld(0x49, 0); st_ptr(a, 0x48, ze)
+        a.rtn()
+
+
+def emit_guard(a):
+    """GUARD: clip the side (SP_CZ, SP_H) to c <= 8 z and c >= -8 z (X within about 768 -+ 7680, far off
+    the screen), moving the end beyond along the side as NCLx does; X then fits 16 bits. Perspective keeps
+    the projected line, so nothing on screen changes. Carry set: the whole side is beyond one plane (off
+    screen). GCL0 / GCL1: move end e by LTF toward the other end."""
+    tabs = []
+    for e in (0, 1):                                       # per value: its address, the other end's, address - 1
+        o = 1 - e; tabs.append(a._here())
+        for b_, o_ in [(SP_CZ + 4 * e + k, SP_CZ + 4 * o + k) for k in (0, 2)] + \
+                      [(SP_H + 8 * e + 2 * i, SP_H + 8 * o + 2 * i) for i in range(4)]:
+            for v in (b_, o_, b_ - 1): a.raw(v & 0xFF, v >> 8)
+    for e in (0, 1):
+        a.label("GCL%d" % e)
+        a.ldw(1, tabs[e]); a.ld(0x6E, 6)                   # $6E: count (LRP leaves $6C..$6F alone)
+        lp = L("gl"); a.label(lp)
+        a.ldm(0x48, 0x4D, ireg=1, bank1=True)              # b, o, b - 1
+        b1(a, 0x6C, 0x4C); b1(a, 0x6D, 0x4D)
+        set_ireg(a, 0, 0x4A, 0x4B); a.ldm(0x4A, 0x4B, ireg=0, bank1=True)
+        a.movrr0(0x12, 0x4A); a.movrr0(0x13, 0x4B)
+        set_ireg(a, 0, 0x48, 0x49); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+        a.movrr0(0x10, 0x48); a.movrr0(0x11, 0x49)
+        a.cal("LRP")
+        set_ireg(a, 0, 0x6C, 0x6D); a.movrr(0x48, 0x10); a.movrr(0x49, 0x11)
+        a.stm(0x48, 0x49, ireg=0, bank1=True)
+        a.sb(0x6E, 1); a.jmp(lp, cc="NZ")
+        a.rtn()
+
+    a.label("GUARD")
+    for right in (True, False):
+        for e in (0, 1):                                   # u = c/8 - z (right), c/8 + z (left)
+            a.ldw(0, SP_CZ + 4 * e); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+            for _ in range(3):
+                b1(a, 0x4A, 0x49); a.biu(0x4A); a.rod(0x49); a.rod(0x48)   # arithmetic >> 1
+            a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
+            a.ldw(0, SP_CZ + 4 * e + 2); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+            a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
+            (sub16 if right else add16)(a, 0x00, 0x1C)
+            a.movrr(0x48, 0x00); a.movrr(0x49, 0x01); st_ptr(a, 0x48, GU + 2 * e)
+            out, no = L("go"), L("gn")                     # beyond: u > 0 (right), u < 0 (left)
+            a.ld(0x56, 0)
+            if right:
+                test8(a, 0x01, 0x80); a.jmp(no, cc="NZ")
+                test8(a, 0x01); a.jmp(out, cc="NZ"); test8(a, 0x00); a.jmp(no, cc="NZ", neg=True)
+            else:
+                test8(a, 0x01, 0x80); a.jmp(no, cc="NZ", neg=True)
+            a.label(out); a.ld(0x56, 1)
+            a.label(no); st8(a, 0x56, GO + e)
+        ld_ptr(a, 0x4C, GO)                                # $4C, $4D: ends beyond
+        nb, e1, dn = L("gb"), L("g1"), L("gd")
+        b1(a, 0x4E, 0x4C); a.movrr0(0x1C, 0x4D); a.andrr(0x4E, 0x1C)
+        a.an(0x4E, 0xFF); a.jmp(nb, cc="NZ", neg=True); a.stc(); a.rtn()   # both beyond → off screen
+        a.label(nb)
+        a.an(0x4C, 0xFF); a.jmp(e1, cc="NZ", neg=True)
+        for e in (0, 1):
+            if e == 1:
+                a.label(e1); a.an(0x4D, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+            o = 1 - e                                      # f = u_e / (u_e - u_o), in (0, 1)
+            ld_ptr(a, 0x48, GU + 2 * e); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
+            ld_ptr(a, 0x48, GU + 2 * o); a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
+            sub16(a, 0x00, 0x1C); a.cal("LOGPOS")
+            a.movrr(0x4C, 0x02); a.movrr(0x4D, 0x03)
+            ld_ptr(a, 0x48, GU + 2 * e); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
+            a.cal("LOGPOS")
+            b1(a, 0x4A, 0x4C); b1(a, 0x4B, 0x4D); a.subm0(0x02, 0x4A, 2)   # LTF = log|u_e| - log|u_e - u_o|
+            a.movrr(0x48, 0x02); a.movrr(0x49, 0x03); st_ptr(a, 0x48, LTF)
+            a.ld(0x48, 0); st8(a, 0x48, LTS)
+            a.cal("GCL%d" % e)
+            if e == 0: a.jmp(dn)
+        a.label(dn)
+    a.clc(); a.rtn()
 
 
 def emit_logpos(a):
@@ -848,8 +967,8 @@ def emit_face(a):
     a.movrr0(0x0E, 0x40); a.movrr0(0x0F, 0x42)
     a.label(nx)
     a.sb(0x74, 0xFF)                                          # col0++
-    b1(a, 0x57, 0x74); b1(a, 0x56, 0x75); a.subrr(0x57, 0x1D)  # b1 leaves col1 in b0 $1D
-    a.jmp("FA_l", cc="C")                                      # carry = col0 < col1 → loop
+    b1(a, 0x56, 0x75); a.movrr0(0x1D, 0x74); a.subrr(0x56, 0x1D)  # col1 - col0
+    a.jmp("FA_l", cc="C", neg=True)                            # no borrow: col0 <= col1 → loop (col1 inclusive)
     # Close
     a.an0(0x0D, 0xFF); a.jmp("FA_x", cc="NZ")
     b1(a, 0x57, 0x74); a.sb(0x57, 96); a.jmp("FA_x", cc="C", neg=True)
@@ -954,6 +1073,7 @@ def emit_edge(a):
     # Steep: divide |dy| / dc
     a.label(dv)
     b1(a, 0x4A, 0x40); b1(a, 0x4B, 0x41)                    # dividend
+    a.movrr(0x56, 0x18); a.movrr0(0x08, 0x56)                # divisor = dc (EDIV's $08)
     a.cal("EDIV")                                             # q → $10:$11, r → $12
     # q is unsigned; apply sign
     a.an0(0x16, 0xFF); sk = L("qs"); a.jmp(sk, cc="NZ", neg=True)
@@ -1420,8 +1540,25 @@ def emit_walk(a):
     a.label("WK_x"); a.rtn()
 
 
+SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00)]   # code segments: origin, end
+
+
+def code_blobs(a):
+    """Every code segment, labels resolved across them: [(origin, bytes)]."""
+    segs = [a] + a.more
+    for x in segs:
+        for y in segs: x.labels.update(y.labels)
+    out = []
+    for x, (org, end) in zip(segs, SEGS):
+        b = x.assemble(); out.append((org, b))
+        assert org + len(b) <= end, f"code segment ${org:04X}: {len(b)} bytes, past ${end - 1:04X}"
+    return out
+
+
 def emit_subs(a):
-    """Emit all subroutines."""
+    """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
+    (assemble both with code_blobs(a))."""
+    hi, hi3 = Asm(CODE2), Asm(CODE3); a.more = [hi, hi3]
     N.emit_log(a); N.emit_exp(a); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
@@ -1434,8 +1571,10 @@ def emit_subs(a):
     emit_face(a)
     emit_div16(a)
     emit_edge(a)
-    emit_draw_side(a)
-    emit_ends(a)
+    emit_draw_side(hi)
+    emit_ends(hi)
+    emit_nclip(hi3)
+    emit_guard(hi3)
     emit_finish(a)
     emit_frame_start(a)
     emit_walk(a)
@@ -1473,10 +1612,10 @@ def test_vert():
         a.movrr0(0x1D, VIDX); a.movrr(0x57, 0x1D); a.sb(0x57, nv); a.jmp(lp, cc="NZ")
         a.label("B"); a.jmp("B")
         emit_subs(a)
-        code = a.assemble()
+        blobs = code_blobs(a)
 
         pose_data = pose_bytes([(px_v, py_v, a_v, E_v)])
-        dst = N.make_rom([(CODE, code), (POSE, pose_data)] + chunks + rom_tables(a.labels), "rom-freevert")
+        dst = N.make_rom(blobs + [(POSE, pose_data)] + chunks + rom_tables(a.labels), "rom-freevert")
         cyc, ram = N.run(dst, a.labels, ram=(RAMBUF, 4 * nv))
 
         frame_errors = 0
@@ -1797,10 +1936,10 @@ def test_side():
                 a.st_inc(0x48, 2)
             a.label("B"); a.jmp("B")
             emit_subs(a)
-            code = a.assemble()
+            blobs = code_blobs(a)
 
             pose_data = pose_bytes([(px_v, py_v, a_v, E_v)])
-            dst = N.make_rom([(CODE, code), (POSE, pose_data)] + chunks + rom_tables(a.labels), "rom-freeside")
+            dst = N.make_rom(blobs + [(POSE, pose_data)] + chunks + rom_tables(a.labels), "rom-freeside")
             cyc, ram = N.run(dst, a.labels, ram=(RAMBUF, 29))
 
             emu_visible = ram[0] == 1
@@ -1863,10 +2002,10 @@ def build_frame(pose, z0, name="rom-freezone"):
     a.cal("FINISH")
     a.label("B"); a.jmp("B")
     emit_subs(a)
-    code = a.assemble()
+    blobs = code_blobs(a); code = blobs[0][1]
 
     pose_data = pose_bytes([(px, py, ang, E)])
-    dst = N.make_rom([(CODE, code), (POSE, pose_data)] + chunks
+    dst = N.make_rom(blobs + [(POSE, pose_data)] + chunks
                      + rom_tables(a.labels) + tog_tables(), name)
     return dst, a.labels, len(code)
 
