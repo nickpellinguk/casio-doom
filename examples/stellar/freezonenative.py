@@ -453,16 +453,17 @@ def emit_side(a):
     _load16_ir0(a, 0x08, 0x09)                             # z0
     a.ldw(0, SP_CZ + 6)
     _load16_ir0(a, 0x0A, 0x0B)                             # z1
-    near_ok = L("nok"); z0bad = L("z0b")
-    # z0 >= NEAR?  (signed: negative → definitely < NEAR)
-    test8(a, 0x09, 0x80); a.jmp(z0bad, cc="NZ")           # z0 negative → bad
-    test8(a, 0x09); a.jmp(near_ok, cc="NZ")               # z0_hi > 0 → z0 >= 256
-    a.movrr(0x57, 0x08); a.sb(0x57, FI.NEAR); a.jmp(near_ok, cc="C", neg=True)
-    a.label(z0bad)
-    # z0 < NEAR — check z1
-    test8(a, 0x0B, 0x80); a.jmp(fail, cc="NZ")            # z1 negative too → both behind
+    near_ok = L("nok"); z1chk = L("z1c")
+    # Both z0 AND z1 must be >= NEAR (no near-clip yet)
+    # z0 >= NEAR?
+    test8(a, 0x09, 0x80); a.jmp(fail, cc="NZ")            # z0 negative → reject
+    test8(a, 0x09); a.jmp(z1chk, cc="NZ")                 # z0_hi > 0 → z0 >= 256 → check z1
+    a.movrr(0x57, 0x08); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # z0 < NEAR → reject
+    a.label(z1chk)
+    # z1 >= NEAR?
+    test8(a, 0x0B, 0x80); a.jmp(fail, cc="NZ")            # z1 negative → reject
     test8(a, 0x0B); a.jmp(near_ok, cc="NZ")               # z1_hi > 0 → ok
-    a.movrr(0x57, 0x0A); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # both behind
+    a.movrr(0x57, 0x0A); a.sb(0x57, FI.NEAR); a.jmp(fail, cc="C")  # z1 < NEAR → reject
     a.label(near_ok)
     # TODO: one-sided near clip (z0<NEAR, z1>=NEAR or vice versa)
 
@@ -1020,13 +1021,13 @@ def emit_frame_start(a):
     a.ldm_fill(0x48, 0x4F, 0)
     for b in range(8):
         a.ldw(2, ((BM + b) << 8) - 1)
-        for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
+        for _ in range(12): a.stm(0x48, 0x4F, ireg=2, bank1=True)
     # Arena window: x0=0, x1=96, then 96 pairs of (0, 255)
     a.ldw(2, ARENA - 1)
-    a.ld(0x48, 0); a.ld(0x49, 96); a.stm(0x48, 0x49, ireg=2)
+    a.ld(0x48, 0); a.ld(0x49, 96); a.stm(0x48, 0x49, ireg=2, bank1=True)
     a.ld(0x48, 0); a.ld(0x49, 255)
     for k in range(2, 8): b1(a, 0x48 + k, 0x48 + (k & 1))
-    for _ in range(24): a.stm(0x48, 0x4F, ireg=2)
+    for _ in range(24): a.stm(0x48, 0x4F, ireg=2, bank1=True)
     # Set CW to ARENA, depth 0; AWPT = ARENA + 2 + 2*96 = ARENA + 194
     a.ld(0x40, ARENA & 0xFF); a.ld(0x41, ARENA >> 8); st_ptr(a, 0x40, CW)
     awpt_init = ARENA + 2 + 2 * 96
