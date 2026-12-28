@@ -68,7 +68,8 @@ CURZI = 0x5A21                          # current zone index (1 byte)
 ZCAM = 0x5A22                           # camera's zone (1 byte)
 AWPT = 0x5588                           # arena write pointer (2 bytes) — next free in arena
 WVIS = 0x558A                           # visited zone array (1 byte per zone, 0/1, max 40 zones)
-WSTK = 0x5A40                           # walk stack: 6 bytes per level (IR0 lo,hi; count; CW lo,hi; zone), max 8 = 48 bytes
+WSTK = 0x5A40                           # walk stack: 5 bytes per level (IR0 lo,hi; count; CW lo,hi), MAXDEP levels
+MAXDEP = 8                              # openings deeper than this are not entered (WSTK: 40 bytes, to $5A67)
 CAB = 0x5A24                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
 FEB = 0x5A34                            # 2 bytes: FACE's edge buffer base (EB, EB2 or EB2 + 1)
 WCNT = 0x5A36                           # 1 byte: the side count ($75) across DRAWSIDE/DRAWPORTAL
@@ -1445,7 +1446,7 @@ def emit_walk(a):
     st8(a, 0x75, WCNT)
     a.cal("DRAWPORTAL")                                        # lintel and step faces; EB2 = L/S per column
     ld8(a, 0x75, WCNT)
-    ld8(a, 0x56, WDEP); a.sb(0x56, 6)
+    ld8(a, 0x56, WDEP); a.sb(0x56, MAXDEP)
     a.jmp("WK_n", cc="NZ", neg=True)                           # depth >= 6 → skip
     # Arena full (no room for a full-width child window) → skip
     ld_ptr(a, 0x48, AWPT); a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
