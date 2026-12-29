@@ -84,6 +84,11 @@ SP_FF = 0x5A9B                          # 1 byte: the side's flags (SFACE byte 1
 SP_FT = 0x5A9A                          # 1 byte: the side's facing type (4: tested in view space)
 FEB = 0x5A34                            # 2 bytes: FACE's edge buffer base (EB, EB2 or EB2 + 1)
 WCNT = 0x5A36                           # 1 byte: the side count ($75) across DRAWSIDE/DRAWPORTAL
+VXY = 0x0A00                            # ROM (data): per vertex, its x's and y's index among the distinct values
+XV, YV = 0x0B00, 0x0B80                 # ROM (data): the distinct vertex x, y (2 bytes each)
+XT, YT = 0x53C0, 0x5B00                 # RAM: per distinct x: dx cs, dx sn (3 bytes each), valid ($80: not this frame), -;
+                                        # per distinct y: dy sn, dy cs, valid, - (8 bytes an entry)
+NXT, NYT = (0x5560 - 0x53C0) // 8, 0x100 // 8   # (room for 52, 32 entries)
 SP_KC = 0x5AA4                          # 2 bytes: the side's on-screen columns k_lo, k_hi (SIDE)
 SEDC = 0x5AA0                           # 2 bytes: the side's whole column span dc = B - A + 1 (EDGE)
 SEM = 0x5AA2                            # 1 byte (follows SEDC): 1 = drawn from the right end backwards
@@ -180,6 +185,11 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
         obits[zi >> 3] |= 1 << (zi & 7)
     chunks.append((OUTSIDE, bytes(obits)))
     chunks.append((SFACE, face_bytes(fmt)))
+    xs = sorted({int(x) for x, y in fmt["verts"]}); ys = sorted({int(y) for x, y in fmt["verts"]})
+    assert len(xs) <= min(NXT, 64) and len(ys) <= min(NYT, 64), "too many distinct vertex coordinates"
+    chunks.append((VXY, bytes(b for x, y in fmt["verts"] for b in (xs.index(int(x)), ys.index(int(y))))))
+    chunks.append((XV, b"".join((v & 0xFFFF).to_bytes(2, "little") for v in xs)))
+    chunks.append((YV, b"".join((v & 0xFFFF).to_bytes(2, "little") for v in ys)))
     return chunks, fmt, zb, offs, outside
 
 
@@ -320,63 +330,26 @@ def emit_vert(a):
     a.rtn()
 
     a.label(miss)
-    # --- Load vertex: VERTS + 4*VIDX ---
+    # --- c = dx cs - dy sn, z = dx sn + dy cs (>> 7): each product from its coordinate's entry (XTERM, YTERM:
+    #     two MULs the first time a distinct x or y is used in the frame) ---
+    b1(a, 0x56, VIDX); a.shl(0x56, 1); a.movrr0(0x1E, 0x56); a.ld0(0x1F, VXY >> 8)
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x4C, 0x4D, ireg=0, bank1=True)        # xi, yi
+    b1(a, 0x6A, 0x4D)
+    b1(a, 0x4E, 0x4C); a.cal("XTERM"); mov16(a, 0x2E, 0x2C)                 # (its entry: $2C:$2D)
+    b1(a, 0x4E, 0x6A); a.cal("YTERM")
+    _set_ir0(a, 0x2E, 0x2F); a.ldm(0x50, 0x55, ireg=0, bank1=True)          # dx cs, dx sn
+    _set_ir0(a, 0x2C, 0x2D); a.ldm(0x00, 0x05, ireg=0, bank1=False)         # dy sn, dy cs
+    a.subm(0x50, 0x00, 3)                                                   # c (24-bit)
+    a.addm(0x53, 0x03, 3)                                                   # z
+    a.biu(0x50); a.rou(0x51); a.rou(0x52)                                   # >> 7: shift left 1, bytes 1, 2
+    a.biu(0x53); a.rou(0x54); a.rou(0x55)
+    a.movrr0(0x00, 0x51); a.movrr0(0x01, 0x52); a.movrr0(0x02, 0x54); a.movrr0(0x03, 0x55)
+    a.movrr(CRES, 0x00); a.movrr(CRES + 1, 0x01); a.movrr(ZRES, 0x02); a.movrr(ZRES + 1, 0x03)
+    # (the cache base again: XTERM / YTERM used $2C)
     _idx_times_4_b0(a, VIDX, 0x1E, 0x1F)
-    a.ad(0x1F, VERTS >> 8)
-    _set_ir0(a, 0x1E, 0x1F)
-    a.ldm(0x48, 0x4B, ireg=0, bank1=True)                 # vx_lo, vx_hi, vy_lo, vy_hi
-
-    # dx = 16 * vx - px
-    a.movrr0(DX, 0x48); a.movrr0(DX + 1, 0x49)
-    _shift_left_4_b0(a, DX, DX + 1)
-    sub16(a, DX, PX)
-
-    # dy = 16 * vy - py
-    a.movrr0(DY, 0x4A); a.movrr0(DY + 1, 0x4B)
-    _shift_left_4_b0(a, DY, DY + 1)
-    sub16(a, DY, PY)
-
-    # |dx| and sign
-    a.ld(DXNEG, 0); mov16(a, ABDX_B0, DX)
-    pn = L("dxp"); N.isneg(a, DX); a.jmp(pn, cc="NZ", neg=True)
-    a.ld(DXNEG, 1); N.neg16(a, ABDX_B0)
-    a.label(pn)
-
-    # |dy| and sign
-    a.ld(DYNEG, 0); mov16(a, ABDY_B0, DY)
-    pn2 = L("dyp"); N.isneg(a, DY); a.jmp(pn2, cc="NZ", neg=True)
-    a.ld(DYNEG, 1); N.neg16(a, ABDY_B0)
-    a.label(pn2)
-
-    # --- c = (dx*cs - dy*sn) >> 7 ---
-    _mul_dx_trig(a, ABDX_B0, DXNEG, CS_REG)                # bank-1 $50 = dx*cs
-    # Save term1 to bank-0 $18,$19,$1A
-    for r in range(3): a.movrr0(0x18 + r, 0x50 + r)
-
-    _mul_dx_trig(a, ABDY_B0, DYNEG, SN_REG)                # bank-1 $50 = dy*sn
-    # c_24 = term1 - term2: move term2 ($50) to bank-0, term1 to $50, subtract
-    for r in range(3): a.movrr0(r, 0x50 + r)                # bank-0 $00..$02 = term2
-    for r in range(3): a.movrr(0x50 + r, 0x18 + r)          # bank-1 $50 = term1 (from bank-0 $18)
-    a.subm(0x50, 0x00, 3)                                   # $50 = term1 - term2
-
-    # >>7: shift left 1 then take bytes 1,2
-    a.biu(0x50); a.rou(0x51); a.rou(0x52)
-    # CRES is bank-1 $6C,$6D — copy from bank-1 $51,$52 via bank-0 bounce
-    a.movrr0(0x00, 0x51); a.movrr0(0x01, 0x52)
-    a.movrr(CRES, 0x00); a.movrr(CRES + 1, 0x01)
-
-    # --- z = (dx*sn + dy*cs) >> 7 ---
-    _mul_dx_trig(a, ABDX_B0, DXNEG, SN_REG)                # bank-1 $50 = dx*sn
-    for r in range(3): a.movrr0(0x18 + r, 0x50 + r)         # save term1
-
-    _mul_dx_trig(a, ABDY_B0, DYNEG, CS_REG)                # bank-1 $50 = dy*cs
-    for r in range(3): a.movrr0(r, 0x50 + r)                # bank-0 = term2
-    for r in range(3): a.movrr(0x50 + r, 0x18 + r)          # bank-1 $50 = term1
-    a.addm(0x50, 0x00, 3)                                   # $50 = term1 + term2
-
-    a.biu(0x50); a.rou(0x51); a.rou(0x52)
-    a.movrr0(0x00, 0x51); a.movrr0(0x01, 0x52)
-    a.movrr(ZRES, 0x00); a.movrr(ZRES + 1, 0x01)
+    a.ad(0x1E, VCACHE & 0xFF)
+    sk_vc = L("vcd"); a.jmp(sk_vc, cc="C", neg=True); a.ad(0x1F, 1); a.label(sk_vc)
+    a.ad(0x1F, VCACHE >> 8); mov16(a, 0x2C, 0x1E)
 
     # --- Store to cache via IR0 (stm pre-increments) ---
     # IR0 = cache_base - 1; cache_base saved in bank-0 $2C:$2D
@@ -385,6 +358,35 @@ def emit_vert(a):
     _set_ir0(a, 0x28, 0x29)                                # IR0 = base - 1
     a.stm(CRES, ZRES + 1, ireg=0, bank1=True)              # write 4 bytes via IR0
     a.rtn()
+
+
+def emit_cterm(a):
+    """XTERM / YTERM: bank-1 $4E = a distinct x (y) index → its entry in XT (YT), at bank-0 $2C:$2D: d = 16 v - px (py),
+    then d cs, d sn (x) or d sn, d cs (y), 24-bit, by two MULs the first time in the frame."""
+    for name, ram, rom, preg, t1, t2 in (("XTERM", XT, XV, PX, CS_REG, SN_REG), ("YTERM", YT, YV, PY, SN_REG, CS_REG)):
+        a.label(name)
+        b1(a, 0x56, 0x4E); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)
+        a.movrr0(0x2C, 0x56); a.movrr0(0x2D, 0x57); ld16(a, 0x1C, ram); add16(a, 0x2C, 0x1C)
+        mov16(a, 0x1E, 0x2C); ld16(a, 0x1C, 6); add16(a, 0x1E, 0x1C)
+        _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x48, ireg=0, bank1=True)
+        go = L("ctg"); a.xr(0x48, 0x80); a.jmp(go, cc="NZ", neg=True); a.rtn()   # valid this frame
+        a.label(go)
+        assert (rom & 0xFF) + 2 * 63 < 0x100
+        b1(a, 0x56, 0x4E); a.shl(0x56, 1); a.movrr0(0x1E, 0x56); a.ad(0x1E, rom & 0xFF); a.ld0(0x1F, rom >> 8)
+        _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x49, ireg=0, bank1=True)           # v
+        a.movrr0(DX, 0x48); a.movrr0(DX + 1, 0x49); _shift_left_4_b0(a, DX, DX + 1); sub16(a, DX, preg)
+        a.ld(DXNEG, 0); mov16(a, ABDX_B0, DX)
+        pn = L("ctp"); N.isneg(a, DX); a.jmp(pn, cc="NZ", neg=True); a.ld(DXNEG, 1); N.neg16(a, ABDX_B0)
+        a.label(pn)
+        _mul_dx_trig(a, ABDX_B0, DXNEG, t1)
+        for r in range(3): a.movrr0(0x18 + r, 0x50 + r)
+        _mul_dx_trig(a, ABDX_B0, DXNEG, t2)
+        for r in range(3): a.movrr(0x48 + r, 0x18 + r)
+        for r in range(3): b1(a, 0x4B + r, 0x50 + r)
+        a.ld(0x4E, 0); a.ld(0x4F, 0)                                             # valid
+        mov16(a, 0x1E, 0x2C); ld16(a, 0x1C, 1); sub16(a, 0x1E, 0x1C)
+        _set_ir0(a, 0x1E, 0x1F); a.stm(0x48, 0x4F, ireg=0, bank1=True)
+        a.rtn()
 
 
 def _neg24(a):
@@ -409,6 +411,9 @@ def emit_clear_vcache(a):
     a.movrr0(0x1E, 0x7A); a.ad(0x1E, 1); a.movrr(0x7A, 0x1E)  # carry into IZ hi
     a.label(nb)
     a.sb(0x57, 1); a.jmp(lp, cc="NZ")
+    for base, n in ((XT, NXT), (YT, NYT)):                                       # XT, YT: valid = $80
+        a.ld(0x50, 0x80); a.ldw(2, base + 6 - 1); a.ld(0x57, n)
+        lp = L("cvt"); a.label(lp); a.st_inc(0x50, 2); a.adw(2, 7); a.sb(0x57, 1); a.jmp(lp, cc="NZ")
     a.ld(0x50, 0x80); a.ldw(2, VX + 3 - 1); a.ld(0x57, (ARENA - VCACHE) // 4)   # VX: log z hi = $80
     lp = L("cvx"); a.label(lp)
     a.st_inc(0x50, 2); a.adw(2, 3)
@@ -1884,6 +1889,7 @@ def emit_subs(a):
     N.emit_log(a); N.emit_exp(a); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
+    emit_cterm(hi)
     emit_clear_vcache(a)
     emit_logpos(a)
     emit_proj_x(a)
