@@ -20,7 +20,11 @@ GROUPS = {                                    # label prefix -> group (longest p
     "PROJX": "PROJX/PROJY", "PROJY": "PROJX/PROJY", "LOGPOS": "LOG", "LOG": "LOG", "EXP": "EXP",
     "DRAWSIDE": "DRAWSIDE/DRAWPORTAL (setup, L/S pass)", "DRAWPORTAL": "DRAWSIDE/DRAWPORTAL (setup, L/S pass)",
     "ENDS": "ENDS", "EN_": "ENDS",
-    "EDGE": "EDGE", "ED_": "EDGE", "EDIV": "EDGE",
+    "EDGE": "EDGE", "ED_": "EDGE", "EDIV": "EDGE", "EDGEY": "EDGE",
+    "DG": "EDGE", "DH": "EDGE", "DE": "EDGE", "DX": "EDGE",          # EDGE's column cells (Duff)
+    "ECOLS": "ECOLS (column span)", "EC_": "ECOLS (column span)",
+    "SD_": "SIDE (record, face, near test, projection)", "SD_GUARD": "near/guard clip",
+    "XTERM": "VERT (vertex transform)", "YTERM": "VERT (vertex transform)",
     "FACE": "FACE", "FA_": "FACE", "RT": "RT/BT (bitmap toggles)", "BT": "RT/BT (bitmap toggles)",
     "CREASE": "creases", "FLIP": "creases", "CORNER": "corner lines", "FINISH": "FINISH (integrate, LCD)",
 }
