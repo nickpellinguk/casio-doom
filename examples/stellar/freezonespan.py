@@ -90,10 +90,10 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None, diff=False):
         D[r0:r1, c] ^= True
 
     def face(a_, b_, top, bot):                       # (diff) rows [row(top), row(bot)) over columns a_..b_
-        pt = pb = None
-        for c in range(a_, b_ + 1):
-            t, b2 = (top(c) + 8) >> 4, (bot(c) + 8) >> 4
-            t, b2 = min(t, H), min(max(b2, t), H)    # empty: bottom = top (no rows)
+        pt = pb = None                                # (the piece's face is non-empty in every column: the
+        for c in range(a_, b_ + 1):                   #  two lines are stepped on their own)
+            t, b2 = min((top(c) + 8) >> 4, H), min((bot(c) + 8) >> 4, H)
+            assert b2 >= t
             if pt is None: tog(c, t, b2)              # the first column: its whole run
             else: tog(c, pt, t); tog(c, pb, b2)       # then each line's change of row
             pt, pb = t, b2
@@ -149,12 +149,14 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None, diff=False):
                 if lo > hi: continue
                 if far == 0xFF:                       # a wall: [max(top, yc), min(bot, yf))
                     ls = [T, B, Lf, Lc]
-                    sig = lambda c: (amax([T.at(c), Lc.at(c)]), amin([B.at(c), Lf.at(c)]))
+                    def sig(c):
+                        t, b = max(T.at(c), Lc.at(c)), min(B.at(c), Lf.at(c))
+                        return (amax([T.at(c), Lc.at(c)]), amin([B.at(c), Lf.at(c)]), b > t)   # (+ non-empty)
                     ps = pieces(lo, hi, ls, sig)
                     if stats is not None: stats["faces"] += 1; stats["face_pieces"] += len(ps); stats["side_pieces"] += len(ps)
-                    for a_, b_, (ti, bi) in ps:
+                    for a_, b_, (ti, bi, ne) in ps:
                         tl, bl = (T, Lc)[ti], (B, Lf)[bi]
-                        if diff: face(a_, b_, tl.at, bl.at)
+                        if diff and ne: face(a_, b_, tl.at, bl.at)
                         for c in range(a_, b_ + 1):
                             ta, bb = tl.at(c), bl.at(c); draw(c, ta, bb)
                             lastrun[c] = run; span[c] = ((ta + 8) >> 4, (bb + 8) >> 4)
@@ -164,19 +166,21 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None, diff=False):
                 def sig(c):
                     t, b, yf, yc, ybf, ybc = (L.at(c) for L in ls)
                     ct, cb = amax([t, yc, ybc]), amin([b, yf, ybf])
+                    lne = min(b, ybc, yf) > max(t, yc); sne = min(b, yf) > max(t, ybf, yc)
                     return (ybc > yc, ybf < yf,                                   # lintel, step
                             amax([t, yc]), amin([b, ybc, yf]),                    # lintel's top, bottom
                             amax([t, ybf, yc]), amin([b, yf]),                    # step's top, bottom
-                            ct, cb, (b, yf, ybf)[cb] > (t, yc, ybc)[ct])          # child's top, bottom, open
+                            ct, cb, (b, yf, ybf)[cb] > (t, yc, ybc)[ct],          # child's top, bottom, open
+                            ybc > yc and lne, ybf < yf and sne)                   # lintel, step drawn (non-empty)
                 ps = pieces(lo, hi, ls, sig)
                 if stats is not None:
                     stats["side_pieces"] += len(ps)
-                    stats["faces"] += 2; stats["face_pieces"] += sum(1 for p in ps if p[2][0]) + sum(1 for p in ps if p[2][1])
+                    stats["faces"] += 2; stats["face_pieces"] += sum(1 for p in ps if p[2][9]) + sum(1 for p in ps if p[2][10])
                 for a_, b_, s in ps:
-                    lin, stp, lt, lb, st, sb_, ct, cb, op = s
+                    lin, stp, lt, lb, st, sb_, ct, cb, op, lnd, snd = s
                     if diff:
-                        if lin: face(a_, b_, (T, Lc)[lt].at, (B, Lbc, Lf)[lb].at)
-                        if stp: face(a_, b_, (T, Lbf, Lc)[st].at, (B, Lf)[sb_].at)
+                        if lnd: face(a_, b_, (T, Lc)[lt].at, (B, Lbc, Lf)[lb].at)
+                        if snd: face(a_, b_, (T, Lbf, Lc)[st].at, (B, Lf)[sb_].at)
                     for c in range(a_, b_ + 1):
                         top, bot = T.at(c), B.at(c); yf, yc, ybf, ybc = Lf.at(c), Lc.at(c), Lbf.at(c), Lbc.at(c)
                         if lin:
