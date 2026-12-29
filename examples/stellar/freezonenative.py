@@ -1443,8 +1443,10 @@ def emit_edges(a, b, c, d):
         face(base, [0, 3], [1, 2], d)
     a.jmp("PC_c")
     a.label(op)
-    for base, d in ((0x40, DA), (0x50, DB)):                   # an opening: the child, the lintel, the step
-        for f, (tl, bl, flag_) in enumerate((([0, 3, 5], [1, 2, 4], None), ([0, 3], [1, 5, 2], F_LINTEL), ([0, 4, 3], [1, 2], F_STEP))):
+    for base, d in ((0x40, DA), (0x50, DB)):                   # an opening: the child (within T, B and the inner
+                                                               # lines 2, 3), the lintel (outer ceiling 5 to the inner
+                                                               # 3), the step (inner floor 2 to the outer 4)
+        for f, (tl, bl, flag_) in enumerate((([0, 3], [1, 2], None), ([0, 5], [1, 3], F_LINTEL), ([0, 2], [1, 4], F_STEP))):
             nf = L("pnf")
             if flag_ is not None:
                 a.ld(0x6C, 0); a.ld(0x6D, 0); a.ld(0x6E, 0); ld8(a, 0x6F, SP_FF); a.an(0x6F, flag_); a.jmp(nf, cc="NZ")
@@ -1636,24 +1638,33 @@ def emit_edges(a, b, c, d):
 
 def emit_draw_side(a):
     """DRAWSIDE: given SIDE has filled SP_*, the wall: its lines yf, yc (OWNL) within the window's spans
-    (SPANS2). DRAWPORTAL: an opening's lines (yf, yc; ybf, ybc unless F_SAME: its own), its child window's
-    spans found (SPANS2: CHN, CHS)."""
-    def srcp(far):
-        for k, adr in enumerate((OWN, OWN + LDESC) + ((OWN + 2 * LDESC, OWN + 3 * LDESC) if far else (OWN, OWN + LDESC))):
+    (SPANS2). DRAWPORTAL: an opening's lines, its child window's spans found (SPANS2: CHN, CHS). A side's lines
+    being one depth profile scaled by heights, their order is the heights': SRCP 2, 3 are the inner floor and
+    ceiling (the child's: the far ones for a step, a lintel), 4, 5 the outer (needed only for a step or lintel)."""
+    def srcp():
+        for k, adr in enumerate((OWN, OWN + LDESC, OWN, OWN + LDESC)):
             a.ld(0x48 + 2 * k, adr & 0xFF); a.ld(0x49 + 2 * k, adr >> 8)
         a.ldw(0, SRCP + 4 - 1); a.stm(0x48, 0x4F, ireg=0, bank1=True)
     a.label("DRAWSIDE")
-    a.ld(0x64, 2); a.cal("OWNL"); srcp(False)
+    a.ld(0x64, 2); a.cal("OWNL"); srcp()
     a.ld(0x48, 0); st8(a, 0x48, SMODE); a.ld(0x48, 4); st8(a, 0x48, NLN)
     ld_ptr(a, 0x48, SP_RUN); st_ptr(a, 0x48, RUNV)
     a.jmp("SPANS2")
     a.label("DRAWPORTAL")
     e4 = L("de4")
-    a.ld(0x48, 1); st8(a, 0x48, SMODE); a.ld(0x48, 6); st8(a, 0x48, NLN)
-    ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(e4, cc="NZ", neg=True)
-    a.ld(0x64, 2); a.cal("OWNL"); srcp(False); a.jmp("SPANS2")  # equal heights: own lines only
+    a.ld(0x48, 1); st8(a, 0x48, SMODE); a.ld(0x48, 4); st8(a, 0x48, NLN)
+    ld8(a, 0x56, SP_FF); a.an(0x56, F_LINTEL | F_STEP); a.jmp(e4, cc="NZ")
+    a.ld(0x64, 2); a.cal("OWNL"); srcp(); a.jmp("SPANS2")  # no lintel, no step: the own lines bound the child
     a.label(e4)
-    a.ld(0x64, 4); a.cal("OWNL"); srcp(True); a.jmp("SPANS2")
+    a.ld(0x48, 6); st8(a, 0x48, NLN)
+    a.ld(0x64, 4); a.cal("OWNL")                               # the lines' order is the heights': slots 2, 3 the inner
+    for k in range(4): a.ld(0x48 + 2 * k, (OWN + LDESC * k) & 0xFF); a.ld(0x49 + 2 * k, OWN >> 8)   # floor, ceiling
+    ld8(a, 0x56, SP_FF)                                        # (the child's), 4, 5 the outer ones
+    for f, i, o in ((F_STEP, 0x48, 0x4C), (F_LINTEL, 0x4A, 0x4E)):     # a step: the far floor inner; a lintel: the
+        nx = L("dsl"); b1(a, 0x57, 0x56); a.an(0x57, f); a.jmp(nx, cc="NZ", neg=True)   # far ceiling
+        b1(a, 0x58, i); b1(a, i, o); b1(a, o, 0x58)
+        a.label(nx)
+    a.ldw(0, SRCP + 4 - 1); a.stm(0x48, 0x4F, ireg=0, bank1=True); a.jmp("SPANS2")
 
 
 def emit_depth(a):
