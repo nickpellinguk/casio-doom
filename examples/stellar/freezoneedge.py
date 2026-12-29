@@ -106,7 +106,7 @@ def amax(ls, c): return max(ls, key=lambda L: L.y(c))
 def amin(ls, c): return min(ls, key=lambda L: L.y(c))
 
 
-def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
+def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "crease")):
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
     sn, cs = F.BSIN[a % FI.NA], F.BSIN[(a + FI.NA // 4) % FI.NA]
     fr = fr or Frame()
@@ -177,10 +177,10 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
                 for a_, b_ in pieces(lo, hi, ls, fr):
                     m = (a_ + b_) / 2; fr.n("pieces")
                     t, bt, yf, yc, ybf, ybc = (L.y(m) for L in (T, B, Lf, Lc, Lbf, Lbc))
-                    if ybc > yc:                              # the lintel
+                    if ybc > yc and "lintel" in parts:        # the lintel
                         lt, lb = amax([T, Lc], m), amin([B, Lbc, Lf], m)
                         if lb.y(m) > lt.y(m): fr.face(a_, b_, lt, lb)
-                    if ybf < yf:                              # the step
+                    if ybf < yf and "step" in parts:          # the step
                         st, sbt = amax([T, Lbf, Lc], m), amin([B, Lf], m)
                         if sbt.y(m) > st.y(m): fr.face(a_, b_, st, sbt)
                     inw = lambda v: t <= v < bt               # creases: dotted, over the piece
@@ -191,7 +191,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
                     if ybc < yc and inw(yc): lines_.append(Lc)
                     for bit, L in ((1, Lf), (2, Lc)):
                         if run & bit and inw(L.y(m)): lines_.append(L)
-                    for L in lines_:
+                    for L in (lines_ if "crease" in parts else []):
                         for c in range(a_ + (a_ & 1), b_ + 1, 2): CR.append((L, c)); fr.n("crease dots")
                     ct, cb = amax([T, Lc, Lbc], m), amin([B, Lf, Lbf], m)
                     if cb.y(m) > ct.y(m):                     # the child: open pieces, merged on the same lines
