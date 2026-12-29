@@ -54,7 +54,6 @@ SREC = 0x8C00                           # side records, 15 bytes each
 TPG = 0x0C00                            # 256 bytes: byte y → row (y+2)>>2, clamped to 64
 TBT = 0x0D00                            # 65 bytes: row r → suffix bits; + $80: row r → page
 ROWPG = 0x0E00                          # 65 bytes: row → page (BM + r>>3)
-LDC = 0x0F00                            # 97 × 2 bytes: log2 n (8.8) for a count of columns n (EDGE)
 ROWBIT = 0x0E80                         # 65 bytes: row → bit mask
 
 # RAM
@@ -214,8 +213,7 @@ def tog_tables():
     pgr = bytes(BM + (r >> 3) for r in range(65))
     rowpg = bytes(BM + (r >> 3) for r in range(65))
     rowbit = bytes(lcd[r & 7] if r < 64 else 0 for r in range(65))
-    ldc = b"".join(round(256 * math.log2(max(1, n))).to_bytes(2, "little") for n in range(FI.W + 1))
-    return [(TPG, rows), (TBT, suf), (TBT + 0x80, pgr), (ROWPG, rowpg), (ROWBIT, rowbit), (LDC, ldc)]
+    return [(TPG, rows), (TBT, suf), (TBT + 0x80, pgr), (ROWPG, rowpg), (ROWBIT, rowbit)]
 
 
 # ================================================================ assembly
@@ -1082,14 +1080,39 @@ def emit_face(a):
     a.label("FA_x"); a.rtn()
 
 
+def emit_div16(a):
+    """EDIV: unsigned 16-bit / 8-bit floor divide.
+    Input: bank-1 $4A:$4B = dividend (unsigned 16-bit), bank-0 $08 = divisor (> 0).
+    Output: bank-0 $10:$11 = quotient, $12 = remainder.
+    Uses: bank-1 $4C, $4D, $57."""
+    a.label("EDIV")
+    # Shift-and-subtract: 16 iterations
+    # Remainder in $4C (single byte since divisor < 128), quotient builds in $4A:$4B
+    a.ld(0x4C, 0); a.ld(0x57, 16)
+    a.label("ED_dv")
+    # Shift dividend left, MSB into remainder
+    a.clc(); a.biu(0x4A); a.rou(0x4B); a.rou(0x4C)
+    # remainder >= divisor?
+    b1(a, 0x4D, 0x4C); a.subrr(0x4D, 0x08)                     # remainder_copy -= divisor
+    sk = L("dvs"); a.jmp(sk, cc="C")                          # carry = borrow → remainder < divisor → skip
+    b1(a, 0x4C, 0x4D); a.xr(0x4A, 1)                        # remainder -= divisor, set bit
+    a.label(sk); a.sb(0x57, 1); a.jmp("ED_dv", cc="NZ")
+    a.movrr0(0x10, 0x4A); a.movrr0(0x11, 0x4B); a.movrr0(0x12, 0x4C)
+    a.rtn()
+
+
 def emit_edge(a):
-    """EDGE: a line's y from ya (left edge of column col0) to yb (right edge of col1) at each column centre.
-    Input: bank-0 $22:$23 = ya, $26:$27 = yb (16-bit signed Y, quarter pixels); I2 pre-set by the caller;
-    columns $74..$75 (bank-1). Writes 2 bytes per column with a 4-byte stride: (y, 0) on screen,
-    (0, $FF) above, ($FF, 1) below.
-    - both ends off the same side of the screen → constant fill
-    - else a fixed-point slope (one LOG/EXP divide), added per column (24-bit y in bank-1 $60..$62)
-    Uses bank-0 $00..$03, $08..$0B, $14, $15, $18, $19, bank-1 $40..$4E, $56, $60..$62, $6C."""
+    """EDGE: interpolate Y from ya to yb across dc columns using Bresenham.
+    Input: bank-0 $22:$23 = ya, $26:$27 = yb (16-bit signed Y).
+           I2 pre-set by caller. Writes 2 bytes per column with 4-byte stride.
+           dc = col1 - col0 + 1 from FACE's bank-1 $74:$75.
+    Following the ramp renderer's approach:
+    - Both off-screen same side → constant fill
+    - |dy| < dc → shallow shortcut (no divide)
+    - Otherwise → EDIV for q, r
+    - On-screen fast path (8-bit y) vs clamped path
+    Loop regs: bank-0 $00:$01 = 2r, $02:$03 = q (signed), $08:$09 = 2dc.
+    Bank-1 $62:$63 = current y, $60:$61 = frac, $6C = loop counter."""
     a.label("EDGE")
     # dc
     b1(a, 0x56, 0x75); b1(a, 0x57, 0x74); a.subrr(0x56, 0x1D)  # b1 leaves col0 in b0 $1D
@@ -1122,68 +1145,119 @@ def emit_edge(a):
     a.sb(0x6C, 1); a.jmp(fill + "l", cc="NZ"); a.jmp("EDGE_z")
     a.label(off)
 
-    # Slope s = dy / dc per column, 24-bit (frac, lo, hi) with 8 fraction bits (integer form, frac 0, when
-    # |s| >= 256), by one LOG/EXP divide; then y = ya + s/2 + k s at column k (centres): freezoneacc.py
-    # (knob ef) puts this a few pixels a frame from the exact slope.
-    mov16(a, 0x00, 0x26); sub16(a, 0x00, 0x22)               # dy = yb - ya
-    z, sd = L("ez"), L("esd")
-    test8(a, 0x00); a.jmp(z + "n", cc="NZ"); test8(a, 0x01); a.jmp(z + "n", cc="NZ")
-    # flat: every column ya (clamped) → the constant fill
-    fa, fb = L("efa"), L("efb")
-    test8(a, 0x23); a.jmp(fa, cc="NZ")
-    a.movrr(0x56, 0x22); a.movrr0(0x0A, 0x56); a.ld0(0x0B, 0); a.jmp(fill)        # on screen: (ya, 0)
-    a.label(fa); test8(a, 0x23, 0x80); a.jmp(fb, cc="NZ")
-    a.ld0(0x0A, 0xFF); a.ld0(0x0B, 1); a.jmp(fill)                                # below
-    a.label(fb); a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF); a.jmp(fill)                   # above
-    a.label(z + "n")
-    a.cal("LOGPOS")                                           # log|dy|, sign → $5F
-    a.movrr(0x4A, 0x02); a.movrr(0x4B, 0x03); b1(a, 0x4E, 0x5F)
-    a.movrr(0x56, 0x18); a.shl(0x56, 1); a.movrr0(0x1C, 0x56)  # log dc: LDC[dc]
-    a.ldw(0, LDC); a.ld_ro(0x4C, 0x1C, ireg=0); a.ad(0x1C, 1); a.ld_ro(0x4D, 0x1C, ireg=0)
-    a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D)
-    a.subm(0x4A, 0x02, 2)                                     # L = log|dy| - log dc (signed 8.8)
-    big, sg = L("ebg"), L("esg")
-    b1(a, 0x56, 0x4B); a.an(0x56, 0x80); a.jmp(big + "s", cc="NZ")   # L < 0: small
-    b1(a, 0x56, 0x4B); a.sb(0x56, 8); a.jmp(big, cc="C", neg=True)   # L >= 8: |s| >= 256
-    a.label(big + "s")
-    a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.ad(0x03, 8)   # L + 8
-    a.cal("EXP"); a.ld0(0x02, 0); a.jmp(sg)                   # s = 256 |dy| / dc: (frac, lo) = EXP, hi 0
-    a.label(big)
-    a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.cal("EXP")  # s = |dy| / dc: (0, lo, hi)
-    a.movrr(0x56, 0x01); a.movrr0(0x02, 0x56); a.movrr(0x56, 0x00); a.movrr0(0x01, 0x56); a.ld0(0x00, 0)
-    a.label(sg)
-    a.an(0x4E, 0xFF); a.jmp(sd, cc="NZ", neg=True)            # dy < 0: s = -s
-    a.ld(0x40, 0); a.ld(0x41, 0); a.ld(0x42, 0); a.subm(0x40, 0x00, 3)
-    for r in range(3): a.movrr0(r, 0x40 + r)
-    a.label(sd)
-    # y = ya + s/2 (24-bit: $60 frac, $61 lo, $62 hi)
-    for r in range(3): a.movrr(0x60 + r, r)
-    b1(a, 0x56, 0x62); a.biu(0x56); a.rod(0x62); a.rod(0x61); a.rod(0x60)   # s/2 (arithmetic)
-    a.ld0(0x08, 0); a.movrr(0x56, 0x22); a.movrr0(0x09, 0x56); a.movrr(0x56, 0x23); a.movrr0(0x0A, 0x56)
-    a.addm(0x60, 0x08, 3)
-    a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF)                        # above = (0, $FF)
-    a.ld0(0x14, 0xFF); a.ld0(0x15, 1)                         # below = ($FF, 1)
-    a.movrr(0x6C, 0x18)                                       # count = dc
-    lp, hv, bl, st = L("el"), L("eh"), L("eb"), L("es")
-    # both ends well on screen (2..253: room for the slope's rounding): no clamps
-    sl = L("esl")
-    for r in (0x22, 0x26):
-        test8(a, r + 1); a.jmp(lp, cc="NZ")
-        a.movrr(0x56, r); a.sb(0x56, 2); a.jmp(lp, cc="C")
-        a.movrr(0x56, r); a.sb(0x56, 254); a.jmp(lp, cc="C", neg=True)
-    a.label(sl)
-    a.stm(0x61, 0x62, ireg=2, bank1=True); a.adw(2, 2)        # (y, 0)
-    a.addm(0x60, 0x00, 3)
-    a.sb(0x6C, 1); a.jmp(sl, cc="NZ"); a.jmp("EDGE_z")
-    a.label(lp)
-    b1(a, 0x56, 0x62); a.an(0x56, 0xFF); a.jmp(hv, cc="NZ")
-    a.stm(0x61, 0x62, ireg=2, bank1=True); a.jmp(st)          # on screen: (y, 0)
-    a.label(hv); a.bit_i(0x62, 0x80); a.jmp(bl, cc="NZ")
-    a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(st)         # above
-    a.label(bl); a.stm(0x14, 0x15, ireg=2, bank1=False)       # below
-    a.label(st); a.adw(2, 2)                                  # 4-byte stride
-    a.addm(0x60, 0x00, 3)                                     # y += s
-    a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
+    # dy = yb - ya
+    a.movrr(0x42, 0x26); a.movrr(0x43, 0x27)
+    a.subm(0x42, 0x22, 2)                                   # dy lo:hi → b1 $42:$43
+
+    # |dy| and sign → bank-1 $40:$41 = |dy|, bank-0 $16 = sign (0=pos, FF=neg)
+    b1(a, 0x40, 0x42); b1(a, 0x41, 0x43)
+    a.ld0(0x16, 0)
+    a.bit_i(0x41, 0x80); sk = L("sg"); a.jmp(sk, cc="NZ")
+    a.ld0(0x16, 0xFF); a.inv(0x40); a.inv(0x41)
+    a.sb(0x40, 0xFF); a.jmp(sk, cc="C"); a.sb(0x41, 0xFF)   # +1 to complete negate
+    a.label(sk)
+
+    # Shallow edge? |dy| < dc → q = 0, r = |dy| (positive dy) or q = -1, r = dc - |dy| (negative dy)
+    a.tsbm(0x40, 0x18, 2)                                   # |dy| >= dc?
+    dv = L("eDiv"); a.jmp(dv, cc="C", neg=True)              # yes → need divide
+    # Shallow: positive dy → q = 0, r = |dy|
+    sh = L("eSh")
+    a.an0(0x16, 0xFF); sk = L("sn"); a.jmp(sk, cc="NZ", neg=True)
+    # Negative shallow: q = -1, r = dc - |dy|
+    a.ld0(0x02, 0xFF); a.ld0(0x03, 0xFF)                    # q = -1
+    a.movrr(0x56, 0x18); a.movrr0(0x1D, 0x40); a.subrr(0x56, 0x1D)  # dc - |dy|
+    a.movrr0(0x00, 0x56); a.ld0(0x01, 0)                    # r = dc - |dy|
+    a.jmp(sh)
+    a.label(sk)
+    # Positive shallow: q = 0, r = |dy|
+    a.ld0(0x02, 0); a.ld0(0x03, 0)
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41)              # r = |dy|
+    a.jmp(sh)
+
+    # Steep: divide |dy| / dc
+    a.label(dv)
+    b1(a, 0x4A, 0x40); b1(a, 0x4B, 0x41)                    # dividend
+    a.movrr(0x56, 0x18); a.movrr0(0x08, 0x56)                # divisor = dc (EDIV's $08)
+    a.cal("EDIV")                                             # q → $10:$11, r → $12
+    # q is unsigned; apply sign
+    a.an0(0x16, 0xFF); sk = L("qs"); a.jmp(sk, cc="NZ", neg=True)
+    # Negative: q = -(q+1), r = dc - r (when r > 0)
+    # Floor divide: for negative dy, q_signed = -(q_unsigned) if r==0, else -(q_unsigned+1)
+    a.movrr(0x56, 0x12); a.an(0x56, 0xFF); sk2 = L("qr0"); a.jmp(sk2, cc="NZ", neg=True)
+    # r > 0: q = -(q+1), r = dc - r
+    a.ad(0x10, 1); a.jmp(sk2 + "c", cc="C", neg=True); a.ad(0x11, 1)
+    a.label(sk2 + "c")
+    a.movrr(0x56, 0x18); a.subrr(0x56, 0x12)                  # dc - r
+    a.movrr0(0x12, 0x56)                                     # r = dc - r
+    a.label(sk2)
+    # Negate q
+    a.movrr(0x56, 0x10); a.inv(0x56); a.movrr0(0x10, 0x56)
+    a.movrr(0x56, 0x11); a.inv(0x56); a.movrr0(0x11, 0x56)
+    a.ad(0x10, 1); a.jmp(sk + "n", cc="C", neg=True); a.ad(0x11, 1)
+    a.label(sk + "n")
+    a.label(sk)
+    # Move bank-0 $10:$11 → bank-0 $02:$03 via bank-1 bounce
+    a.movrr(0x56, 0x10); a.movrr0(0x02, 0x56)
+    a.movrr(0x56, 0x11); a.movrr0(0x03, 0x56)               # q (signed)
+    a.movrr(0x56, 0x12); a.movrr0(0x00, 0x56); a.ld0(0x01, 0) # r (unsigned, < dc)
+
+    a.label(sh)
+    # First column: y0 = ya + q/2 (signed), f0 = r (+dc if q is odd)
+    # Using the ramp renderer's formula: y0 = ya + (q >> 1), f0 = r + (q & 1 ? dc : 0)
+    a.movrr(0x60, 0x00); a.movrr(0x61, 0x01)                # f = r
+    test8(a, 0x02, 1); sk = L("qo"); a.jmp(sk, cc="NZ", neg=True)
+    a.addm(0x60, 0x18, 2)                                    # q odd: f += dc (use 2-byte to handle overflow)
+    a.label(sk)
+    a.movrr(0x62, 0x02); a.movrr(0x63, 0x03)                # y0 = q (will add ya after shift)
+    # Arithmetic right shift q by 1: sign-extend
+    a.movrr(0x42, 0x03); a.biu(0x42)                        # sign bit into carry
+    a.rod(0x63); a.rod(0x62)                                  # q >> 1 (arithmetic)
+    a.addm(0x62, 0x22, 2)                                    # y0 = ya + q/2
+
+    # 2r, 2dc for Bresenham loop (shift in bank-1, store to bank-0)
+    a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
+    a.clc(); a.biu(0x56); a.rou(0x57)
+    a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)              # 2r in $00:$01
+    a.movrr(0x56, 0x18); a.movrr(0x57, 0x19)
+    a.clc(); a.biu(0x56); a.rou(0x57)
+    a.movrr0(0x08, 0x56); a.movrr0(0x09, 0x57)              # 2dc in $08:$09
+
+    # Loop counter
+    a.movrr(0x6C, 0x18)                                      # dc
+
+    # On-screen fast path vs clamped
+    test8(a, 0x1B, 1); a.jmp("ED_s", cc="NZ", neg=True)
+
+    # === On-screen fast path: y is a byte in $62, $63 = 0 ===
+    a.label("ED_fl")
+    a.stm(0x62, 0x63, ireg=2, bank1=True); a.adw(2, 2)      # store y, skip 2 bytes
+    a.addrr(0x62, 0x02)                                       # y += q (8-bit signed add!)
+    a.addm(0x60, 0x00, 2)                                     # frac += 2r
+    a.tsbm(0x60, 0x08, 2)                                     # frac >= 2dc?
+    sk = L("fn"); a.jmp(sk, cc="C")                             # carry set = frac < 2dc → skip step
+    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF)                  # frac -= 2dc, y++
+    a.label(sk); a.sb(0x6C, 1); a.jmp("ED_fl", cc="NZ"); a.jmp("EDGE_z")
+
+    # === Clamped path: y is 16-bit in $62:$63 ===
+    a.label("ED_s")
+    a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF)                       # above = (0, $FF)
+    a.ld0(0x14, 0xFF); a.ld0(0x15, 1)                        # below = ($FF, 1)
+    a.label("ED_cl")
+    # Store: check hi byte
+    lo = L("elo"); hi = L("ehi")
+    a.an(0x63, 0xFF); a.jmp(hi + "t", cc="NZ")
+    a.stm(0x62, 0x63, ireg=2, bank1=True); a.jmp(lo)        # on screen
+    a.label(hi + "t"); a.bit_i(0x63, 0x80); a.jmp(hi, cc="NZ")
+    a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(lo)       # above
+    a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)      # below
+    a.label(lo); a.adw(2, 2)                                   # skip 2 bytes for 4-byte stride
+    # Step
+    a.addm(0x62, 0x02, 2)                                     # y += q (16-bit)
+    a.addm(0x60, 0x00, 2)                                     # frac += 2r
+    a.tsbm(0x60, 0x08, 2); sk = L("cn"); a.jmp(sk, cc="C")
+    a.subm(0x60, 0x08, 2)
+    a.sb(0x62, 0xFF); a.jmp(sk, cc="C"); a.sb(0x63, 0xFF)    # y++ (16-bit)
+    a.label(sk); a.sb(0x6C, 1); a.jmp("ED_cl", cc="NZ")
 
     a.label("EDGE_z"); a.rtn()
 
@@ -1723,6 +1797,7 @@ def emit_subs(a):
     emit_side(a)
     emit_rt(a)
     emit_face(a)
+    emit_div16(a)
     emit_edge(a)
     emit_draw_side(hi)
     emit_ends(hi)
