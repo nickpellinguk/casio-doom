@@ -11,7 +11,9 @@ Knobs (defaults: what the native code carries now):
   xq   low bits dropped from X (1/16 pixel: 0; 4 = whole pixels)
   yq   low bits dropped from Y (1/16 pixel; the native code keeps quarter pixels: 2)
   hq   low bits dropped from E - 16 h (1/16 unit)
-  sr   1: the sin table rounded (0: truncated, SIN >> n, as now)
+  hs   heights rounded to multiples of hs units (0: as the level has them)
+  es   the eye rounded to multiples of es units (0: exact, 1/16 unit)
+  sr   1: the sin table rounded (0: truncated, SIN >> n)
   ef   None: each column's y exactly (as the native Bresenham); n: a fixed-point slope with n fraction bits
        by one LOG/EXP divide, added per column from the exact y at the first column
 
@@ -24,7 +26,7 @@ import numpy as np
 import freezone as FZ, freezoneint as FI
 
 W, H, NEAR = FI.W, FI.H, FI.NEAR
-DEF = dict(sb=8, cz=0, lm=8, lf=8, em=8, xq=0, yq=2, hq=0, sr=0, ef=None)
+DEF = dict(sb=8, cz=0, lm=8, lf=8, em=8, xq=0, yq=2, hq=0, sr=1, ef=None, hs=0, es=0)
 
 
 def make(k):
@@ -62,6 +64,8 @@ def make(k):
 def render(k, fmt, zb, offs, z0, px, py, a, E):
     SIN, fdiv, mdiv, sh = make(k)
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
+    if k["hs"]: hts = [round(h / k["hs"]) * k["hs"] for h in hts]
+    if k["es"]: E = round(E / (16 * k["es"])) * 16 * k["es"]
     sn, cs = SIN[a % FI.NA], SIN[(a + FI.NA // 4) % FI.NA]
     cz, xq, yq, hq = k["cz"], k["xq"], k["yq"], k["hq"]
     q = lambda v, b: (v >> b) << b
@@ -158,7 +162,7 @@ if __name__ == "__main__":
     print(f"  native defaults {DEF}: {score(DEF, lvl, poses, refs):.1f}")
     for knob, vals in [("sb", [15, 10, 8, 7, 6, 5]), ("cz", [0, 2, 4, 5, 6]), ("lm", [8, 6, 5, 4]), ("lf", [8, 6, 5, 4]),
                        ("em", [8, 6, 5, 4]), ("xq", [0, 2, 3, 4]), ("yq", [0, 2, 3, 4]), ("hq", [0, 2, 4]),
-                       ("sr", [0, 1]), ("ef", [None, 8, 6, 4, 3])]:
+                       ("sr", [0, 1]), ("ef", [None, 8, 6, 4, 3]), ("hs", [0, 1, 2, 4, 8]), ("es", [0, 1, 2, 4, 8])]:
         row = []
         for v in vals:
             k = dict(DEF); k[knob] = v
