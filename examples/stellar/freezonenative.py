@@ -1087,9 +1087,14 @@ def emit_div16(a):
     Output: bank-0 $10:$11 = quotient, $12 = remainder.
     Uses: bank-1 $4C, $4D, $57."""
     a.label("EDIV")
-    # Shift-and-subtract: 16 iterations
+    # Shift-and-subtract: 16 iterations, or 8 when the dividend's high byte is below the divisor (q < 256):
+    # then the high byte is the remainder to start from and only the low byte's bits are shifted in.
     # Remainder in $4C (single byte since divisor < 128), quotient builds in $4A:$4B
     a.ld(0x4C, 0); a.ld(0x57, 16)
+    full = L("dvf")
+    b1(a, 0x56, 0x4B); a.subrr(0x56, 0x08); a.jmp(full, cc="C", neg=True)   # hi >= divisor
+    b1(a, 0x4C, 0x4B); b1(a, 0x4B, 0x4A); a.ld(0x4A, 0); a.ld(0x57, 8)
+    a.label(full)
     a.label("ED_dv")
     # Shift dividend left, MSB into remainder
     a.clc(); a.biu(0x4A); a.rou(0x4B); a.rou(0x4C)
@@ -1157,25 +1162,26 @@ def emit_edge(a):
     - shallow (|dy| < dc) → q = 0 or -1, no divide; steep → q by subtraction when small, else EDIV
     - both ends on the screen → the column cells (2 dc < 256: _duff) or the 8-bit loop, else the clamped loop
     Loop regs: bank-0 $00:$01 = 2r, $02:$03 = q (signed), $08:$09 = 2dc; bank-1 $62:$63 y, $60:$61 frac, $6C count."""
-    a.label("EDGE")
-    b1(a, 0x56, 0x75); b1(a, 0x57, 0x74); a.subrr(0x56, 0x1D)  # n = col1 - col0 + 1
-    a.movrr0(0x1C, 0x56); a.ad(0x1C, 1); a.movrr(0x6D, 0x1C)    # (bank-1 $6D: n)
-    a.ldw(0, SEDC); a.ldm(0x48, 0x4A, ireg=0, bank1=True)
-    a.movrr0(0x18, 0x48); a.movrr0(0x19, 0x49); b1(a, 0x6E, 0x4A)   # dc (bank-0 $18:$19), mode (bank-1 $6E)
+    a.label("EDGE")                                           # (the side's dc $18:$19, n $6D, mode $6E: ECOLS)
+    off = L("eOff"); fill = L("eFill")
+    a.label("EG_BK")                                    # (profiling)
     # backwards: start at yb, dy negated
     fw = L("efw"); a.an(0x6E, 0xFF); a.jmp(fw, cc="NZ", neg=True)
     mov16(a, 0x1C, 0x22); mov16(a, 0x22, 0x26); mov16(a, 0x26, 0x1C)
     a.label(fw)
 
+    a.label("EG_ON")                                    # (profiling)
     # Both ends on screen? ($1B: 0 = need clamps, 1 = both on screen)
     a.ld0(0x1B, 0)
     test8(a, 0x23); sk = L("ec"); a.jmp(sk, cc="NZ")        # ya hi != 0 → off screen
     test8(a, 0x27); a.jmp(sk, cc="NZ")                       # yb hi != 0 → off screen
     a.ld0(0x1B, 1)
+    a.jmp(off)                                                # both on the screen: not both off one side
     a.label(sk)
 
+    a.label("EG_OFF")                                    # (profiling)
     # Both above (ya < 0 and yb < 0) or both below (ya > 255 and yb > 255)?
-    off = L("eOff"); fill = L("eFill")
+
     test8(a, 0x23, 0x80); a.jmp(off + "b", cc="NZ", neg=True)
     test8(a, 0x27, 0x80); a.jmp(off, cc="NZ", neg=True)
     a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF); a.jmp(fill)          # above: (0, $FF)
@@ -1195,6 +1201,7 @@ def emit_edge(a):
     a.sb(0x6C, 1); a.jmp(bf, cc="NZ"); a.jmp("EDGE_z")
     a.label(off)
 
+    a.label("EG_DY")                                    # (profiling)
     # dy = yb - ya
     a.movrr(0x42, 0x26); a.movrr(0x43, 0x27)
     a.subm(0x42, 0x22, 2)                                   # dy lo:hi → b1 $42:$43
@@ -1207,6 +1214,7 @@ def emit_edge(a):
     a.sb(0x40, 0xFF); a.jmp(sk, cc="C"); a.sb(0x41, 0xFF)   # +1 to complete negate
     a.label(sk)
 
+    a.label("EG_SH")                                    # (profiling)
     # Shallow edge? |dy| < dc → q = 0, r = |dy| (positive dy) or q = -1, r = dc - |dy| (negative dy)
     a.tsbm(0x40, 0x18, 2)                                   # |dy| >= dc?
     dv = L("eDiv"); a.jmp(dv, cc="C", neg=True)              # yes → steep
@@ -1222,6 +1230,7 @@ def emit_edge(a):
     a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41)
     a.jmp(sh)
 
+    a.label("EG_ST")                                    # (profiling)
     # Steep: q, r = divmod(|dy|, dc) (unsigned) → bank-1 q $4A:$4B, r $40:$41. By subtraction when q is small
     # (|dy| < 256 with dc >= 8: q < 32), or dc >= 128 (EDIV's remainder is a byte: divisor < 128); else EDIV.
     a.label(dv)
@@ -1234,7 +1243,9 @@ def emit_edge(a):
     b1(a, 0x4A, 0x40); b1(a, 0x4B, 0x41)                    # dividend
     a.movrr(0x56, 0x18); a.movrr0(0x08, 0x56)                # divisor = dc (EDIV's $08)
     a.cal("EDIV")                                             # q → $10:$11, r → $12
-    a.movrr(0x4A, 0x10); a.movrr(0x4B, 0x11); a.movrr(0x40, 0x12); a.ld(0x41, 0); a.jmp(qd)
+    a.movrr(0x4A, 0x10); a.movrr(0x4B, 0x11); a.movrr(0x40, 0x12); a.ld(0x41, 0)
+    a.movrr(0x56, 0x18); a.movrr(0x57, 0x19); a.clc(); a.biu(0x56); a.rou(0x57)   # 2 dc again (EDIV took $08)
+    a.movrr0(0x08, 0x56); a.movrr0(0x09, 0x57); a.jmp(qd)
     a.label(sub)
     a.ld(0x4A, 0); a.ld(0x4B, 0)
     sl = L("esl"); a.label(sl)
@@ -1254,6 +1265,7 @@ def emit_edge(a):
     a.label(ps)
     a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41)
 
+    a.label("EG_Y0")                                    # (profiling)
     a.label(sh)
     # First column: y0 = ya + (q >> 1), f0 = r (+ dc if q is odd)
     a.movrr(0x60, 0x00); a.movrr(0x61, 0x01)                # f = r
@@ -1264,13 +1276,12 @@ def emit_edge(a):
     a.movrr(0x42, 0x03); a.biu(0x42)                        # sign bit into carry
     a.rod(0x63); a.rod(0x62)                                  # q >> 1 (arithmetic)
     a.addm(0x62, 0x22, 2)                                    # y0 = ya + q/2
+    a.label("EG_2R")                                    # (profiling)
     # 2r, 2dc
     a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
     a.clc(); a.biu(0x56); a.rou(0x57)
     a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)
-    a.movrr(0x56, 0x18); a.movrr(0x57, 0x19)
-    a.clc(); a.biu(0x56); a.rou(0x57)
-    a.movrr0(0x08, 0x56); a.movrr0(0x09, 0x57)
+    # (2 dc: bank-0 $08:$09, from ECOLS)
     b1(a, 0x6C, 0x6D)                                        # count = n
     bk = L("ebk"); a.an(0x6E, 0xFF); a.jmp(bk, cc="NZ")
     for d in (0, 1):
@@ -1576,7 +1587,7 @@ def emit_ecols(a):
     b1(a, 0x56, 0x4E); a.sb(0x56, FI.W); a.jmp(both, cc="C", neg=True)   # B >= 96: off both sides
     a.ld(0x4A, 1)                                          # starts left of the screen, ends on it: backwards
     a.label(fwd)
-    a.ldw(0, SEDC - 1); a.stm(0x48, 0x4A, ireg=0, bank1=True); a.rtn()
+    a.ldw(0, SEDC - 1); a.stm(0x48, 0x4A, ireg=0, bank1=True); a.jmp("EC_t")
     a.label(both)
     ld8(a, 0x56, ENDN); a.sb(0x56, 2); e4 = L("ec4"); a.jmp(e4, cc="NZ")
     a.cal("ENDS2"); a.jmp(e4 + "d")
@@ -1587,7 +1598,19 @@ def emit_ecols(a):
         a.ldw(0, SP_Y0 + k - 1); a.stm(0x48, 0x4F, ireg=0, bank1=True)
     b1(a, 0x48, 0x75); a.movrr0(0x1D, 0x74); a.subrr(0x48, 0x1D)   # dc = the screen's columns
     a.movrr0(0x1C, 0x48); a.ad(0x1C, 1); a.movrr(0x48, 0x1C); a.ld(0x49, 0); a.ld(0x4A, 0)
-    a.ldw(0, SEDC - 1); a.stm(0x48, 0x4A, ireg=0, bank1=True); a.rtn()
+    a.ldw(0, SEDC - 1); a.stm(0x48, 0x4A, ireg=0, bank1=True)
+    # EDGE's constants for this side, in registers it and EDGEY leave alone: dc bank-0 $18:$19, mode bank-1 $6E,
+    # n bank-1 $6D, the first column's slot offset 4 × ($74, or $75 drawn backwards) bank-0 $28:$29
+    a.label("EC_t")
+    a.ldw(0, SEDC); a.ldm(0x48, 0x4A, ireg=0, bank1=True)
+    a.movrr0(0x18, 0x48); a.movrr0(0x19, 0x49); b1(a, 0x6E, 0x4A)
+    a.clc(); a.biu(0x48); a.rou(0x49); a.movrr0(0x08, 0x48); a.movrr0(0x09, 0x49)   # 2 dc: bank-0 $08:$09
+    b1(a, 0x56, 0x75); a.movrr0(0x1D, 0x74); a.subrr(0x56, 0x1D)
+    a.movrr0(0x1C, 0x56); a.ad(0x1C, 1); a.movrr(0x6D, 0x1C)
+    col = L("ect"); b1(a, 0x56, 0x74); a.an(0x6E, 0xFF); a.jmp(col, cc="NZ", neg=True); b1(a, 0x56, 0x75)
+    a.label(col)
+    a.ld(0x57, 0); a.shl16(0x56, 0x57, 2); a.movrr0(0x28, 0x56); a.movrr0(0x29, 0x57)
+    a.rtn()
 
 
 def _edge(a, yi, buf):
@@ -1596,17 +1619,14 @@ def _edge(a, yi, buf):
 
 
 def emit_edgey(a):
-    """EDGEY: EDGE of line bank-1 $6A / 2 (SP_Y0 → SP_Y1) into the buffer at bank-1 $68:$69 + 1, from column
-    $74's slot, or $75's when drawn backwards (SEM)."""
-    assert (SP_Y0 & 0xFF) + 6 < 0x100 and (SP_Y1 & 0xFF) + 6 < 0x100 and SP_Y0 >> 8 == SP_Y1 >> 8
+    """EDGEY: EDGE of line bank-1 $6A / 2 (SP_Y0 → SP_Y1) into the buffer at bank-1 $68:$69 + 1, from the side's
+    first column's slot (bank-0 $28:$29 = 4 × that column: ECOLS)."""
+    assert (SP_Y0 & 0xFF) + 6 < 0x100 and SP_Y1 - SP_Y0 == 8 and SP_Y0 >> 8 == SP_Y1 >> 8
     a.label("EDGEY")
-    ld8(a, 0x4E, SEM)
-    for base, r in ((SP_Y0, 0x22), (SP_Y1, 0x26)):
-        a.ld(0x56, base & 0xFF); a.movrr0(0x1C, 0x6A); a.addrr(0x56, 0x1C); a.movrr0(0x38, 0x56); a.ld(0x78, base >> 8)
-        a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(r, 0x48); a.movrr0(r + 1, 0x49)
-    col = L("egc"); b1(a, 0x56, 0x74); a.an(0x4E, 0xFF); a.jmp(col, cc="NZ", neg=True); b1(a, 0x56, 0x75)
-    a.label(col)
-    a.ld(0x57, 0); a.shl16(0x56, 0x57, 2); a.movrr0(0x28, 0x56); a.movrr0(0x29, 0x57)
+    a.movrr0(0x38, 0x6A); a.ad(0x38, SP_Y0 & 0xFF); a.ld(0x78, SP_Y0 >> 8)
+    a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(0x22, 0x48); a.movrr0(0x23, 0x49)   # ya
+    a.ad(0x38, SP_Y1 - SP_Y0 - 2)
+    a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(0x26, 0x48); a.movrr0(0x27, 0x49)   # yb
     b1(a, 0x48, 0x68); b1(a, 0x49, 0x69); a.addm(0x48, 0x28, 2)
     set_ireg(a, 2, 0x48, 0x49)
     a.jmp("EDGE")
