@@ -93,7 +93,7 @@ XT, YT = 0x53C0, 0x5B00                 # RAM: per distinct x: dx cs, dx sn (3 b
                                         # per distinct y: dy sn, dy cs, valid, - (8 bytes an entry)
 NXT, NYT = (0x5560 - 0x53C0) // 8, 0x100 // 8   # (room for 52, 32 entries)
 SP_KC = 0x5AA4                          # 2 bytes: the side's on-screen columns k_lo, k_hi (SIDE)
-ENDI = 0x5AA6                           # 1 byte: ENDS's line (2 i)
+SP_G = 0x5AA8                           # 2 × 2 bytes: per end, LFOC - log z (SIDE: for its Ys)
 SEDC = 0x5AA0                           # 2 bytes: the side's whole column span dc = B - A + 1 (EDGE)
 SEM = 0x5AA2                            # 1 byte (follows SEDC): 1 = drawn from the right end backwards
 ENDN = 0x5A37                           # 1 byte: lines ENDS corrects (2: a wall's, 4: an opening's)
@@ -576,10 +576,9 @@ def emit_side(a):
     a.label(near_ok)
     a.label("SD_GUARD"); a.cal("GUARD"); a.jmp(fail, cc="C")                    # keep X within 16 bits; wholly beyond → off screen
 
-    # --- 5, 6. Each end: X and Y[4]. An unclipped end is its vertex: X and log z from VX (computed once a
-    #     frame), each Y one EXP from LH. A clipped end (near or guard): LOG z, PROJX, PROJY of SP_H. ---
+    # --- 5. Each end's X (an unclipped end: its vertex's, from VX; clipped: LOG z, PROJX) and LFOC - log z (SP_G)
     for e in (0, 1):
-        slow, done, ys = L("ps"), L("pd"), L("py")
+        slow, done, xs = L("ps"), L("pd"), L("px")
         a.label(f"SD_X{e}")                                # (profiling: end e's X, from VX or computed)
         ld8(a, 0x56, SP_CL + e); a.an(0x56, 0xFF); a.jmp(slow, cc="NZ")
         ld8(a, 0x48, SP_K1 if e else SP_K0)
@@ -588,7 +587,7 @@ def emit_side(a):
         miss = L("pm"); b1(a, 0x56, 0x4B); a.xr(0x56, 0x80); a.jmp(miss, cc="NZ", neg=True)
         a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B)
         a.subm(0x42, 0x02, 2)                              # $42,$43 = LFOC - lz
-        a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(ys)
+        a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(xs)
         a.label(miss)
         a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
         a.movrr(0x4C, 0x02); a.movrr(0x4D, 0x03)
@@ -597,8 +596,50 @@ def emit_side(a):
         _set_ir0(a, 0x2C, 0x2D); a.sbw(0, 1)
         a.movrr(0x48, 0x00); a.movrr(0x49, 0x01); b1(a, 0x4A, 0x4C); b1(a, 0x4B, 0x4D)
         a.stm(0x48, 0x4B, ireg=0, bank1=True)              # VX: X, log z
-        a.label(ys); a.label(f"SD_Y{e}")                   # (profiling: end e's Ys from LH)
+        a.jmp(xs)
+        a.label(slow); a.label(f"SD_C{e}")                 # (profiling: end e clipped)
+        a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
+        a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # $42,$43 = LFOC - lz
+        a.ldw(0, SP_CZ + 4 * e); _load16_ir0(a, 0x00, 0x01); a.cal("PROJX")
+        a.label(xs)
         a.ldw(2, (SP_X0 if e else SP_X1) - 1); _store16_iz(a, 0x00, 0x01)   # (end e → slot 1 - e)
+        st_ptr(a, 0x42, SP_G + 2 * e)
+
+    # --- 7. (No swap: a side facing the eye projects right to left, so end 0 went to slot 1 and end 1 to slot 0;
+    #     the rare reversed one, edge-on, has no columns: the column test below rejects it.) ---
+    a.label("SD_COLS")                                      # (profiling)
+    # --- 8. Columns: those whose centre 16k+8 lies in [X0, X1), on screen; none → reject ---
+    a.ldw(0, SP_X0)
+    _load16_ir0(a, 0x08, 0x09)                             # X0
+    _load16_ir0(a, 0x0A, 0x0B)                             # X1
+    mov16(a, 0x26, 0x08); ld16(a, 0x1E, 16 * FI.W - 7); sub16(a, 0x26, 0x1E)
+    N.isneg(a, 0x26); a.jmp(fail, cc="NZ", neg=True)       # X0 >= 1529 → first centre right of the screen
+    mov16(a, 0x26, 0x0A); ld16(a, 0x1E, 9); sub16(a, 0x26, 0x1E)
+    N.isneg(a, 0x26); a.jmp(fail, cc="NZ")                 # X1 < 9 → last centre left of the screen
+    _x_to_col(a, 0x08, 0x09, 7, 0x08)                      # k_lo
+    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                     # k_hi
+    a.movrr(0x57, 0x0A); a.subrr(0x57, 0x08); a.jmp(fail, cc="C")   # k_hi < k_lo → between centres
+    a.movrr(0x48, 0x08); a.movrr(0x49, 0x0A); st_ptr(a, 0x48, SP_KC)   # (for DRAWSIDE, DRAWPORTAL, WALK)
+
+    # --- 9. No window span overlaps k_lo .. k_hi → nothing to draw: reject (before any Y) ---
+    a.label("SD_WIN")                                       # (profiling)
+    ld_ptr(a, 0x56, CW); set_ireg(a, 0, 0x56, 0x57); a.ldm(0x4C, 0x4C, ireg=0, bank1=True)   # n
+    hit, lp = L("swh"), L("swl")
+    a.label(lp)
+    a.ldm(0x4D, 0x4E, ireg=0, bank1=True); a.adw(0, WSPAN - 2)                 # lo, hi
+    sk = L("sws")
+    a.movrr0(0x1C, 0x4D); b1(a, 0x56, 0x49); a.subrr(0x56, 0x1C); a.jmp(sk, cc="C")   # k_hi < lo
+    a.movrr0(0x1C, 0x48); b1(a, 0x56, 0x4E); a.subrr(0x56, 0x1C); a.jmp(hit, cc="C", neg=True)   # hi >= k_lo
+    a.label(sk); a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
+    a.jmp(fail)
+    a.label(hit)
+
+    # --- 10. Each end's Y[4]: an unclipped end, each one EXP from LH; clipped, PROJY of SP_H ---
+    for e in (0, 1):
+        slow, done = L("ys"), L("yd")
+        ld_ptr(a, 0x42, SP_G + 2 * e)
+        a.label(f"SD_Y{e}")                                # (profiling: end e's Ys)
+        ld8(a, 0x56, SP_CL + e); a.an(0x56, 0xFF); a.jmp(slow, cc="NZ")
         a.ldw(1, SP_HTS + 4 * e); a.ldw(2, SP_Y0 + 8 * (1 - e) - 1)
         ydone = L("yd")
         for i in range(4):
@@ -614,12 +655,7 @@ def emit_side(a):
             _store16_iz(a, 0x00, 0x01)
             if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
         a.label(ydone); a.jmp(done)
-
-        a.label(slow); a.label(f"SD_C{e}")                 # (profiling: end e clipped)
-        a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
-        a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # $42,$43 = LFOC - lz
-        a.ldw(0, SP_CZ + 4 * e); _load16_ir0(a, 0x00, 0x01); a.cal("PROJX")
-        a.ldw(2, (SP_X0 if e else SP_X1) - 1); _store16_iz(a, 0x00, 0x01)
+        a.label(slow)
         a.ldw(1, SP_H + 8 * e)                             # 16 h (HPREP; clipped)
         a.ldw(2, SP_Y0 + 8 * (1 - e) - 1)
         ydone = L("yd")
@@ -637,22 +673,6 @@ def emit_side(a):
             if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
         a.label(ydone)
         a.label(done)
-
-    # --- 7. (No swap: a side facing the eye projects right to left, so end 0 went to slot 1 and end 1 to slot 0;
-    #     the rare reversed one, edge-on, has no columns: the column test below rejects it.) ---
-    a.label("SD_COLS")                                      # (profiling)
-    # --- 8. Columns: those whose centre 16k+8 lies in [X0, X1), on screen; none → reject ---
-    a.ldw(0, SP_X0)
-    _load16_ir0(a, 0x08, 0x09)                             # X0
-    _load16_ir0(a, 0x0A, 0x0B)                             # X1
-    mov16(a, 0x26, 0x08); ld16(a, 0x1E, 16 * FI.W - 7); sub16(a, 0x26, 0x1E)
-    N.isneg(a, 0x26); a.jmp(fail, cc="NZ", neg=True)       # X0 >= 1529 → first centre right of the screen
-    mov16(a, 0x26, 0x0A); ld16(a, 0x1E, 9); sub16(a, 0x26, 0x1E)
-    N.isneg(a, 0x26); a.jmp(fail, cc="NZ")                 # X1 < 9 → last centre left of the screen
-    _x_to_col(a, 0x08, 0x09, 7, 0x08)                      # k_lo
-    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                     # k_hi
-    a.movrr(0x57, 0x0A); a.subrr(0x57, 0x08); a.jmp(fail, cc="C")   # k_hi < k_lo → between centres
-    a.movrr(0x48, 0x08); a.movrr(0x49, 0x0A); st_ptr(a, 0x48, SP_KC)   # (for DRAWSIDE, DRAWPORTAL, WALK)
 
     # Visible — set carry
     a.stc()
