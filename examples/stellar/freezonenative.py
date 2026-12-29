@@ -60,8 +60,12 @@ ROWBIT = 0x0E80                         # 65 bytes: row → bit mask
 # RAM
 BM = 0x48                              # bitmap pages $48..$4F (8 bands × 96 bytes = 768)
 EB = 0x4000                             # edge buffer: 96 × 4 bytes (top_lo, top_hi, bot_lo, bot_hi)
-VCACHE = 0x4180                         # up to 96 × 4 bytes = 384 bytes (to ARENA)
-ARENA = 0x4300                          # windows: x0, x1, then per column (top, bot) byte pairs; + bounds
+VCACHE = 0x5E40                         # up to NVC × 4 bytes (past LH; $5FF0 on: the stack)
+NVC = 96
+ARENA = 0x4180                          # windows (spans, then any lines of their own)
+# a window: its spans' count n, then per span lo, hi (columns), its top and bottom lines' data pointers
+# (column c's value at pointer + 4 c); then any lines of its own (copied: the opening's)
+RCONST = 0xBD10                         # ROM: 96 × (0, 0, 255, 0): the root window's data (to $BE90)
 ARENA_END = 0x4800                      # end of window area (1280 bytes for ~5 depth levels)
 CW = 0x5A00                             # 2 bytes: current window pointer
 NW = 0x5A02                             # 2 bytes: next (child) window pointer
@@ -82,7 +86,6 @@ LH = 0x5E00                             # per height, 4 bytes: log2|E - 16 h| (2
 HTSN = 0x02FF                           # ROM: the number of heights
 SP_FF = 0x5A9B                          # 1 byte: the side's flags (SFACE byte 1)
 SP_FT = 0x5A9A                          # 1 byte: the side's facing type (4: tested in view space)
-FEB = 0x5A34                            # 2 bytes: FACE's edge buffer base (EB, EB2 or EB2 + 1)
 WCNT = 0x5A36                           # 1 byte: the side count ($75) across DRAWSIDE/DRAWPORTAL
 VXY = 0x0A00                            # ROM (data): per vertex, its x's and y's index among the distinct values
 XV, YV = 0x0B00, 0x0B80                 # ROM (data): the distinct vertex x, y (2 bytes each)
@@ -151,7 +154,8 @@ def load_level(pkl_path="/tmp/claude-0/e1/free.pkl"):
 
 def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
     zones, sd, rn, outside, fmt, zb, offs = load_level(pkl_path)
-    assert len(fmt["verts"]) <= (ARENA - VCACHE) // 4, "too many vertices for VCACHE"
+    assert len(fmt["verts"]) <= NVC, "too many vertices for VCACHE"
+    assert LH + 4 * len(fmt["hts"]) <= VCACHE, "too many heights for LH"
     chunks = []
     # SIN table: 1024 entries, each SIN[k] >> 7 (signed byte, ±128)
     sint = bytearray(v & 0xFF for v in byte_sin())       # (rounded: freezoneacc.py, 85 -> 65 pixels off the exact model)
@@ -227,7 +231,8 @@ def tog_tables():
     pgr = bytes(BM + (r >> 3) for r in range(65))
     rowpg = bytes(BM + (r >> 3) for r in range(65))
     rowbit = bytes(lcd[r & 7] if r < 64 else 0 for r in range(65))
-    return [(TPG, rows), (TBT, suf), (TBT + 0x80, pgr), (ROWPG, rowpg), (ROWBIT, rowbit)]
+    return [(TPG, rows), (TBT, suf), (TBT + 0x80, pgr), (ROWPG, rowpg), (ROWBIT, rowbit),
+            (RCONST, bytes([0, 0, 255, 0]) * FI.W)] + span_tables()
 
 
 # ================================================================ assembly
@@ -399,7 +404,7 @@ def _neg24(a):
 def emit_clear_vcache(a):
     """Clear vertex cache: set z_hi byte to $80 sentinel for every entry that fits before ARENA."""
     a.label("CLR_VC")
-    a.ld(0x57, (ARENA - VCACHE) // 4)                    # counter (bank-1): 96 entries
+    a.ld(0x57, NVC)                    # counter (bank-1): 96 entries
     a.ldw(2, VCACHE + 3 - 1)                             # IY = first z_hi - 1 (st_inc pre-increments)
     lp = L("cvc")
     a.label(lp)
@@ -414,7 +419,7 @@ def emit_clear_vcache(a):
     for base, n in ((XT, NXT), (YT, NYT)):                                       # XT, YT: valid = $80
         a.ld(0x50, 0x80); a.ldw(2, base + 6 - 1); a.ld(0x57, n)
         lp = L("cvt"); a.label(lp); a.st_inc(0x50, 2); a.adw(2, 7); a.sb(0x57, 1); a.jmp(lp, cc="NZ")
-    a.ld(0x50, 0x80); a.ldw(2, VX + 3 - 1); a.ld(0x57, (ARENA - VCACHE) // 4)   # VX: log z hi = $80
+    a.ld(0x50, 0x80); a.ldw(2, VX + 3 - 1); a.ld(0x57, NVC)   # VX: log z hi = $80
     lp = L("cvx"); a.label(lp)
     a.st_inc(0x50, 2); a.adw(2, 3)
     a.sb(0x57, 1); a.jmp(lp, cc="NZ")
@@ -967,120 +972,6 @@ def _x_to_col(a, x_lo, x_hi, offset, dst_b0):
     a.label(sk)
 
 
-def emit_face(a):
-    """FACE: draw a face from edge buffer EB within window CW.
-    Uses SP_X0, SP_X1 (16-bit) for column range.
-    Edge buffer: per column, 2 bytes each for top and bottom Y (byte values).
-    Window: x0, x1 (bytes), then per-column (top, bot) pairs."""
-    a.label("FACE")
-    # Compute column range from SP_X0, SP_X1
-    a.ldw(0, SP_X0)
-    a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(0x08, 0x48); a.movrr0(0x09, 0x49)
-    a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(0x0A, 0x48); a.movrr0(0x0B, 0x49)
-    _x_to_col(a, 0x08, 0x09, 7, 0x08)                        # col0 = (X0+7)>>4 → $08
-    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                       # col1 = (X1-9)>>4 → $0A
-
-    # Clamp to window
-    ld_ptr(a, 0x76, CW)
-    set_ireg(a, 0, 0x76, 0x77); a.ldm(0x44, 0x45, ireg=0, bank1=True)   # win x0, x1
-    # col0 = max(col0, win_x0)
-    a.movrr0(0x1C, 0x44); a.movrr(0x57, 0x08); a.subrr(0x57, 0x1C)
-    sk = L("fc0"); a.jmp(sk, cc="C", neg=True); a.movrr0(0x08, 0x44); a.label(sk)
-    # col1 = min(col1, win_x1 - 1)
-    b1(a, 0x57, 0x45); a.sb(0x57, 1)                         # $57(b1) = win_x1 - 1
-    a.movrr0(0x1C, 0x57)                                     # $1C(b0) = win_x1 - 1
-    a.movrr(0x56, 0x0A); a.subrr(0x56, 0x1C)                # col1 - (win_x1-1)
-    sk = L("fc1"); a.jmp(sk, cc="C"); a.movrr0(0x0A, 0x57); a.label(sk)
-
-    # col1 < col0 → nothing
-    a.movrr(0x57, 0x0A)                                      # $57(b1) = col1
-    a.subrr(0x57, 0x08)                                      # col1 - col0: carry = col1 < col0
-    a.jmp("FA_x", cc="C")                                    # empty → exit
-
-    # Save col0 → $74, col1 → $75 (bank-1)
-    a.movrr(0x74, 0x08); a.movrr(0x75, 0x0A)
-
-    # Set up I1 → window pairs at CW + 2 + 2*(col0 - win_x0)
-    # offset = 2 + 2*(col0 - win_x0)
-    a.movrr(0x56, 0x08); b1(a, 0x57, 0x44)                  # col0 → b1 $56, win_x0 → b1 $57
-    a.subrr(0x56, 0x1D)                                      # col0 - win_x0 (b1 leaves win_x0 in b0 $1D)
-    a.shl(0x56, 1)                                            # *2
-    a.movrr0(0x28, 0x56); a.ad(0x28, 2); a.ld0(0x29, 0)      # offset lo:hi in b0 $28:$29
-    # ptr = CW + offset
-    b1(a, 0x48, 0x76); b1(a, 0x49, 0x77)                    # CW in b1 $48:$49
-    a.addm(0x48, 0x28, 2)                                    # ptr += offset
-    set_ireg(a, 1, 0x48, 0x49)
-
-    # Set up I2 → edge buffer at EB + 4*col0
-    b1(a, 0x56, 0x74); a.ld(0x57, 0)                          # col0 (b1) lo:hi
-    a.shl16(0x56, 0x57, 2)                                    # *4 → $56:$57
-    a.movrr0(0x28, 0x56); a.movrr0(0x29, 0x57)              # offset in b0 $28:$29
-    ld_ptr(a, 0x48, FEB)                                      # EB, EB2 (lintel) or EB2 + 1 (step)
-    a.addm(0x48, 0x28, 2)
-    set_ireg(a, 2, 0x48, 0x49)
-
-    # Loop state: bank-0 $0D=1 (no span yet), $0E=prev lo row, $0F=prev hi row
-    a.ld0(0x0D, 1)
-    a.label("FA_l")
-    a.ldm(0x40, 0x43, ireg=2, bank1=True)                     # edge: top(2), bot(2)
-    a.ldm(0x46, 0x47, ireg=1, bank1=True)                     # window pair: top, bot
-
-    # lo = max(edge_top, win_top)
-    m1 = L("m1"); a.movrr0(0x1C, 0x46); b1(a, 0x56, 0x40)
-    a.subrr(0x56, 0x1C); a.jmp(m1, cc="C", neg=True); b1(a, 0x40, 0x46)  # carry=borrow → edge<win → update
-    a.label(m1)
-    # hi = min(edge_bot, win_bot)
-    m2 = L("m2"); a.movrr0(0x1C, 0x47); b1(a, 0x56, 0x42)
-    a.subrr(0x56, 0x1C); a.jmp(m2, cc="C"); b1(a, 0x42, 0x47)          # carry=borrow → edge<win → keep
-    a.label(m2)
-
-    # Convert to rows via TPG
-    a.ldw(0, TPG); a.movrr0(0x06, 0x40); a.ld_ro(0x40, 0x06, ireg=0)
-    a.movrr0(0x06, 0x42); a.ld_ro(0x42, 0x06, ireg=0)
-    # A wall ($0C = 1): the column's last wall is this one (run $04:$05, rows $40..$42), where the window is open
-    rc = L("frc")
-    a.an0(0x0C, 0xFF); a.jmp(rc, cc="NZ", neg=True)
-    a.movrr0(0x1C, 0x47); b1(a, 0x56, 0x46); a.subrr(0x56, 0x1C); a.jmp(rc, cc="C", neg=True)
-    b1(a, 0x56, 0x74); a.shl(0x56, 1); a.movrr0(0x38, 0x56)
-    a.ld(0x78, LRUN >> 8); a.st_io(0x04, 0, 0); a.st_io(0x05, 0, 1)
-    a.ld(0x78, LSPAN >> 8); a.movrr0(0x06, 0x40); a.st_io(0x06, 0, 0); a.movrr0(0x06, 0x42); a.st_io(0x06, 0, 1)
-    a.label(rc)
-
-    # Span vs previous → toggles
-    nx = L("fn")
-    a.movrr0(0x1C, 0x42); b1(a, 0x57, 0x40); a.subrr(0x57, 0x1C)
-    ne = L("fe"); a.jmp(ne, cc="C", neg=True)                      # carry clear = row_lo >= row_hi → empty
-    # Valid span: check if first
-    a.an0(0x0D, 0xFF); a.jmp(ne + "f", cc="NZ", neg=True)         # 0D == 0 → not first
-    a.movrr0(0x0E, 0x40); a.movrr0(0x0F, 0x40); a.ld0(0x0D, 0)   # first: prev = (lo, lo) → triggers bottom toggle
-    a.jmp(ne + "f")
-    a.label(ne)
-    # Empty span
-    a.an0(0x0D, 0xFF); a.jmp(nx, cc="NZ")                         # 0D != 0 → first empty, skip
-    a.movrr(0x40, 0x0E); a.movrr(0x42, 0x0E)                      # set span = (prev_lo, prev_lo) → may trigger toggle
-    a.label(ne + "f")
-    # Toggle where lo/hi differ from previous
-    for v, pv, sk in ((0x40, 0x0E, L("f1")), (0x42, 0x0F, L("f2"))):
-        # v is bank-1, pv is bank-0: compare
-        a.movrr(0x5A, pv)                                     # pv (b0) → $5A (b1)
-        b1(a, 0x5B, v)                                        # v (b1) → $5B (b1)
-        a.subrr(0x5B, pv)                                      # diff (pv is bank-0)
-        a.jmp(sk, cc="NZ", neg=True)                           # skip if same
-        # $5A = prev, $5B was diff, need: RT(min, max) of v and pv
-        b1(a, 0x5A, v); a.movrr(0x5B, pv); a.cal("RTR")
-        a.label(sk)
-    a.movrr0(0x0E, 0x40); a.movrr0(0x0F, 0x42)
-    a.label(nx)
-    a.sb(0x74, 0xFF)                                          # col0++
-    b1(a, 0x56, 0x75); a.movrr0(0x1D, 0x74); a.subrr(0x56, 0x1D)  # col1 - col0
-    a.jmp("FA_l", cc="C", neg=True)                            # no borrow: col0 <= col1 → loop (col1 inclusive)
-    # Close
-    a.an0(0x0D, 0xFF); a.jmp("FA_x", cc="NZ")
-    b1(a, 0x57, 0x74); a.sb(0x57, 96); a.jmp("FA_x", cc="C", neg=True)
-    a.movrr(0x5A, 0x0E); a.movrr(0x5B, 0x0F); a.cal("RTR")
-    a.label("FA_x"); a.rtn()
-
-
 def emit_div16(a):
     """EDIV: unsigned 16-bit / 8-bit floor divide.
     Input: bank-1 $4A:$4B = dividend (unsigned 16-bit), bank-0 $08 = divisor (> 0).
@@ -1339,20 +1230,19 @@ def emit_frame_start(a):
     for b in range(8):
         a.ldw(2, ((BM + b) << 8) - 1)
         for _ in range(12): a.stm(0x48, 0x4F, ireg=2, bank1=True)
-    # Arena window: x0=0, x1=96, then 96 pairs of (0, 255)
+    # The root window: the whole screen, its lines the constants 0 and 255 (RCONST)
     a.ldw(2, ARENA - 1)
-    a.ld(0x48, 0); a.ld(0x49, 96); a.stm(0x48, 0x49, ireg=2, bank1=True)
-    a.ld(0x48, 0); a.ld(0x49, 255)
-    for k in range(2, 8): b1(a, 0x48 + k, 0x48 + (k & 1))
-    for _ in range(24): a.stm(0x48, 0x4F, ireg=2, bank1=True)
+    a.ld(0x48, 1); a.ld(0x49, 0); a.ld(0x4A, FI.W - 1)
+    a.ld(0x4B, RCONST & 0xFF); a.ld(0x4C, RCONST >> 8); a.ld(0x4D, (RCONST + 2) & 0xFF); a.ld(0x4E, (RCONST + 2) >> 8)
+    a.stm(0x48, 0x4E, ireg=2, bank1=True)
     # LRUN: $FFFF (no wall) in every column
     a.ld(0x48, 0xFF)
     for k in range(1, 8): b1(a, 0x48 + k, 0x48)
     a.ldw(2, LRUN - 1)
     for _ in range(2 * FI.W // 8): a.stm(0x48, 0x4F, ireg=2, bank1=True)
-    # Set CW to ARENA, depth 0; AWPT = ARENA + 2 + 2*96 = ARENA + 194
+    # CW = the root window, depth 0; AWPT just past it
     a.ld(0x40, ARENA & 0xFF); a.ld(0x41, ARENA >> 8); st_ptr(a, 0x40, CW)
-    awpt_init = ARENA + 2 + 2 * 96
+    awpt_init = ARENA + 7
     a.ld(0x40, awpt_init & 0xFF); a.ld(0x41, awpt_init >> 8); st_ptr(a, 0x40, AWPT)
     a.rtn()
 
@@ -1433,17 +1323,9 @@ def emit_corner(a):
     b1(a, 0x74, 0x4D); a.cal("BT"); a.sb(0x74, 0xFF); a.cal("BT")
     a.rtn()
 
-    a.label("CREASE")
-    ld_ptr(a, 0x48, CW); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x44, 0x45, ireg=0, bank1=True)   # win x0, x1
-    b1(a, 0x4D, 0x74); _umax(a, 0x4D, 0x44)                # c0
-    b1(a, 0x4F, 0x45); a.sb(0x4F, 1); _umin(a, 0x4F, 0x75) # c1
-    go = L("cg"); a.movrr0(0x1C, 0x4D); b1(a, 0x56, 0x4F); a.subrr(0x56, 0x1C); a.jmp(go, cc="C", neg=True); a.rtn()
-    a.label(go)
-    b1(a, 0x4C, 0x56); a.movrr0(0x1C, 0x4C); a.ad(0x1C, 1); a.movrr(0x4C, 0x1C)   # count
-    b1(a, 0x56, 0x4D); a.movrr0(0x1D, 0x44); a.subrr(0x56, 0x1D); a.shl(0x56, 1)
-    a.movrr0(0x28, 0x56); a.ad(0x28, 2); a.ld0(0x29, 0)
-    ld_ptr(a, 0x48, CW); a.addm(0x48, 0x28, 2); b1(a, 0x6C, 0x48); b1(a, 0x6D, 0x49)   # window pairs from c0
-    b1(a, 0x74, 0x4D)
+    a.label("CREASE")                                      # columns $74 .. $75; the window's top, bottom at $74:
+    b1(a, 0x4D, 0x74)                                      # bank-1 $64:$65, $66:$67 (data pointers, stride 4)
+    b1(a, 0x4C, 0x75); a.movrr0(0x1C, 0x74); a.subrr(0x4C, 0x1C); a.sb(0x4C, 0xFF)   # count
     _col_ptr(a, EB, 0x48); set_ireg(a, 1, 0x48, 0x49)
     _col_ptr(a, EB2, 0x48); set_ireg(a, 2, 0x48, 0x49)
     ld8(a, 0x4E, SP_RUN)                                   # an opening's fold bits
@@ -1451,8 +1333,9 @@ def emit_corner(a):
     a.label(lp)
     a.ldm(0x40, 0x43, ireg=1, bank1=True)                  # yc, hi, yf, hi
     a.ldm(0x48, 0x4B, ireg=2, bank1=True)                  # ybc, hi, ybf, hi
-    set_ireg(a, 0, 0x6C, 0x6D); a.ldm(0x46, 0x47, ireg=0, bank1=True)   # top, bot
-    a.movrr(0x6C, 0x38); b1(a, 0x6D, 0x78)
+    set_ireg(a, 0, 0x64, 0x65); a.ldm(0x58, 0x5B, ireg=0, bank1=True); a.movrr(0x64, 0x38); b1(a, 0x65, 0x78)   # top
+    set_ireg(a, 0, 0x66, 0x67); a.ldm(0x5C, 0x5F, ireg=0, bank1=True); a.movrr(0x66, 0x38); b1(a, 0x67, 0x78)   # bot
+    b1(a, 0x46, 0x58); b1(a, 0x47, 0x5C)
     b1(a, 0x56, 0x4D); a.an(0x56, 1); a.jmp(nx, cc="NZ")   # odd column: none
     YC, YF, YBC, YBF = 0x40, 0x42, 0x48, 0x4A
     def gt(x, y, no):                                      # x > y else → no
@@ -1632,48 +1515,19 @@ def emit_edgey(a):
     a.jmp("EDGE")
 
 
-def _face(a, base, wall=False):
-    a.ld(0x48, base & 0xFF); a.ld(0x49, base >> 8); st_ptr(a, 0x48, FEB)
-    if wall:
-        ld_ptr(a, 0x48, SP_RUN); a.movrr0(0x04, 0x48); a.movrr0(0x05, 0x49); a.ld0(0x0C, 1)
-    else: a.ld0(0x0C, 0)
-    a.cal("FACE")
-
-
-def emit_lstep(a):
-    """LSTEP: a line stepped column by column, drawn as the bitmap holds it (column-to-column differences): at
-    each column its row changes from the last, the rows between are toggled (RTR) — half of a face over a piece
-    (freezonespan.py's face(), diff=True). EDGE's Bresenham state and step: bank-1 $62:$63 y, $60:$61 f;
-    bank-0 $02:$03 q, $00:$01 2r, $08:$09 2 dc. Bank-1 $74 the column (advanced), $6C the steps, $6D the last
-    row (in and out). Row of y: TPG of y clamped to 0..255. Leaves the state at the last column."""
-    a.label("LSTEP")
-    done, lp, sk, same = L("lsd"), L("lsl"), L("lss"), L("lsm")
-    a.an(0x6C, 0xFF); a.jmp(done, cc="NZ", neg=True)
-    a.label(lp)
-    a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2)              # y += q, f += 2r
-    a.tsbm(0x60, 0x08, 2); a.jmp(sk, cc="C")                   # f < 2 dc: no step
-    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(sk, cc="C"); a.sb(0x63, 0xFF)   # f -= 2 dc, y += 1
-    a.label(sk)
-    a.sb(0x74, 0xFF)                                           # the next column
-    cl, ng = L("lsc"), L("lsn")                                # y clamped to a byte → $56
-    b1(a, 0x56, 0x62); b1(a, 0x57, 0x63); a.an(0x57, 0xFF); a.jmp(cl, cc="NZ", neg=True)
-    a.bit_i(0x63, 0x80); a.jmp(ng, cc="NZ", neg=True)
-    a.ld(0x56, 0xFF); a.jmp(cl)                                # below the screen
-    a.label(ng); a.ld(0x56, 0)                                 # above
-    a.label(cl)
-    a.ldw(0, TPG); a.movrr0(0x06, 0x56); a.ld_ro(0x5B, 0x06, ireg=0)   # its row
-    a.movrr0(0x1C, 0x6D); b1(a, 0x57, 0x5B); a.subrr(0x57, 0x1C); a.jmp(same, cc="NZ", neg=True)
-    b1(a, 0x5A, 0x6D); b1(a, 0x6D, 0x5B); a.cal("RTR")         # toggle the rows between
-    a.label(same)
-    a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
-    a.label(done); a.rtn()
+def _lines(a, far):
+    """LP[2..5] = yf, yc (EB), ybf, ybc (far: EB2, else EB: the own lines)."""
+    fb = EB2 if far else EB
+    for k, adr in enumerate((EB + 2, EB, fb + 2, fb)):
+        a.ld(0x48 + 2 * k, adr & 0xFF); a.ld(0x49 + 2 * k, adr >> 8)
+    a.ldw(0, LP + 4 - 1); a.stm(0x48, 0x4F, ireg=0, bank1=True)
 
 
 def emit_draw_side(a):
-    """DRAWSIDE: given SIDE has filled SP_*, draw the wall face (ceiling Y[1] to floor Y[0]).
-    DRAWPORTAL: an opening's lintel face (own ceiling to the far ceiling, above the own floor) and step face
-    (the far floor, below the own ceiling, to the own floor); leaves EB2 per column as
-    (L top, S top, L bot, S bot) for the child window (OPEN)."""
+    """DRAWSIDE: given SIDE has filled SP_*, the wall: its lines yc (EB) and yf (EB + 2), drawn within the
+    window's spans (SPANS). DRAWPORTAL: an opening's lines (yc, yf; ybc, ybf in EB2 unless F_SAME), its lintel
+    and step faces drawn and its creases flipped within the window's spans, the child window's spans found
+    (SPANS: CHN, CHS)."""
     a.label("DRAWSIDE")
     ds_skip = L("dsk")
     _side_cols(a, ds_skip)
@@ -1682,53 +1536,385 @@ def emit_draw_side(a):
     _edge(a, 1, EB)                                           # top: own ceiling
     _edge(a, 0, EB + 2)                                       # bottom: own floor
     ld_ptr(a, SN_REG, SVSC)                                   # SN, CS back
-    _face(a, EB, wall=True)
+    _lines(a, False); a.ld(0x48, 0); st8(a, 0x48, SMODE)
+    ld_ptr(a, 0x48, SP_RUN); a.movrr0(0x04, 0x48); a.movrr0(0x05, 0x49)
+    a.cal("SPANS")
     a.label(ds_skip); a.rtn()
 
     a.label("DRAWPORTAL")
     dp_skip = L("dpk")
     _side_cols(a, dp_skip)
     st_ptr(a, SN_REG, SVSC)
-    def flag(m, no):                                          # flags & m == 0 → no
-        ld8(a, 0x56, SP_FF); a.an(0x56, m); a.jmp(no, cc="NZ", neg=True)
-    same, e4, e2 = L("dsm"), L("de4"), L("de2")
-    flag(F_SAME, e4)
-    a.cal("ECOLS2"); _edge(a, 1, EB); _edge(a, 0, EB + 2); a.jmp(e2)   # equal heights: own lines only
+    same, e4 = L("dsm"), L("de4")
+    ld8(a, 0x56, SP_FF); a.an(0x56, F_SAME); a.jmp(e4, cc="NZ", neg=True)
+    a.cal("ECOLS2"); _edge(a, 1, EB); _edge(a, 0, EB + 2)   # equal heights: own lines only
+    ld_ptr(a, SN_REG, SVSC)
+    _lines(a, False); a.ld(0x48, 2); st8(a, 0x48, SMODE); a.jmp("SPANS")
     a.label(e4)
     a.cal("ECOLS4")
     _edge(a, 1, EB)                                           # yc
     _edge(a, 0, EB + 2)                                       # yf
     _edge(a, 3, EB2)                                          # ybc
     _edge(a, 2, EB2 + 2)                                      # ybf
-    a.label(e2)
     ld_ptr(a, SN_REG, SVSC)
-    nc = L("dnc"); flag(F_LINTEL | F_STEP | F_CREASE, nc)     # nothing to crease
-    b1(a, 0x6E, 0x74); b1(a, 0x6F, 0x75); a.cal("CREASE"); b1(a, 0x74, 0x6E); b1(a, 0x75, 0x6F)
+    _lines(a, True); a.ld(0x48, 1); st8(a, 0x48, SMODE); a.jmp("SPANS")
+    a.label(dp_skip)
+    a.ld(0x48, 0); st8(a, 0x48, CHN); a.rtn()
+
+
+# ================================================================ spans
+# A window is a list of spans: n, then per span lo, hi (its columns, inclusive), the data pointers of its top
+# line and its bottom line (column c's value at pointer + 4 c: a line as EDGE writes it, or RCONST's
+# constants); then any lines of its own. A side is cut, within each window span, into pieces over which every
+# comparison between its lines and the span's (the 3-state <, =, >) is the same, so each face's top and bottom
+# are one line throughout a piece: drawn by stepping those two lines (DRAWF). A pair of lines whose order the
+# two ends settle (apart by 2 or more at both, the same way; or one of them constant over the stretch: lines
+# are monotone) is never looked at again; any other pair is scanned column by column for where its order
+# changes (SCAN). The child window is the open pieces, merged where they share their lines.
+LP = 0x4860                             # 6 × 2 bytes: line pointers T, B (the span's), yf, yc, ybf, ybc
+VAL = 0x486C                            # 6 bytes: the lines' values at a column (VALS)
+VLO, VHI = 0x4872, 0x4878               # 6 bytes each: at the stretch's first and last columns
+SPN = 0x487E                            # 1 byte: the number of splits (SPV: columns where a piece starts)
+SMODE = 0x487F                          # 1 byte: 0 a wall, 1 an opening, 2 an opening whose far lines are its own
+SLO, SHI = 0x4880, 0x4881               # the stretch: a window span's columns within the side's
+SPCUR = 0x4882                          # 2 bytes: the next window span
+SPCNT = 0x4884                          # 1 byte: window spans left
+PCA, PCB = 0x4885, 0x4886               # a piece's columns
+PTP = 0x4887                            # 2 bytes: the pair table's next pair
+SVT = 0x4889                            # 1 byte: the next piece's first column
+CHW = 0x488A                            # 2 bytes: the child window (MKWIN)
+SPV = 0x4890                            # up to SPMAX split columns (unsorted)
+SPMAX = 48
+CHN = 0x4960                            # the child's spans: count, then 7 bytes each: lo, hi, top, bottom
+CHS = 0x4961                            # pointers, own (bit 0 top, bit 1 bottom: the opening's own line)
+CHMAX = 22
+DBG = False                             # (debugging: overflow flags at $48F0..)
+assert (SPV & 0xFF) + SPMAX <= 0x100 and (CHS & 0xFF) + 7 * CHMAX <= 0x100
+# ROM tables (data, below $1800): pair lists, $FF-ended; line lists for SELMAX/SELMIN
+PL4 = 0x0200                            # 0 T, 1 B, 2 yf, 3 yc, 4 ybf, 5 ybc
+PL6 = 0x0210
+SL_T, SL_B, SL_LB, SL_ST, SL_CT, SL_CB = 0x0230, 0x0234, 0x0238, 0x023C, 0x0240, 0x0244
+
+
+def span_tables():
+    pl4 = [(0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+    pl6 = [(i, j) for i in range(6) for j in range(i + 1, 6) if (i, j) != (0, 1)]
+    out = [(PL4, bytes(sum(pl4, ())) + b"\xFF"), (PL6, bytes(sum(pl6, ())) + b"\xFF")]
+    for adr, l in ((SL_T, [0, 3]), (SL_B, [1, 2]), (SL_LB, [1, 5, 2]), (SL_ST, [0, 4, 3]), (SL_CT, [0, 3, 5]),
+                   (SL_CB, [1, 2, 4])):
+        out.append((adr, bytes(l) + b"\xFF"))
+    return out
+
+
+def _x4(a, col_b1):
+    """Bank-0 $28:$29 = 4 × bank-1 col. Uses $56, $57."""
+    b1(a, 0x56, col_b1); a.ld(0x57, 0); a.shl16(0x56, 0x57, 2); a.movrr0(0x28, 0x56); a.movrr0(0x29, 0x57)
+
+
+def _state(a, x, y, dst):
+    """Bank-1 dst = 0 (x = y), 1 (x < y), 2 (x > y); x, y bank-1."""
+    lt, eq, dn = L("s<"), L("s="), L("sd")
+    b1(a, 0x56, x); a.movrr0(0x1C, y); a.subrr(0x56, 0x1C)
+    a.jmp(lt, cc="C"); a.jmp(eq, cc="NZ", neg=True)
+    a.ld(dst, 2); a.jmp(dn)
+    a.label(lt); a.ld(dst, 1); a.jmp(dn)
+    a.label(eq); a.ld(dst, 0)
+    a.label(dn)
+
+
+def _keep_i0(a, dst_b1, adr):
+    """RAM adr (2 bytes) = I0 (a stream's position)."""
+    a.movrr(dst_b1, 0x38); b1(a, dst_b1 + 1, 0x78); st_ptr(a, dst_b1, adr)
+
+
+def emit_drawf(a, name, draw, wall):
+    """A face over columns $74 .. $74 + $4C - 1 between two lines (data pointers: top bank-1 $64:$65, bottom
+    $66:$67), as the bitmap holds it: its rows at the first column; then wherever a line's row changes, the rows
+    between; past the last, its rows again. wall: the columns' last wall is this one (run b0 $04:$05, LRUN,
+    LSPAN); draw = False: that only (the face is empty)."""
+    a.label(name)
+    _x4(a, 0x74)
+    b1(a, 0x48, 0x64); b1(a, 0x49, 0x65); a.addm(0x48, 0x28, 2); set_ireg(a, 1, 0x48, 0x49)
+    b1(a, 0x48, 0x66); b1(a, 0x49, 0x67); a.addm(0x48, 0x28, 2); set_ireg(a, 2, 0x48, 0x49)
+    def rows(t, b):
+        a.ldm(0x40, 0x43, ireg=1, bank1=True); a.ldm(0x44, 0x47, ireg=2, bank1=True)
+        a.ldw(0, TPG); a.movrr0(0x06, 0x40); a.ld_ro(t, 0x06, ireg=0); a.movrr0(0x06, 0x44); a.ld_ro(b, 0x06, ireg=0)
+    def lw():
+        if not wall: return
+        b1(a, 0x56, 0x74); a.shl(0x56, 1); a.movrr0(0x38, 0x56)
+        a.ld(0x78, LRUN >> 8); a.st_io(0x04, 0, 0); a.st_io(0x05, 0, 1)
+        a.ld(0x78, LSPAN >> 8); a.movrr0(0x06, 0x4D); a.st_io(0x06, 0, 0); a.movrr0(0x06, 0x4E); a.st_io(0x06, 0, 1)
+    rows(0x4D, 0x4E)                                           # rt $4D, rb $4E
+    if draw: b1(a, 0x5A, 0x4D); b1(a, 0x5B, 0x4E); a.cal("RTR")
+    lw()
+    lp, end = L("dfl"), L("dfe")
+    a.label(lp)
+    a.sb(0x4C, 1); a.jmp(end, cc="NZ", neg=True)
+    a.sb(0x74, 0xFF)
+    rows(0x4F, 0x4B)
+    if draw:
+        for old, new in ((0x4D, 0x4F), (0x4E, 0x4B)):
+            sk = L("dfs")
+            a.movrr0(0x1C, new); b1(a, 0x56, old); a.subrr(0x56, 0x1C); a.jmp(sk, cc="NZ", neg=True)
+            b1(a, 0x5A, old); b1(a, 0x5B, new); a.cal("RTR")
+            a.label(sk)
+    b1(a, 0x4D, 0x4F); b1(a, 0x4E, 0x4B)
+    lw()
+    a.jmp(lp)
+    a.label(end)
+    if draw:
+        a.sb(0x74, 0xFF); b1(a, 0x56, 0x74); a.sb(0x56, FI.W); a.jmp("RT_x", cc="C", neg=True)   # (past the screen)
+        b1(a, 0x5A, 0x4D); b1(a, 0x5B, 0x4E); a.jmp("RTR")
+    a.rtn()
+
+
+def emit_spans(a, hi, seg_draw, seg_piece, seg5):
+    """VALS, PAIRT/SCAN, NEXTSPLIT, SELMAX/SELMIN, LPTR, the DRAWF loops, PIECE, CHADD, SPANS, MKWIN."""
+    # --- VALS: the 6 lines' values at column bank-1 $4F → VAL (VALSL → VLO, VALSH → VHI)
+    for nm, dst in (("VALSL", VLO), ("VALSH", VHI), ("VALS", VAL)):
+        a.label(nm); a.ldw(2, dst - 1)
+        if nm != "VALS": a.jmp("VALS_c")
+    a.label("VALS_c")
+    _x4(a, 0x4F)
+    a.ldw(1, LP)
+    for _ in range(6):
+        a.ldm(0x48, 0x49, ireg=1, bank1=True); a.addm(0x48, 0x28, 2); set_ireg(a, 0, 0x48, 0x49)
+        a.ldm(0x4A, 0x4A, ireg=0, bank1=True); a.stm(0x4A, 0x4A, ireg=2, bank1=True)
+    a.rtn()
+
+    # --- PAIRT: lines b0 $06, $07 over SLO..SHI: settled by the ends, or SCAN
+    a.label("PAIRT")
+    a.ldw(0, VLO); a.ld_ro(0x48, 0x06, ireg=0); a.ld_ro(0x49, 0x07, ireg=0)
+    a.ldw(0, VHI); a.ld_ro(0x4A, 0x06, ireg=0); a.ld_ro(0x4B, 0x07, ireg=0)
+    cst, tryb, fail = L("ptc"), L("ptb"), L("ptf")
+    for lo_, hi_ in ((0x48, 0x4A), (0x49, 0x4B)):              # either constant over the stretch (monotone)
+        b1(a, 0x56, lo_); a.movrr0(0x1C, hi_); a.subrr(0x56, 0x1C); a.jmp(cst, cc="NZ", neg=True)
+    def apart(x, y, no):                                       # x >= y + 2
+        b1(a, 0x56, x); a.movrr0(0x1C, y); a.subrr(0x56, 0x1C); a.jmp(no, cc="C"); a.sb(0x56, 2); a.jmp(no, cc="C")
+    apart(0x48, 0x49, tryb); apart(0x4A, 0x4B, fail); a.rtn()
+    a.label(tryb); apart(0x49, 0x48, fail); apart(0x4B, 0x4A, fail); a.rtn()
+    a.label(cst)
+    _state(a, 0x48, 0x49, 0x57); _state(a, 0x4A, 0x4B, 0x58)
+    a.movrr0(0x1C, 0x58); b1(a, 0x56, 0x57); a.subrr(0x56, 0x1C); a.jmp(fail, cc="NZ"); a.rtn()
+    a.label(fail)
+    # --- SCAN: lines b0 $06, $07 column by column over SLO..SHI: a split wherever their 3-state changes
+    a.label("SCAN")
+    for k, (r, dst) in enumerate(((0x06, 0x48), (0x07, 0x50))):
+        a.movrr(0x56, r); a.shl(0x56, 1); a.movrr0(0x1E, 0x56); a.movrr0(0x1F, 0x56); a.ad(0x1F, 1)
+        a.ldw(0, LP); a.ld_ro(dst, 0x1E, ireg=0); a.ld_ro(dst + 1, 0x1F, ireg=0)
+    ld8(a, 0x4D, SLO); ld8(a, 0x4C, SHI)
+    _x4(a, 0x4D); a.addm(0x48, 0x28, 2); a.addm(0x50, 0x28, 2)
+    set_ireg(a, 1, 0x48, 0x49); set_ireg(a, 2, 0x50, 0x51)
+    a.movrr0(0x1C, 0x4D); a.subrr(0x4C, 0x1C)                  # columns after the first
+    a.ldm(0x40, 0x43, ireg=1, bank1=True); a.ldm(0x44, 0x47, ireg=2, bank1=True)
+    _state(a, 0x40, 0x44, 0x4E)
+    lp, nx, dn = L("scl"), L("scn"), L("scd")
+    a.label(lp)
+    a.an(0x4C, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+    a.sb(0x4C, 1); a.sb(0x4D, 0xFF)
+    a.ldm(0x40, 0x43, ireg=1, bank1=True); a.ldm(0x44, 0x47, ireg=2, bank1=True)
+    _state(a, 0x40, 0x44, 0x4F)
+    a.movrr0(0x1C, 0x4F); b1(a, 0x56, 0x4E); a.subrr(0x56, 0x1C); a.jmp(lp, cc="NZ", neg=True)
+    b1(a, 0x4E, 0x4F)
+    ld8(a, 0x58, SPN); b1(a, 0x56, 0x58); a.sb(0x56, SPMAX); fl = L("scf"); a.jmp(fl, cc="C")
+    if DBG: a.ld(0x56, 1); st8(a, 0x56, 0x48F2)
+    a.jmp(lp); a.label(fl)
+    a.ld(0x59, (SPV - 1) & 0xFF); a.movrr0(0x1C, 0x58); a.addrr(0x59, 0x1C)
+    a.movrr0(0x38, 0x59); a.ld(0x78, SPV >> 8); a.st_inc(0x4D, 0)
+    a.sb(0x58, 0xFF); st8(a, 0x58, SPN)
+    a.jmp(lp)
+    a.label(dn); a.rtn()
+
+    # --- NEXTSPLIT: bank-1 $4D = the least split > $4C, else SHI + 1
+    a.label("NEXTSPLIT")
+    ld8(a, 0x4D, SHI); a.sb(0x4D, 0xFF)
+    ld8(a, 0x4E, SPN); a.an(0x4E, 0xFF); a.jmp("NS_x", cc="NZ", neg=True)
+    a.ldw(0, SPV)
+    lp, sk = L("nsl"), L("nss")
+    a.label(lp)
+    a.ldm(0x4F, 0x4F, ireg=0, bank1=True)
+    b1(a, 0x56, 0x4C); a.movrr0(0x1C, 0x4F); a.subrr(0x56, 0x1C); a.jmp(sk, cc="C", neg=True)   # > $4C
+    b1(a, 0x56, 0x4F); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(sk, cc="C", neg=True)   # < $4D
+    b1(a, 0x4D, 0x4F)
+    a.label(sk); a.sb(0x4E, 1); a.jmp(lp, cc="NZ")
+    a.label("NS_x"); a.rtn()
+
+    # --- SELMAX / SELMIN: of the lines listed at I1 ($FF-ended), by VAL: index $5C, value $5D (ties: the first)
+    for nm, cc in (("SELMAX", True), ("SELMIN", False)):
+        a.label(nm)
+        a.ldm(0x5C, 0x5C, ireg=1, bank1=True); a.movrr0(0x06, 0x5C); a.ldw(0, VAL); a.ld_ro(0x5D, 0x06, ireg=0)
+        lp, sk, dn = L("sel"), L("ses"), L("sed")
+        a.label(lp)
+        a.ldm(0x5E, 0x5E, ireg=1, bank1=True); b1(a, 0x56, 0x5E); a.xr(0x56, 0xFF); a.jmp(dn, cc="NZ", neg=True)
+        a.movrr0(0x06, 0x5E); a.ld_ro(0x5F, 0x06, ireg=0)
+        if cc: b1(a, 0x56, 0x5D); a.movrr0(0x1C, 0x5F)        # best < new → new
+        else: b1(a, 0x56, 0x5F); a.movrr0(0x1C, 0x5D)         # new < best → new
+        a.subrr(0x56, 0x1C); a.jmp(sk, cc="C", neg=True)
+        b1(a, 0x5C, 0x5E); b1(a, 0x5D, 0x5F)
+        a.label(sk); a.jmp(lp)
+        a.label(dn); a.rtn()
+    # --- LPTR: bank-1 $48:$49 = line $5C's pointer
+    a.label("LPTR")
+    b1(a, 0x56, 0x5C); a.shl(0x56, 1); a.movrr0(0x06, 0x56); a.movrr0(0x07, 0x56); a.ad(0x07, 1)
+    a.ldw(0, LP); a.ld_ro(0x48, 0x06, ireg=0); a.ld_ro(0x49, 0x07, ireg=0); a.rtn()
+
+    d = seg_draw or a
+    emit_drawf(a, "DRAWFW", True, True); emit_drawf(seg5, "DRAWFE", False, True); emit_drawf(d, "DRAWF", True, False)
+    a = seg_piece or a
+
+    # --- PIECE: columns PCA .. PCB of the stretch
+    a.label("PIECE")
+    ld8(a, 0x4F, PCA); a.cal("VALS")
+    def sel(tl, bl):                                           # top: $64:$65, $6A (value), $6B (line); bottom: $66:$67, $5D, $5C
+        a.ldw(1, tl); a.cal("SELMAX"); a.cal("LPTR"); b1(a, 0x64, 0x48); b1(a, 0x65, 0x49); b1(a, 0x6A, 0x5D); b1(a, 0x6B, 0x5C)
+        a.ldw(1, bl); a.cal("SELMIN"); a.cal("LPTR"); b1(a, 0x66, 0x48); b1(a, 0x67, 0x49)
+    def cols():                                                # $74 = PCA, $4C = PCB - PCA + 1
+        ld8(a, 0x74, PCA); ld8(a, 0x4C, PCB); a.movrr0(0x1C, 0x74); a.subrr(0x4C, 0x1C); a.sb(0x4C, 0xFF)
+    def nonempty(no):                                          # bottom > top
+        b1(a, 0x56, 0x6A); a.movrr0(0x1C, 0x5D); a.subrr(0x56, 0x1C); a.jmp(no, cc="C", neg=True)
+    op = L("pco")
+    ld8(a, 0x56, SMODE); a.an(0x56, 0xFF); a.jmp(op, cc="NZ")
+    sel(SL_T, SL_B); cols()
+    dw = L("pcw"); nonempty(dw); a.jmp("DRAWFW")
+    a.label(dw); a.jmp("DRAWFE")
+    a.label(op)
+    for flag_, tl, bl in ((F_LINTEL, SL_T, SL_LB), (F_STEP, SL_ST, SL_B)):
+        no = L("pcf")
+        ld8(a, 0x56, SP_FF); a.an(0x56, flag_); a.jmp(no, cc="NZ", neg=True)
+        sel(tl, bl); nonempty(no); cols(); a.cal("DRAWF")
+        a.label(no)
+    sel(SL_CT, SL_CB); nonempty("PC_x")
+    # --- CHADD: the child gets columns PCA .. PCB, top $64:$65 (line $6B), bottom $66:$67 (line $5C)
+    a.ld(0x4A, 0)                                              # own: line >= 2
+    for bit, r in ((1, 0x6B), (2, 0x5C)):
+        sk = L("cho"); b1(a, 0x56, r); a.sb(0x56, 2); a.jmp(sk, cc="C"); a.ld(0x56, bit); a.movrr0(0x1C, 0x56); a.orrr(0x4A, 0x1C); a.label(sk)
+    ld8(a, 0x4F, CHN); ld8(a, 0x40, PCA); ld8(a, 0x41, PCB)
+    new = L("chn")
+    a.an(0x4F, 0xFF); a.jmp(new, cc="NZ", neg=True)
+    b1(a, 0x4E, 0x4F); a.shl(0x4E, 3); a.movrr0(0x1C, 0x4F); a.subrr(0x4E, 0x1C)   # 7 n
+    a.movrr0(0x1C, 0x4E); a.ld(0x58, (CHS - 7) & 0xFF); a.addrr(0x58, 0x1C)       # the last span
+    a.movrr0(0x38, 0x58); a.ld(0x78, CHS >> 8); a.ldm(0x50, 0x55, ireg=0, bank1=True)
+    b1(a, 0x56, 0x51); a.sb(0x56, 0xFF); a.movrr0(0x1C, 0x40); a.subrr(0x56, 0x1C); a.jmp(new, cc="NZ")   # hi + 1 = PCA
+    for x, y in ((0x52, 0x64), (0x53, 0x65), (0x54, 0x66), (0x55, 0x67)):
+        a.movrr0(0x1C, y); b1(a, 0x56, x); a.subrr(0x56, 0x1C); a.jmp(new, cc="NZ")
+    a.movrr0(0x38, 0x58); a.ld(0x78, CHS >> 8); a.movrr0(0x06, 0x41); a.st_io(0x06, 0, 1)   # merged: hi = PCB
+    a.rtn()
+    a.label(new)
+    fl = L("chf"); b1(a, 0x56, 0x4F); a.sb(0x56, CHMAX); a.jmp(fl, cc="C")
+    if DBG: a.ld(0x56, 1); st8(a, 0x56, 0x48F1)
+    a.rtn(); a.label(fl)
+    b1(a, 0x4E, 0x4F); a.shl(0x4E, 3); a.movrr0(0x1C, 0x4F); a.subrr(0x4E, 0x1C)
+    a.movrr0(0x1C, 0x4E); a.ld(0x58, (CHS - 1) & 0xFF); a.addrr(0x58, 0x1C)
+    a.movrr0(0x38, 0x58); a.ld(0x78, CHS >> 8)
+    b1(a, 0x42, 0x64); b1(a, 0x43, 0x65); b1(a, 0x44, 0x66); b1(a, 0x45, 0x67); b1(a, 0x46, 0x4A)
+    a.stm(0x40, 0x46, ireg=0, bank1=True)
+    a.sb(0x4F, 0xFF); st8(a, 0x4F, CHN)
+    a.label("PC_x"); a.rtn()
+
+    # --- SPANS: the side (lines LP[2..5], mode SMODE, columns SP_KC) within every span of the window CW
+    a.label("SPANS")
+    a.ld(0x48, 0); st8(a, 0x48, CHN)
+    ld_ptr(a, 0x48, CW); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x4A, 0x4A, ireg=0, bank1=True)
+    _keep_i0(a, 0x48, SPCUR); st8(a, 0x4A, SPCNT)
+    sl, dn = L("spl"), L("spd")
+    a.label(sl)
+    ld8(a, 0x56, SPCNT); a.an(0x56, 0xFF); a.jmp(dn, cc="NZ", neg=True); a.sb(0x56, 1); st8(a, 0x56, SPCNT)
+    ld_ptr(a, 0x48, SPCUR); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x40, 0x45, ireg=0, bank1=True)
+    _keep_i0(a, 0x48, SPCUR)
+    ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
+    a.movrr0(0x1C, 0x40); b1(a, 0x56, 0x41); a.subrr(0x56, 0x1C); a.jmp(sl, cc="C")   # hi < lo: none
+    st8(a, 0x40, SLO); st8(a, 0x41, SHI)
+    a.ldw(0, LP - 1); a.stm(0x42, 0x45, ireg=0, bank1=True)    # T, B
+    nc = L("spc")                                              # an opening's creases, in this span
+    ld8(a, 0x56, SMODE); a.an(0x56, 0xFF); a.jmp(nc, cc="NZ", neg=True)
+    ld8(a, 0x56, SP_FF); a.an(0x56, F_LINTEL | F_STEP | F_CREASE); a.jmp(nc, cc="NZ", neg=True)
+    _x4(a, 0x40)
+    for p, r in ((LP, 0x64), (LP + 2, 0x66)):
+        ld_ptr(a, 0x48, p); a.addm(0x48, 0x28, 2); b1(a, r, 0x48); b1(a, r + 1, 0x49)
+    ld8(a, 0x74, SLO); ld8(a, 0x75, SHI); a.cal("CREASE")
     a.label(nc)
-    # Per column: EB (yc, -, yf, -), EB2 (ybc, -, ybf, -) → EB2 (L top, S top, L bot, S bot):
-    #   L = (yc, min(ybc, yf)), S = (max(ybf, yc), yf)
-    ld8(a, 0x4E, SP_FF)                                       # (before I0 becomes a stream)
-    _col_ptr(a, EB, 0x48); set_ireg(a, 0, 0x48, 0x49)
-    _col_ptr(a, EB2, 0x48)
-    sm = L("dsf"); a.an(0x4E, F_SAME); a.jmp(sm, cc="NZ", neg=True)
-    a.sb(0x49, (EB2 - EB) >> 8); a.label(sm)                  # far lines: EB2 (F_SAME: EB, the own lines)
-    set_ireg(a, 1, 0x48, 0x49)
-    _col_ptr(a, EB2 - 1, 0x48); set_ireg(a, 2, 0x48, 0x49)
-    b1(a, 0x4C, 0x75); a.movrr0(0x1D, 0x74); a.subrr(0x4C, 0x1D)   # count - 1
-    a.movrr0(0x1C, 0x4C); a.ad(0x1C, 1); a.movrr(0x4C, 0x1C)
-    lp = L("dpl"); a.label(lp)
-    a.ldm(0x40, 0x43, ireg=0, bank1=True)                     # yc, -, yf, -
-    a.ldm(0x44, 0x47, ireg=1, bank1=True)                     # ybc, -, ybf, -
-    b1(a, 0x48, 0x40)                                         # L top = yc
-    b1(a, 0x4A, 0x44); _umin(a, 0x4A, 0x42)                   # L bot = min(ybc, yf)
-    b1(a, 0x49, 0x46); _umax(a, 0x49, 0x40)                   # S top = max(ybf, yc)
-    b1(a, 0x4B, 0x42)                                         # S bot = yf
-    a.stm(0x48, 0x4B, ireg=2, bank1=True)
-    a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
-    nl, ns_ = L("dnl"), L("dns")
-    flag(F_LINTEL, nl); _face(a, EB2); a.label(nl)            # the lintel
-    flag(F_STEP, ns_); _face(a, EB2 + 1); a.label(ns_)        # the step
-    a.label(dp_skip); a.rtn()
+    ld8(a, 0x4F, SLO); a.cal("VALSL"); ld8(a, 0x4F, SHI); a.cal("VALSH")
+    a.ld(0x48, 0); st8(a, 0x48, SPN)
+    ld8(a, 0x56, SMODE); a.ld(0x48, PL6 & 0xFF); a.ld(0x49, PL6 >> 8)
+    s6 = L("sp6"); a.xr(0x56, 1); a.jmp(s6, cc="NZ", neg=True); a.ld(0x48, PL4 & 0xFF); a.ld(0x49, PL4 >> 8)
+    a.label(s6); st_ptr(a, 0x48, PTP)
+    pl, pc = L("spp"), L("spq")
+    a.label(pl)
+    ld_ptr(a, 0x48, PTP); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x4C, 0x4D, ireg=0, bank1=True)
+    _keep_i0(a, 0x48, PTP)
+    b1(a, 0x56, 0x4C); a.xr(0x56, 0xFF); a.jmp(pc, cc="NZ", neg=True)
+    a.movrr0(0x06, 0x4C); a.movrr0(0x07, 0x4D); a.cal("PAIRT"); a.jmp(pl)
+    a.label(pc)                                                # the pieces, left to right
+    ld8(a, 0x48, SLO); st8(a, 0x48, PCA)
+    pp = L("spr"); a.label(pp)
+    ld8(a, 0x4C, PCA); a.cal("NEXTSPLIT")
+    b1(a, 0x48, 0x4D); a.sb(0x48, 1); st8(a, 0x48, PCB); st8(a, 0x4D, SVT)
+    a.cal("PIECE")
+    ld8(a, 0x4D, SVT); st8(a, 0x4D, PCA)
+    ld8(a, 0x56, SHI); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(pp, cc="C", neg=True)   # next <= SHI
+    a.jmp(sl)
+    a.label(dn); a.rtn()
+
+    # --- MKWIN (in hi): the child window at AWPT from the child's spans (CHN > 0): carry set = no room.
+    #     Its lines of its own copied after its spans; AWPT moves past it. Bank-1 $4E:$4F = the window.
+    h = hi
+    h.label("MKWIN")
+    ld8(h, 0x64, CHN)
+    h.ldw(0, CHS); h.ldm(0x40, 0x40, ireg=0, bank1=True)                            # x0
+    b1(h, 0x4E, 0x64); h.shl(0x4E, 3); h.movrr0(0x1C, 0x64); h.subrr(0x4E, 0x1C)   # 7 n
+    h.movrr0(0x1C, 0x4E); h.ld(0x58, (CHS - 6) & 0xFF); h.addrr(0x58, 0x1C)
+    h.movrr0(0x38, 0x58); h.ld(0x78, CHS >> 8); h.ldm(0x41, 0x41, ireg=0, bank1=True)   # x1 (the last span's hi)
+    # size = 1 + 6 n + 4 (x1 - x0 + 1)
+    b1(h, 0x56, 0x41); h.movrr0(0x1C, 0x40); h.subrr(0x56, 0x1C); h.sb(0x56, 0xFF); h.ld(0x57, 0)
+    h.shl16(0x56, 0x57, 2); h.movrr0(0x2A, 0x56); h.movrr0(0x2B, 0x57)               # 4 w
+    b1(h, 0x56, 0x64); h.shl(0x56, 1); b1(h, 0x57, 0x56); h.shl(0x57, 1); h.movrr0(0x1C, 0x56); h.addrr(0x57, 0x1C)   # 6 n
+    h.sb(0x57, 0xFF); h.movrr0(0x2C, 0x57); h.ld0(0x2D, 0)                           # 1 + 6 n
+    ld_ptr(h, 0x4E, AWPT); st_ptr(h, 0x4E, CHW)
+    h.movrr0(0x1C, 0x4E); h.movrr0(0x1D, 0x4F); add16(h, 0x1C, 0x2C)                 # block = W + 1 + 6 n
+    h.movrr(0x66, 0x1C); h.movrr(0x67, 0x1D)
+    add16(h, 0x1C, 0x2A); h.movrr(0x68, 0x1C); h.movrr(0x69, 0x1D)                   # end
+    ld16(h, 0x1E, ARENA_END); sub16(h, 0x1E, 0x1C)
+    room = L("mkr"); N.isneg(h, 0x1E); h.jmp(room, cc="NZ", neg=True)
+    if DBG: h.ld(0x56, 1); st8(h, 0x56, 0x48F0)
+    h.stc(); h.rtn()
+    h.label(room)
+    _x4(h, 0x40); b1(h, 0x48, 0x66); b1(h, 0x49, 0x67); h.subm(0x48, 0x28, 2)
+    b1(h, 0x66, 0x48); b1(h, 0x67, 0x49)                                             # base = block - 4 x0
+    # header: n; then each span, its own lines copied
+    b1(h, 0x48, 0x4E); b1(h, 0x49, 0x4F); set_ireg(h, 0, 0x48, 0x49)
+    h.sbw(0, 1); h.stm(0x64, 0x64, ireg=0, bank1=True)
+    h.movrr(0x58, 0x38); b1(h, 0x59, 0x78)                                           # out - 1
+    h.ld(0x5A, CHS & 0xFF); h.ld(0x5B, CHS >> 8)                                     # in
+    lp = L("mkl"); h.label(lp)
+    set_ireg(h, 0, 0x5A, 0x5B); h.ldm(0x40, 0x46, ireg=0, bank1=True); h.movrr(0x5A, 0x38); b1(h, 0x5B, 0x78)
+    b1(h, 0x6C, 0x40); b1(h, 0x6D, 0x41); b1(h, 0x62, 0x42); b1(h, 0x63, 0x43); b1(h, 0x76, 0x44); b1(h, 0x77, 0x45)
+    b1(h, 0x6E, 0x46)
+    for bit, src, off in ((1, 0x62, 0), (2, 0x76, 2)):
+        sk = L("mko")
+        b1(h, 0x56, 0x6E); h.an(0x56, bit); h.jmp(sk, cc="NZ", neg=True)
+        b1(h, 0x48, src); b1(h, 0x49, src + 1)                                       # from the opening's line
+        b1(h, 0x50, 0x66); b1(h, 0x51, 0x67)
+        if off:
+            k = L("mkc"); h.sb(0x50, 0xFE); h.jmp(k, cc="C"); h.sb(0x51, 0xFF); h.label(k)
+        b1(h, src, 0x50); b1(h, src + 1, 0x51)                                       # → base (+ 2)
+        b1(h, 0x4C, 0x6C); b1(h, 0x4D, 0x6D); h.cal("COPYL")
+        h.label(sk)
+    b1(h, 0x40, 0x6C); b1(h, 0x41, 0x6D); b1(h, 0x42, 0x62); b1(h, 0x43, 0x63); b1(h, 0x44, 0x76); b1(h, 0x45, 0x77)
+    set_ireg(h, 0, 0x58, 0x59); h.stm(0x40, 0x45, ireg=0, bank1=True); h.movrr(0x58, 0x38); b1(h, 0x59, 0x78)
+    h.sb(0x64, 1); h.jmp(lp, cc="NZ")
+    b1(h, 0x40, 0x68); b1(h, 0x41, 0x69); st_ptr(h, 0x40, AWPT)
+    ld_ptr(h, 0x4E, CHW)
+    h.clc(); h.rtn()
+    # --- COPYL: line pointer $48:$49 → $50:$51, columns $4C .. $4D
+    h.label("COPYL")
+    _x4(h, 0x4C); h.addm(0x48, 0x28, 2); h.addm(0x50, 0x28, 2)
+    sk = L("cpd"); h.sb(0x50, 1); h.jmp(sk, cc="C", neg=True); h.sb(0x51, 1); h.label(sk)
+    set_ireg(h, 1, 0x48, 0x49); set_ireg(h, 2, 0x50, 0x51)
+    b1(h, 0x4E, 0x4D); h.movrr0(0x1C, 0x4C); h.subrr(0x4E, 0x1C); h.sb(0x4E, 0xFF)
+    lp = L("cpl"); h.label(lp)
+    h.ldm(0x40, 0x43, ireg=1, bank1=True); h.stm(0x40, 0x40, ireg=2, bank1=True); h.adw(2, 3)
+    h.sb(0x4E, 1); h.jmp(lp, cc="NZ")
+    h.rtn()
 
 
 def emit_walk(a):
@@ -1822,68 +2008,16 @@ def emit_walk(a):
     # --- Portal handling ---
     a.label("WK_p")
     st8(a, 0x75, WCNT)
-    a.cal("DRAWPORTAL")                                        # lintel and step faces; EB2 = L/S per column
+    a.cal("DRAWPORTAL")                                        # lintel, step, creases; the child's spans
     ld8(a, 0x75, WCNT)
     ld8(a, 0x56, WDEP); a.sb(0x56, MAXDEP)
     a.jmp("WK_n", cc="NZ", neg=True)                           # depth >= 6 → skip
-    # Arena full (no room for a full-width child window) → skip
-    ld_ptr(a, 0x48, AWPT); a.movrr0(0x1C, 0x48); a.movrr0(0x1D, 0x49)
-    ld16(a, 0x1E, ARENA_END - (2 + 2 * FI.W)); sub16(a, 0x1C, 0x1E)
-    N.isneg(a, 0x1C); a.jmp("WK_n", cc="NZ", neg=True)
 
-    # Child col range: SIDE's (SP_KC) → b0 $08, $0A
-    ld_ptr(a, 0x48, SP_KC); a.movrr0(0x08, 0x48); a.movrr0(0x0A, 0x49)
-
-    # Clamp to window
-    ld_ptr(a, 0x56, CW)
-    set_ireg(a, 1, 0x56, 0x57)
-    a.ldm(0x44, 0x45, ireg=1, bank1=True)                     # win x0, x1
-    a.movrr0(0x1C, 0x44); a.movrr(0x57, 0x08); a.subrr(0x57, 0x1C)
-    cc0 = L("pc0"); a.jmp(cc0, cc="C", neg=True); a.movrr0(0x08, 0x44); a.label(cc0)
-    b1(a, 0x57, 0x45); a.sb(0x57, 1)                             # $57(b1) = win_x1-1
-    a.movrr0(0x1C, 0x57)                                        # $1C(b0) = win_x1-1
-    a.movrr(0x56, 0x0A); a.subrr(0x56, 0x1C)                   # col1 - (win_x1-1)
-    cc1 = L("pc1"); a.jmp(cc1, cc="C"); a.movrr0(0x0A, 0x57); a.label(cc1)
-    a.movrr(0x57, 0x0A)                                         # $57(b1) = col1
-    a.subrr(0x57, 0x08); a.jmp("WK_n", cc="C")                  # col1-col0: carry=col1<col0 → skip
-
-    # --- OPEN: the child window at AWPT: x0, x1, then per column
-    #     (max(L top, L bot, win top), min(S top, S bot, win bot)); every column empty → no child ---
-    ld_ptr(a, 0x4E, AWPT)                                      # $4E:$4F = the child window
-    a.movrr0(0x1C, 0x4E); a.movrr0(0x1D, 0x4F); a.ld0(0x1E, 1); a.ld0(0x1F, 0)
-    sub16(a, 0x1C, 0x1E); a.movrr(0x48, 0x1C); a.movrr(0x49, 0x1D)
-    set_ireg(a, 2, 0x48, 0x49)                                 # IZ = AWPT - 1 (stm pre-increments)
-    a.movrr(0x48, 0x08); a.movrr(0x49, 0x0A)
-    a.movrr0(0x1C, 0x49); a.ad(0x1C, 1); a.movrr(0x49, 0x1C)  # x0 = col0, x1 = col1 + 1
-    a.stm(0x48, 0x49, ireg=2, bank1=True)
-    # IY → the parent's pairs from col0: CW + 2 + 2*(col0 - win x0)
-    a.movrr(0x56, 0x08); a.movrr0(0x1D, 0x44); a.subrr(0x56, 0x1D); a.shl(0x56, 1)
-    a.movrr0(0x28, 0x56); a.ad(0x28, 2); a.ld0(0x29, 0)
-    ld_ptr(a, 0x48, CW); a.addm(0x48, 0x28, 2)
-    set_ireg(a, 1, 0x48, 0x49)
-    # IX → EB2 + 4*col0
-    a.movrr(0x74, 0x08); _col_ptr(a, EB2, 0x48); set_ireg(a, 0, 0x48, 0x49)
-    a.movrr(0x4C, 0x0A); a.subrr(0x4C, 0x08)
-    a.movrr0(0x1C, 0x4C); a.ad(0x1C, 1); a.movrr(0x4C, 0x1C)  # count = col1 - col0 + 1
-    a.ld(0x4D, 0)                                               # any column open?
-    ol = L("ol"); a.label(ol)
-    a.ldm(0x40, 0x43, ireg=0, bank1=True)                      # L top, S top, L bot, S bot
-    a.ldm(0x46, 0x47, ireg=1, bank1=True)                      # parent top, bot
-    b1(a, 0x44, 0x40); _umax(a, 0x44, 0x42); _umax(a, 0x44, 0x46)
-    b1(a, 0x45, 0x41); _umin(a, 0x45, 0x43); _umin(a, 0x45, 0x47)
-    a.stm(0x44, 0x45, ireg=2, bank1=True)
-    a.movrr0(0x1C, 0x45); b1(a, 0x56, 0x44); a.subrr(0x56, 0x1C)   # top - bot: borrow → open
-    sk = L("oe"); a.jmp(sk, cc="C", neg=True); a.ld(0x4D, 1); a.label(sk)
-    a.sb(0x4C, 1); a.jmp(ol, cc="NZ")
-    a.an(0x4D, 0xFF); a.jmp("WK_n", cc="NZ", neg=True)         # nothing open → no child
-    # next free arena byte: IZ + 1 → $40:$41 (push leaves $40..$47 alone)
-    a.movrr(0x40, 0x3A); b1(a, 0x41, 0x7A)
-    a.movrr0(0x1C, 0x40); a.movrr0(0x1D, 0x41); a.ld0(0x1E, 1); a.ld0(0x1F, 0)
-    add16(a, 0x1C, 0x1E); a.movrr(0x40, 0x1C); a.movrr(0x41, 0x1D)
-
+    # The child window: the opening's open pieces (SPANS: CHN of them, CHS); none, or no room → no child
+    ld8(a, 0x56, CHN); a.an(0x56, 0xFF); a.jmp("WK_n", cc="NZ", neg=True)
+    a.cal("MKWIN"); a.jmp("WK_n", cc="C")                      # $4E:$4F = the child window
     _push_state(a)
     st_ptr(a, 0x4E, CW)                                        # the child's window is current
-    st_ptr(a, 0x40, AWPT)
 
     # Increment depth
     ld8(a, 0x48, WDEP); a.movrr0(0x1C, 0x48); a.ad(0x1C, 1)
@@ -1916,7 +2050,8 @@ def emit_walk(a):
     a.label("WK_x"); a.rtn()
 
 
-SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00), (CODE4, 0x9FD0)]   # code segments: origin, end
+CODE5 = 0xBEA0
+SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00), (CODE4, 0x9FD0), (CODE5, 0xC000)]   # code segments: origin, end
 
 
 def code_blobs(a):
@@ -1934,7 +2069,7 @@ def code_blobs(a):
 def emit_subs(a):
     """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
     (assemble both with code_blobs(a))."""
-    hi, hi3, lo4 = Asm(CODE2), Asm(CODE3), Asm(CODE4); a.more = [hi, hi3, lo4]
+    hi, hi3, lo4, hi5 = Asm(CODE2), Asm(CODE3), Asm(CODE4), Asm(CODE5); a.more = [hi, hi3, lo4, hi5]
     N.emit_log(a); N.emit_exp(a); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
@@ -1945,11 +2080,9 @@ def emit_subs(a):
     emit_proj_y(a)
     emit_side(a)
     emit_rt(a)
-    emit_face(a)
     emit_div16(a)
     emit_edge(a)
     emit_draw_side(hi)
-    emit_lstep(a)
     emit_ends(hi)
     emit_ecols(lo4)
     emit_edgey(hi3)
@@ -1959,6 +2092,7 @@ def emit_subs(a):
     emit_corner(hi)
     emit_frame_start(a)
     emit_walk(lo4)
+    emit_spans(a, hi, hi3, lo4, hi5)
 
 
 def test_vert():
@@ -2364,56 +2498,6 @@ def test_side():
     return errors
 
 
-def test_lstep():
-    """LSTEP against a Python reference: the rows it toggles per column (bitmap decoded), five lines."""
-    LCD = [(0x8 >> (w % 4)) << (4 * (w // 4)) for w in range(8)]
-    TPGT = [min((v + 2) >> 2, 64) for v in range(256)]
-    def row(y): return TPGT[0 if y < 0 else 255 if y > 255 else y]
-    def ref(y, f, q, r2, d2, col, steps, prev):
-        out = []
-        for _ in range(steps):
-            y += q; f += r2
-            if f >= d2: f -= d2; y += 1
-            col += 1; r = row(y)
-            if r != prev: out.append((col, min(r, prev), max(r, prev))); prev = r
-        return out
-    def _lstep_native(y, f, q, r2, d2, col, steps, prev):
-        a = Asm(CODE); a.pst("IE", 0); a.label("A")
-        a.cal("FSTART")
-        for reg, v in ((0x62, y & 0xFF), (0x63, (y >> 8) & 0xFF), (0x60, f & 0xFF), (0x61, f >> 8), (0x74, col), (0x6C, steps), (0x6D, prev)):
-            a.ld(reg, v)
-        for reg, v in ((0x02, q & 0xFF), (0x03, (q >> 8) & 0xFF), (0x00, r2 & 0xFF), (0x01, r2 >> 8), (0x08, d2 & 0xFF), (0x09, d2 >> 8)):
-            a.ld0(reg, v)
-        a.cal("LSTEP")
-        a.label("B"); a.jmp("B")
-        emit_subs(a); blobs = code_blobs(a)
-        dst = N.make_rom(blobs + rom_tables(a.labels) + tog_tables(), "rom-lstep")
-        cyc, r = N.run(dst, a.labels, ram=(BM << 8, 0x800))
-        got = []                                   # toggled rows per column
-        for c in range(96):
-            rows = [rr for rr in range(64) if r[(rr >> 3) * 256 + c] & LCD[rr & 7]]
-            if rows: got.append((c, rows))
-        return cyc, got
-    def as_rows(toggles):
-        d = {}
-        for c, r0, r1 in toggles:
-            for rr in range(r0, min(r1, 64)): d.setdefault(c, set()).symmetric_difference_update({rr})
-        return [(c, sorted(v)) for c, v in sorted(d.items()) if v]
-    cases = [(40, 3, 0, 5, 20, 10, 12, row(40)),           # shallow down
-             (200, 0, -3, 7, 22, 30, 15, row(200)),        # steep up
-             (-40, 10, 9, 4, 30, 0, 40, row(-40)),         # enters the screen from above
-             (230, 0, 6, 0, 2, 60, 20, row(230)),          # leaves below
-             (100, 0, 0, 0, 2, 5, 8, row(100))]            # flat
-    bad = 0
-    for cse in cases:
-        cyc, got = _lstep_native(*cse); want = as_rows(ref(*cse))
-        ok = got == want; bad += not ok
-        print(cse[:7], "OK" if ok else f"\n   got  {got[:4]}\n   want {want[:4]}", f"({cyc} cycles incl. FSTART)")
-    print(bad, "wrong")
-
-    return bad
-
-
 def build_frame(pose, z0, name="rom-freezone"):
     """Build a ROM that renders one frame at the given pose, with LCD output."""
     chunks, fmt, zb, offs, outside = build_data()
@@ -2481,5 +2565,3 @@ if __name__ == "__main__":
         test_side()
     elif cmd == "frame":
         test_frame()
-    elif cmd == "lstep":
-        test_lstep()
