@@ -84,6 +84,7 @@ SP_FF = 0x5A9B                          # 1 byte: the side's flags (SFACE byte 1
 SP_FT = 0x5A9A                          # 1 byte: the side's facing type (4: tested in view space)
 FEB = 0x5A34                            # 2 bytes: FACE's edge buffer base (EB, EB2 or EB2 + 1)
 WCNT = 0x5A36                           # 1 byte: the side count ($75) across DRAWSIDE/DRAWPORTAL
+SP_KC = 0x5AA4                          # 2 bytes: the side's on-screen columns k_lo, k_hi (SIDE)
 SEDC = 0x5AA0                           # 2 bytes: the side's whole column span dc = B - A + 1 (EDGE)
 SEM = 0x5AA2                            # 1 byte (follows SEDC): 1 = drawn from the right end backwards
 ENDN = 0x5A37                           # 1 byte: lines ENDS corrects (2: a wall's, 4: an opening's)
@@ -589,8 +590,8 @@ def emit_side(a):
         a.movrr(0x48, 0x00); a.movrr(0x49, 0x01); b1(a, 0x4A, 0x4C); b1(a, 0x4B, 0x4D)
         a.stm(0x48, 0x4B, ireg=0, bank1=True)              # VX: X, log z
         a.label(ys); a.label(f"SD_Y{e}")                   # (profiling: end e's Ys from LH)
-        a.ldw(2, (SP_X1 if e else SP_X0) - 1); _store16_iz(a, 0x00, 0x01)
-        a.ldw(1, SP_HTS + 4 * e); a.ldw(2, SP_Y0 + 8 * e - 1)
+        a.ldw(2, (SP_X0 if e else SP_X1) - 1); _store16_iz(a, 0x00, 0x01)   # (end e → slot 1 - e)
+        a.ldw(1, SP_HTS + 4 * e); a.ldw(2, SP_Y0 + 8 * (1 - e) - 1)
         ydone = L("yd")
         for i in range(4):
             if i == 2:                                     # F_SAME: the far lines are the own lines
@@ -610,9 +611,9 @@ def emit_side(a):
         a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
         a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # $42,$43 = LFOC - lz
         a.ldw(0, SP_CZ + 4 * e); _load16_ir0(a, 0x00, 0x01); a.cal("PROJX")
-        a.ldw(2, (SP_X1 if e else SP_X0) - 1); _store16_iz(a, 0x00, 0x01)
+        a.ldw(2, (SP_X0 if e else SP_X1) - 1); _store16_iz(a, 0x00, 0x01)
         a.ldw(1, SP_H + 8 * e)                             # 16 h (HPREP; clipped)
-        a.ldw(2, SP_Y0 + 8 * e - 1)
+        a.ldw(2, SP_Y0 + 8 * (1 - e) - 1)
         ydone = L("yd")
         for i in range(4):
             if i == 2:
@@ -629,38 +630,8 @@ def emit_side(a):
         a.label(ydone)
         a.label(done)
 
-    a.label("SD_SWAP")                                      # (profiling)
-    # --- 7. Swap if X0 > X1 ---
-    a.ldw(0, SP_X0)
-    _load16_ir0(a, 0x08, 0x09)                             # X0
-    _load16_ir0(a, 0x0A, 0x0B)                             # X1
-    mov16(a, 0x26, 0x08); sub16(a, 0x26, 0x0A)
-    noswap = L("nsw")
-    N.isneg(a, 0x26); a.jmp(noswap, cc="NZ")              # X0 - X1 < 0 → no swap
-    # X0 - X1 >= 0: check if == 0 (both bytes zero → no swap)
-    test8(a, 0x27); a.jmp(noswap + "s", cc="NZ")          # hi != 0 → X0 > X1, swap
-    a.an0(0x26, 0xFF); a.jmp(noswap, cc="NZ", neg=True)   # lo == 0 → equal, no swap
-    a.label(noswap + "s")
-    # X0 > X1: swap X and Y
-    a.ldw(2, SP_X0 - 1)
-    a.movrr(0x50, 0x0A); a.st_inc(0x50, 2)
-    a.movrr(0x50, 0x0B); a.st_inc(0x50, 2)
-    a.movrr(0x50, 0x08); a.st_inc(0x50, 2)
-    a.movrr(0x50, 0x09); a.st_inc(0x50, 2)
-    # Swap Y0[8 bytes] and Y1[8 bytes] via registers
-    a.ldw(0, SP_Y0)
-    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                 # Y0[0..3] (8 bytes)
-    # Save Y0 to bank-0 scratch $00-$07
-    for i in range(8): a.movrr0(i, 0x48 + i)
-    a.ldw(0, SP_Y1)
-    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                 # Y1[0..3] (8 bytes)
-    # Write Y1 → SP_Y0
-    a.ldw(2, SP_Y0 - 1); a.stm(0x48, 0x4F, ireg=2, bank1=True)
-    # Write saved Y0 → SP_Y1
-    for i in range(8): a.movrr(0x48 + i, i)               # reload Y0 from bank-0
-    a.ldw(2, SP_Y1 - 1); a.stm(0x48, 0x4F, ireg=2, bank1=True)
-    a.label(noswap)
-
+    # --- 7. (No swap: a side facing the eye projects right to left, so end 0 went to slot 1 and end 1 to slot 0;
+    #     the rare reversed one, edge-on, has no columns: the column test below rejects it.) ---
     a.label("SD_COLS")                                      # (profiling)
     # --- 8. Columns: those whose centre 16k+8 lies in [X0, X1), on screen; none → reject ---
     a.ldw(0, SP_X0)
@@ -673,6 +644,7 @@ def emit_side(a):
     _x_to_col(a, 0x08, 0x09, 7, 0x08)                      # k_lo
     _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                     # k_hi
     a.movrr(0x57, 0x0A); a.subrr(0x57, 0x08); a.jmp(fail, cc="C")   # k_hi < k_lo → between centres
+    a.movrr(0x48, 0x08); a.movrr(0x49, 0x0A); st_ptr(a, 0x48, SP_KC)   # (for DRAWSIDE, DRAWPORTAL, WALK)
 
     # Visible — set carry
     a.stc()
@@ -766,6 +738,19 @@ def emit_guard(a):
         a.rtn()
 
     a.label("GUARD")
+    # Fast: no end clipped and both ends well inside (|c| >> 3 < z: then c/8 - z <= 0 and c/8 + z >= 0) → nothing
+    full = L("gfu")
+    ld_ptr(a, 0x48, SP_CL); b1(a, 0x56, 0x48); a.movrr0(0x1C, 0x49); a.orrr(0x56, 0x1C); a.an(0x56, 0xFF)
+    a.jmp(full, cc="NZ")
+    for e in (0, 1):
+        a.ldw(0, SP_CZ + 4 * e); a.ldm(0x48, 0x4B, ireg=0, bank1=True)             # c, z
+        a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.movrr0(0x18, 0x4A); a.movrr0(0x19, 0x4B)
+        ps = L("gps"); N.isneg(a, 0x00); a.jmp(ps, cc="NZ", neg=True); N.neg16(a, 0x00); a.label(ps)
+        a.movrr(0x48, 0x00); a.movrr(0x49, 0x01)
+        for _ in range(3): a.clc(); a.rod(0x49); a.rod(0x48)                        # |c| >> 3
+        a.tsbm(0x48, 0x18, 2); a.jmp(full, cc="C", neg=True)                        # |c| >> 3 >= z → the full clip
+    a.clc(); a.rtn()
+    a.label(full)
     for right in (True, False):
         for e in (0, 1):                                   # u = c/8 - z (right), c/8 + z (left)
             a.ldw(0, SP_CZ + 4 * e); a.ldm(0x48, 0x49, ireg=0, bank1=True)
@@ -1488,15 +1473,8 @@ def _umin(a, d, s_):
 
 
 def _side_cols(a, skip):
-    """Columns of the projected side → bank-1 $74 (k_lo), $75 (k_hi), screen-clamped; none → skip."""
-    a.ldw(0, SP_X0)
-    a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(0x08, 0x48); a.movrr0(0x09, 0x49)
-    a.ldm(0x48, 0x49, ireg=0, bank1=True); a.movrr0(0x0A, 0x48); a.movrr0(0x0B, 0x49)
-    _x_to_col(a, 0x08, 0x09, 7, 0x08)                        # col0 = (X0+7)>>4
-    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                       # col1 = (X1-9)>>4
-    a.movrr(0x56, 0x0A); a.subrr(0x56, 0x08)                 # col1 - col0
-    a.jmp(skip, cc="C")                                       # carry = borrow → col1 < col0 → skip
-    a.movrr(0x74, 0x08); a.movrr(0x75, 0x0A)
+    """Columns of the projected side → bank-1 $74 (k_lo), $75 (k_hi), screen-clamped: SIDE's (SP_KC; never empty)."""
+    ld_ptr(a, 0x74, SP_KC)
 
 
 def _col_ptr(a, base, dst_b1):
@@ -1799,12 +1777,8 @@ def emit_walk(a):
     ld16(a, 0x1E, ARENA_END - (2 + 2 * FI.W)); sub16(a, 0x1C, 0x1E)
     N.isneg(a, 0x1C); a.jmp("WK_n", cc="NZ", neg=True)
 
-    # Child col range from SP_X0, SP_X1
-    a.ldw(0, SP_X0)
-    _load16_ir0(a, 0x08, 0x09)
-    _load16_ir0(a, 0x0A, 0x0B)
-    _x_to_col(a, 0x08, 0x09, 7, 0x08)                         # col0 → b0 $08
-    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                        # col1 → b0 $0A
+    # Child col range: SIDE's (SP_KC) → b0 $08, $0A
+    ld_ptr(a, 0x48, SP_KC); a.movrr0(0x08, 0x48); a.movrr0(0x0A, 0x49)
 
     # Clamp to window
     ld_ptr(a, 0x56, CW)
@@ -1921,7 +1895,7 @@ def emit_subs(a):
     emit_edge(a)
     emit_draw_side(hi)
     emit_ends(hi)
-    emit_ecols(hi3)
+    emit_ecols(lo4)
     emit_edgey(hi3)
     emit_nclip(hi3)
     emit_guard(hi3)
