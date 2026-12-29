@@ -454,6 +454,7 @@ def emit_side(a):
     a.label("SIDE")
     fail = L("sf")
 
+    a.label("SD_REC")                                      # (profiling)
     # --- 1. Read 15-byte side record from SREC + 15 * SIDX ---
     a.movrr0(0x1E, SIDX); a.ld0(0x1F, 0)
     mov16(a, 0x28, 0x1E)
@@ -473,6 +474,7 @@ def emit_side(a):
     # k0 in $48 (lo); save to bank-0 $0C for the face test
     a.movrr0(0x0C, 0x48); st8(a, 0x48, SP_K0)
 
+    a.label("SD_FACE")                                      # (profiling)
     # --- 1b. Facing, by the side's line (SFACE): an axis side is one compare, before any vertex work ---
     b1(a, 0x56, SIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)              # 8 SIDX
     a.movrr0(0x1E, 0x56); a.movrr0(0x1F, 0x57); a.ad(0x1F, SFACE >> 8)
@@ -491,6 +493,7 @@ def emit_side(a):
     a.label(fdone)
     a.ld(0x48, 0); a.ld(0x49, 0); st_ptr(a, 0x48, SP_CL); st8(a, 0x48, SP_HP)   # unclipped; SP_H not built
 
+    a.label("SD_VERT")                                      # (profiling)
     # --- 2. Project endpoints via VERT ---
     a.movrr(VIDX, 0x0C)                                   # VIDX = k0
     a.cal("VERT")
@@ -504,6 +507,7 @@ def emit_side(a):
     a.st_inc(CRES, 2); a.st_inc(CRES + 1, 2)              # c1
     a.st_inc(ZRES, 2); a.st_inc(ZRES + 1, 2)              # z1
 
+    a.label("SD_FV")                                      # (profiling)
     # --- 3. Face test in view space: c0*z1 - c1*z0 >= 0 (only sides off the axes: SP_FT = 4) ---
     # Use c_hi (signed byte) × z (unsigned 16) via MUL for each term.
     ftk = L("fk"); ld8(a, 0x56, SP_FT); a.xr(0x56, 4); a.jmp(ftk, cc="NZ")
@@ -543,6 +547,7 @@ def emit_side(a):
     a.movrr0(0x00, 0x52); test8(a, 0x00, 0x80); a.jmp(fail, cc="NZ")
     a.label(ftk)
 
+    a.label("SD_NEAR")                                      # (profiling)
     # --- 4. Near test ---
     # SP_CZ layout: c0(2), z0(2), c1(2), z1(2)
     a.ldw(0, SP_CZ + 2)
@@ -560,12 +565,13 @@ def emit_side(a):
     a.cal("NCL0"); a.jmp(near_ok)                          # end 0 moves to z = NEAR along the side
     a.label(c1); a.cal("NCL1")                             # end 1
     a.label(near_ok)
-    a.cal("GUARD"); a.jmp(fail, cc="C")                    # keep X within 16 bits; wholly beyond → off screen
+    a.label("SD_GUARD"); a.cal("GUARD"); a.jmp(fail, cc="C")                    # keep X within 16 bits; wholly beyond → off screen
 
     # --- 5, 6. Each end: X and Y[4]. An unclipped end is its vertex: X and log z from VX (computed once a
     #     frame), each Y one EXP from LH. A clipped end (near or guard): LOG z, PROJX, PROJY of SP_H. ---
     for e in (0, 1):
         slow, done, ys = L("ps"), L("pd"), L("py")
+        a.label(f"SD_X{e}")                                # (profiling: end e's X, from VX or computed)
         ld8(a, 0x56, SP_CL + e); a.an(0x56, 0xFF); a.jmp(slow, cc="NZ")
         ld8(a, 0x48, SP_K1 if e else SP_K0)
         _idx_times_4_b0(a, 0x48, 0x1E, 0x1F); a.ad(0x1F, VX >> 8); mov16(a, 0x2C, 0x1E)
@@ -582,7 +588,7 @@ def emit_side(a):
         _set_ir0(a, 0x2C, 0x2D); a.sbw(0, 1)
         a.movrr(0x48, 0x00); a.movrr(0x49, 0x01); b1(a, 0x4A, 0x4C); b1(a, 0x4B, 0x4D)
         a.stm(0x48, 0x4B, ireg=0, bank1=True)              # VX: X, log z
-        a.label(ys)
+        a.label(ys); a.label(f"SD_Y{e}")                   # (profiling: end e's Ys from LH)
         a.ldw(2, (SP_X1 if e else SP_X0) - 1); _store16_iz(a, 0x00, 0x01)
         a.ldw(1, SP_HTS + 4 * e); a.ldw(2, SP_Y0 + 8 * e - 1)
         ydone = L("yd")
@@ -600,7 +606,7 @@ def emit_side(a):
             if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
         a.label(ydone); a.jmp(done)
 
-        a.label(slow)
+        a.label(slow); a.label(f"SD_C{e}")                 # (profiling: end e clipped)
         a.ldw(0, SP_CZ + 4 * e + 2); _load16_ir0(a, 0x00, 0x01); a.cal("LOG")
         a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # $42,$43 = LFOC - lz
         a.ldw(0, SP_CZ + 4 * e); _load16_ir0(a, 0x00, 0x01); a.cal("PROJX")
@@ -623,6 +629,7 @@ def emit_side(a):
         a.label(ydone)
         a.label(done)
 
+    a.label("SD_SWAP")                                      # (profiling)
     # --- 7. Swap if X0 > X1 ---
     a.ldw(0, SP_X0)
     _load16_ir0(a, 0x08, 0x09)                             # X0
@@ -654,6 +661,7 @@ def emit_side(a):
     a.ldw(2, SP_Y1 - 1); a.stm(0x48, 0x4F, ireg=2, bank1=True)
     a.label(noswap)
 
+    a.label("SD_COLS")                                      # (profiling)
     # --- 8. Columns: those whose centre 16k+8 lies in [X0, X1), on screen; none → reject ---
     a.ldw(0, SP_X0)
     _load16_ir0(a, 0x08, 0x09)                             # X0
@@ -671,7 +679,7 @@ def emit_side(a):
     a.rtn()
 
     # Reject
-    a.label(fail)
+    a.label(fail); a.label("SD_FAIL")
     a.clc()
     a.rtn()
 
