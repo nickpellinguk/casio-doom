@@ -1640,6 +1640,35 @@ def _face(a, base, wall=False):
     a.cal("FACE")
 
 
+def emit_lstep(a):
+    """LSTEP: a line stepped column by column, drawn as the bitmap holds it (column-to-column differences): at
+    each column its row changes from the last, the rows between are toggled (RTR) — half of a face over a piece
+    (freezonespan.py's face(), diff=True). EDGE's Bresenham state and step: bank-1 $62:$63 y, $60:$61 f;
+    bank-0 $02:$03 q, $00:$01 2r, $08:$09 2 dc. Bank-1 $74 the column (advanced), $6C the steps, $6D the last
+    row (in and out). Row of y: TPG of y clamped to 0..255. Leaves the state at the last column."""
+    a.label("LSTEP")
+    done, lp, sk, same = L("lsd"), L("lsl"), L("lss"), L("lsm")
+    a.an(0x6C, 0xFF); a.jmp(done, cc="NZ", neg=True)
+    a.label(lp)
+    a.addm(0x62, 0x02, 2); a.addm(0x60, 0x00, 2)              # y += q, f += 2r
+    a.tsbm(0x60, 0x08, 2); a.jmp(sk, cc="C")                   # f < 2 dc: no step
+    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF); a.jmp(sk, cc="C"); a.sb(0x63, 0xFF)   # f -= 2 dc, y += 1
+    a.label(sk)
+    a.sb(0x74, 0xFF)                                           # the next column
+    cl, ng = L("lsc"), L("lsn")                                # y clamped to a byte → $56
+    b1(a, 0x56, 0x62); b1(a, 0x57, 0x63); a.an(0x57, 0xFF); a.jmp(cl, cc="NZ", neg=True)
+    a.bit_i(0x63, 0x80); a.jmp(ng, cc="NZ", neg=True)
+    a.ld(0x56, 0xFF); a.jmp(cl)                                # below the screen
+    a.label(ng); a.ld(0x56, 0)                                 # above
+    a.label(cl)
+    a.ldw(0, TPG); a.movrr0(0x06, 0x56); a.ld_ro(0x5B, 0x06, ireg=0)   # its row
+    a.movrr0(0x1C, 0x6D); b1(a, 0x57, 0x5B); a.subrr(0x57, 0x1C); a.jmp(same, cc="NZ", neg=True)
+    b1(a, 0x5A, 0x6D); b1(a, 0x6D, 0x5B); a.cal("RTR")         # toggle the rows between
+    a.label(same)
+    a.sb(0x6C, 1); a.jmp(lp, cc="NZ")
+    a.label(done); a.rtn()
+
+
 def emit_draw_side(a):
     """DRAWSIDE: given SIDE has filled SP_*, draw the wall face (ceiling Y[1] to floor Y[0]).
     DRAWPORTAL: an opening's lintel face (own ceiling to the far ceiling, above the own floor) and step face
@@ -1920,6 +1949,7 @@ def emit_subs(a):
     emit_div16(a)
     emit_edge(a)
     emit_draw_side(hi)
+    emit_lstep(a)
     emit_ends(hi)
     emit_ecols(lo4)
     emit_edgey(hi3)
@@ -2334,6 +2364,56 @@ def test_side():
     return errors
 
 
+def test_lstep():
+    """LSTEP against a Python reference: the rows it toggles per column (bitmap decoded), five lines."""
+    LCD = [(0x8 >> (w % 4)) << (4 * (w // 4)) for w in range(8)]
+    TPGT = [min((v + 2) >> 2, 64) for v in range(256)]
+    def row(y): return TPGT[0 if y < 0 else 255 if y > 255 else y]
+    def ref(y, f, q, r2, d2, col, steps, prev):
+        out = []
+        for _ in range(steps):
+            y += q; f += r2
+            if f >= d2: f -= d2; y += 1
+            col += 1; r = row(y)
+            if r != prev: out.append((col, min(r, prev), max(r, prev))); prev = r
+        return out
+    def _lstep_native(y, f, q, r2, d2, col, steps, prev):
+        a = Asm(CODE); a.pst("IE", 0); a.label("A")
+        a.cal("FSTART")
+        for reg, v in ((0x62, y & 0xFF), (0x63, (y >> 8) & 0xFF), (0x60, f & 0xFF), (0x61, f >> 8), (0x74, col), (0x6C, steps), (0x6D, prev)):
+            a.ld(reg, v)
+        for reg, v in ((0x02, q & 0xFF), (0x03, (q >> 8) & 0xFF), (0x00, r2 & 0xFF), (0x01, r2 >> 8), (0x08, d2 & 0xFF), (0x09, d2 >> 8)):
+            a.ld0(reg, v)
+        a.cal("LSTEP")
+        a.label("B"); a.jmp("B")
+        emit_subs(a); blobs = code_blobs(a)
+        dst = N.make_rom(blobs + rom_tables(a.labels) + tog_tables(), "rom-lstep")
+        cyc, r = N.run(dst, a.labels, ram=(BM << 8, 0x800))
+        got = []                                   # toggled rows per column
+        for c in range(96):
+            rows = [rr for rr in range(64) if r[(rr >> 3) * 256 + c] & LCD[rr & 7]]
+            if rows: got.append((c, rows))
+        return cyc, got
+    def as_rows(toggles):
+        d = {}
+        for c, r0, r1 in toggles:
+            for rr in range(r0, min(r1, 64)): d.setdefault(c, set()).symmetric_difference_update({rr})
+        return [(c, sorted(v)) for c, v in sorted(d.items()) if v]
+    cases = [(40, 3, 0, 5, 20, 10, 12, row(40)),           # shallow down
+             (200, 0, -3, 7, 22, 30, 15, row(200)),        # steep up
+             (-40, 10, 9, 4, 30, 0, 40, row(-40)),         # enters the screen from above
+             (230, 0, 6, 0, 2, 60, 20, row(230)),          # leaves below
+             (100, 0, 0, 0, 2, 5, 8, row(100))]            # flat
+    bad = 0
+    for cse in cases:
+        cyc, got = _lstep_native(*cse); want = as_rows(ref(*cse))
+        ok = got == want; bad += not ok
+        print(cse[:7], "OK" if ok else f"\n   got  {got[:4]}\n   want {want[:4]}", f"({cyc} cycles incl. FSTART)")
+    print(bad, "wrong")
+
+    return bad
+
+
 def build_frame(pose, z0, name="rom-freezone"):
     """Build a ROM that renders one frame at the given pose, with LCD output."""
     chunks, fmt, zb, offs, outside = build_data()
@@ -2401,3 +2481,5 @@ if __name__ == "__main__":
         test_side()
     elif cmd == "frame":
         test_frame()
+    elif cmd == "lstep":
+        test_lstep()
