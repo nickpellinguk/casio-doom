@@ -1088,7 +1088,9 @@ def emit_edge(a):
     columns $74..$75 (bank-1). Writes 2 bytes per column with a 4-byte stride: (y, 0) on screen,
     (0, $FF) above, ($FF, 1) below.
     - both ends off the same side of the screen → constant fill
-    - else a fixed-point slope (one LOG/EXP divide), added per column (24-bit y in bank-1 $60..$62)
+    - a flat edge → constant fill
+    - shallow (|dy| < dc): Bresenham, q = 0 or -1, no divide; an 8-bit loop with both ends on screen
+    - steep: a fixed-point slope (one LOG/EXP divide), added per column (24-bit y in bank-1 $60..$62)
     Uses bank-0 $00..$03, $08..$0B, $14, $15, $18, $19, bank-1 $40..$4E, $56, $60..$62, $6C."""
     a.label("EDGE")
     # dc
@@ -1136,6 +1138,99 @@ def emit_edge(a):
     a.ld0(0x0A, 0xFF); a.ld0(0x0B, 1); a.jmp(fill)                                # below
     a.label(fb); a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF); a.jmp(fill)                   # above
     a.label(z + "n")
+    # Shallow (|dy| < dc): the exact Bresenham, no divide (q = 0 or -1). Steep: the fixed-point slope.
+    steep = L("est")
+
+    # dy = yb - ya
+    a.movrr(0x42, 0x26); a.movrr(0x43, 0x27)
+    a.subm(0x42, 0x22, 2)                                   # dy lo:hi → b1 $42:$43
+
+    # |dy| and sign → bank-1 $40:$41 = |dy|, bank-0 $16 = sign (0=pos, FF=neg)
+    b1(a, 0x40, 0x42); b1(a, 0x41, 0x43)
+    a.ld0(0x16, 0)
+    a.bit_i(0x41, 0x80); sk = L("sg"); a.jmp(sk, cc="NZ")
+    a.ld0(0x16, 0xFF); a.inv(0x40); a.inv(0x41)
+    a.sb(0x40, 0xFF); a.jmp(sk, cc="C"); a.sb(0x41, 0xFF)   # +1 to complete negate
+    a.label(sk)
+
+    # Shallow edge? |dy| < dc → q = 0, r = |dy| (positive dy) or q = -1, r = dc - |dy| (negative dy)
+    a.tsbm(0x40, 0x18, 2)                                   # |dy| >= dc?
+    a.jmp(steep, cc="C", neg=True)                           # yes → the fixed-point slope
+    # Shallow: positive dy → q = 0, r = |dy|
+    sh = L("eSh")
+    a.an0(0x16, 0xFF); sk = L("sn"); a.jmp(sk, cc="NZ", neg=True)
+    # Negative shallow: q = -1, r = dc - |dy|
+    a.ld0(0x02, 0xFF); a.ld0(0x03, 0xFF)                    # q = -1
+    a.movrr(0x56, 0x18); a.movrr0(0x1D, 0x40); a.subrr(0x56, 0x1D)  # dc - |dy|
+    a.movrr0(0x00, 0x56); a.ld0(0x01, 0)                    # r = dc - |dy|
+    a.jmp(sh)
+    a.label(sk)
+    # Positive shallow: q = 0, r = |dy|
+    a.ld0(0x02, 0); a.ld0(0x03, 0)
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41)              # r = |dy|
+    a.jmp(sh)
+
+    a.label(sh)
+    # First column: y0 = ya + q/2 (signed), f0 = r (+dc if q is odd)
+    # Using the ramp renderer's formula: y0 = ya + (q >> 1), f0 = r + (q & 1 ? dc : 0)
+    a.movrr(0x60, 0x00); a.movrr(0x61, 0x01)                # f = r
+    test8(a, 0x02, 1); sk = L("qo"); a.jmp(sk, cc="NZ", neg=True)
+    a.addm(0x60, 0x18, 2)                                    # q odd: f += dc (use 2-byte to handle overflow)
+    a.label(sk)
+    a.movrr(0x62, 0x02); a.movrr(0x63, 0x03)                # y0 = q (will add ya after shift)
+    # Arithmetic right shift q by 1: sign-extend
+    a.movrr(0x42, 0x03); a.biu(0x42)                        # sign bit into carry
+    a.rod(0x63); a.rod(0x62)                                  # q >> 1 (arithmetic)
+    a.addm(0x62, 0x22, 2)                                    # y0 = ya + q/2
+
+    # 2r, 2dc for Bresenham loop (shift in bank-1, store to bank-0)
+    a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
+    a.clc(); a.biu(0x56); a.rou(0x57)
+    a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)              # 2r in $00:$01
+    a.movrr(0x56, 0x18); a.movrr(0x57, 0x19)
+    a.clc(); a.biu(0x56); a.rou(0x57)
+    a.movrr0(0x08, 0x56); a.movrr0(0x09, 0x57)              # 2dc in $08:$09
+
+    # Loop counter
+    a.movrr(0x6C, 0x18)                                      # dc
+
+    # On-screen fast path vs clamped
+    test8(a, 0x1B, 1); a.jmp("ED_s", cc="NZ", neg=True)
+
+    # === On-screen fast path: y is a byte in $62, $63 = 0 ===
+    a.label("ED_fl")
+    a.stm(0x62, 0x63, ireg=2, bank1=True); a.adw(2, 2)      # store y, skip 2 bytes
+    a.addrr(0x62, 0x02)                                       # y += q (8-bit signed add!)
+    a.addm(0x60, 0x00, 2)                                     # frac += 2r
+    a.tsbm(0x60, 0x08, 2)                                     # frac >= 2dc?
+    sk = L("fn"); a.jmp(sk, cc="C")                             # carry set = frac < 2dc → skip step
+    a.subm(0x60, 0x08, 2); a.sb(0x62, 0xFF)                  # frac -= 2dc, y++
+    a.label(sk); a.sb(0x6C, 1); a.jmp("ED_fl", cc="NZ"); a.jmp("EDGE_z")
+
+    # === Clamped path: y is 16-bit in $62:$63 ===
+    a.label("ED_s")
+    a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF)                       # above = (0, $FF)
+    a.ld0(0x14, 0xFF); a.ld0(0x15, 1)                        # below = ($FF, 1)
+    a.label("ED_cl")
+    # Store: check hi byte
+    lo = L("elo"); hi = L("ehi")
+    a.an(0x63, 0xFF); a.jmp(hi + "t", cc="NZ")
+    a.stm(0x62, 0x63, ireg=2, bank1=True); a.jmp(lo)        # on screen
+    a.label(hi + "t"); a.bit_i(0x63, 0x80); a.jmp(hi, cc="NZ")
+    a.stm(0x0A, 0x0B, ireg=2, bank1=False); a.jmp(lo)       # above
+    a.label(hi); a.stm(0x14, 0x15, ireg=2, bank1=False)      # below
+    a.label(lo); a.adw(2, 2)                                   # skip 2 bytes for 4-byte stride
+    # Step
+    a.addm(0x62, 0x02, 2)                                     # y += q (16-bit)
+    a.addm(0x60, 0x00, 2)                                     # frac += 2r
+    a.tsbm(0x60, 0x08, 2); sk = L("cn"); a.jmp(sk, cc="C")
+    a.subm(0x60, 0x08, 2)
+    a.sb(0x62, 0xFF); a.jmp(sk, cc="C"); a.sb(0x63, 0xFF)    # y++ (16-bit)
+    a.label(sk); a.sb(0x6C, 1); a.jmp("ED_cl", cc="NZ")
+
+    a.jmp("EDGE_z")
+
+    a.label(steep)
     a.cal("LOGPOS")                                           # log|dy|, sign → $5F
     a.movrr(0x4A, 0x02); a.movrr(0x4B, 0x03); b1(a, 0x4E, 0x5F)
     a.movrr(0x56, 0x18); a.shl(0x56, 1); a.movrr0(0x1C, 0x56)  # log dc: LDC[dc]
