@@ -38,7 +38,8 @@ import freezone as FZ
 import freezoneint as FI
 
 # ================================================================ addresses
-CODE, CODE2, CODE3 = 0x1800, 0xA0A0, 0xB140   # main code ($1800-$3FFF); more in the freed $A0A0-$B11F, $B140-$B9FF
+CODE, CODE2, CODE3, CODE4 = 0x1800, 0xA0A0, 0xB140, 0x9700   # main code ($1800-$3FFF); more in the freed
+                                        # $A0A0-$B11F, $B140-$B9FF, $9700-$9FCF (below $1800 is data only)
 SINT = 0x0400                           # 1024 signed bytes (SIN[k] >> 7)
 HTS = 0x0300                            # heights, 2 bytes each (signed)
 VERTS = 0x0800                          # vertices, 4 bytes each (x16 lo, hi, y16 lo, hi)
@@ -46,7 +47,7 @@ POSE = 0x8000                           # per frame: px, py, a, eye (2 bytes eac
 ZB = 0x8800                             # zone-side lists (n, then n side-id pairs)
 ZOFFS = 0x8A00                          # per zone: 2-byte offset into ZB
 OUTSIDE = 0x8B00                        # 1 bit per zone (byte i bit j = zone 8i+j)
-SFACE = 0x9700                          # per side, 8 bytes: facing type, flags, d (2 bytes) (page-aligned)
+SFACE = 0x0F00                          # per side, 8 bytes: facing type, flags, d (2 bytes) (page-aligned; data)
 F_LINTEL, F_STEP, F_CREASE, F_SAME = 1, 2, 4, 8         # flags: what the side can draw; far lines = own
 SREC = 0x8C00                           # side records, 15 bytes each
 
@@ -203,7 +204,7 @@ def face_bytes(fmt):
             if h[2] < h[0] or h[6] < h[4] or h[3] > h[1] or h[7] > h[5] or run & 3: f |= F_CREASE
         if h[2] == h[0] and h[3] == h[1] and h[6] == h[4] and h[7] == h[5] and not f: f |= F_SAME
         out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes(4)
-    assert SFACE + len(out) <= 0x9FD0
+    assert SFACE + len(out) <= 0x1800
     return bytes(out)
 
 
@@ -1106,29 +1107,45 @@ def emit_div16(a):
 NCELL = 4                                 # EDGE's column cells per block (Duff)
 
 
-def _duff(a, nxt, d):
-    """EDGE's column cells (zonestepnative.py's emit_cells): both ends on the screen and 2 dc < 256, so y, D and
-    2 r are bytes; no count or compare per column. D = 2 dc - 1 - f (bank-1 $60). A G cell adds q to y, stores
-    it, takes 2 r from D: a borrow (f + 2 r >= 2 dc) goes to the H chain, whose cell adds q + 1 and stores, then
-    adds 2 dc - 2 r to D: a carry (no step) goes back to G. The first block is entered NCELL - (n mod NCELL)
-    in, after that cell's add (Duff); each chain's end counts blocks (bank-1 $6C)."""
-    a.movrr(0x58, 0x02); a.sb(0x58, 0xFF); a.movrr0(0x04, 0x58)                       # q + 1
+def _duff(a, nxt, d, m=0):
+    """EDGE's column cells (zonestepnative.py's emit_cells): 2 dc < 256 and the first column on the screen, so y,
+    D and 2 r are bytes; no count or compare per column. D = 2 dc - 1 - f (bank-1 $60). A G cell adds q to y,
+    stores it, takes 2 r from D: a borrow (f + 2 r >= 2 dc) goes to the H chain, whose cell adds q + 1 and
+    stores, then adds 2 dc - 2 r to D: a carry (no step) goes back to G. The first block is entered
+    NCELL - (n mod NCELL) in, after that cell's add (Duff); each chain's end counts blocks (bank-1 $6C).
+    m = 0: both ends on the screen. Clamped (y is monotone, so it leaves the screen once): m = 1, 0 <= q < 255,
+    the add's carry (past 255); m = 2, -256 < q < 0, the chains take |q| and |q| - 1, a borrow (above 0);
+    from there every column is the clamp ($0A:$0B)."""
+    if m == 2:                                                                          # |q|, |q| - 1
+        a.ld(0x58, 0); a.subrr(0x58, 0x02); a.movrr0(0x02, 0x58); a.sb(0x58, 1); a.movrr0(0x04, 0x58)
+    else:
+        a.movrr(0x58, 0x02); a.sb(0x58, 0xFF); a.movrr0(0x04, 0x58)                   # q + 1
     a.movrr(0x57, 0x08); a.sb(0x57, 1); a.movrr0(0x1C, 0x60); a.subrr(0x57, 0x1C); b1(a, 0x60, 0x57)   # D
     a.movrr(0x58, 0x08); a.subrr(0x58, 0x00); a.movrr0(0x05, 0x58)                     # 2 dc - 2 r
     a.ld(0x57, 0); a.movrr0(0x1C, 0x6C); a.subrr(0x57, 0x1C); a.an(0x57, NCELL - 1)     # s: the entry cell
     a.sb(0x6C, (-(NCELL - 1)) & 0xFF); a.shr(0x6C, NCELL.bit_length() - 1)             # blocks
-    G, H, E = (lambda k: f"DG{d}_{k}"), (lambda k: f"DH{d}_{k}"), (lambda k: f"DE{d}_{k}")
+    G, H, E, X = (lambda k: f"DG{m}{d}_{k}"), (lambda k: f"DH{m}{d}_{k}"), (lambda k: f"DE{m}{d}_{k}"), (lambda k: f"DX{m}{d}_{k}")
     for k in range(1, NCELL):                                                           # dispatch on s
         b1(a, 0x58, 0x57); a.xr(0x58, k); a.jmp(E(k), cc="NZ", neg=True)
     a.jmp(E(0))
+    op = a.subrr if m == 2 else a.addrr
     for k in range(NCELL):
-        a.label(G(k)); a.addrr(0x62, 0x02)
+        a.label(G(k)); op(0x62, 0x02)
+        if m: a.jmp(X(k), cc="C")
         a.label(E(k)); a.stm(0x62, 0x63, ireg=2, bank1=True); nxt(); a.subrr(0x60, 0x00); a.jmp(H(k + 1), cc="C")
     a.label(G(NCELL)); a.sb(0x6C, 1); a.jmp(G(0), cc="NZ"); a.jmp("EDGE_z")
     for k in range(NCELL):
-        a.label(H(k)); a.addrr(0x62, 0x04)
+        a.label(H(k)); op(0x62, 0x04)
+        if m: a.jmp(X(k), cc="C")
         a.stm(0x62, 0x63, ireg=2, bank1=True); nxt(); a.addrr(0x60, 0x05); a.jmp(G(k + 1), cc="C")
     a.label(H(NCELL)); a.sb(0x6C, 1); a.jmp(H(0), cc="NZ"); a.jmp("EDGE_z")
+    if m:                                       # off the screen at cell k: NCELL - k + NCELL (blocks - 1) columns
+        xf = f"DXF{m}{d}"
+        for k in range(NCELL): a.label(X(k)); a.ld(0x57, NCELL - k); a.jmp(xf)
+        a.label(xf); b1(a, 0x58, 0x6C); a.sb(0x58, 1); a.shl(0x58, NCELL.bit_length() - 1)
+        a.movrr0(0x1C, 0x57); a.addrr(0x58, 0x1C)
+        a.label(xf + "l"); a.stm(0x0A, 0x0B, ireg=2, bank1=False); nxt(); a.sb(0x58, 1); a.jmp(xf + "l", cc="NZ")
+        a.jmp("EDGE_z")
 
 
 def emit_edge(a):
@@ -1275,6 +1292,16 @@ def emit_edge(a):
         a.label(sk); a.sb(0x6C, 1); a.jmp(fl, cc="NZ"); a.jmp("EDGE_z")
         # clamped: y 16-bit in $62:$63
         a.label(s_)
+        # the clamped cells: 2 dc < 256, the first column on the screen, |q| < 255 (q + 1 or |q| fits a byte)
+        old, ng = L("eol"), L("eng")
+        test8(a, 0x09); a.jmp(old, cc="NZ"); b1(a, 0x56, 0x63); a.an(0x56, 0xFF); a.jmp(old, cc="NZ")
+        test8(a, 0x03, 0x80); a.jmp(ng, cc="NZ")
+        test8(a, 0x03); a.jmp(old, cc="NZ"); a.movrr(0x56, 0x02); a.xr(0x56, 0xFF); a.jmp(old, cc="NZ", neg=True)
+        a.ld0(0x0A, 0xFF); a.ld0(0x0B, 1); _duff(a, nxt, d, 1)                         # q >= 0: below
+        a.label(ng)
+        a.movrr(0x56, 0x03); a.xr(0x56, 0xFF); a.jmp(old, cc="NZ"); test8(a, 0x02); a.jmp(old, cc="NZ", neg=True)
+        a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF); _duff(a, nxt, d, 2)                         # q < 0: above
+        a.label(old)
         a.ld0(0x0A, 0); a.ld0(0x0B, 0xFF)                   # above = (0, $FF)
         a.ld0(0x14, 0xFF); a.ld0(0x15, 1)                    # below = ($FF, 1)
         a.label(cl)
@@ -1853,7 +1880,7 @@ def emit_walk(a):
     a.label("WK_x"); a.rtn()
 
 
-SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00)]   # code segments: origin, end
+SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00), (CODE4, 0x9FD0)]   # code segments: origin, end
 
 
 def code_blobs(a):
@@ -1871,7 +1898,7 @@ def code_blobs(a):
 def emit_subs(a):
     """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
     (assemble both with code_blobs(a))."""
-    hi, hi3 = Asm(CODE2), Asm(CODE3); a.more = [hi, hi3]
+    hi, hi3, lo4 = Asm(CODE2), Asm(CODE3), Asm(CODE4); a.more = [hi, hi3, lo4]
     N.emit_log(a); N.emit_exp(a); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
@@ -1893,7 +1920,7 @@ def emit_subs(a):
     emit_finish(a)
     emit_corner(hi)
     emit_frame_start(a)
-    emit_walk(a)
+    emit_walk(lo4)
 
 
 def test_vert():
