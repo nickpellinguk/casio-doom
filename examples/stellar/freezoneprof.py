@@ -29,7 +29,9 @@ GROUPS = {                                    # label prefix -> group (longest p
     "SPANS": "spans (stretches, intervals)", "TESTGE": "spans (tests)", "COND": "spans (tests)",
     "SCAN": "spans (scans)", "PUSHSPL": "spans (scans)", "VALS": "spans (values)", "SEL": "spans (choices)",
     "LPTR": "spans (choices)", "DRAWF": "DRAWF (faces)", "MKWIN": "child windows", "COPYL": "child windows",
-    "CHADD": "child windows", "ST96": "frame setup",
+    "CHADD": "child windows", "ST96": "frame setup", "IVW": "spans (choices)", "IVO": "spans (choices)",
+    "CHT": "spans (choices)", "CHB": "spans (choices)", "CH3": "spans (choices)", "CONDV": "spans (tests)",
+    "GEX": "spans (tests)", "FBK": "spans (scans)", "SP_": "spans (stretches, intervals)",
     "CREASE": "creases", "FLIP": "creases", "CORNER": "corner lines", "FINISH": "FINISH (integrate, LCD)",
 }
 
