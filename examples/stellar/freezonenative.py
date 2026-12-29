@@ -1074,10 +1074,8 @@ LDESC, WSPAN = 9, 20
 OWN = 0x40D0                            # 4 descriptors: the side's yf, yc, ybf, ybc (to $40F4)
 SRCP = 0x4020                           # 7 × 2: the stretch's lines (descriptor addresses): T, B, yf, yc, ybf, ybc
 VA, VB, PV = 0x4030, 0x4040, 0x4050     # 7 × 2: the lines' values at the stretch's first, last column, the piece's first
-DA = 0x4142                             # 9 bytes: per face (child / wall, lintel, step) the choices: top, bottom, drawn
-RVA, RVB, RPV, RPW = 0x4001, 0x4009, 0x4011, 0x4019   # 7 bytes each: the rows of VA, VB, PV, PW (not at a page start)
-PAIRS_W = [(0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]      # the pairs whose order a piece holds (0 T, 1 B, 2 yf, 3 yc,
-PAIRS_O = [(i, j) for i in range(6) for j in range(i + 1, 6) if (i, j) != (0, 1)]   # 4 ybf, 5 ybc; T < B always)
+DA = 0x4142                             # 9 + 9 bytes: per face (child / wall, lintel, step) the choices: top, bottom,
+DB = DA + 9                             # drawn; at the piece's first column (DA), at its last (DB)
 SFLG = 0x409D                           # drawn (open)
 WSP, WST, WSMAX = 0x409E, 0x4102, 32    # the work stack: count; (first, last column) each (WST - 1 in its page)
 SLO, SHI, PCA, PCB = 0x4070, 0x4071, 0x4072, 0x4073
@@ -1183,14 +1181,20 @@ def emit_edges(a, b, c, d):
     a.label(st); a.movrr0(0x20, 0x48); a.movrr0(0x21, 0x49)
     a.label(rt); a.rtn()
     # --- EVALS: the stretch's first NLN lines at column $4D → the array at page $40, low byte bank-1 $64
-    a.label("EVALS")
+    a.label("VALS")                                            # column $4D → the array at page $40, low byte $64
     for k in range(6):
         if k == 4: ld8(a, 0x56, NLN); a.xr(0x56, 4); a.jmp("RT_x", cc="NZ", neg=True)
-        a.ldw(0, SRCP + 2 * k); a.ldm(0x4E, 0x4F, ireg=0, bank1=True); a.cal("EVAL")
+        va, vb, st = L("vla"), L("vlb"), L("vls")
+        a.ldw(0, SRCP + 2 * k); a.ldm(0x4E, 0x4F, ireg=0, bank1=True); set_ireg(a, 0, 0x4E, 0x4F)
+        a.ld_io(0x1C, 0, 5); a.movrr(0x56, 0x1C); a.an(0x56, 2); a.jmp(va, cc="NZ")          # flat
+        a.ld_io(0x1C, 0, 0); b1(a, 0x57, 0x4D); a.subrr(0x57, 0x1C); a.jmp(va, cc="NZ", neg=True)   # at c_a
+        a.ld_io(0x1C, 0, 6); b1(a, 0x57, 0x4D); a.subrr(0x57, 0x1C); a.jmp(vb, cc="NZ", neg=True)   # at c_b
+        a.cal("EVAL"); a.jmp(st)
+        a.label(va); a.ld_io(0x20, 0, 1); a.ld_io(0x21, 0, 2); a.jmp(st)
+        a.label(vb); a.ld_io(0x20, 0, 7); a.ld_io(0x21, 0, 8)
+        a.label(st)
         b1(a, 0x56, 0x64); a.sb(0x56, (1 - 2 * k) & 0xFF)       # + 2 k - 1
         a.movrr0(0x38, 0x56); a.ld(0x78, VA >> 8); a.stm(0x20, 0x21, ireg=0, bank1=False)
-        a.cal("ROWOF"); b1(a, 0x56, 0x65); a.sb(0x56, (1 - k) & 0xFF)          # its row → rows + k
-        a.movrr0(0x38, 0x56); a.ld(0x78, RVA >> 8); a.stm(0x5E, 0x5E, ireg=0, bank1=True)
     a.rtn()
 
     # --- OWNL: the side's first bank-1 $64 lines (SP_X0, SP_X1, SP_Y0, SP_Y1, from SP_KC's k_lo) → OWN
@@ -1257,7 +1261,11 @@ def emit_edges(a, b, c, d):
     ld8(a, 0x5E, PCB); ld8(a, 0x56, PCA); a.movrr0(0x1C, 0x56); a.subrr(0x5E, 0x1C); _logk(a, 0x5E)
     a.addm0(0x02, 0x62, 2); a.subm0(0x02, 0x52, 2); a.cal("EXP")
     a.label(z)
-    ld8(a, 0x5E, PCA); a.addrr(0x5E, 0x00); a.sb(0x5E, 0xFF)              # k
+    big = L("crb"); a.movrr(0x56, 0x01); a.an(0x56, 0xFF); a.jmp(big, cc="NZ")   # (a quotient past a byte: PCB)
+    ld8(a, 0x5E, PCA); a.addrr(0x5E, 0x00); a.jmp(big, cc="C"); a.sb(0x5E, 0xFF); a.jmp(big, cc="C", neg=True)   # k
+    a.jmp(big + "k")
+    a.label(big); ld8(a, 0x5E, PCB); a.rtn()
+    a.label(big + "k")
     ld8(a, 0x56, PCB); a.movrr0(0x1C, 0x5E); a.subrr(0x56, 0x1C); sk = L("crk"); a.jmp(sk, cc="C", neg=True)
     ld8(a, 0x5E, PCB)                                                      # (past PCB: PCB)
     a.label(sk); a.rtn()
@@ -1362,74 +1370,67 @@ def emit_edges(a, b, c, d):
     #     opening's child span
     a = c
     a.label("PIECE")
-    for at, src, rsrc, dst, rdst in ((PCA, VA, RVA, PV, RPV), (PCB, VB, RVB, PW, RPW)):
+    for at, src, dst in ((PCA, VA, PV), (PCB, VB, PW)):
         ev, go = L("pce"), L("pcg")
         ld8(a, 0x56, at); ld8(a, 0x57, SLO if at == PCA else SHI); a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); a.jmp(ev, cc="NZ")
-        a.ldw(0, src); a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4D, ireg=0, bank1=True)
-        a.ldw(0, dst - 1); a.stm(0x40, 0x47, ireg=0, bank1=True); a.stm(0x48, 0x4D, ireg=0, bank1=True)
-        a.ldw(0, rsrc); a.ldm(0x40, 0x46, ireg=0, bank1=True); a.ldw(0, rdst - 1); a.stm(0x40, 0x46, ireg=0, bank1=True)
+        a.ldw(0, src); a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+        a.ldw(0, dst - 1); a.stm(0x40, 0x47, ireg=0, bank1=True); a.stm(0x48, 0x4B, ireg=0, bank1=True)
         a.jmp(go)
-        a.label(ev); ld8(a, 0x4D, at); a.ld(0x64, dst & 0xFF); a.ld(0x65, rdst & 0xFF); a.cal("EVALS")
+        a.label(ev); ld8(a, 0x4D, at); a.ld(0x64, dst & 0xFF); a.cal("VALS")
         a.label(go)
-    # the order of each pair of lines (by rows, r_i < r_j) at PCA and at PCB: the same → every choice holds
-    # throughout (lines are straight); else cut where the first pair that differs crosses, the parts afresh
-    a.ldw(0, RPV); a.ldm(0x40, 0x46, ireg=0, bank1=True); a.ldw(0, RPW); a.ldm(0x48, 0x4E, ireg=0, bank1=True)
+    # the choices at PCA and at PCB (values in registers, tops flipped: unsigned compares): lines being straight,
+    # the same at both ends → the same throughout; else cut where the two lines whose order changed cross
+    a.ldw(0, PV); a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+    a.ldw(0, PW); a.ldm(0x50, 0x57, ireg=0, bank1=True); a.ldm(0x58, 0x5B, ireg=0, bank1=True)
+    for r in range(6): a.xr(0x41 + 2 * r, 0x80); a.xr(0x51 + 2 * r, 0x80)
     op, cut = L("pso"), L("psc")
-    def sigs(pairs):
-        for base, sg in ((0x40, 0x50), (0x48, 0x52)):
-            a.ld(sg, 0); a.ld(sg + 1, 0)
-            for i_, j_ in pairs:
-                a.movrr0(0x1C, base + j_); b1(a, 0x56, base + i_); a.subrr(0x56, 0x1C); a.roum(sg, sg + 1)
-        n = len(pairs)
-        for k, (i_, j_) in enumerate(pairs):                   # pair k: bit n - 1 - k
-            pos = n - 1 - k; nx = L("psn")
-            b1(a, 0x56, 0x50 + pos // 8); a.movrr0(0x1C, 0x52 + pos // 8); a.xorrr(0x56, 0x1C); a.an(0x56, 1 << (pos % 8))
-            a.jmp(nx, cc="NZ", neg=True); a.ld(0x4C, i_); a.ld(0x4D, j_); a.jmp(cut)
+    def lt(x, y, yes):                                         # pair x < pair y (bank-1) → yes
+        t = 0x20 | (x & 7); a.movrr0(t, y); a.movrr0(t + 1, y + 1); a.tsbm(x, t, 2); a.jmp(yes, cc="C")
+    def choose(base, cands, mx, ir, vr):                       # ir = the line, vr:vr+1 = its value
+        a.ld(ir, cands[0]); b1(a, vr, base + 2 * cands[0]); b1(a, vr + 1, base + 2 * cands[0] + 1)
+        for c in cands[1:]:
+            y = base + 2 * c; take, nx = L("pct"), L("pcu")
+            if mx: lt(vr, y, take)                             # best < c → c
+            else: lt(y, vr, take)                              # c < best → c
+            a.jmp(nx)
+            a.label(take); a.ld(ir, c); b1(a, vr, y); b1(a, vr + 1, y + 1)
             a.label(nx)
-    def lt(pairs, i_, j_, yes, no):                            # r_i < r_j (at PCA) → yes, else no
-        n = len(pairs)
-        if (i_, j_) in pairs: pos, inv = n - 1 - pairs.index((i_, j_)), False
-        else: pos, inv = n - 1 - pairs.index((j_, i_)), True          # (ties either way)
-        b1(a, 0x56, 0x50 + pos // 8); a.an(0x56, 1 << (pos % 8))
-        a.jmp(no if not inv else yes, cc="NZ", neg=True); a.jmp(yes if not inv else no)
-    def choose(pairs, cands, mx, dst):                         # bank-1 dst = the largest (smallest) of cands
-        done = L("pck")
-        def tree(c):
-            if len(c) == 1: a.ld(dst, c[0]); a.jmp(done); return
-            x, y = c[0], c[1]
-            w, l_ = L("pcw"), L("pcv")
-            if mx: lt(pairs, x, y, l_, w)                      # x < y: y wins
-            else: lt(pairs, y, x, l_, w)                       # y < x: y wins
-            a.label(w); tree([x] + c[2:])
-            a.label(l_); tree([y] + c[2:])
-        tree(list(cands)); a.label(done)
-    def drawn(dst):                                            # bottom ($5E) row > top ($5C) row at PCA, or at PCB
-        a.ld(dst, 0); sk = L("pdr")
-        for rows in (RPV, RPW):
-            a.ldw(0, rows); a.movrr0(0x06, 0x5C); a.ld_ro(0x56, 0x06, ireg=0); a.movrr0(0x06, 0x5E); a.ld_ro(0x57, 0x06, ireg=0)
-            a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); nx = L("pdn"); a.jmp(nx, cc="C", neg=True); a.ld(dst, 1); a.jmp(sk); a.label(nx)
-        a.label(sk)
-    ld8(a, 0x56, SMODE); a.an(0x56, 0xFF); a.jmp(op, cc="NZ")
-    sigs(PAIRS_W)                                              # a wall: max(T, yc), min(B, yf)
-    choose(PAIRS_W, [0, 3], True, 0x5C); choose(PAIRS_W, [1, 2], False, 0x5E); drawn(0x5F)
-    a.ldw(0, DA - 1); a.stm(0x5C, 0x5C, ireg=0, bank1=True); a.stm(0x5E, 0x5F, ireg=0, bank1=True)
-    a.jmp("PC_s")
+    def face(base, tl, bl, d):                                 # → RAM d: top, bottom, drawn (bottom > top)
+        choose(base, tl, True, 0x6C, 0x68); choose(base, bl, False, 0x6D, 0x6A)
+        a.ld(0x6E, 0); sk = L("pcd"); lt(0x68, 0x6A, sk); a.jmp(sk + "n"); a.label(sk); a.ld(0x6E, 1); a.label(sk + "n")
+        a.ldw(0, d - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True)
+    ld8(a, 0x6F, SMODE); a.an(0x6F, 0xFF); a.jmp(op, cc="NZ")   # ($50..$5B: the values at PCB)
+    for base, d in ((0x40, DA), (0x50, DB)):                   # a wall: max(T, yc), min(B, yf)
+        face(base, [0, 3], [1, 2], d)
+    a.jmp("PC_c")
     a.label(op)
-    sigs(PAIRS_O)
-    for f, (tl, bl, flag_) in enumerate((([0, 3, 5], [1, 2, 4], None), ([0, 3], [1, 5, 2], F_LINTEL), ([0, 4, 3], [1, 2], F_STEP))):
-        nf = L("pnf")
-        if flag_ is not None:
-            a.ld(0x5F, 0); ld8(a, 0x56, SP_FF); a.an(0x56, flag_); a.jmp(nf, cc="NZ", neg=True)
-        choose(PAIRS_O, tl, True, 0x5C); choose(PAIRS_O, bl, False, 0x5E); drawn(0x5F)
-        a.label(nf)
-        a.ldw(0, DA + 3 * f - 1); a.stm(0x5C, 0x5C, ireg=0, bank1=True); a.stm(0x5E, 0x5F, ireg=0, bank1=True)
-    a.jmp("PC_s")
+    for base, d in ((0x40, DA), (0x50, DB)):                   # an opening: the child, the lintel, the step
+        for f, (tl, bl, flag_) in enumerate((([0, 3, 5], [1, 2, 4], None), ([0, 3], [1, 5, 2], F_LINTEL), ([0, 4, 3], [1, 2], F_STEP))):
+            nf = L("pnf")
+            if flag_ is not None:
+                a.ld(0x6C, 0); a.ld(0x6D, 0); a.ld(0x6E, 0); ld8(a, 0x6F, SP_FF); a.an(0x6F, flag_); a.jmp(nf, cc="NZ")
+                a.ldw(0, d + 3 * f - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True); a.jmp(nf + "x")
+                a.label(nf)
+            face(base, tl, bl, d + 3 * f)
+            if flag_ is not None: a.label(nf + "x")
+    a.label("PC_c")
+    same = L("pcq")
+    nfc = L("pnc"); ld8(a, 0x57, SMODE); a.ld(0x56, 3); a.an(0x57, 0xFF); a.jmp(nfc, cc="NZ", neg=True); a.ld(0x56, 9); a.label(nfc)
+    for k in range(9):                                         # (a wall: the first face only)
+        if k == 3: a.xr(0x56, 3); a.jmp(same, cc="NZ", neg=True)
+        nx = L("pcx"); f, c = divmod(k, 3)
+        ld8(a, 0x57, DA + k); ld8(a, 0x58, DB + k); a.movrr0(0x1C, 0x58); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ", neg=True)
+        if c < 2: ld8(a, 0x4C, DA + k); ld8(a, 0x4D, DB + k)
+        else: ld8(a, 0x4C, DA + 3 * f + 1); ld8(a, 0x4D, DA + 3 * f)
+        a.jmp(cut)
+        a.label(nx)
+    a.jmp(same)
     a.label(cut)                                               # the parts: PCA .. k - 1, then k .. PCB
     a.cal("CROSS2")
     ld8(a, 0x48, PCB); b1(a, 0x49, 0x5E); a.cal("PUSHI")      # (k, PCB) under (PCA, k - 1)
     b1(a, 0x48, 0x5E); a.sb(0x48, 1); ld8(a, 0x49, PCA); a.cal("PUSHI")
     a.rtn()
-    a.label("PC_s")
+    a.label(same)
     def face(f):                                               # SELT, SELB, SFLG = face f's choices
         a.ldw(0, DA + 3 * f); a.ldm(0x40, 0x42, ireg=0, bank1=True)
         st8(a, 0x40, SELT); st8(a, 0x41, SELB); st8(a, 0x42, SFLG)
@@ -1506,8 +1507,8 @@ def emit_edges(a, b, c, d):
     ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
     a.movrr0(0x1C, 0x40); b1(a, 0x56, 0x41); a.subrr(0x56, 0x1C); a.jmp(sl, cc="C")   # hi < lo: none
     st8(a, 0x40, SLO); st8(a, 0x41, SHI)
-    ld8(a, 0x4D, SLO); a.ld(0x64, VA & 0xFF); a.ld(0x65, RVA & 0xFF); a.cal("EVALS")
-    ld8(a, 0x4D, SHI); a.ld(0x64, VB & 0xFF); a.ld(0x65, RVB & 0xFF); a.cal("EVALS")
+    ld8(a, 0x4D, SLO); a.ld(0x64, VA & 0xFF); a.cal("VALS")
+    ld8(a, 0x4D, SHI); a.ld(0x64, VB & 0xFF); a.cal("VALS")
     ld8(a, 0x48, SHI); ld8(a, 0x49, SLO); a.ld(0x56, 0); st8(a, 0x56, WSP); a.cal("PUSHI")
     il = L("s2i"); a.label(il)                                 # the next interval
     ld8(a, 0x58, WSP); a.an(0x58, 0xFF); a.jmp(sl, cc="NZ", neg=True)
