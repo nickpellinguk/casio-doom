@@ -49,6 +49,7 @@ ZOFFS = 0x8A00                          # per zone: 2-byte offset into ZB
 OUTSIDE = 0x8B00                        # 1 bit per zone (byte i bit j = zone 8i+j)
 SFACE = 0x0F00                          # per side, 8 bytes: facing type, flags, d (2 bytes) (page-aligned; data)
 F_LINTEL, F_STEP, F_CREASE, F_SAME = 1, 2, 4, 8         # flags: what the side can draw; far lines = own
+F_SLOPE = 16                            # a line of the side's not level (its ends' heights differ): no depth profile
 SREC = 0x8C00                           # side records, 15 bytes each
 
 # ROM tables
@@ -202,7 +203,8 @@ def face_bytes(fmt):
     4: any other direction (tested in view space after VERT).
     Flags: F_LINTEL / F_STEP: an opening's far ceiling lower / far floor higher at an end; F_CREASE: a far floor
     lower, far ceiling higher or a fold bit (a crease without a face); F_SAME: the far lines are the own lines
-    (every wall; an opening between equal heights): Y[2], Y[3] = Y[0], Y[1], and no far edges."""
+    (every wall; an opening between equal heights): Y[2], Y[3] = Y[0], Y[1], and no far edges. F_SLOPE: a line
+    not level (SIDE projects its ends' Ys, OWNL interpolates them; else DEPTH builds the lines from the depth)."""
     out = bytearray()
     for g in range(len(fmt["sb"]) // FZ.SIDE_BYTES):
         b = fmt["sb"][FZ.SIDE_BYTES * g:FZ.SIDE_BYTES * (g + 1)]
@@ -216,6 +218,7 @@ def face_bytes(fmt):
             if h[2] > h[0] or h[6] > h[4]: f |= F_STEP
             if h[2] < h[0] or h[6] < h[4] or h[3] > h[1] or h[7] > h[5] or run & 3: f |= F_CREASE
         if h[2] == h[0] and h[3] == h[1] and h[6] == h[4] and h[7] == h[5] and not f: f |= F_SAME
+        if any(h[i] != h[4 + i] for i in range(2 if b[4] == 0xFF else 4)): f |= F_SLOPE
         out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes(4)
     assert SFACE + len(out) <= 0x1800
     return bytes(out)
@@ -634,7 +637,9 @@ def emit_side(a):
     a.jmp(fail)
     a.label(hit)
 
-    # --- 10. Each end's Y[4]: an unclipped end, each one EXP from LH; clipped, PROJY of SP_H ---
+    # --- 10. A side with a line not level (F_SLOPE): each end's Y[4]: an unclipped end, each one EXP from LH;
+    #     clipped, PROJY of SP_H. (Any other: DEPTH builds its lines from the depth alone.)
+    lvl = L("sdl"); ld8(a, 0x56, SP_FF); a.an(0x56, F_SLOPE); a.jmp(lvl, cc="NZ", neg=True)
     for e in (0, 1):
         slow, done = L("ys"), L("yd")
         ld_ptr(a, 0x42, SP_G + 2 * e)
@@ -673,6 +678,7 @@ def emit_side(a):
             if i < 2: a.movrr(0x6C + 2 * i, 0x00); a.movrr(0x6D + 2 * i, 0x01)
         a.label(ydone)
         a.label(done)
+    a.label(lvl)
 
     # Visible — set carry
     a.stc()
@@ -1114,6 +1120,7 @@ CHMAX, CHE = 12, 14                     # top's values at lo, hi, the bottom's (
 WMN, WMAP = 0x5000, 0x5001              # the walls' pieces: count, then a, b, run (2), rows top a, bottom a, top b, bottom b
 WMMAX = 44
 WEND = 0x5200                           # 96 bytes: per column, the wall piece ending there (+ 1; 0: none) (CORNER2; page-aligned)
+TEPS = 2                                # PIECE: lines this close at a piece's end (quarter pixels) tie there
 LOGK = 0x0200                           # ROM: 96 × 2: log2 k (8.8, LOG's)
 SLT, SLB, SLCT, SLCB, SLLB, SLST = 0x02C0, 0x02C3, 0x02C6, 0x02CA, 0x02CE, 0x02D2   # ROM: line lists for SELMX / SELMN
 assert CHS + CHE * CHMAX <= XT and (CHS & 0xFF) >= CHE + 1 and (CHS & 0xFF) + CHE * CHMAX <= 0x100 and PS + 14 <= LDX and OWN + 4 * LDESC <= 0x4100 and WMAP + 8 * WMMAX <= 0x5180 and WEND & 0xFF == 0
@@ -1220,6 +1227,7 @@ def emit_edges(a, b, c, d):
     # --- OWNL: the side's first bank-1 $64 lines (SP_X0, SP_X1, SP_Y0, SP_Y1, from SP_KC's k_lo) → OWN
     a0, a = a, d
     a.label("OWNL")
+    ld8(a, 0x56, SP_FF); a.an(0x56, F_SLOPE); a.jmp("DEPTH", cc="NZ", neg=True)   # every line level: DEPTH
     st8(a, 0x64, OCNT)
     a.ldw(0, SP_X0); a.ldm(0x20, 0x23, ireg=0, bank1=False)    # X0, X1
     a.movrr(0x50, 0x22); a.movrr(0x51, 0x23); a.subm(0x50, 0x20, 2)
@@ -1262,6 +1270,17 @@ def emit_edges(a, b, c, d):
         a.label(store)
         a.ldw(0, OWN + LDESC * i - 1); a.stm(0x68, 0x6D, ireg=0, bank1=True); a.stm(0x44, 0x46, ireg=0, bank1=True)
     a.rtn()
+    # --- TIE: lines $4C, $4D within TEPS (quarter pixels) of each other at PCA ($5F = 1) or else at PCB ($5F = 0):
+    #     carry set; neither: clear. Uses I0, $50..$53, $56, $57, $5D, $1C, b0 $06, $07, $20..$23.
+    a.label("TIE")
+    for arr, r in ((PV, 1), (PW, 0)):
+        no = L("tin")
+        _ldv(a, arr, 0x4C, 0x20); _ldv(a, arr, 0x4D, 0x22); a.cal("ADIF")
+        b1(a, 0x56, 0x51); a.an(0x56, 0xFF); a.jmp(no, cc="NZ")
+        b1(a, 0x56, 0x50); a.sb(0x56, TEPS + 1); a.jmp(no, cc="C", neg=True)
+        a.ld(0x5F, r); a.stc(scratch=0x57); a.rtn()                # (stc's scratch: not $5F)
+        a.label(no)
+    a.clc(); a.rtn()
     a = a0
 
     # --- CROSS2: lines $4C, $4D, whose order differs between PCA and PCB (PV, PW): bank-1 $5E = the column
@@ -1435,14 +1454,15 @@ def emit_edges(a, b, c, d):
             if flag_ is not None: a.label(nf + "x")
     a.label("PC_c")
     same = L("pcq")
-    nfc = L("pnc"); ld8(a, 0x57, SMODE); a.ld(0x56, 3); a.an(0x57, 0xFF); a.jmp(nfc, cc="NZ", neg=True); a.ld(0x56, 9); a.label(nfc)
     for k in range(9):                                         # (a wall: the first face only)
-        if k == 3: a.xr(0x56, 3); a.jmp(same, cc="NZ", neg=True)
+        if k == 3: ld8(a, 0x57, SMODE); a.an(0x57, 0xFF); a.jmp(same, cc="NZ", neg=True)
         nx = L("pcx"); f, c = divmod(k, 3)
         ld8(a, 0x57, DA + k); ld8(a, 0x58, DB + k); a.movrr0(0x1C, 0x58); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ", neg=True)
         if c < 2: ld8(a, 0x4C, DA + k); ld8(a, 0x4D, DB + k)
         else: ld8(a, 0x4C, DA + 3 * f + 1); ld8(a, 0x4D, DA + 3 * f)
-        a.jmp(cut)
+        a.cal("TIE"); a.jmp(cut, cc="C", neg=True)            # a tie at an end: no crossing worth a cut
+        a.an(0x5F, 0xFF); a.jmp(nx, cc="NZ", neg=True)
+        ld8(a, 0x57, DB + k); st8(a, 0x57, DA + k)            # (at PCA: PCB's choice throughout)
         a.label(nx)
     a.jmp(same)
     a.label(cut)                                               # the parts: PCA .. k - 1, then k .. PCB
@@ -1636,6 +1656,87 @@ def emit_draw_side(a):
     a.ld(0x64, 4); a.cal("OWNL"); srcp(True); a.jmp("SPANS2")
 
 
+def emit_depth(a):
+    """DEPTH: OWNL for a side whose lines are all level: the first bank-1 $64 lines (heights SP_HTS) → OWN, from
+    one depth profile. w = 1/z is affine in X, and line i is Y = 128 +- 2^((LH_i)/256) w / 4, so with
+    LW(k) = log w at column k's centre and LD = log |dw / dk|: v = 128 +- EXP(LH_i + LW(k) - 512) at k_lo, k_hi and
+    Ls_i = LH_i + LD - 512, falling = (E - 16 h_i < 0) xor (w falls). w is scaled to the side: the nearer end's 32768
+    (2^15; OFS = G_max - 15 * 256 the log of its unit), the other's EXP(15 * 256 - |G_a - G_b|).
+    Uses I0, $00..$05, $0A, $0B, $1C..$1F, $40..$4E, $50, $51, $52, $53, $56..$5C, $62, $63, $66..$6D."""
+    a.label("DEPTH")
+    st8(a, 0x64, OCNT)
+    a.ldw(0, SP_X0); a.ldm(0x20, 0x23, ireg=0, bank1=False)    # X0, X1 (b0 $20..$23; kept)
+    a.movrr(0x50, 0x22); a.movrr(0x51, 0x23); a.subm(0x50, 0x20, 2)
+    a.movrr0(0x00, 0x50); a.movrr0(0x01, 0x51); a.cal("LOG"); a.movrr(0x42, 0x02); a.movrr(0x43, 0x03)   # log dX
+    ld_ptr(a, 0x40, SP_KC)                                     # k_lo, k_hi
+    ld_ptr(a, 0x44, SP_G + 2); ld_ptr(a, 0x46, SP_G)           # G_a (left: end 1), G_b (right: end 0)
+    inc, dd = L("dpi"), L("dpd")
+    b1(a, 0x4A, 0x46); b1(a, 0x4B, 0x47); a.movrr0(0x0A, 0x44); a.movrr0(0x0B, 0x45); a.subm(0x4A, 0x0A, 2)   # G_b - G_a
+    b1(a, 0x52, 0x46); b1(a, 0x53, 0x47)                       # (G_max = G_b)
+    a.ld(0x66, 0); a.bit_i(0x4B, 0x80); a.jmp(inc, cc="NZ")
+    a.ld(0x66, 1)                                              # $66: w falls (G_b < G_a)
+    b1(a, 0x4A, 0x44); b1(a, 0x4B, 0x45); a.movrr0(0x0A, 0x46); a.movrr0(0x0B, 0x47); a.subm(0x4A, 0x0A, 2)   # G_a - G_b
+    b1(a, 0x52, 0x44); b1(a, 0x53, 0x45)                       # (G_max = G_a)
+    a.label(inc)
+    a.sb(0x53, 15)                                             # OFS = G_max - 3840
+    a.ld0(0x02, 0); a.ld0(0x03, 15); a.subm0(0x02, 0x4A, 2); a.cal("EXP")   # the far end's w: 2^15 2^(-|dG| / 256)
+    a.movrr(0x44, 0x00); a.movrr(0x45, 0x01)                   # $44: w small
+    a.ld(0x48, 0); a.ld(0x49, 0x80); a.subm(0x48, 0x00, 2)     # dw = 2^15 - w small
+    flat, lines = L("dpf"), L("dpl")
+    a.ld(0x67, 0)
+    b1(a, 0x56, 0x48); a.movrr0(0x1C, 0x49); a.orrr(0x56, 0x1C); a.jmp(flat, cc="NZ", neg=True)
+    a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.cal("LOG"); a.movrr(0x4A, 0x02); a.movrr(0x4B, 0x03)   # log dw
+    for k, lw, near_small in ((0, 0x62, 0), (1, 0x6A, 1)):    # LW at k_lo (from X0), k_hi (from X1)
+        z, big, lg = L("dpz"), L("dpb"), L("dpg")
+        b1(a, 0x56, 0x40 + k); a.ld(0x57, 0); a.shl16(0x56, 0x57, 4)
+        sk = L("dpk"); a.sb(0x56, 0xF8); a.jmp(sk, cc="C"); a.sb(0x57, 0xFF); a.label(sk)   # centre 16 k + 8
+        if k == 0:
+            b1(a, 0x50, 0x56); b1(a, 0x51, 0x57); a.subm(0x50, 0x20, 2)                       # t = centre - X0
+        else:
+            a.movrr(0x50, 0x22); a.movrr(0x51, 0x23); a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)
+            a.subm(0x50, 0x00, 2)                                                              # t = X1 - centre
+        b1(a, 0x56, 0x50); a.movrr0(0x1C, 0x51); a.orrr(0x56, 0x1C); a.jmp(z, cc="NZ", neg=True)
+        a.movrr0(0x00, 0x50); a.movrr0(0x01, 0x51); a.cal("LOG")
+        a.addm0(0x02, 0x4A, 2); a.subm0(0x02, 0x42, 2); a.cal("EXP")                        # dw t / dX
+        if near_small == 0: a.an(0x66, 0xFF); a.jmp(big, cc="NZ")                          # left, w rising: small + .
+        else: a.an(0x66, 0xFF); a.jmp(big, cc="NZ", neg=True)                              # right, w falling: small + .
+        b1(a, 0x48, 0x44); b1(a, 0x49, 0x45); a.addm(0x48, 0x00, 2); a.jmp(lg)
+        a.label(big); a.ld(0x48, 0); a.ld(0x49, 0x80); a.subm(0x48, 0x00, 2)
+        a.label(lg)
+        a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.cal("LOG"); a.addm0(0x02, 0x52, 2)
+        a.movrr(lw, 0x02); a.movrr(lw + 1, 0x03); a.jmp(z + "x")
+        a.label(z); ld_ptr(a, lw, SP_G + 2 - 2 * k)                                           # at the end: its G
+        a.label(z + "x")
+    a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.addm0(0x02, 0x52, 2); a.subm0(0x02, 0x42, 2); a.ad(0x03, 2)
+    a.movrr(0x4A, 0x02); a.movrr(0x4B, 0x03)                   # LD = log dw + OFS - log dX + 1024 - 512
+    b1(a, 0x42, 0x6A); b1(a, 0x43, 0x6B); a.jmp(lines)          # LW at k_hi → $42
+    a.label(flat)
+    a.ld(0x67, 1); ld_ptr(a, 0x62, SP_G); ld_ptr(a, 0x42, SP_G)   # w level: both ends' G
+    a.label(lines)
+    for i in range(4):
+        if i == 2: ld8(a, 0x56, OCNT); a.sb(0x56, 2); a.jmp("RT_x", cc="NZ", neg=True)
+        ld8(a, 0x4E, SP_HTS + i)
+        _idx_times_4_b0(a, 0x4E, 0x1E, 0x1F); a.ad(0x1F, LH >> 8); _set_ir0(a, 0x1E, 0x1F)
+        a.ldm(0x4C, 0x4E, ireg=0, bank1=True)                  # log |E - 16 h|, E - 16 h < 0
+        b1(a, 0x68, 0x40); b1(a, 0x44, 0x41)                   # c_a = k_lo, c_b = k_hi
+        for lw, v in ((0x62, 0x69), (0x42, 0x45)):
+            ng, st = L("dpn"), L("dps")
+            a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, lw, 2); a.ad(0x03, 0xFE); a.cal("EXP")
+            a.ld(0x48, 128); a.ld(0x49, 0)
+            a.an(0x4E, 0xFF); a.jmp(ng, cc="NZ")
+            a.addm(0x48, 0x00, 2); a.jmp(st)
+            a.label(ng); a.subm(0x48, 0x00, 2)
+            a.label(st); b1(a, v, 0x48); b1(a, v + 1, 0x49)
+        a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, 0x4A, 2); a.movrr(0x6B, 0x02); a.movrr(0x6C, 0x03)   # Ls
+        fl, fd = L("dfl"), L("dfd")
+        a.ld(0x6D, 2); a.an(0x67, 0xFF); a.jmp(fd, cc="NZ")
+        b1(a, 0x6D, 0x4E); a.an(0x66, 0xFF); a.jmp(fd, cc="NZ", neg=True)
+        a.ld(0x6D, 1); a.movrr0(0x1C, 0x4E); a.subrr(0x6D, 0x1C)                               # w falls: flip
+        a.label(fd)
+        a.ldw(0, OWN + LDESC * i - 1); a.stm(0x68, 0x6D, ireg=0, bank1=True); a.stm(0x44, 0x46, ireg=0, bank1=True)
+    a.rtn()
+
+
 def emit_walk(a):
     """WALK: traverse zones with portal recursion via explicit stack.
     Stack frame at WSTK + 5*depth: IR0 lo,hi (2), count (1), CW lo,hi (2).
@@ -1807,6 +1908,7 @@ def emit_subs(a):
     emit_frame_start(a)
     emit_walk(lo4)
     emit_edges(hi, hi, a, lo4)
+    emit_depth(a)
 
 
 def test_vert():
