@@ -1333,17 +1333,11 @@ def emit_edges(a, b, c, d):
     a.ld(0x5E, FI.H); a.rtn()
     a.label(ng); a.ld(0x5E, 0); a.rtn()
     a.label(sm); b1(a, 0x5E, 0x56); a.shr(0x5E, 2); a.rtn()
-    # --- EVAL: b0 $20:$21 = the line (descriptor at bank-1 $4E:$4F) at column $4D.
-    #     Uses I0, $00..$03, $06, $07, $44..$46, $48, $49, $56..$5C, $62, $63, $68..$6D, $1C..$1E.
-    a.label("EVAL")
-    rt, sub, st, nb = L("evr"), L("evs"), L("evt"), L("evb")
-    set_ireg(a, 0, 0x4E, 0x4F); a.ldm(0x68, 0x6D, ireg=0, bank1=True); a.ldm(0x44, 0x46, ireg=0, bank1=True)
-    a.movrr0(0x20, 0x69); a.movrr0(0x21, 0x6A)
-    b1(a, 0x56, 0x6D); a.an(0x56, 2); a.jmp(rt, cc="NZ")
-    b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x44); a.subrr(0x56, 0x1C); a.jmp(nb, cc="NZ")
-    a.movrr0(0x20, 0x45); a.movrr0(0x21, 0x46); a.rtn()        # at c_b
-    a.label(nb)
-    b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x68); a.subrr(0x56, 0x1C); a.jmp(rt, cc="NZ", neg=True)
+    # --- EVALX: b0 $20:$21 = the line (descriptor in bank-1 $68..$6D, $44..$46: c_a, v_a, Ls, flags, c_b, v_b) at
+    #     column c_a + bank-1 $56 (not c_a, not c_b, the line not flat): v_a +- EXP(Ls + log2 k).
+    #     Uses I0, $00..$03, $06, $07, $48, $49, $56..$5C, $5E, $62, $63, $1C..$1E.
+    a.label("EVALX")
+    sub, st = L("evs"), L("evt")
     b1(a, 0x5E, 0x56); _logk(a, 0x5E)
     a.movrr0(0x02, 0x6B); a.movrr0(0x03, 0x6C); a.addm0(0x02, 0x62, 2)
     a.cal("EXP")
@@ -1352,22 +1346,27 @@ def emit_edges(a, b, c, d):
     a.addm(0x48, 0x00, 2); a.jmp(st)
     a.label(sub); a.subm(0x48, 0x00, 2)
     a.label(st); a.movrr0(0x20, 0x48); a.movrr0(0x21, 0x49)
-    a.label(rt); a.rtn()
-    # --- EVALS: the stretch's first NLN lines at column $4D → the array at page $40, low byte bank-1 $64
-    a.label("VALS")                                            # column $4D → the array at page $40, low byte $64
+    a.rtn()
+    # --- VALS: the stretch's first NLN lines (SRCP, walked by I1) at column $4D → the array at page $40, low byte
+    #     bank-1 $64 (stored through I2). Each line's descriptor loaded once: flat, at c_b, at c_a: its value; else
+    #     EVALX. LOG / EXP leave I1, I2 alone.
+    a.label("VALS")
+    a.ldw(1, SRCP)
+    b1(a, 0x56, 0x64); a.sb(0x56, 1); a.ld(0x57, PV >> 8); set_ireg(a, 2, 0x56, 0x57)
     for k in range(6):
         if k == 4: ld8(a, 0x56, NLN); a.xr(0x56, 4); a.jmp("RT_x", cc="NZ", neg=True)
-        va, vb, st = L("vla"), L("vlb"), L("vls")
-        a.ldw(0, SRCP + 2 * k); a.ldm(0x4E, 0x4F, ireg=0, bank1=True); set_ireg(a, 0, 0x4E, 0x4F)
-        a.ld_io(0x1C, 0, 5); a.movrr(0x56, 0x1C); a.an(0x56, 2); a.jmp(va, cc="NZ")          # flat
-        a.ld_io(0x1C, 0, 0); b1(a, 0x57, 0x4D); a.subrr(0x57, 0x1C); a.jmp(va, cc="NZ", neg=True)   # at c_a
-        a.ld_io(0x1C, 0, 6); b1(a, 0x57, 0x4D); a.subrr(0x57, 0x1C); a.jmp(vb, cc="NZ", neg=True)   # at c_b
-        a.cal("EVAL"); a.jmp(st)
-        a.label(va); a.ld_io(0x20, 0, 1); a.ld_io(0x21, 0, 2); a.jmp(st)
-        a.label(vb); a.ld_io(0x20, 0, 7); a.ld_io(0x21, 0, 8)
-        a.label(st)
-        b1(a, 0x56, 0x64); a.sb(0x56, (1 - 2 * k) & 0xFF)       # + 2 k - 1
-        a.movrr0(0x38, 0x56); a.ld(0x78, VA >> 8); a.stm(0x20, 0x21, ireg=0, bank1=False)
+        st, nb = L("vls"), L("vlb")
+        a.ldm(0x4E, 0x4F, ireg=1, bank1=True); set_ireg(a, 0, 0x4E, 0x4F)
+        a.ldm(0x68, 0x6D, ireg=0, bank1=True); a.ldm(0x44, 0x46, ireg=0, bank1=True)
+        a.movrr0(0x20, 0x69); a.movrr0(0x21, 0x6A)                     # v_a
+        b1(a, 0x56, 0x6D); a.an(0x56, 2); a.jmp(st, cc="NZ")             # flat
+        b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x44); a.subrr(0x56, 0x1C); a.jmp(nb, cc="NZ")
+        b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x68); a.subrr(0x56, 0x1C); a.jmp(st, cc="NZ", neg=True)   # at c_a (first)
+        a.movrr0(0x20, 0x45); a.movrr0(0x21, 0x46); a.jmp(st)           # at c_b
+        a.label(nb)
+        b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x68); a.subrr(0x56, 0x1C); a.jmp(st, cc="NZ", neg=True)   # at c_a
+        a.cal("EVALX")
+        a.label(st); a.stm(0x20, 0x21, ireg=2, bank1=False)
     a.rtn()
 
     # --- OWNL: the side's first bank-1 $64 lines (SP_X0, SP_X1, SP_Y0, SP_Y1, from SP_KC's k_lo) → OWN
