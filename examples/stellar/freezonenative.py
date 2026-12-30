@@ -505,9 +505,21 @@ def emit_side(a):
     a.label(fdone)
     a.ld(0x48, 0); a.ld(0x49, 0); st_ptr(a, 0x48, SP_CL); st8(a, 0x48, SP_HP)   # unclipped; SP_H not built
 
+    # --- 1c. Fast: both ends simply in front (SDVX: z >= NEAR, |c| >> 3 < z) → their X, log z (VX) and straight
+    #     to the columns and the window: no FV (the X order is the facing: a reversed side has no columns), no
+    #     near test, no GUARD. Else the full path.
+    a.label("SD_FAST")
+    full = L("sfu")
+    for e in (0, 1):
+        ld8(a, 0x48, SP_K1 if e else SP_K0); a.cal("SDVX"); a.jmp(full, cc="C")
+        a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.subm(0x42, 0x02, 2)
+        st_ptr(a, 0x42, SP_G + 2 * e); st_ptr(a, 0x48, SP_X0 if e else SP_X1)    # (end e → slot 1 - e)
+    a.jmp("SD_COLS")
+    a.label(full)
+
     a.label("SD_VERT")                                      # (profiling)
     # --- 2. Project endpoints via VERT ---
-    a.movrr(VIDX, 0x0C)                                   # VIDX = k0
+    ld8(a, 0x48, SP_K0); b1(a, VIDX, 0x48)               # VIDX = k0 (SD_FAST may have used b0 $0C)
     a.cal("VERT")
     a.ldw(2, SP_CZ - 1)
     a.st_inc(CRES, 2); a.st_inc(CRES + 1, 2)              # c0
@@ -688,6 +700,36 @@ def emit_side(a):
     a.label(fail); a.label("SD_FAIL")
     a.clc()
     a.rtn()
+
+
+def emit_sdvx(a):
+    """SDVX: vertex bank-1 $48 → $48:$49 = its X, $4A:$4B = log z (from VX; projected and cached now if not yet
+    this frame), carry clear. Carry set: it needs clipping (z < NEAR, or |c| >> 3 >= z: GUARD's full clip)."""
+    a.label("SDVX")
+    b1(a, VIDX, 0x48)
+    _idx_times_4_b0(a, 0x48, 0x1E, 0x1F); a.ad(0x1F, VX >> 8)
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4B, ireg=0, bank1=True)       # X, log z
+    miss, clip, nz, ps = L("svm"), L("svc"), L("svz"), L("svp")
+    b1(a, 0x56, 0x4B); a.xr(0x56, 0x80); a.jmp(miss, cc="NZ", neg=True)
+    a.clc(); a.rtn()
+    a.label(miss)
+    a.cal("VERT")                                                         # c, z (VCACHE)
+    b1(a, 0x56, ZRES + 1); a.an(0x56, 0x80); a.jmp(clip, cc="NZ")         # z < 0
+    b1(a, 0x56, ZRES + 1); a.an(0x56, 0xFF); a.jmp(nz, cc="NZ")
+    b1(a, 0x56, ZRES); a.sb(0x56, FI.NEAR); a.jmp(clip, cc="C")           # z < NEAR
+    a.label(nz)
+    a.movrr0(0x00, CRES); a.movrr0(0x01, CRES + 1); a.movrr0(0x18, ZRES); a.movrr0(0x19, ZRES + 1)
+    N.isneg(a, 0x00); a.jmp(ps, cc="NZ", neg=True); N.neg16(a, 0x00); a.label(ps)
+    a.movrr(0x48, 0x00); a.movrr(0x49, 0x01)
+    for _ in range(3): a.clc(); a.rod(0x49); a.rod(0x48)                  # |c| >> 3
+    a.tsbm(0x48, 0x18, 2); a.jmp(clip, cc="C", neg=True)                  # >= z
+    a.movrr0(0x00, ZRES); a.movrr0(0x01, ZRES + 1); a.cal("LOG"); a.movrr(0x4A, 0x02); a.movrr(0x4B, 0x03)
+    a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # LFOC - lz (PROJX's)
+    a.movrr0(0x00, CRES); a.movrr0(0x01, CRES + 1); a.cal("PROJX"); a.movrr(0x48, 0x00); a.movrr(0x49, 0x01)
+    _idx_times_4_b0(a, VIDX, 0x1E, 0x1F); a.ad(0x1F, VX >> 8); _set_ir0(a, 0x1E, 0x1F); a.sbw(0, 1)
+    a.stm(0x48, 0x4B, ireg=0, bank1=True)                                 # VX: X, log z
+    a.clc(); a.rtn()
+    a.label(clip); a.stc(scratch=0x57); a.rtn()
 
 
 def emit_nclip(a):
@@ -1914,6 +1956,7 @@ def emit_subs(a):
     emit_draw_side(hi)
     emit_nclip(hi3)
     emit_guard(hi3)
+    emit_sdvx(hi3)
     emit_finish(a)
     emit_corner(hi)
     emit_frame_start(a)
