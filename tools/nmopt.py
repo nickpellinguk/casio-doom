@@ -28,6 +28,7 @@ NB_FIX = {"BlockCopy": 0, "BlockSearch": 1, "Cani": 0, "ExchAry": 2, "LdRegMemo"
           "StMemoReg": 1, "UnReg": 1}
 def nbytes(e): return NB_FIX.get(e["fetch"], M.nbytes_of(e))
 
+DIAG = collections.Counter()               # (why candidates fail: for tuning)
 F = 128                                   # the flags, as a pseudo-register
 ALL = frozenset(range(129))
 SP = 7                                    # the stack pointer's index register number
@@ -164,6 +165,9 @@ def semantics(ins):
         u.add(regbank(op0) | reg1(x))
     elif f == "Gst":
         d.add(regbank(op0) | reg1(x))
+    elif f in ("Stlem", "Stlom", "Ldlem", "Ldlom"):    # LCD transfers of a register run (a side effect: kept)
+        rs = run(regbank(op0) | reg1(x), regbank(op0) | rl1(x, y))
+        (u if f.startswith("St") else d).update(rs)
     elif f == "Off":
         kind = "halt"
     else:
@@ -198,9 +202,26 @@ def decode(a, k, frozen_upto=None):
     return items
 
 
-def optimize(asms, frozen_end, passes=("bounce-test", "ldw"), verbose=False):
+PASSES = ("bounce-test", "copyprop", "memfwd", "dce", "ldw")
+
+
+def optimize(asms, frozen_end, passes=PASSES, rounds=8):
     """asms: the segments (Asm, labels shared once merged); frozen_end: an address in asms[0] up to which nothing
-    changes. Rewrites each Asm's buf / labels / fixups / rawspans. Returns a Counter of what each pass did."""
+    changes. Rewrites each Asm's buf / labels / fixups / rawspans, the passes again until nothing changes. Returns
+    a Counter of what each pass did."""
+    total = collections.Counter()
+    for _ in range(rounds):
+        st = _optimize_once(asms, frozen_end, passes)
+        total += st
+        if not st: break
+    return total
+
+
+STORES = {"StMemoReg", "StMemoIm8", "StmMemoAry", "StImOffsReg", "StRegOffsReg", "StmImOffsAry", "StmRegOffsAry"}
+LOADS = {"LdRegMemo", "LdmAryMemo", "LdRegImOffs", "LdRegRegOffs", "LdmAryImOffs", "LdmAryRegOffs"}
+
+
+def _optimize_once(asms, frozen_end, passes):
     labels = {}
     for a in asms: labels.update(a.labels)
     segs = [decode(a, k) for k, a in enumerate(asms)]
@@ -328,8 +349,8 @@ def optimize(asms, frozen_end, passes=("bounce-test", "ldw"), verbose=False):
             e = M.TABLE[nb[0] | ((nb[1] >> 7) << 8)]
             assert e["fetch"] in ("TRegIm8", "TXreg") and e["op"] == a3.op, (e, a3)
             dead.update((n, n + 1)); repl[m] = nb; stats["bounce-test"] += 1
-    # --- ldw: forward, the index registers' known values (None: unknown)
-    if "ldw" in passes:
+    # --- the index registers' known values (forward; None: unknown)
+    if True:
         preds = collections.defaultdict(list)
         for n in range(len(insl)):
             for s_ in succ(n): preds[s_].append(n)
@@ -383,6 +404,146 @@ def optimize(asms, frozen_end, passes=("bounce-test", "ldw"), verbose=False):
                 o = transfer(n, sin)
                 if state_in.get(n) != sin or out_st.get(n) != o: state_in[n] = sin; out_st[n] = o; changed = True
             if not changed: break
+    # callees that may store to RAM (transitively)
+    mstore = {}
+    def maystore(e, stack=()):
+        if e in mstore: return mstore[e]
+        if e in stack: return True
+        r = False
+        for n in reach(e):
+            ins = insl[n]
+            if ins.fetch in STORES or ins.kind == "barrier" or ins.fetch.startswith("Stl"): r = True
+            if ins.kind in ("call", "ccall"):
+                t = tgt(ins); r = r or (maystore(t, stack + (e,)) if t is not None else True)
+        mstore[e] = r; return r
+    import asm as A
+    def touched(m): return m in dead or m in repl
+    def straight(n, m):                              # n .. m one straight run: no labels inside, no branches out
+        return all(nexti[j] == j + 1 and not insl[j + 1].label and insl[j].kind == "seq" for j in range(n, m))
+    def ireg_of(ins): i = ins.b[0] & 3; return SP if i == 3 else i
+    # --- copyprop: t <- x through $1D, then t's reads (as a bank-1 second operand) read x instead; the copy goes
+    if "copyprop" in passes:
+        for n in range(len(insl) - 2):
+            a1, a2 = insl[n], insl[n + 1]
+            if not (free(n) and free(n + 1) and not touched(n) and not touched(n + 1) and straight(n, n + 1)): continue
+            if not (a1.fetch == "Yreg" and a1.op == "OpLd" and reg1(a1.b[1]) == 0x1D): continue
+            if not (a2.fetch == "Xreg" and a2.op == "OpLd" and reg1(a2.b[1]) == 0x1D): continue
+            x, t = reg2(a1.b[2]), reg2(a2.b[2])
+            DIAG["cp pairs"] += 1
+            if x == t or 0x1D in live_out(n + 1): DIAG["cp $1D live"] += 1; continue
+            uses, m = [], n + 2
+            while m < len(insl):
+                ins = insl[m]
+                if not free(m) or touched(m) or not straight(m - 1, m): break
+                if t in ins.uses:
+                    if ins.fetch in ("Yreg", "TXreg", "TYreg", "LdRegRegOffs") and reg2(ins.b[2]) == t and t not in ins.defs \
+                            and (ins.fetch != "LdRegRegOffs"):
+                        uses.append(m)
+                    else: DIAG["cp stop: t read by " + ins.fetch + "/" + str(ins.op)] += 1; break
+                if t in ins.defs or x in ins.defs or ins.kind != "seq":
+                    DIAG["cp stop: " + ("t written" if t in ins.defs else "x written" if x in ins.defs else ins.kind)] += 1; break
+                m += 1
+            if not uses:
+                DIAG["cp no uses"] += 1
+                if x not in live_out(n + 1): DIAG["cp no uses, x dead after (coalescible)"] += 1
+                continue
+            if t in live_out(uses[-1]): DIAG["cp t live after"] += 1; continue
+            if any(x in insl[j].defs for j in range(n + 2, uses[-1] + 1)): continue
+            for j in uses:
+                b = insl[j].b; repl[j] = bytes([b[0], b[1], A._byte2_reg2(x)])
+            dead.update((n, n + 1)); stats["copyprop"] += 1
+    # --- memfwd: which registers hold which RAM bytes (forward); a one-byte load of one held becomes a move
+    if "memfwd" in passes:
+        def addrs(n, ins):                           # the RAM addresses an access touches (None: unknown)
+            st = state_in.get(n, UNK); i = ireg_of(ins); v = st[i]
+            if not isinstance(v, int): return None
+            f, op = ins.fetch, ins.op
+            if f in ("LdmAryMemo", "StmMemoAry"):
+                cnt = len(run(regbank(ins.b[0]) | reg1(ins.b[1]), regbank(ins.b[0]) | rl1(ins.b[1], ins.b[2]),
+                              -1 if op in DEC_OPS else 1))
+            elif f in ("LdRegMemo", "StMemoReg", "StMemoIm8"): cnt = 1
+            elif f in ("StImOffsReg", "LdRegImOffs"):
+                return [(v + ins.b[2] if op == "PlusOffset" else v - ins.b[2]) & 0xFFFF]
+            else: return None
+            if op == "PostIncw": return [(v + k) & 0xFFFF for k in range(cnt)]
+            if op == "PreIncw": return [(v + 1 + k) & 0xFFFF for k in range(cnt)]
+            if op == "PostDecw": return [(v - k) & 0xFFFF for k in range(cnt)]
+            if op == "PreDecw": return [(v - 1 - k) & 0xFFFF for k in range(cnt)]
+            return None
+        def regs_of(ins):                            # the registers a transfer moves, in address order
+            f, op = ins.fetch, ins.op
+            if f in ("LdmAryMemo", "StmMemoAry"):
+                return run(regbank(ins.b[0]) | reg1(ins.b[1]), regbank(ins.b[0]) | rl1(ins.b[1], ins.b[2]),
+                           -1 if op in DEC_OPS else 1)
+            if f in ("LdRegMemo", "StMemoReg"): return [regbank(ins.b[0]) | reg1(ins.b[1])]
+            if f in ("StImOffsReg", "LdRegImOffs"): return [reg1(ins.b[1])]
+            return None
+        def mtransfer(n, facts):
+            ins = insl[n]; facts = dict(facts)
+            if ins.kind == "barrier": return {}
+            if ins.kind in ("call", "ccall", "rtn"):
+                t = tgt(ins) if ins.kind != "rtn" else None
+                if ins.kind == "rtn" or t is None or maystore(t): return {}
+                md = maydefs(t)                      # (the call's own push: the stack page)
+                return {a_: r for a_, r in facts.items() if r not in md and a_ < 0x5F00}
+            ad = addrs(n, ins) if (ins.fetch in STORES or ins.fetch in LOADS) else None
+            if ins.fetch in STORES:
+                if ad is None: return {}
+                for a_ in ad: facts.pop(a_, None)
+            facts = {a_: r for a_, r in facts.items() if r not in ins.defs}
+            rs = regs_of(ins) if ad is not None else None
+            if rs is not None and ins.fetch != "StMemoIm8":
+                for a_, r in zip(ad, rs):
+                    if ins.fetch in LOADS or r not in ins.defs: facts[a_] = r
+            return facts
+        min_ = {}; mout = {}
+        for it_ in range(50):
+            changed = False
+            for n in range(len(insl)):
+                ps = []
+                for p in preds[n]:
+                    if isinstance(p, tuple):
+                        c = p[1]; t = tgt(insl[c])
+                        if t is None or maystore(t): ps.append({}); continue
+                        md = maydefs(t); ps.append({a_: r for a_, r in mout.get(c, {}).items() if r not in md})
+                    elif insl[p].kind in ("call", "ccall"): continue
+                    else: ps.append(mout.get(p))
+                if n in entries or not ps or any(q is None for q in ps):
+                    fin = {} if (n in entries or not ps) else None
+                    if fin is None:                     # (a predecessor not yet visited: optimistic start)
+                        known = [q for q in ps if q is not None]
+                        fin = {a_: r for a_, r in known[0].items() if all(q.get(a_) == r for q in known)} if known else {}
+                else:
+                    fin = {a_: r for a_, r in ps[0].items() if all(q.get(a_) == r for q in ps)}
+                o = mtransfer(n, fin)
+                if min_.get(n) != fin or mout.get(n) != o: min_[n] = fin; mout[n] = o; changed = True
+            if not changed: break
+        for n, ins in enumerate(insl):
+            if not free(n) or touched(n) or ins.fetch not in ("LdmAryMemo", "LdRegMemo"): continue
+            rs = regs_of(ins); ad = addrs(n, ins)
+            DIAG["mf loads"] += 1
+            if rs is None or ad is None or len(rs) != 1: DIAG["mf unknown/multi"] += 1; continue
+            r = min_.get(n, {}).get(ad[0])
+            if r is None: DIAG["mf no fact"] += 1; continue
+            if ireg_regs(ireg_of(ins)) & live_out(n): DIAG["mf pointer live"] += 1; continue        # (its pointer step is needed)
+            d_ = rs[0]
+            if r == d_: nb = b""
+            elif r < 0x40 and d_ >= 0x40: nb = bytes([0x54, A._byte1_reg1(r, True), A._byte2_reg2(d_)])
+            elif r >= 0x40 and d_ < 0x40: nb = bytes([0x5C, A._byte1_reg1(d_, True), A._byte2_reg2(r)])
+            elif r >= 0x40 and d_ >= 0x40 and 0x1D not in live_out(n):
+                nb = bytes([0x5C, A._byte1_reg1(0x1D, True), A._byte2_reg2(r), 0x54, A._byte1_reg1(0x1D, True), A._byte2_reg2(d_)])
+            else: continue
+            if nb: repl[n] = nb
+            else: dead.add(n)
+            stats["memfwd"] += 1
+    # --- dce: an instruction whose only effects are register / flag writes no one reads
+    if "dce" in passes:
+        for n, ins in enumerate(insl):
+            if not free(n) or touched(n) or ins.kind != "seq" or not ins.defs: continue
+            if ins.fetch in STORES or ins.fetch.startswith(("Pst", "Stl", "Block", "Gst", "Ldl")) or ins.fetch in ("Off", "Nop"): continue
+            if ins.defs & live_out(n): continue
+            dead.add(n); stats["dce"] += 1
+    if "ldw" in passes:
         for n, ins in enumerate(insl):
             if ins.fetch == "Ldw" and free(n) and n not in dead and n not in repl:
                 i = ins.b[0] & 7
@@ -401,6 +562,7 @@ def optimize(asms, frozen_end, passes=("bounce-test", "ldw"), verbose=False):
                 if n in dead:
                     continue
                 b = repl.get(n, it.b)
+                if n in repl and isinstance(it.target, str): raise AssertionError("rewrote a fixup's instruction")
                 if isinstance(it.target, str) and n not in repl: fixups.append((here, it.target))
                 buf += b
             else:
