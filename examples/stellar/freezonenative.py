@@ -307,7 +307,15 @@ def _idx_times_4_b0(a, idx_b1, dst_lo, dst_hi):
     a.movrr(0x57, dst_lo); a.ld(0x58, 0)
     a.shl16(0x57, 0x58, 2)
     a.movrr0(dst_lo, 0x57); a.movrr0(dst_hi, 0x58)
-    a.movrr0(dst_lo, 0x57); a.movrr0(dst_hi, 0x58)
+
+
+def _lh_ir0(a, idx_b1, off=0):
+    """I0 = LH + 4 idx + off: LH is page-aligned and holds at most 16 heights (LH + 4 n <= VCACHE), so one page.
+    Uses $56."""
+    assert LH & 0xFF == 0 and VCACHE - LH <= 0x100
+    b1(a, 0x56, idx_b1); a.shl(0x56, 2)
+    if off: a.sb(0x56, (256 - off) & 0xFF)
+    a.movrr0(0x38, 0x56); a.ld(0x78, LH >> 8)
 
 
 def _shift_left_4_b0(a, lo, hi):
@@ -688,7 +696,7 @@ def emit_side(a):
                 for r in (0x6C, 0x6D, 0x6E, 0x6F): a.st_inc(r, 2)
                 a.jmp(ydone); a.label(yf)
             a.ldm(0x4E, 0x4E, ireg=1, bank1=True)          # height index
-            _idx_times_4_b0(a, 0x4E, 0x1E, 0x1F); a.ad(0x1F, LH >> 8); _set_ir0(a, 0x1E, 0x1F)
+            _lh_ir0(a, 0x4E)
             a.ldm(0x48, 0x4A, ireg=0, bank1=True)          # log|E - 16 h|, sign
             a.movrr0(0x02, 0x48); a.movrr0(0x03, 0x49); a.addm0(0x02, 0x42, 2); b1(a, 0x5F, 0x4A)
             a.cal("PROJYE")
@@ -783,8 +791,7 @@ def emit_creases(a, b, c):
     b1(a, 0x56, 0x4B); a.xr(0x56, 0xFF); a.jmp(ok, cc="NZ", neg=True)
     a.movrr0(0x1E, 0x4B); a.ld0(0x1F, SP_HTS >> 8); a.ad(0x1E, SP_HTS & 0xFF)
     _set_ir0(a, 0x1E, 0x1F); a.ldm(0x4E, 0x4E, ireg=0, bank1=True)
-    _idx_times_4_b0(a, 0x4E, 0x1E, 0x1F); a.ad(0x1F, LH >> 8); a.ad(0x1E, 2)
-    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x4E, 0x4E, ireg=0, bank1=True)   # E - 16 h < 0
+    _lh_ir0(a, 0x4E, 2); a.ldm(0x4E, 0x4E, ireg=0, bank1=True)       # E - 16 h < 0
     a.movrr0(0x1C, 0x4C); a.xorrr(0x4E, 0x1C); a.jmp(nx, cc="NZ")
     a.label(ok); a.st_inc(0x4A, 2); a.sb(0x48, 0xFF)
     a.label(nx); a.an(0x49, 0xFF); a.jmp(lp, cc="NZ")
@@ -1874,27 +1881,31 @@ def emit_depth(a):
     a.label(flat)
     a.ld(0x67, 1); ld_ptr(a, 0x62, SP_G); ld_ptr(a, 0x42, SP_G)   # w level: both ends' G
     a.label(lines)
-    for i in range(4):
+    a.sb(0x4B, 0xFE)                                           # LD + 512 (each line's log less 512: Ls = that + LD)
+    a.ldw(2, OWN - 1)                                          # the descriptors, field by field through I2 (in order:
+    for i in range(4):                                         # c_a, v_a, Ls, flags, c_b, v_b; LOG / EXP leave I2)
         if i == 2: ld8(a, 0x56, OCNT); a.sb(0x56, 2); a.jmp("RT_x", cc="NZ", neg=True)
-        ld8(a, 0x4E, SP_HTS + i)
-        _idx_times_4_b0(a, 0x4E, 0x1E, 0x1F); a.ad(0x1F, LH >> 8); _set_ir0(a, 0x1E, 0x1F)
+        ld8(a, 0x4E, SP_HTS + i); _lh_ir0(a, 0x4E)
         a.ldm(0x4C, 0x4E, ireg=0, bank1=True)                  # log |E - 16 h|, E - 16 h < 0
-        b1(a, 0x68, 0x40); b1(a, 0x44, 0x41)                   # c_a = k_lo, c_b = k_hi
-        for lw, v in ((0x62, 0x69), (0x42, 0x45)):
+        a.sb(0x4D, 2)                                          # (less 512: v's quarter pixels)
+        a.st_inc(0x40, 2)                                      # c_a = k_lo
+        for lw in (0x62, 0x42):
             ng, st = L("dpn"), L("dps")
-            a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, lw, 2); a.ad(0x03, 0xFE); a.cal("EXP")
+            a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, lw, 2); a.cal("EXP")
             a.ld(0x48, 128); a.ld(0x49, 0)
             a.an(0x4E, 0xFF); a.jmp(ng, cc="NZ")
             a.addm(0x48, 0x00, 2); a.jmp(st)
             a.label(ng); a.subm(0x48, 0x00, 2)
-            a.label(st); b1(a, v, 0x48); b1(a, v + 1, 0x49)
-        a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, 0x4A, 2); a.movrr(0x6B, 0x02); a.movrr(0x6C, 0x03)   # Ls
-        fl, fd = L("dfl"), L("dfd")
-        a.ld(0x6D, 2); a.an(0x67, 0xFF); a.jmp(fd, cc="NZ")
-        b1(a, 0x6D, 0x4E); a.an(0x66, 0xFF); a.jmp(fd, cc="NZ", neg=True)
-        a.ld(0x6D, 1); a.movrr0(0x1C, 0x4E); a.subrr(0x6D, 0x1C)                               # w falls: flip
-        a.label(fd)
-        a.ldw(0, OWN + LDESC * i - 1); a.stm(0x68, 0x6D, ireg=0, bank1=True); a.stm(0x44, 0x46, ireg=0, bank1=True)
+            a.label(st); a.stm(0x48, 0x49, ireg=2, bank1=True)  # v_a, v_b
+            if lw == 0x62:
+                a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, 0x4A, 2)
+                a.stm(0x02, 0x03, ireg=2, bank1=False)         # Ls
+                fd = L("dfd")
+                a.ld(0x6D, 2); a.an(0x67, 0xFF); a.jmp(fd, cc="NZ")
+                b1(a, 0x6D, 0x4E); a.an(0x66, 0xFF); a.jmp(fd, cc="NZ", neg=True)
+                a.ld(0x6D, 1); a.movrr0(0x1C, 0x4E); a.subrr(0x6D, 0x1C)                       # w falls: flip
+                a.label(fd)
+                a.st_inc(0x6D, 2); a.st_inc(0x41, 2)           # flags, c_b = k_hi
     a.rtn()
 
 
