@@ -77,10 +77,28 @@ def amax(vals): return max(range(len(vals)), key=lambda i: (vals[i], -i))
 def amin(vals): return min(range(len(vals)), key=lambda i: (vals[i], i))
 
 
-def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
+def render(fmt, zb, offs, z0, px, py, a, E, stats=None, diff=False):
+    """diff=True: draw as the native bitmap does, column-to-column differences (FINISH XORs along each row): a
+    face over a piece is its top line's row changes, its bottom line's, and a vertical run at each end."""
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
     sn, cs = F.BSIN[a % FI.NA], F.BSIN[(a + FI.NA // 4) % FI.NA]
     img = np.zeros((H, W), bool); lastrun = [None] * W; span = [(0, 0)] * W; CR = []; vc = {}
+    D = np.zeros((H + 1, W + 1), bool)                # (diff) row H: rows past the screen, discarded
+
+    def tog(c, r0, r1):                               # (diff) flip rows r0..r1-1 from column c on
+        if r1 < r0: r0, r1 = r1, r0
+        D[r0:r1, c] ^= True
+
+    def face(a_, b_, top, bot):                       # (diff) rows [row(top), row(bot)) over columns a_..b_
+        pt = pb = None                                # (the piece's face is non-empty in every column: the
+        for c in range(a_, b_ + 1):                   #  two lines are stepped on their own)
+            t, b2 = min((top(c) + 8) >> 4, H), min((bot(c) + 8) >> 4, H)
+            assert b2 >= t
+            if pt is None: tog(c, t, b2)              # the first column: its whole run
+            else: tog(c, pt, t); tog(c, pb, b2)       # then each line's change of row
+            pt, pb = t, b2
+            if stats is not None: stats["line_steps"] = stats.get("line_steps", 0) + 2
+        tog(b_ + 1, pt, pb)                           # past the last: the run again
     if stats is not None:
         for k in ("windows", "spans", "faces", "face_pieces", "side_pieces", "cols_drawn"): stats.setdefault(k, 0)
 
@@ -114,6 +132,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
         return far, run, k_lo, k_hi, [Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]   # yf, yc, ybf, ybc
 
     def draw(c, a_, b_):
+        if diff: return
         if b_ > a_: img[(a_ + 8) >> 4:(b_ + 8) >> 4, c] = True
 
     def walk(zi, win):
@@ -130,11 +149,14 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
                 if lo > hi: continue
                 if far == 0xFF:                       # a wall: [max(top, yc), min(bot, yf))
                     ls = [T, B, Lf, Lc]
-                    sig = lambda c: (amax([T.at(c), Lc.at(c)]), amin([B.at(c), Lf.at(c)]))
+                    def sig(c):
+                        t, b = max(T.at(c), Lc.at(c)), min(B.at(c), Lf.at(c))
+                        return (amax([T.at(c), Lc.at(c)]), amin([B.at(c), Lf.at(c)]), b > t)   # (+ non-empty)
                     ps = pieces(lo, hi, ls, sig)
                     if stats is not None: stats["faces"] += 1; stats["face_pieces"] += len(ps); stats["side_pieces"] += len(ps)
-                    for a_, b_, (ti, bi) in ps:
+                    for a_, b_, (ti, bi, ne) in ps:
                         tl, bl = (T, Lc)[ti], (B, Lf)[bi]
+                        if diff and ne: face(a_, b_, tl.at, bl.at)
                         for c in range(a_, b_ + 1):
                             ta, bb = tl.at(c), bl.at(c); draw(c, ta, bb)
                             lastrun[c] = run; span[c] = ((ta + 8) >> 4, (bb + 8) >> 4)
@@ -144,16 +166,21 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
                 def sig(c):
                     t, b, yf, yc, ybf, ybc = (L.at(c) for L in ls)
                     ct, cb = amax([t, yc, ybc]), amin([b, yf, ybf])
+                    lne = min(b, ybc, yf) > max(t, yc); sne = min(b, yf) > max(t, ybf, yc)
                     return (ybc > yc, ybf < yf,                                   # lintel, step
                             amax([t, yc]), amin([b, ybc, yf]),                    # lintel's top, bottom
                             amax([t, ybf, yc]), amin([b, yf]),                    # step's top, bottom
-                            ct, cb, (b, yf, ybf)[cb] > (t, yc, ybc)[ct])          # child's top, bottom, open
+                            ct, cb, (b, yf, ybf)[cb] > (t, yc, ybc)[ct],          # child's top, bottom, open
+                            ybc > yc and lne, ybf < yf and sne)                   # lintel, step drawn (non-empty)
                 ps = pieces(lo, hi, ls, sig)
                 if stats is not None:
                     stats["side_pieces"] += len(ps)
-                    stats["faces"] += 2; stats["face_pieces"] += sum(1 for p in ps if p[2][0]) + sum(1 for p in ps if p[2][1])
+                    stats["faces"] += 2; stats["face_pieces"] += sum(1 for p in ps if p[2][9]) + sum(1 for p in ps if p[2][10])
                 for a_, b_, s in ps:
-                    lin, stp, lt, lb, st, sb_, ct, cb, op = s
+                    lin, stp, lt, lb, st, sb_, ct, cb, op, lnd, snd = s
+                    if diff:
+                        if lnd: face(a_, b_, (T, Lc)[lt].at, (B, Lbc, Lf)[lb].at)
+                        if snd: face(a_, b_, (T, Lbf, Lc)[st].at, (B, Lf)[sb_].at)
                     for c in range(a_, b_ + 1):
                         top, bot = T.at(c), B.at(c); yf, yc, ybf, ybc = Lf.at(c), Lc.at(c), Lbf.at(c), Lbc.at(c)
                         if lin:
@@ -177,7 +204,11 @@ def render(fmt, zb, offs, z0, px, py, a, E, stats=None):
             if far != 0xFF and child: walk(far, child)
 
     walk(z0, [(0, W - 1, const(0), const(16 * H))])
-    for y_, c in CR: img[min(H - 1, (y_ + 8) >> 4), c] ^= True
+    if diff:
+        for y_, c in CR: r = min(H - 1, (y_ + 8) >> 4); tog(c, r, r + 1); tog(c + 1, r, r + 1)   # a crease: two toggles
+        img = np.logical_xor.accumulate(D[:H, :W], axis=1)                                      # FINISH
+    else:
+        for y_, c in CR: img[min(H - 1, (y_ + 8) >> 4), c] ^= True
     for c in range(1, W):
         if lastrun[c] not in (None, 0xFFFF) and lastrun[c - 1] not in (None, 0xFFFF) and lastrun[c] != lastrun[c - 1]:
             r0, r1 = max(span[c][0], span[c - 1][0]), min(span[c][1], span[c - 1][1])
@@ -192,11 +223,14 @@ if __name__ == "__main__":
     for i, (px, py, a, z, E) in enumerate(poses):
         want = F.byte_render(fmt, zb, offs, z, px, py, a, E, outside=outside)
         got = render(fmt, zb, offs, z, px, py, a, E, stats=st)
-        d = int((got != want).sum())
+        st2 = {}
+        d = int((got != want).sum()) + int((render(fmt, zb, offs, z, px, py, a, E, stats=st2, diff=True) != want).sum())
+        st["line_steps"] = st.get("line_steps", 0) + st2.get("line_steps", 0)
         if d:
             bad += 1
             if bad <= 5: print(f"pose {i}: {d} pixels differ")
     n = len(poses)
-    print(f"{n} poses: {n - bad} pixel-identical to byte_render, {bad} not")
+    print(f"{n} poses: {n - bad} pixel-identical to byte_render, drawn both directly and as differences; {bad} not")
     print(f"per frame: windows {st['windows']/n:.1f} ({st['spans']/n:.1f} spans), sides' pieces {st['side_pieces']/n:.1f}, "
-          f"faces {st['faces']/n:.1f} ({st['face_pieces']/n:.1f} drawn pieces), face columns drawn {st['cols_drawn']/n:.0f}")
+          f"faces {st['faces']/n:.1f} ({st['face_pieces']/n:.1f} drawn pieces), face columns drawn {st['cols_drawn']/n:.0f}, "
+          f"line steps (differences) {st.get('line_steps', 0)/n:.0f}")

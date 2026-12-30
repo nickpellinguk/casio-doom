@@ -26,6 +26,12 @@ GROUPS = {                                    # label prefix -> group (longest p
     "SD_": "SIDE (record, face, near test, projection)", "SD_GUARD": "near/guard clip",
     "XTERM": "VERT (vertex transform)", "YTERM": "VERT (vertex transform)",
     "FACE": "FACE", "FA_": "FACE", "RT": "RT/BT (bitmap toggles)", "BT": "RT/BT (bitmap toggles)",
+    "SPANS": "spans (stretches, intervals)", "TESTGE": "spans (tests)", "COND": "spans (tests)",
+    "SCAN": "spans (scans)", "PUSHSPL": "spans (scans)", "VALS": "spans (values)", "SEL": "spans (choices)",
+    "LPTR": "spans (choices)", "DRAWF": "DRAWF (faces)", "MKWIN": "child windows", "COPYL": "child windows",
+    "CHADD": "child windows", "ST96": "frame setup", "IVW": "spans (choices)", "IVO": "spans (choices)",
+    "CHT": "spans (choices)", "CHB": "spans (choices)", "CH3": "spans (choices)", "CONDV": "spans (tests)",
+    "GEX": "spans (tests)", "FBK": "spans (scans)", "SP_": "spans (stretches, intervals)",
     "CREASE": "creases", "FLIP": "creases", "CORNER": "corner lines", "FINISH": "FINISH (integrate, LCD)",
 }
 
