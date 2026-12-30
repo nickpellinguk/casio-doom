@@ -72,7 +72,10 @@ ARENA = 0x4180                          # windows (spans, then any lines of thei
 # a window: its spans' count n, then per span lo, hi (columns), its top and bottom lines' data pointers
 # (column c's value at pointer + 4 c); then any lines of its own (copied: the opening's)
 RCONST = 0xBD10                         # ROM: 96 × (0, 0, 255, 0): the root window's data (to $BE90)
-ARENA_END = 0x4800                      # end of window area (1280 bytes for ~5 depth levels)
+ARENA_END = 0x4500                      # end of window area (895 bytes; the heaviest frame of the walk uses ~270)
+SST, SKLO, SKHI = 0x4500, 0x4600, 0x4700   # per side, this frame (pages, by side index): 1 rejected whatever the
+                                        # window (facing, behind, clipped away, no columns), 2 its columns k_lo, k_hi
+                                        # cached; 0 not yet met (a zone met through several windows re-walks its sides)
 CW = 0x5A00                             # 2 bytes: current window pointer
 NW = 0x5A02                             # 2 bytes: next (child) window pointer
 WPT = 0x5A04                            # per depth: 2-byte window address (max 8 depths = 16 bytes)
@@ -422,6 +425,8 @@ def _neg24(a):
 def emit_clear_vcache(a):
     """Clear vertex cache: set z_hi byte to $80 sentinel for every entry that fits before ARENA."""
     a.label("CLR_VC")
+    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, SST - 1); a.ld(0x57, 32)   # the side cache's statuses: 0 (not met)
+    lp = L("css"); a.label(lp); a.stm(0x48, 0x4F, ireg=2, bank1=True); a.sb(0x57, 1); a.jmp(lp, cc="NZ")
     a.ld(0x57, NVC)                    # counter (bank-1): 96 entries
     a.ldw(2, VCACHE + 3 - 1)                             # IY = first z_hi - 1 (st_inc pre-increments)
     lp = L("cvc")
@@ -481,7 +486,17 @@ def emit_side(a):
     On return: carry SET if visible (SP_X0..SP_Y1 filled), CLEAR if rejected.
     Preserves: PX,PY,ANG,EYH ($30-$37), SN_REG,CS_REG ($60,$61), SIDX ($70)."""
     a.label("SIDE")
-    fail = L("sf")
+    fail, wfail = L("sf"), L("swf")
+    # --- 0. Met already this frame (another window into its zone): rejected whatever the window → at once; its
+    #     columns cached → the window test from them, a miss at once (a hit: the whole projection again)
+    fresh = L("sfr")
+    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C)
+    a.an(0x56, 0xFF); a.jmp(fresh, cc="NZ", neg=True)
+    a.xr(0x56, 1); a.jmp(wfail, cc="NZ", neg=True)            # 1: rejected
+    a.ld(0x78, SKLO >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C)
+    a.ld(0x78, SKHI >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x49, 0x1C)
+    a.cal("WINHIT"); a.jmp(wfail, cc="C", neg=True)
+    a.label(fresh)
 
     a.label("SD_FACE")                                      # (profiling)
     # --- 1. Facing, from SFACE alone (type, flags, d, normal angle, k0, k1): the angle first (one subtract): within
@@ -650,19 +665,13 @@ def emit_side(a):
     a.label(ok)
     b1(a, 0x56, 0x49); a.movrr0(0x1C, 0x48); a.subrr(0x56, 0x1C); a.jmp(fail, cc="C")   # k_hi < k_lo: between centres
     st_ptr(a, 0x48, SP_KC)                                               # (for DRAWSIDE, DRAWPORTAL, WALK)
+    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.ld0(0x1C, 2); a.st_io(0x1C, 0, 0)    # (the cache: met, columns)
+    a.ld(0x78, SKLO >> 8); a.movrr0(0x1C, 0x48); a.st_io(0x1C, 0, 0)
+    a.ld(0x78, SKHI >> 8); a.movrr0(0x1C, 0x49); a.st_io(0x1C, 0, 0)
 
     # --- 9. No window span overlaps k_lo .. k_hi → nothing to draw: reject (before any Y) ---
     a.label("SD_WIN")                                       # (profiling)
-    ld_ptr(a, 0x56, CW); set_ireg(a, 0, 0x56, 0x57); a.ldm(0x4C, 0x4C, ireg=0, bank1=True)   # n
-    hit, lp = L("swh"), L("swl")
-    a.label(lp)
-    a.ldm(0x4D, 0x4E, ireg=0, bank1=True); a.adw(0, WSPAN - 2)                 # lo, hi
-    sk = L("sws")
-    a.movrr0(0x1C, 0x4D); b1(a, 0x56, 0x49); a.subrr(0x56, 0x1C); a.jmp(sk, cc="C")   # k_hi < lo
-    a.movrr0(0x1C, 0x48); b1(a, 0x56, 0x4E); a.subrr(0x56, 0x1C); a.jmp(hit, cc="C", neg=True)   # hi >= k_lo
-    a.label(sk); a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
-    a.jmp(fail)
-    a.label(hit)
+    a.cal("WINHIT"); a.jmp(wfail, cc="C", neg=True)
     rd = L("srd"); ld8(a, 0x56, SP_HP); a.an(0x56, 0xFF); a.jmp(rd, cc="NZ"); a.cal("SDREST"); a.label(rd)   # (HPREP read it)
 
     # --- 10. A side with a line not level (F_SLOPE): each end's Y[4]: an unclipped end, each one EXP from LH;
@@ -713,9 +722,25 @@ def emit_side(a):
     a.rtn()
 
     # Reject
-    a.label(fail); a.label("SD_FAIL")
+    a.label(fail); a.label("SD_FAIL")                     # (rejected whatever the window: the cache says so)
+    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.ld0(0x1C, 1); a.st_io(0x1C, 0, 0)
+    a.label(wfail)
     a.clc()
     a.rtn()
+
+    # --- WINHIT: carry set if a span of the window CW overlaps columns bank-1 $48 .. $49. Uses I0, $4C..$4E,
+    #     $56, $57, $1C.
+    a.label("WINHIT")
+    ld_ptr(a, 0x56, CW); set_ireg(a, 0, 0x56, 0x57); a.ldm(0x4C, 0x4C, ireg=0, bank1=True)   # n
+    hit, lp = L("swh"), L("swl")
+    a.label(lp)
+    a.ldm(0x4D, 0x4E, ireg=0, bank1=True); a.adw(0, WSPAN - 2)                 # lo, hi
+    sk = L("sws")
+    a.movrr0(0x1C, 0x4D); b1(a, 0x56, 0x49); a.subrr(0x56, 0x1C); a.jmp(sk, cc="C")   # k_hi < lo
+    a.movrr0(0x1C, 0x48); b1(a, 0x56, 0x4E); a.subrr(0x56, 0x1C); a.jmp(hit, cc="C", neg=True)   # hi >= k_lo
+    a.label(sk); a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
+    a.clc(); a.rtn()
+    a.label(hit); a.stc(scratch=0x57); a.rtn()
 
 
 def emit_sdvx(a):
