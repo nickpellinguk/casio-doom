@@ -94,6 +94,10 @@ XT, YT = 0x53C0, 0x5B00                 # RAM: per distinct x: dx cs, dx sn (3 b
                                         # per distinct y: dy sn, dy cs, valid, - (8 bytes an entry)
 NXT, NYT = (0x5560 - 0x53C0) // 8, 0x100 // 8   # (room for 52, 32 entries)
 SP_KC = 0x5AA4                          # 2 bytes: the side's on-screen columns k_lo, k_hi (SIDE)
+CAMK = 0x5AA6                           # 1 byte: the camera's angle (8-bit brads) - FAN (FRAME; SIDE's facing by angle)
+FAN = 34                                # brads: a side's normal within FAN of the view direction faces away wherever
+                                        # it is on screen (90 - 39 degrees, the half field of view, less a margin);
+                                        # beyond 128 - FAN it faces the eye; between, its position decides
 SP_G = 0x5AA8                           # 2 × 2 bytes: per end, LFOC - log z (SIDE: for its Ys)
 SEDC = 0x5AA0                           # 2 bytes: the side's whole column span dc = B - A + 1 (EDGE)
 SEM = 0x5AA2                            # 1 byte (follows SEDC): 1 = drawn from the right end backwards
@@ -201,6 +205,7 @@ def face_bytes(fmt):
     (left) side; for a side along an axis that is one compare (freezoneint.py's test, exactly):
     0: along +x, py >= d; 1: along -x, py <= d; 2: along +y, px <= d; 3: along -y, px >= d (d = 16 y0 or 16 x0).
     4: any other direction (tested in view space after VERT).
+    Then the inward normal's angle (8-bit brads, 0 along +y, clockwise: the camera's), the vertices k0, k1.
     Flags: F_LINTEL / F_STEP: an opening's far ceiling lower / far floor higher at an end; F_CREASE: a far floor
     lower, far ceiling higher or a fold bit (a crease without a face); F_SAME: the far lines are the own lines
     (every wall; an opening between equal heights): Y[2], Y[3] = Y[0], Y[1], and no far edges. F_SLOPE: a line
@@ -219,7 +224,8 @@ def face_bytes(fmt):
             if h[2] < h[0] or h[6] < h[4] or h[3] > h[1] or h[7] > h[5] or run & 3: f |= F_CREASE
         if h[2] == h[0] and h[3] == h[1] and h[6] == h[4] and h[7] == h[5] and not f: f |= F_SAME
         if any(h[i] != h[4 + i] for i in range(2 if b[4] == 0xFF else 4)): f |= F_SLOPE
-        out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes(4)
+        an = round(math.atan2(-dy, dx) / (2 * math.pi) * 256) % 256              # the normal toward its inside
+        out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes([an, b[0], b[2], 0])
     assert SFACE + len(out) <= 0x1800
     return bytes(out)
 
@@ -273,6 +279,7 @@ def emit_frame(a):
     a.movrr(0x78, 0x1E)                                   # bank-1 IR0 hi = bank-0 $1E
     mov8(a, 0x38, ANG)                                     # IR0 lo again (the ldm above post-incremented it)
     a.ldm(CS_REG, CS_REG, ireg=0, bank1=True)
+    a.movrr(0x56, ANG); a.movrr(0x57, ANG + 1); a.shr16(0x56, 0x57, 2); a.sb(0x56, FAN); st8(a, 0x56, CAMK)
     a.rtn()
 
 
@@ -466,43 +473,31 @@ def emit_side(a):
     a.label("SIDE")
     fail = L("sf")
 
-    a.label("SD_REC")                                      # (profiling)
-    # --- 1. Read 15-byte side record from SREC + 15 * SIDX ---
-    a.movrr0(0x1E, SIDX); a.ld0(0x1F, 0)
-    mov16(a, 0x28, 0x1E)
-    _mul15_b0(a, 0x28, 0x1E)                               # $28:$29 = 15*SIDX
-    a.ad(0x29, SREC >> 8)
-    _set_ir0(a, 0x28, 0x29)
-    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                 # k0lo,k0hi,k1lo,k1hi,far,runlo,runhi,h[0]
-    a.ldm(0x50, 0x56, ireg=0, bank1=True)                 # h[1..7]
-    # Save k1 to SP_K1 (survives face test + VERT(k0))
-    a.ldw(2, SP_K1 - 1)
-    a.st_inc(0x4A, 2)                                      # k1 lo (vertex indices < 256, hi ignored)
-    # Save far, run, h[8]
-    a.st_inc(0x4C, 2)                                      # far
-    a.st_inc(0x4D, 2); a.st_inc(0x4E, 2)                  # run lo, hi
-    for r in [0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56]:
-        a.st_inc(r, 2)                                     # h[0..7]
-    # k0 in $48 (lo); save to bank-0 $0C for the face test
-    a.movrr0(0x0C, 0x48); st8(a, 0x48, SP_K0)
-
     a.label("SD_FACE")                                      # (profiling)
-    # --- 1b. Facing, by the side's line (SFACE): an axis side is one compare, before any vertex work ---
+    # --- 1. Facing, from SFACE alone (type, flags, d, normal angle, k0, k1): the angle first (one subtract): within
+    #     FAN of the view direction → away; past 128 - FAN → facing; between, an axis side's position (one compare;
+    #     any other side: the X order, later). The side record (far, run, heights) only once needed: SDREST. ---
     b1(a, 0x56, SIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)              # 8 SIDX
     a.movrr0(0x1E, 0x56); a.movrr0(0x1F, 0x57); a.ad(0x1F, SFACE >> 8)
-    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4B, ireg=0, bank1=True)       # type, -, d
-    st8(a, 0x48, SP_FT); st8(a, 0x49, SP_FF)
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4E, ireg=0, bank1=True)       # type, flags, d, angle, k0, k1
     fdone = L("fd")
+    ld8(a, 0x56, CAMK); a.movrr0(0x1C, 0x56); a.subrr(0x4C, 0x1C)        # e = angle - camera + FAN
+    b1(a, 0x56, 0x4C); a.sb(0x56, 2 * FAN + 1); a.jmp(fail, cc="C")      # e <= 2 FAN: away
+    b1(a, 0x56, 0x4C); a.sb(0x56, 128); a.sb(0x56, 2 * FAN + 1); a.jmp(fdone, cc="C")   # facing
     for t, (v, sense) in enumerate([(PY, +1), (PY, -1), (PX, -1), (PX, +1)]):
         nt = L("ft")
         b1(a, 0x56, 0x48); a.xr(0x56, t); a.jmp(nt, cc="NZ")
+        r = 0x50 | (v & 7)
         if sense > 0:                                                     # v - d >= 0
-            mov16(a, 0x00, v); a.movrr0(0x1C, 0x4A); a.movrr0(0x1D, 0x4B)
+            a.movrr(r, v); a.movrr(r + 1, v + 1); a.movrr0(0x18 | (v & 7), 0x4A); a.movrr0(0x19 | (v & 7), 0x4B)
+            a.subm(r, 0x18 | (v & 7), 2)
         else:                                                             # d - v >= 0
-            a.movrr0(0x00, 0x4A); a.movrr0(0x01, 0x4B); mov16(a, 0x1C, v)
-        sub16(a, 0x00, 0x1C); N.isneg(a, 0x00); a.jmp(fail, cc="NZ"); a.jmp(fdone)
+            b1(a, r, 0x4A); b1(a, r + 1, 0x4B); a.subm(r, v, 2)
+        a.bit_i(r + 1, 0x80); a.jmp(fail, cc="NZ", neg=True); a.jmp(fdone)
         a.label(nt)
     a.label(fdone)
+    a.ldw(0, SP_FT - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)          # type, flags
+    st8(a, 0x4D, SP_K0); st8(a, 0x4E, SP_K1)
     a.ld(0x48, 0); a.ld(0x49, 0); st_ptr(a, 0x48, SP_CL); st8(a, 0x48, SP_HP)   # unclipped; SP_H not built
 
     # --- 1c. Fast: both ends simply in front (SDVX: z >= NEAR, |c| >> 3 < z) → their X, log z (VX) and straight
@@ -624,17 +619,27 @@ def emit_side(a):
     #     the rare reversed one, edge-on, has no columns: the column test below rejects it.) ---
     a.label("SD_COLS")                                      # (profiling)
     # --- 8. Columns: those whose centre 16k+8 lies in [X0, X1), on screen; none → reject ---
-    a.ldw(0, SP_X0)
-    _load16_ir0(a, 0x08, 0x09)                             # X0
-    _load16_ir0(a, 0x0A, 0x0B)                             # X1
-    mov16(a, 0x26, 0x08); ld16(a, 0x1E, 16 * FI.W - 7); sub16(a, 0x26, 0x1E)
-    N.isneg(a, 0x26); a.jmp(fail, cc="NZ", neg=True)       # X0 >= 1529 → first centre right of the screen
-    mov16(a, 0x26, 0x0A); ld16(a, 0x1E, 9); sub16(a, 0x26, 0x1E)
-    N.isneg(a, 0x26); a.jmp(fail, cc="NZ")                 # X1 < 9 → last centre left of the screen
-    _x_to_col(a, 0x08, 0x09, 7, 0x08)                      # k_lo
-    _x_to_col(a, 0x0A, 0x0B, -9, 0x0A)                     # k_hi
-    a.movrr(0x57, 0x0A); a.subrr(0x57, 0x08); a.jmp(fail, cc="C")   # k_hi < k_lo → between centres
-    a.movrr(0x48, 0x08); a.movrr(0x49, 0x0A); st_ptr(a, 0x48, SP_KC)   # (for DRAWSIDE, DRAWPORTAL, WALK)
+    a.ldw(0, SP_X0); a.ldm(0x50, 0x53, ireg=0, bank1=True)                # X0, X1
+    h1, neg0, kd, sk, sk2, cap, ok = L("sc1"), L("scn"), L("sck"), L("scs"), L("sct"), L("scc"), L("sco")
+    a.bit_i(0x53, 0x80); a.jmp(fail, cc="NZ", neg=True)                  # X1 < 0
+    b1(a, 0x56, 0x53); a.an(0x56, 0xFF); a.jmp(h1, cc="NZ")
+    b1(a, 0x56, 0x52); a.sb(0x56, 9); a.jmp(fail, cc="C")                # X1 < 9: last centre left of the screen
+    a.label(h1)
+    a.bit_i(0x51, 0x80); a.jmp(neg0, cc="NZ", neg=True)                 # X0 < 0: k_lo = 0
+    a.ld0(0x18, (16 * FI.W - 7) & 0xFF); a.ld0(0x19, (16 * FI.W - 7) >> 8)
+    a.tsbm(0x50, 0x18, 2); a.jmp(fail, cc="C", neg=True)                 # X0 >= 1529: first centre right of it
+    b1(a, 0x56, 0x50); b1(a, 0x57, 0x51); a.sb(0x56, 256 - 7); a.jmp(sk, cc="C"); a.sb(0x57, 0xFF); a.label(sk)
+    a.shr16(0x56, 0x57, 4); b1(a, 0x48, 0x56); a.jmp(kd)                 # k_lo = (X0 + 7) >> 4 (<= 95)
+    a.label(neg0); a.ld(0x48, 0)
+    a.label(kd)
+    b1(a, 0x56, 0x52); b1(a, 0x57, 0x53); a.sb(0x56, 9); a.jmp(sk2, cc="C", neg=True); a.sb(0x57, 1); a.label(sk2)
+    a.shr16(0x56, 0x57, 4); b1(a, 0x49, 0x56)                            # k_hi = (X1 - 9) >> 4, at most 95
+    a.an(0x57, 0xFF); a.jmp(cap, cc="NZ")
+    b1(a, 0x58, 0x56); a.sb(0x58, FI.W); a.jmp(ok, cc="C")
+    a.label(cap); a.ld(0x49, FI.W - 1)
+    a.label(ok)
+    b1(a, 0x56, 0x49); a.movrr0(0x1C, 0x48); a.subrr(0x56, 0x1C); a.jmp(fail, cc="C")   # k_hi < k_lo: between centres
+    st_ptr(a, 0x48, SP_KC)                                               # (for DRAWSIDE, DRAWPORTAL, WALK)
 
     # --- 9. No window span overlaps k_lo .. k_hi → nothing to draw: reject (before any Y) ---
     a.label("SD_WIN")                                       # (profiling)
@@ -648,6 +653,7 @@ def emit_side(a):
     a.label(sk); a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
     a.jmp(fail)
     a.label(hit)
+    rd = L("srd"); ld8(a, 0x56, SP_HP); a.an(0x56, 0xFF); a.jmp(rd, cc="NZ"); a.cal("SDREST"); a.label(rd)   # (HPREP read it)
 
     # --- 10. A side with a line not level (F_SLOPE): each end's Y[4]: an unclipped end, each one EXP from LH;
     #     clipped, PROJY of SP_H. (Any other: DEPTH builds its lines from the depth alone.)
@@ -732,6 +738,19 @@ def emit_sdvx(a):
     a.label(clip); a.stc(scratch=0x57); a.rtn()
 
 
+def emit_sdrest(a):
+    """SDREST: side SIDX's record (SREC + 15 SIDX) past its vertices: far, run, heights → SP_FAR .. SP_HTS + 7."""
+    a.label("SDREST")
+    a.movrr0(0x1E, SIDX); a.ld0(0x1F, 0)
+    mov16(a, 0x28, 0x1E)
+    _mul15_b0(a, 0x28, 0x1E)                               # $28:$29 = 15*SIDX
+    a.ad(0x29, SREC >> 8)
+    _set_ir0(a, 0x28, 0x29)
+    a.ldm(0x48, 0x4B, ireg=0, bank1=True); a.ldm(0x4C, 0x4F, ireg=0, bank1=True); a.ldm(0x50, 0x56, ireg=0, bank1=True)
+    a.ldw(0, SP_FAR - 1); a.stm(0x4C, 0x4F, ireg=0, bank1=True); a.stm(0x50, 0x56, ireg=0, bank1=True)
+    a.rtn()
+
+
 def emit_nclip(a):
     """HPREP: SP_H[j] = 16 HTS[SP_HTS[j]], j = 0..7.
     LRP: bank-0 $10:$11 += ($12:$13 - $10:$11) f, f from LTF (log2, 8.8) and LTS (its sign), by LOG/EXP.
@@ -739,7 +758,7 @@ def emit_nclip(a):
     (NEAR - z_e) / (z_o - z_e), as freezoneint.py's project()."""
     a.label("HPREP")
     hgo = L("hg"); ld8(a, 0x56, SP_HP); a.an(0x56, 0xFF); a.jmp(hgo, cc="NZ", neg=True); a.rtn()
-    a.label(hgo); a.ld(0x56, 1); st8(a, 0x56, SP_HP)
+    a.label(hgo); a.ld(0x56, 1); st8(a, 0x56, SP_HP); a.cal("SDREST")
     a.ldw(1, SP_HTS); a.ldw(2, SP_H - 1); a.ld(0x4E, 8)
     lp = L("hp"); a.label(lp)
     a.ldm(0x48, 0x48, ireg=1, bank1=True)
@@ -1957,6 +1976,7 @@ def emit_subs(a):
     emit_nclip(hi3)
     emit_guard(hi3)
     emit_sdvx(hi3)
+    emit_sdrest(hi5)
     emit_finish(a)
     emit_corner(hi)
     emit_frame_start(a)
