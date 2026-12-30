@@ -49,6 +49,11 @@ ZOFFS = 0x8A00                          # per zone: 2-byte offset into ZB
 OUTSIDE = 0x8B00                        # 1 bit per zone (byte i bit j = zone 8i+j)
 SFACE = 0x0F00                          # per side, 8 bytes: facing type, flags, d (2 bytes) (page-aligned; data)
 F_LINTEL, F_STEP, F_CREASE, F_SAME = 1, 2, 4, 8         # flags: what the side can draw; far lines = own
+CB_LINT, CB_DROP, CB_STEP, CB_RISE, CB_FF2, CB_FF4, CB_FC3, CB_FC5 = 1, 2, 4, 8, 16, 32, 64, 128
+# creases (freezoneedge.py's): the lintel's foot (far ceiling, slot 3; if below the eye), a drop's lip (own floor,
+# slot 2), the step's top (far floor, slot 2; if above the eye), a rise's (own ceiling, slot 3); the fold bits' own
+# floor (slot 2, or 4 under a step) and ceiling (3, or 5 under a lintel)
+CRTAB = ((3, (3, 0)), (2, None), (2, (2, 1)), (3, None), (2, None), (4, None), (3, None), (5, None))   # per CB_ bit
 F_SLOPE = 16                            # a line of the side's not level (its ends' heights differ): no depth profile
 SREC = 0x8C00                           # side records, 15 bytes each
 
@@ -94,6 +99,8 @@ XT, YT = 0x53C0, 0x5B00                 # RAM: per distinct x: dx cs, dx sn (3 b
                                         # per distinct y: dy sn, dy cs, valid, - (8 bytes an entry)
 NXT, NYT = (0x5560 - 0x53C0) // 8, 0x100 // 8   # (room for 52, 32 entries)
 SP_KC = 0x5AA4                          # 2 bytes: the side's on-screen columns k_lo, k_hi (SIDE)
+SP_CB = 0x5AA7                          # 1 byte: the side's crease bits (SFACE byte 7: CB_*)
+CRN, CRS, CRK = 0x40C8, 0x40C9, 0x40CF  # the opening's creases: count, their lines (SRCP slots, up to 6), the next
 CAMK = 0x5AA6                           # 1 byte: the camera's angle (8-bit brads) - FAN (FRAME; SIDE's facing by angle)
 FAN = 34                                # brads: a side's normal within FAN of the view direction faces away wherever
                                         # it is on screen (90 - 39 degrees, the half field of view, less a margin);
@@ -225,7 +232,17 @@ def face_bytes(fmt):
         if h[2] == h[0] and h[3] == h[1] and h[6] == h[4] and h[7] == h[5] and not f: f |= F_SAME
         if any(h[i] != h[4 + i] for i in range(2 if b[4] == 0xFF else 4)): f |= F_SLOPE
         an = round(math.atan2(-dy, dx) / (2 * math.pi) * 256) % 256              # the normal toward its inside
-        out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes([an, b[0], b[2], 0])
+        cb = 0
+        if b[4] != 0xFF:                                                         # (end 0's heights)
+            lint, step = f & F_LINTEL, f & F_STEP
+            if lint and h[3] > h[0]: cb |= CB_LINT
+            if not step and h[2] < h[0]: cb |= CB_DROP
+            if step and h[2] < h[1]: cb |= CB_STEP
+            if h[3] > h[1]: cb |= CB_RISE
+            if run & 1: cb |= CB_FF4 if step else CB_FF2
+            if run & 2: cb |= CB_FC5 if lint else CB_FC3
+        assert bin(cb).count("1") <= CRK - CRS
+        out += bytes([t, f]) + (int(d) & 0xFFFF).to_bytes(2, "little") + bytes([an, b[0], b[2], cb])
     assert SFACE + len(out) <= 0x1800
     return bytes(out)
 
@@ -479,7 +496,7 @@ def emit_side(a):
     #     any other side: the X order, later). The side record (far, run, heights) only once needed: SDREST. ---
     b1(a, 0x56, SIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)              # 8 SIDX
     a.movrr0(0x1E, 0x56); a.movrr0(0x1F, 0x57); a.ad(0x1F, SFACE >> 8)
-    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4E, ireg=0, bank1=True)       # type, flags, d, angle, k0, k1
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4F, ireg=0, bank1=True)       # type, flags, d, angle, k0, k1, creases
     fdone = L("fd")
     ld8(a, 0x56, CAMK); a.movrr0(0x1C, 0x56); a.subrr(0x4C, 0x1C)        # e = angle - camera + FAN
     b1(a, 0x56, 0x4C); a.sb(0x56, 2 * FAN + 1); a.jmp(fail, cc="C")      # e <= 2 FAN: away
@@ -497,7 +514,7 @@ def emit_side(a):
         a.label(nt)
     a.label(fdone)
     a.ldw(0, SP_FT - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)          # type, flags
-    st8(a, 0x4D, SP_K0); st8(a, 0x4E, SP_K1)
+    st8(a, 0x4D, SP_K0); st8(a, 0x4E, SP_K1); st8(a, 0x4F, SP_CB)
     a.ld(0x48, 0); a.ld(0x49, 0); st_ptr(a, 0x48, SP_CL); st8(a, 0x48, SP_HP)   # unclipped; SP_H not built
 
     # --- 1c. Fast: both ends simply in front (SDVX: z >= NEAR, |c| >> 3 < z) → their X, log z (VX) and straight
@@ -749,6 +766,76 @@ def emit_sdrest(a):
     a.ldm(0x48, 0x4B, ireg=0, bank1=True); a.ldm(0x4C, 0x4F, ireg=0, bank1=True); a.ldm(0x50, 0x56, ireg=0, bank1=True)
     a.ldw(0, SP_FAR - 1); a.stm(0x4C, 0x4F, ireg=0, bank1=True); a.stm(0x50, 0x56, ireg=0, bank1=True)
     a.rtn()
+
+
+def emit_creases(a, b, c):
+    """CRLIST (a): the opening's creases from SP_CB (CRT per bit): their lines (SRCP slots) → CRS, CRN; the lintel's
+    foot only if the far ceiling is below the eye, the step's top only if the far floor is above it (a level line
+    keeps its side of the screen's middle). CREASES (b): those whose line, at the piece's middle, is within the
+    window's (T <= v < B) dotted over PCA .. PCB. CRDOT (c): line bank-1 $5C from PV to PW, stepped in 16.8, a pixel
+    (two BT toggles) on each even column. SUMV (b): b0 $24:$25 = PV[$5D] + PW[$5D]."""
+    a.label("CRLIST")
+    lp, nx, ok = L("cll"), L("cln"), L("clo")
+    a.ld(0x48, 0); ld8(a, 0x49, SP_CB); a.ldw(1, CRT); a.ldw(2, CRS - 1)
+    a.label(lp)
+    a.ldm(0x4A, 0x4C, ireg=1, bank1=True)                     # slot, height index, sign
+    a.clc(); a.rod(0x49); a.jmp(nx, cc="C", neg=True)        # (the bit, out of bit 0; shr would clear C)
+    b1(a, 0x56, 0x4B); a.xr(0x56, 0xFF); a.jmp(ok, cc="NZ", neg=True)
+    a.movrr0(0x1E, 0x4B); a.ld0(0x1F, SP_HTS >> 8); a.ad(0x1E, SP_HTS & 0xFF)
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x4E, 0x4E, ireg=0, bank1=True)
+    _idx_times_4_b0(a, 0x4E, 0x1E, 0x1F); a.ad(0x1F, LH >> 8); a.ad(0x1E, 2)
+    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x4E, 0x4E, ireg=0, bank1=True)   # E - 16 h < 0
+    a.movrr0(0x1C, 0x4C); a.xorrr(0x4E, 0x1C); a.jmp(nx, cc="NZ")
+    a.label(ok); a.st_inc(0x4A, 2); a.sb(0x48, 0xFF)
+    a.label(nx); a.an(0x49, 0xFF); a.jmp(lp, cc="NZ")
+    st8(a, 0x48, CRN); a.rtn()
+
+    b.label("SUMV")
+    _ldv(b, PV, 0x5D, 0x24); _ldv(b, PW, 0x5D, 0x26); add16(b, 0x24, 0x26); b.rtn()
+    b.label("CREASES")
+    lp, nx = L("crl"), L("crn")
+    b.ld(0x48, 0); st8(b, 0x48, CRK)
+    b.label(lp)
+    ld8(b, 0x56, CRK); b.movrr0(0x06, 0x56); b.ldw(0, CRS); b.ld_ro(0x5C, 0x06, ireg=0)
+    for w, cc, neg in ((0, "C", False), (1, "C", True)):      # v < T, v >= B: not this piece
+        b1(b, 0x5D, 0x5C); b.cal("SUMV"); mov16(b, 0x20, 0x24)
+        b.ld(0x5D, w); b.cal("SUMV"); mov16(b, 0x22, 0x24); b.cal("SCMP"); b.jmp(nx, cc=cc, neg=neg)
+    b.cal("CRDOT")
+    b.label(nx)
+    ld8(b, 0x56, CRK); b.sb(0x56, 0xFF); st8(b, 0x56, CRK)
+    ld8(b, 0x57, CRN); b.movrr0(0x1C, 0x57); b.subrr(0x56, 0x1C); b.jmp(lp, cc="C")
+    b.rtn()
+
+    c.label("CRDOT")
+    zs, odd, lpd, cap, rw = L("cdz"), L("cdo"), L("cdl"), L("cdc"), L("cdr")
+    _ldv(c, PV, 0x5C, 0x20); _ldv(c, PW, 0x5C, 0x22)          # v_a, v_b
+    c.movrr(0x49, 0x20); c.movrr(0x4A, 0x21); c.ld(0x48, 0)  # acc (16.8) = v_a
+    ld8(c, 0x4C, PCA); ld8(c, 0x4D, PCB)
+    b1(c, 0x4B, 0x4D); c.movrr0(0x1C, 0x4C); c.subrr(0x4B, 0x1C)                       # n = PCB - PCA
+    c.cal("ADIF"); b1(c, 0x4F, 0x5D)                           # |v_b - v_a|, rising
+    c.ld0(0x00, 0); c.ld0(0x01, 0)
+    c.an(0x4B, 0xFF); c.jmp(zs, cc="NZ", neg=True)
+    b1(c, 0x56, 0x50); c.movrr0(0x1C, 0x51); c.orrr(0x56, 0x1C); c.jmp(zs, cc="NZ", neg=True)
+    c.movrr0(0x00, 0x50); c.movrr0(0x01, 0x51); c.cal("LOG"); c.ad(0x03, 8)          # log (|d| 256)
+    _logk(c, 0x4B); c.subm0(0x02, 0x62, 2); c.cal("EXP")                             # step = |d| 256 / n (8.8)
+    c.label(zs); c.ld0(0x02, 0)                                # step: b0 $00 (fraction), $01, $02
+    b1(c, 0x56, 0x4C); c.an(0x56, 1); c.jmp(odd, cc="NZ", neg=True)
+    c.cal("CRACC"); c.sb(0x4C, 0xFF)                           # an odd first column: start one on
+    c.label(odd)
+    c.movrr(0x50, 0x00); c.movrr(0x51, 0x01); c.ld(0x52, 0); c.biu(0x50); c.rou(0x51); c.rou(0x52)
+    c.movrr0(0x00, 0x50); c.movrr0(0x01, 0x51); c.movrr0(0x02, 0x52)                  # 2 steps
+    c.label(lpd)
+    b1(c, 0x56, 0x4D); c.movrr0(0x1C, 0x4C); c.subrr(0x56, 0x1C); c.jmp("RT_x", cc="C")   # past PCB
+    c.ld(0x58, 0); c.bit_i(0x4A, 0x80); c.jmp(rw, cc="NZ", neg=True)                  # v < 0: row 0
+    c.ld(0x58, FI.H - 1); b1(c, 0x56, 0x4A); c.an(0x56, 0xFF); c.jmp(rw, cc="NZ")     # v >= 256: the last
+    b1(c, 0x58, 0x49); c.sb(0x58, 0xFE); c.jmp(cap, cc="C", neg=True); c.shr(0x58, 2); c.jmp(rw)
+    c.label(cap); c.ld(0x58, FI.H - 1)
+    c.label(rw)
+    b1(c, 0x74, 0x4C); c.cal("BT"); c.sb(0x74, 0xFF); c.cal("BT")
+    c.cal("CRACC"); c.sb(0x4C, 0xFE); c.jmp(lpd)
+    c.label("CRACC")                                           # acc +- step (rising: +)
+    s_ = L("cda"); c.an(0x4F, 0xFF); c.jmp(s_, cc="NZ", neg=True); c.addm(0x48, 0x00, 3); c.rtn()
+    c.label(s_); c.subm(0x48, 0x00, 3); c.rtn()
 
 
 def emit_nclip(a):
@@ -1183,15 +1270,14 @@ WMMAX = 44
 WEND = 0x5200                           # 96 bytes: per column, the wall piece ending there (+ 1; 0: none) (CORNER2; page-aligned)
 TEPS = 2                                # PIECE: lines this close at a piece's end (quarter pixels) tie there
 LOGK = 0x0200                           # ROM: 96 × 2: log2 k (8.8, LOG's)
-SLT, SLB, SLCT, SLCB, SLLB, SLST = 0x02C0, 0x02C3, 0x02C6, 0x02CA, 0x02CE, 0x02D2   # ROM: line lists for SELMX / SELMN
+CRT = 0x02C0                            # ROM: 8 × 3 bytes: per crease bit (CB_*), its line (slot), and the height
+                                        # (SP_HTS index) whose sign must be the given one (else $FF: none)
 assert CHS + CHE * CHMAX <= XT and (CHS & 0xFF) >= CHE + 1 and (CHS & 0xFF) + CHE * CHMAX <= 0x100 and PS + 14 <= LDX and OWN + 4 * LDESC <= 0x4100 and WMAP + 8 * WMMAX <= 0x5180 and WEND & 0xFF == 0
 
 
 def edge_tables():
     out = [(LOGK, b"".join(log88(k).to_bytes(2, "little") for k in range(96)))]
-    for adr, l in ((SLT, [0, 3]), (SLB, [1, 2]), (SLCT, [0, 3, 5]), (SLCB, [1, 2, 4]), (SLLB, [1, 5, 2]), (SLST, [0, 4, 3])):
-        out.append((adr, bytes(l) + b"\xFF"))
-    assert SLST + 4 <= 0x02FF
+    out.append((CRT, bytes(sum(([slot] + (list(need) if need else [0xFF, 0]) for slot, need in CRTAB), []))))
     return out
 
 
@@ -1370,26 +1456,6 @@ def emit_edges(a, b, c, d):
     ld8(a, 0x5E, PCB)                                                      # (past PCB: PCB)
     a.label(sk); a.rtn()
 
-    # --- SELMX / SELMN: of the lines listed at I1 ($FF-ended), the largest (smallest) by PV → $5C (ties: the first)
-    for nm, mx in (("SELMX", True), ("SELMN", False)):
-        a.label(nm)
-        a.ldm(0x5C, 0x5C, ireg=1, bank1=True)
-        lp, dn = L("sml"), L("smd")
-        a.label(lp)
-        a.ldm(0x5F, 0x5F, ireg=1, bank1=True); b1(a, 0x56, 0x5F); a.xr(0x56, 0xFF); a.jmp(dn, cc="NZ", neg=True)
-        if mx: _ldv(a, PS, 0x5C, 0x20); _ldv(a, PS, 0x5F, 0x22)            # best < new → new
-        else: _ldv(a, PS, 0x5F, 0x20); _ldv(a, PS, 0x5C, 0x22)             # new < best → new
-        a.cal("SCMP"); a.jmp(lp, cc="C", neg=True)
-        b1(a, 0x5C, 0x5F); a.jmp(lp)
-        a.label(dn); a.rtn()
-
-    # --- VATB: b0 $20:$21 = line $5C at PCB (VB at SHI, else EVAL)
-    a.label("VATB")
-    ev = L("vbe")
-    ld8(a, 0x56, PCB); ld8(a, 0x57, SHI); a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); a.jmp(ev, cc="NZ")
-    _ldv(a, VB, 0x5C, 0x20); a.rtn()
-    a.label(ev); _ldp(a, 0x5C); ld8(a, 0x4D, PCB); a.jmp("EVAL")
-
     # --- FVSET: FV = PCA, PCB, the values of SELT, SELB at both ends; ROWS = their rows
     a.label("FVSET")
     ld8(a, 0x48, PCA); ld8(a, 0x49, PCB); a.ldw(0, FV - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)
@@ -1559,6 +1625,7 @@ def emit_edges(a, b, c, d):
     b1(a, 0x4A, 0x49); b1(a, 0x4B, 0x48); a.stm(0x4A, 0x4B, ireg=0, bank1=True)
     a.sb(0x56, 0xFF); st8(a, 0x56, WSP); a.rtn()
     a.label(op)                                                # an opening: the lintel, the step; the child
+    nc = L("pcr"); ld8(a, 0x56, CRN); a.an(0x56, 0xFF); a.jmp(nc, cc="NZ", neg=True); a.cal("CREASES"); a.label(nc)
     for f in (1, 2):
         nd = L("pcl"); ld8(a, 0x56, DA + 3 * f + 2); a.an(0x56, 0xFF); a.jmp(nd, cc="NZ", neg=True)
         face(f); a.cal("FVSET"); a.cal("FACE2")
@@ -1713,7 +1780,7 @@ def emit_draw_side(a):
     a.jmp("SPANS2")
     a.label("DRAWPORTAL")
     e4 = L("de4")
-    a.ld(0x48, 1); st8(a, 0x48, SMODE); a.ld(0x48, 4); st8(a, 0x48, NLN)
+    a.ld(0x48, 1); st8(a, 0x48, SMODE); a.ld(0x48, 4); st8(a, 0x48, NLN); a.cal("CRLIST")
     ld8(a, 0x56, SP_FF); a.an(0x56, F_LINTEL | F_STEP); a.jmp(e4, cc="NZ")
     a.ld(0x64, 2); a.cal("OWNL"); srcp(); a.jmp("SPANS2")  # no lintel, no step: the own lines bound the child
     a.label(e4)
@@ -1977,6 +2044,7 @@ def emit_subs(a):
     emit_guard(hi3)
     emit_sdvx(hi3)
     emit_sdrest(hi5)
+    emit_creases(hi6, hi, lo4)
     emit_finish(a)
     emit_corner(hi)
     emit_frame_start(a)
