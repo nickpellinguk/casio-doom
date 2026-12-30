@@ -23,6 +23,10 @@ from freezoneedge import const, row, Frame, pieces, amax, amin
 
 W, H, NEAR = FI.W, FI.H, FI.NEAR
 MAXDEP = 8                                                    # freezoneedge's: children only below depth 8
+# Experiments (the defaults: freezoneedge's output): a child window only below depth maxdep; child spans narrower
+# than minw columns dropped; a zone's adjacent spans whose top and bottom lines continue each other (within tol,
+# 1/16 pixel, at both ends) joined into one (join).
+OPT = dict(maxdep=MAXDEP, minw=0, join=False, tol=8)
 
 
 _STATIC = {}
@@ -100,8 +104,21 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
     def hold(k):                                              # spans held in the arena (20 bytes each, native)
         live[0] += k; fr.st["peak spans held"] = max(fr.st.get("peak spans held", 0), live[0])
 
+    def join(win, zi):                                        # adjacent spans on continuing lines → one
+        tol = OPT["tol"]; out = []
+        for sp in sorted(win, key=lambda s_: s_[0]):
+            if out:
+                lo, hi, T, B, d = out[-1]
+                same = lambda P, Q: max(abs(P.y(c) - Q.y(c)) for c in (lo, sp[1])) <= tol
+                if sp[0] == hi + 1 and same(T, sp[2]) and same(B, sp[3]):
+                    out[-1] = (lo, sp[1], T, B, min(d, sp[4])); fr.n("spans joined"); fr.n(("joins", zi)); continue
+            out.append(sp)
+        return out
+
     def visit(zi, win, emit):
         """Walk zone zi over the spans win (lo, hi, top, bottom, depth); each child window → emit(far, spans)."""
+        if len(win) > 1: fr.n(("multi-span visits", zi))
+        if OPT["join"]: win = join(win, zi)
         fr.n("visits"); fr.n("window spans", len(win))
         for g in sides(zi):
             fr.n("side tests")
@@ -114,7 +131,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
             for lo, hi, T, B, dep in win:
                 lo, hi = max(lo, kl), min(hi, kh)
                 if lo > hi: continue
-                fr.n("stretches")
+                fr.n("stretches"); fr.n(f"stretches at depth {dep}")
                 if far == 0xFF:
                     for a_, b_ in pieces(lo, hi, [T, B, Lf, Lc], fr):
                         m = (a_ + b_) / 2; t, bt = amax([T, Lc], m), amin([B, Lf], m)
@@ -143,10 +160,15 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
                     for L in (lines_ if "crease" in parts else []):
                         for c in range(a_ + (a_ & 1), b_ + 1, 2): CR.append((L, c)); fr.n("crease dots")
                     ct, cb = amax([T, Lc, Lbc], m), amin([B, Lf, Lbf], m)
-                    if cb.y(m) > ct.y(m) and dep < MAXDEP:    # the child: open pieces, merged on the same lines
+                    if cb.y(m) > ct.y(m) and dep < OPT["maxdep"]:    # the child: open pieces, merged on the same lines
                         if child and child[-1][2] is ct and child[-1][3] is cb and child[-1][1] == a_ - 1 and child[-1][4] == dep + 1:
                             child[-1] = (child[-1][0], b_, ct, cb, dep + 1)
                         else: child.append((a_, b_, ct, cb, dep + 1))
+            if OPT["minw"]:
+                for c in child:
+                    if c[1] - c[0] + 1 < OPT["minw"]: fr.n("narrow spans dropped")
+                child = [c for c in child if c[1] - c[0] + 1 >= OPT["minw"]]
+            for c in child: fr.n(f"child spans {min(c[1] - c[0] + 1, 9)} wide")
             if far != 0xFF and child:
                 fr.n("child windows"); fr.n("spans made", len(child))
                 fr.st["max child spans"] = max(fr.st.get("max child spans", 0), len(child))

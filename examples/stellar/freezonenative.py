@@ -84,6 +84,8 @@ MAXDEP = 8                              # a span this deep (openings it came thr
 # with the level: zone_orders). A zone's windows wait as a chain of blocks (n, the next block (0: none), n spans),
 # the newest first. A window for a zone already walked this frame (the order wrong for this pose) restarts from it.
 ZNZ, ZORD = 0x8100, 0x8102              # ROM: the number of zones; per camera zone a pointer to its order (all zones)
+ZJF = 0x8080                            # ROM: per camera zone, 1: ZJOIN this frame's zones (join_zones), 0: not
+JON = 0x5A54                            # this frame: ZJF of the camera's zone
 ZH = 0x4870                             # per zone: 2 bytes, the chain of its waiting windows (bitmap pages' tails)
 ZPO, ZPI = 0x4970, 0x49A0               # the order (RAM copy); per zone its index there
 NZMAX = 40
@@ -91,6 +93,18 @@ SPNXT, SPDEP = 0x5A40, 0x5A42           # SPANS2: the next block (2 bytes); the 
 ZP, ZRS, ZNP, ZCAP = 0x5A43, 0x5A44, 0x5A45, 0x5A46   # the zone loop: index in ZPO, restart there ($FF: none),
                                                       # the number of zones, visits left
 ZPEND = 0x5A47                          # zones with windows waiting
+# ZJOIN: a zone's spans, taken: one that ends at column k - 1 and one that starts at k, their top and bottom lines
+# continuing each other (the same flags and slope, the first's line within JTOL at k of the second's value there),
+# become one (the first extended; the second's lo $FF: empty; the shallower depth). They are windows split only
+# where they came by different routes (openings that draw nothing: the same room cut into zones).
+JCA, JCB, JV2 = 0x5A55, 0x5A56, 0x5A57  # ZJOIN: Q's line's c_a, c_b, v_b
+JLS = 8                                 # ZJOIN: two lines' slopes (log2, 8.8) this close are one (rounding apart)
+JL, JLMAX, JTOL = 0x4C70, 32, 2         # per span 4 bytes: its address, lo, hi + 1 (bitmap page tail); at most;
+                                        # quarter pixels
+LOAT = 0x4D70                           # per column (0 .. 96): 1 + the index in JL of a span starting there (0: none;
+                                        # zero between visits)
+JN, JI, JS, JP, JQ, JV, JZ = 0x5A48, 0x5A49, 0x5A52, 0x5A4B, 0x5A4D, 0x5A4F, 0x5A51   # count, left, I1 kept, P, Q,
+                                                                                     # Q's v_a, the zone
 CAB = 0x5A24                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
 SP_K0 = 0x5A9C                          # 1 byte: the side's k0 (SP_K1: k1)
 SP_CL = 0x5A9D                          # 2 bytes: per end, clipped (near or guard): not the vertex's own X, z
@@ -213,6 +227,10 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
         tab += (lists + len(body)).to_bytes(2, "little"); body += bytes(seq)
     assert lists + len(body) <= ZB
     chunks.append((ZNZ, bytes(tab + body)))
+    assert ZJF + nz <= ZNZ
+    jf = join_zones(nz, pkl_path)
+    if os.environ.get("ZJOIN") in ("0", "1"): jf = [int(os.environ["ZJOIN"])] * len(jf)   # (measuring: off / on)
+    chunks.append((ZJF, bytes(jf)))
     xs = sorted({int(x) for x, y in fmt["verts"]}); ys = sorted({int(y) for x, y in fmt["verts"]})
     assert len(xs) <= min(NXT, 64) and len(ys) <= min(NYT, 64), "too many distinct vertex coordinates"
     chunks.append((VXY, bytes(b for x, y in fmt["verts"] for b in (xs.index(int(x)), ys.index(int(y))))))
@@ -246,6 +264,15 @@ def zone_orders(zones, fmt, zb, offs):
         dfs(z0)
         out.append(list(reversed(post)) + [z for z in range(len(offs)) if z not in seen])
     return out
+
+
+def join_zones(nz, pkl_path):
+    """Per camera zone, 1: ZJOIN this frame's zones. The level's choice: joincam.json beside it (a list of camera
+    zones), else none. (Joining pays only where a room cut into zones is seen through several of them; elsewhere
+    its search costs more than it saves. A frame without it only misses joins: its pixels are as without.)"""
+    try: cams = set(json.load(open(os.path.join(os.path.dirname(pkl_path), "joincam.json"))))
+    except OSError: cams = set()
+    return [int(z in cams) for z in range(nz)]
 
 
 def face_bytes(fmt):
@@ -1944,7 +1971,7 @@ def emit_depth(a):
     a.rtn()
 
 
-def emit_walk(a):
+def emit_walk(a, j=None):
     """WALK: each zone once, over all its windows (freezonemerge.py), in the camera zone's order (ZORD): the
     camera's first (the root window); one with windows waiting (ZH) is walked over their chain; an opening's child
     window joins its far zone's chain. A window for a zone at or before the current one in the order (the order
@@ -1971,9 +1998,12 @@ def emit_walk(a):
     a.ldm_fill(0x48, 0x4F, 0)
     a.ldw(2, ZH - 1)
     for _ in range(NZMAX // 4): a.stm(0x48, 0x4F, ireg=2, bank1=True)
+    a.ldw(2, LOAT - 1)
+    for _ in range(13): a.stm(0x48, 0x4F, ireg=2, bank1=True)
     ld8(a, 0x40, ZCAM); b1(a, 0x56, 0x40); a.shl(0x56, 1); a.movrr0(0x38, 0x56); a.ad(0x38, ZORD & 0xFF)
     a.ld(0x78, ZORD >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C); a.ld_io(0x1C, 0, 1); a.movrr(0x49, 0x1C)
     ld8(a, 0x42, ZNZ); st8(a, 0x42, ZNP)
+    at(0x40, ZJF); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C); st8(a, 0x56, JON)     # joining, from this camera zone?
     set_ireg(a, 1, 0x48, 0x49); a.ld(0x41, 0)
     lp = L("zo"); a.label(lp)
     a.ldm(0x40, 0x40, ireg=1, bank1=True)                      # the zone at index $41
@@ -1995,6 +2025,12 @@ def emit_walk(a):
     a.ld0(0x1C, 0); a.st_io(0x1C, 0, 1)                                           # (taken)
     ld8(a, 0x56, ZPEND); a.sb(0x56, 1); st8(a, 0x56, ZPEND)
     st_ptr(a, 0x48, CW); a.ld(0x56, 0xFF); st8(a, 0x56, ZRS)
+    one = L("z1")                                              # (one window of one span: nothing to join)
+    set_ireg(a, 0, 0x48, 0x49); a.ld_io(0x1C, 0, 2); a.movrr(0x56, 0x1C); a.ld_io(0x1C, 0, 0); a.movrr(0x57, 0x1C)
+    a.xr(0x57, 1); a.movrr0(0x1C, 0x57); a.orrr(0x56, 0x1C); a.jmp(one, cc="NZ", neg=True)
+    ld8(a, 0x56, JON); a.an(0x56, 0xFF); a.jmp(one, cc="NZ", neg=True)                # (not from this camera zone)
+    st8(a, 0x40, JZ); a.cal("ZJOIN"); ld8(a, 0x40, JZ)
+    a.label(one)
     ld8(a, 0x56, ZCAP); a.sb(0x56, 1); a.jmp("WK_x", cc="NZ", neg=True); st8(a, 0x56, ZCAP)   # (a bound on cycles)
     _enter_zone(a, 0x40)
     a.an(0x75, 0xFF); a.jmp(zdone, cc="NZ", neg=True)
@@ -2049,6 +2085,94 @@ def emit_walk(a):
 
     a.label("WK_x"); a.rtn()
 
+    # --- ZJOIN (in j): the window CW's spans joined where one continues another (see JL)
+    a = j or a
+    a.label("ZJOIN")
+    blk, sp, nxt, col, rt, clr = L("jb"), L("js"), L("jn"), L("jc"), L("jr"), L("jz")
+    a.ld(0x5C, 0); a.ldw(2, JL - 1); ld_ptr(a, 0x42, CW)
+    a.label(blk)                                               # collect: each span's address, lo, hi + 1 → JL (I2)
+    set_ireg(a, 0, 0x42, 0x43); a.ldm(0x44, 0x46, ireg=0, bank1=True)              # n, the next block
+    a.movrr(0x48, 0x38); b1(a, 0x49, 0x78)
+    a.label(sp)
+    b1(a, 0x56, 0x5C); a.sb(0x56, JLMAX); a.jmp(col, cc="C", neg=True)              # (full: no more)
+    set_ireg(a, 0, 0x48, 0x49); a.ldm(0x4A, 0x4B, ireg=0, bank1=True); a.sb(0x4B, 0xFF)   # lo, hi + 1
+    a.stm(0x48, 0x4B, ireg=2, bank1=True); a.sb(0x5C, 0xFF)
+    a.movrr0(0x38, 0x4A); a.ad(0x38, LOAT & 0xFF); a.ld(0x78, LOAT >> 8)
+    sk = L("jo"); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C); a.an(0x56, 0xFF); a.jmp(sk, cc="NZ")   # (the first only)
+    a.movrr0(0x1C, 0x5C); a.st_io(0x1C, 0, 0); a.label(sk)
+    a.sb(0x48, 0x100 - WSPAN); sk = L("jk"); a.jmp(sk, cc="C"); a.sb(0x49, 0xFF); a.label(sk)
+    a.sb(0x44, 1); a.jmp(sp, cc="NZ")
+    b1(a, 0x42, 0x45); b1(a, 0x43, 0x46); b1(a, 0x56, 0x46); a.an(0x56, 0xFF); a.jmp(blk, cc="NZ")
+    a.label(col)
+    st8(a, 0x5C, JN)
+    b1(a, 0x56, 0x5C); a.sb(0x56, 2); a.jmp(clr, cc="C")                           # fewer than 2: nothing
+    oi, again, ni, fail, nx = L("ji"), L("ja"), L("jx"), L("jf"), L("jy")
+    a.ldw(1, JL)
+    a.label(oi)                                                # each span P: one starting at its hi + 1? (then the work)
+    a.ldm(0x48, 0x4B, ireg=1, bank1=True)
+    a.movrr0(0x38, 0x4B); a.ad(0x38, LOAT & 0xFF); a.ld(0x78, LOAT >> 8); a.ld_io(0x1C, 0, 0)
+    a.movrr(0x56, 0x1C); a.an(0x56, 0xFF); a.jmp(nx, cc="NZ", neg=True)
+    st_ptr(a, 0x48, JP); st8(a, 0x5C, JI); a.movrr(0x56, 0x39); b1(a, 0x57, 0x79); st_ptr(a, 0x56, JS)
+    a.label(again)
+    ld_ptr(a, 0x48, JP); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x4A, 0x4B, ireg=0, bank1=True)   # P's lo, hi
+    b1(a, 0x56, 0x4A); a.xr(0x56, 0xFF); a.jmp(ni, cc="NZ", neg=True)               # P empty
+    a.sb(0x4B, 0xFF)                                                               # hi + 1: a span starting there?
+    a.movrr0(0x38, 0x4B); a.ad(0x38, LOAT & 0xFF); a.ld(0x78, LOAT >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C)
+    a.an(0x56, 0xFF); a.jmp(ni, cc="NZ", neg=True)
+    a.sb(0x56, 1); a.shl(0x56, 2)
+    a.movrr0(0x38, 0x56); a.ad(0x38, JL & 0xFF); a.ld(0x78, JL >> 8); a.ldm(0x48, 0x49, ireg=0, bank1=True)
+    set_ireg(a, 0, 0x48, 0x49); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C)           # Q still starts there? (not empty)
+    a.movrr0(0x1C, 0x4B); a.subrr(0x56, 0x1C); a.jmp(ni, cc="NZ")
+    st_ptr(a, 0x48, JQ)
+    def near(adr):                                             # $48:$49 within JTOL of the 2 bytes at adr, else fail
+        a.ldw(0, adr); a.ldm(0x00, 0x01, ireg=0, bank1=False); a.subm(0x48, 0x00, 2)
+        a.sb(0x48, 0x100 - JTOL); sk = L("jt"); a.jmp(sk, cc="C"); a.sb(0x49, 0xFF); a.label(sk)   # + JTOL
+        b1(a, 0x56, 0x49); a.an(0x56, 0xFF); a.jmp(fail, cc="NZ")
+        b1(a, 0x56, 0x48); a.sb(0x56, 2 * JTOL + 1); a.jmp(fail, cc="C", neg=True)
+    def pdesc(d):                                              # P's line d: c_a $47; v_a, Ls, flags, c_b, v_b $48..
+        ld_ptr(a, 0x56, JP); set_ireg(a, 0, 0x56, 0x57); a.adw(0, d)
+        a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)
+    for d in (2, 2 + LDESC):                                   # each line: P's (extended) through Q's at both ends?
+        flat, both = L("jl"), L("jb2")
+        ld_ptr(a, 0x56, JQ); set_ireg(a, 0, 0x56, 0x57); a.adw(0, d)
+        a.ldm(0x50, 0x57, ireg=0, bank1=True); a.ldm(0x58, 0x58, ireg=0, bank1=True)   # Q: c_a, v_a, Ls, flags, c_b, v_b
+        b1(a, 0x5E, 0x57); b1(a, 0x5F, 0x58)
+        st8(a, 0x50, JCA); st_ptr(a, 0x51, JV); st8(a, 0x56, JCB); st_ptr(a, 0x5E, JV2)
+        b1(a, 0x5B, 0x55)                                      # (Q's flags)
+        pdesc(d)
+        b1(a, 0x56, 0x4C); a.movrr0(0x1C, 0x5B); a.xorrr(0x56, 0x1C); a.jmp(fail, cc="NZ")   # flags differ
+        b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(flat, cc="NZ")
+        a.movrr0(0x02, 0x53); a.movrr0(0x03, 0x54); b1(a, 0x42, 0x4A); b1(a, 0x43, 0x4B); a.subm(0x42, 0x02, 2)
+        a.sb(0x42, 0x100 - JLS); sk = L("jls"); a.jmp(sk, cc="C"); a.sb(0x43, 0xFF); a.label(sk)   # slopes within JLS
+        b1(a, 0x56, 0x43); a.an(0x56, 0xFF); a.jmp(fail, cc="NZ")
+        b1(a, 0x56, 0x42); a.sb(0x56, 2 * JLS + 1); a.jmp(fail, cc="C", neg=True)
+        ld8(a, 0x56, JCA); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.cal("EVALX"); near(JV)   # at Q's lo
+        a.jmp(both)
+        a.label(flat); near(JV)                                # flat: the same value
+        a.label(both)
+    # joined: P takes Q's hi, its lines' c_b, v_b; the shallower depth; Q empty
+    ld_ptr(a, 0x56, JQ); set_ireg(a, 0, 0x56, 0x57)
+    offs8 = (1, 8, 9, 10, 8 + LDESC, 9 + LDESC, 10 + LDESC, 2 * LDESC + 2)
+    for k, o in enumerate(offs8): a.ld_io(0x1C, 0, o); a.movrr(0x48 + k, 0x1C)
+    a.ld0(0x1C, 0xFF); a.st_io(0x1C, 0, 0)
+    ld_ptr(a, 0x56, JP); set_ireg(a, 0, 0x56, 0x57)
+    a.ld_io(0x1C, 0, 2 * LDESC + 2); a.movrr(0x56, 0x1C)       # depth: the smaller
+    b1(a, 0x57, 0x4F); a.movrr0(0x1C, 0x56); a.subrr(0x57, 0x1C); sk = L("jd"); a.jmp(sk, cc="C"); b1(a, 0x4F, 0x56); a.label(sk)
+    for k, o in enumerate(offs8): a.movrr0(0x1C, 0x48 + k); a.st_io(0x1C, 0, o)
+    a.jmp(again)                                               # (P may continue into another)
+    a.label(fail)
+    a.label(ni)
+    ld8(a, 0x5C, JI); ld_ptr(a, 0x56, JS); a.movrr0(0x39, 0x56); b1(a, 0x79, 0x57)   # (I1, the count back)
+    a.label(nx)
+    a.sb(0x5C, 1); a.jmp(oi, cc="NZ")
+    a.label(clr)                                               # LOAT back to 0 (from the first columns kept in JL)
+    ld8(a, 0x5C, JN); a.an(0x5C, 0xFF); a.jmp(rt, cc="NZ", neg=True)
+    a.ldw(1, JL); lp = L("jq"); a.label(lp)
+    a.ldm(0x48, 0x4B, ireg=1, bank1=True)
+    a.movrr0(0x38, 0x4A); a.ad(0x38, LOAT & 0xFF); a.ld(0x78, LOAT >> 8); a.ld0(0x1C, 0); a.st_io(0x1C, 0, 0)
+    a.sb(0x5C, 1); a.jmp(lp, cc="NZ")
+    a.label(rt); a.rtn()
+
 
 CODE5, CODE6 = 0xBEA0, 0xBB00
 SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00), (CODE4, 0x9FD0), (CODE5, 0xC000), (CODE6, 0xBC00)]   # code segments: origin, end
@@ -2099,7 +2223,7 @@ def emit_subs(a):
     emit_finish(a)
     emit_corner(hi)
     emit_frame_start(a)
-    emit_walk(lo4)
+    emit_walk(lo4, a)
     emit_edges(hi, hi, a, lo4)
     emit_depth(a)
 
