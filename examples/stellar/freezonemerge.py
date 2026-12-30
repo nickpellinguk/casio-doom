@@ -104,20 +104,21 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
     def hold(k):                                              # spans held in the arena (20 bytes each, native)
         live[0] += k; fr.st["peak spans held"] = max(fr.st.get("peak spans held", 0), live[0])
 
-    def join(win):                                            # adjacent spans on continuing lines → one
+    def join(win, zi):                                        # adjacent spans on continuing lines → one
         tol = OPT["tol"]; out = []
         for sp in sorted(win, key=lambda s_: s_[0]):
             if out:
                 lo, hi, T, B, d = out[-1]
                 same = lambda P, Q: max(abs(P.y(c) - Q.y(c)) for c in (lo, sp[1])) <= tol
                 if sp[0] == hi + 1 and same(T, sp[2]) and same(B, sp[3]):
-                    out[-1] = (lo, sp[1], T, B, min(d, sp[4])); fr.n("spans joined"); continue
+                    out[-1] = (lo, sp[1], T, B, min(d, sp[4])); fr.n("spans joined"); fr.n(("joins", zi)); continue
             out.append(sp)
         return out
 
     def visit(zi, win, emit):
         """Walk zone zi over the spans win (lo, hi, top, bottom, depth); each child window → emit(far, spans)."""
-        if OPT["join"]: win = join(win)
+        if len(win) > 1: fr.n(("multi-span visits", zi))
+        if OPT["join"]: win = join(win, zi)
         fr.n("visits"); fr.n("window spans", len(win))
         for g in sides(zi):
             fr.n("side tests")

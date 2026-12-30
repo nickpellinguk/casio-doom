@@ -84,6 +84,7 @@ MAXDEP = 8                              # a span this deep (openings it came thr
 # with the level: zone_orders). A zone's windows wait as a chain of blocks (n, the next block (0: none), n spans),
 # the newest first. A window for a zone already walked this frame (the order wrong for this pose) restarts from it.
 ZNZ, ZORD = 0x8100, 0x8102              # ROM: the number of zones; per camera zone a pointer to its order (all zones)
+ZJF = 0x8080                            # ROM: per zone, 1: ZJOIN its spans (join_zones), 0: not worth the search
 ZH = 0x4870                             # per zone: 2 bytes, the chain of its waiting windows (bitmap pages' tails)
 ZPO, ZPI = 0x4970, 0x49A0               # the order (RAM copy); per zone its index there
 NZMAX = 40
@@ -223,6 +224,8 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
         tab += (lists + len(body)).to_bytes(2, "little"); body += bytes(seq)
     assert lists + len(body) <= ZB
     chunks.append((ZNZ, bytes(tab + body)))
+    assert ZJF + nz <= ZNZ
+    chunks.append((ZJF, bytes(join_zones(zones, fmt, zb, offs, pkl_path))))
     xs = sorted({int(x) for x, y in fmt["verts"]}); ys = sorted({int(y) for x, y in fmt["verts"]})
     assert len(xs) <= min(NXT, 64) and len(ys) <= min(NYT, 64), "too many distinct vertex coordinates"
     chunks.append((VXY, bytes(b for x, y in fmt["verts"] for b in (xs.index(int(x)), ys.index(int(y))))))
@@ -256,6 +259,47 @@ def zone_orders(zones, fmt, zb, offs):
         dfs(z0)
         out.append(list(reversed(post)) + [z for z in range(len(offs)) if z not in seen])
     return out
+
+
+JOIN_POINTS, JOIN_ANGLES, JOIN_MIN, EYE_UNITS = 12, 8, 0.1, 41
+
+
+def join_zones(zones, fmt, zb, offs, pkl_path):
+    """Per zone, 1 if ZJOIN is worth running there: from views sampled with the level (JOIN_POINTS random points
+    inside each zone, JOIN_ANGLES directions at each, the eye EYE_UNITS above the floor), rendered by
+    freezonemerge.py with joining, a zone whose windows of more than one span joined in at least JOIN_MIN of its
+    visits. (A zone left out only misses joins: its pixels are as without them.) Cached beside the level."""
+    import hashlib, random, collections
+    key = "%s/%d/%d/%s/%d" % (hashlib.sha1(open(pkl_path, "rb").read()).hexdigest(), JOIN_POINTS, JOIN_ANGLES,
+                              JOIN_MIN, JTOL)
+    cache = os.path.join(os.path.dirname(pkl_path), "joinzones.json")
+    try:
+        d = json.load(open(cache))
+        if d["key"] == key: return d["flags"]
+    except (OSError, ValueError, KeyError): pass
+    import freezonemerge as M, freezoneedge as G
+    saved = dict(M.OPT); M.OPT.update(join=True, tol=16 * JTOL / 4)
+    rng = random.Random(1); joins, visits = collections.Counter(), collections.Counter()
+    for z0, Z in enumerate(zones):
+        xs = [x for x, y in Z["poly"]]; ys = [y for x, y in Z["poly"]]
+        got = tries = 0
+        while got < JOIN_POINTS and tries < 2000:
+            tries += 1
+            x, y = rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys))
+            if FZ.zone_at(zones, x, y) != z0: continue
+            got += 1
+            E = round(16 * FZ.height(Z["floor"], x, y)) + 16 * EYE_UNITS
+            for k in range(JOIN_ANGLES):
+                ang = (k * 1024 // JOIN_ANGLES + rng.randrange(1024 // JOIN_ANGLES)) % 1024
+                fr = G.Frame()
+                M.render(fmt, zb, offs, z0, round(16 * x), round(16 * y), ang, E, fr, order="static", prepend=True)
+                for k_, v in fr.st.items():
+                    if isinstance(k_, tuple): (joins if k_[0] == "joins" else visits)[k_[1]] += v
+    M.OPT.clear(); M.OPT.update(saved)
+    flags = [int(visits[z] > 0 and joins[z] / visits[z] >= JOIN_MIN) for z in range(len(offs))]
+    json.dump(dict(key=key, flags=flags, joins=[joins[z] for z in range(len(offs))],
+                   visits=[visits[z] for z in range(len(offs))]), open(cache, "w"))
+    return flags
 
 
 def face_bytes(fmt):
@@ -2010,6 +2054,7 @@ def emit_walk(a, j=None):
     one = L("z1")                                              # (one window of one span: nothing to join)
     set_ireg(a, 0, 0x48, 0x49); a.ld_io(0x1C, 0, 2); a.movrr(0x56, 0x1C); a.ld_io(0x1C, 0, 0); a.movrr(0x57, 0x1C)
     a.xr(0x57, 1); a.movrr0(0x1C, 0x57); a.orrr(0x56, 0x1C); a.jmp(one, cc="NZ", neg=True)
+    at(0x40, ZJF); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C); a.an(0x56, 0xFF); a.jmp(one, cc="NZ", neg=True)   # (the zone's flag)
     st8(a, 0x40, JZ); a.cal("ZJOIN"); ld8(a, 0x40, JZ)
     a.label(one)
     ld8(a, 0x56, ZCAP); a.sb(0x56, 1); a.jmp("WK_x", cc="NZ", neg=True); st8(a, 0x56, ZCAP)   # (a bound on cycles)
