@@ -23,7 +23,7 @@ LJLO, LLZ = 0xBA00, 0xBC00                         # LOG: per high byte b, jump 
 
 def in_page(a, n):                                  # (after a jump) pad so the next n bytes share a page
     h = a._here()
-    if (h & 0xFF) + n > 0x100: a.buf += bytes([0xFF] * (0x100 - (h & 0xFF)))
+    if (h & 0xFF) + n > 0x100: a.raw(*([0xFF] * (0x100 - (h & 0xFF))))
 
 
 def emit_log(a):
