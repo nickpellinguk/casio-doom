@@ -30,6 +30,7 @@ def nbytes(e): return NB_FIX.get(e["fetch"], M.nbytes_of(e))
 
 DIAG = collections.Counter()               # (why candidates fail: for tuning)
 PROMOTED = {}                              # the last promotion: RAM address → its register
+CPLIM, CPLOG = [10 ** 9], []               # (debugging: a cap on cprop's deletions, and what it deleted)
 F = 128                                   # the flags, as a pseudo-register
 ALL = frozenset(range(129))
 SP = 7                                    # the stack pointer's index register number
@@ -229,7 +230,7 @@ def decode(a, k, frozen_upto=None):
     return items
 
 
-PASSES = ("bounce-test", "copyprop", "coalesce", "memfwd", "dce", "ldw")
+PASSES = ("bounce-test", "copyprop", "coalesce", "memfwd", "dce", "ldw", "cprop", "peephole")
 
 
 HOMES_B0 = (0x15, 0x2A, 0x2B, 0x3B, 0x3C, 0x3D)     # (registers nothing else touches: checked when used)
@@ -242,11 +243,18 @@ def optimize(asms, frozen_end, passes=PASSES, rounds=8, promote=()):
     changes. Rewrites each Asm's buf / labels / fixups / rawspans, the passes again until nothing changes. Returns
     a Counter of what each pass did. promote: RAM bytes (addresses, hottest first) the program accesses only at
     constant addresses (its promise: no computed pointer reaches them), to keep in registers nothing else uses."""
-    total = collections.Counter()
-    for r_ in range(rounds):
-        st = _optimize_once(asms, frozen_end, passes, promote if r_ == 0 else ())
-        total += st
-        if not st: break
+    # a pass that deletes what an earlier definition makes redundant (ldw, cprop) must not share a round with one
+    # that deletes definitions nothing reads (dce): each could take one of a pair, leaving neither
+    groups = [tuple(p for p in passes if p not in ("ldw", "cprop", "dce")), tuple(p for p in passes if p in ("ldw", "cprop")),
+              tuple(p for p in passes if p == "dce")]
+    groups = [g for g in groups if g]
+    total = collections.Counter(); first = True
+    for r_ in range(rounds * len(groups)):
+        quiet = True
+        for g in groups:
+            st = _optimize_once(asms, frozen_end, g, promote if first else ())
+            first = False; total += st; quiet = quiet and not st
+        if quiet: break
     return total
 
 
@@ -350,6 +358,8 @@ def _optimize_once(asms, frozen_end, passes, promote=()):
         mdefs[e] = frozenset(ds); return mdefs[e]
     stats = collections.Counter()
     dead = set(); repl = {}                          # n → None (delete) / new bytes
+    JINV = {}; JTAIL = set(); JCALL = {}             # jumps inverted to a new target; calls made tail jumps; jumps
+                                                     # made conditional calls
     def free(n): return not frozen(*flat[n], insl[n]) if False else not (flat[n][0] == 0 and asms[0].org + insl[n].pos < frozen_end)
     # --- bounce-test
     if "bounce-test" in passes:
@@ -657,6 +667,162 @@ def _optimize_once(asms, frozen_end, passes, promote=()):
             if ins.fetch in STORES or ins.fetch.startswith(("Pst", "Stl", "Block", "Gst", "Ldl")) or ins.fetch in ("Off", "Nop"): continue
             if ins.defs & live_out(n): continue
             dead.add(n); stats["dce"] += 1
+    # --- cprop: registers' known constants and the carry (forward, per edge: a branch on C knows C each way); a load
+    #     of a constant a register holds, a carry clear (AN r, $FF / BYU scratch before a rotate) with C known 0: gone
+    if "cprop" in passes:
+        C_CLEAR = {"OpAn", "OpXr", "OpBit", "OpByu", "OpByd", "OpDiu", "OpDid"}
+        C_SET = {"OpOr", "OpNa", "OpInv"}
+        def ctransfer(n, st):
+            ins = insl[n]
+            if ins.kind == "barrier" or st is None: return {}
+            if ins.kind in ("call", "ccall"):
+                t = tgt(ins); md = maydefs(t) if t is not None else ALL
+                return {r: v for r, v in st.items() if r not in md and r != F}
+            o = {r: v for r, v in st.items() if r not in ins.defs}
+            if ins.fetch == "RegIm8" and ins.op == "OpLd": o[regbank(ins.b[0]) | reg1(ins.b[1])] = ins.b[2]
+            elif ins.fetch == "AryIm6" and ins.op == "OpLd":
+                for r in run(regbank(ins.b[0]) | reg1(ins.b[1]), regbank(ins.b[0]) | rl1(ins.b[1], ins.b[2])): o[r] = (ins.b[2] & 0x1F) | ((~ins.b[1] << 2) & 0x20)
+            elif ins.fetch == "UnReg" and ins.op in ("OpByu", "OpByd"): o[regbank(ins.b[0]) | reg1(ins.b[1])] = 0
+            if F in ins.defs:
+                if ins.op in C_CLEAR and ins.fetch in ("RegIm8", "TRegIm8", "Xreg", "Yreg", "TXreg", "TYreg", "UnReg", "UnAry"): o[F] = 0
+                elif ins.op in C_SET and ins.fetch in ("RegIm8", "TRegIm8", "Xreg", "Yreg", "TXreg", "TYreg", "UnReg"): o[F] = 1
+            return o
+        def edge(n, s_, o):                          # the state along n → s_ (a branch on C: C known)
+            ins = insl[n]
+            if ins.kind == "cjmp" and (ins.b[0] & 7) == 7 and o is not None:
+                taken = s_ == tgt(ins) and s_ != nexti[n]
+                if s_ == tgt(ins) or s_ == nexti[n]:
+                    c = (1 if ins.fetch == "Cond" else 0) if taken else (0 if ins.fetch == "Cond" else 1)
+                    o = dict(o); o[F] = c
+            return o
+        cin, cout = {}, {}
+        for it_ in range(60):
+            changed = False
+            for n in range(len(insl)):
+                ps = []
+                for p in preds[n]:
+                    if isinstance(p, tuple):
+                        c_ = p[1]; t = tgt(insl[c_]); md = maydefs(t) if t is not None else ALL
+                        o = cout.get(c_); ps.append(None if o is None else {r: v for r, v in o.items() if r not in md and r != F})
+                    elif insl[p].kind in ("call", "ccall"): continue
+                    else: ps.append(edge(p, n, cout.get(p)))
+                if n in entries or not ps: sin = {}
+                else:
+                    known = [q for q in ps if q is not None]
+                    sin = {r: v for r, v in known[0].items() if all(q.get(r) == v for q in known)} if known else None
+                o = ctransfer(n, sin) if sin is not None else None
+                if cin.get(n, "x") != sin or cout.get(n, "x") != o: cin[n] = sin; cout[n] = o; changed = True
+            if not changed: break
+        for n, ins in enumerate(insl):
+            if not free(n) or n in dead or n in repl: continue
+            st = cin.get(n) or {}
+            if ins.fetch == "RegIm8" and ins.op == "OpLd" and st.get(regbank(ins.b[0]) | reg1(ins.b[1])) == ins.b[2]:
+                if CPLIM[0] <= 0: continue
+                CPLIM[0] -= 1; CPLOG.append((flat[n][0], asms[flat[n][0]].org + ins.pos, ins.b.hex()))
+                dead.add(n); stats["cprop ld"] += 1; continue
+            nx = nexti[n]
+            if st.get(F) == 0 and nx is not None and insl[nx].fetch in ("RotReg", "RotAry") and not insl[nx].label:
+                if (ins.fetch == "RegIm8" and ins.op == "OpAn" and ins.b[2] == 0xFF) or \
+                        (ins.fetch == "UnReg" and ins.op == "OpByu" and not ((ins.defs - {F}) & live_out(n))):
+                    dead.add(n); stats["cprop clc"] += 1
+    # --- peephole: cheaper forms (an external-ROM instruction costs 2 cycles a byte to fetch, then its own)
+    if "peephole" in passes:
+        def enc(f_):
+            tmp = A.Asm(0); f_(tmp); return bytes(tmp.buf)
+        def dec(bb):
+            i_ = Ins(); e = M.TABLE[bb[0] | ((bb[1] >> 7) << 8)]
+            i_.pos, i_.b, i_.fetch, i_.op, i_.mnem, i_.target, i_.label = 0, bb, e["fetch"], e["op"], e["mnem"], None, []
+            semantics(i_); return i_
+        def ok(m): return free(m) and not touched(m)
+        def r1b(ins): return regbank(ins.b[0]) | reg1(ins.b[1])
+        def is_jump(ins, uncond=None):
+            if ins.op != "Jump": return False
+            u_ = ins.fetch == "NotCond" and (ins.b[0] & 7) in (0, 1)
+            return u_ if uncond is True else (not u_ and ins.kind == "cjmp") if uncond is False else ins.kind in ("jmp", "cjmp")
+        for n in range(len(insl)):
+            ins = insl[n]
+            if not ok(n): continue
+            nx = nexti[n]
+            # ld r, k; ld r + 1, k (k < 64, one bank, one group) → LDM fill
+            if ins.fetch == "RegIm8" and ins.op == "OpLd" and nx is not None and ok(nx) and not insl[nx].label:
+                i2 = insl[nx]
+                if i2.fetch == "RegIm8" and i2.op == "OpLd" and i2.b[2] == ins.b[2] < 64 and regbank(i2.b[0]) == regbank(ins.b[0]):
+                    r_, r2 = r1b(ins), r1b(i2)
+                    if r2 == nextreg(r_, 1) and r_ & 7 != 7:
+                        nb = enc(lambda t_: t_.ldm_fill(r_, r2, ins.b[2])); d_ = dec(nb)
+                        if d_.fetch == "AryIm6" and d_.op == "OpLd" and d_.defs == {r_, r2}:
+                            repl[n] = nb; dead.add(nx); stats["peep fill"] += 1; continue
+            # ld r, 0 → BYU r (2 bytes), the flags dead
+            if ins.fetch == "RegIm8" and ins.op == "OpLd" and ins.b[2] == 0 and F not in live_out(n):
+                r_ = r1b(ins); nb = enc(lambda t_: t_.byu(r_)); d_ = dec(nb)
+                if d_.fetch == "UnReg" and d_.op == "OpByu" and d_.defs == {r_, F}:
+                    repl[n] = nb; stats["peep zero"] += 1; continue
+            # clc (AN r, $FF) right before a rotate (which reads only C) → BYU on a dead scratch
+            if ins.fetch == "RegIm8" and ins.op == "OpAn" and ins.b[2] == 0xFF and nx is not None \
+                    and insl[nx].fetch in ("RotReg", "RotAry") and not insl[nx].label:
+                for sc in (SCR_B1, SCR_B0):
+                    if sc not in live_out(n) and sc not in insl[nx].uses:
+                        nb = enc(lambda t_: t_.byu(sc)); repl[n] = nb; stats["peep clc"] += 1; break
+                if n in repl: continue
+            # op lo, m; jump past on (no) carry; op hi, +-1 → a 16-bit add / sub of D (|D| < 64): ADM / SBM imm
+            if ins.fetch == "RegIm8" and ins.op in ("OpAd", "OpSb") and nx is not None and ok(nx) and is_jump(insl[nx], False) \
+                    and nexti[nx] is not None and ok(nexti[nx]) and not insl[nx].label and not insl[nexti[nx]].label:
+                j_, h_ = insl[nx], insl[nexti[nx]]; lo = r1b(ins)
+                after = nexti[nexti[nx]]
+                if h_.fetch == "RegIm8" and h_.op in ("OpAd", "OpSb") and r1b(h_) == nextreg(lo, 1) and lo & 7 != 7 \
+                        and regbank(h_.b[0]) == regbank(ins.b[0]) and after is not None and tgt(j_) == after and (j_.b[0] & 7) == 7:
+                    m_ = ins.b[2]; hd = (1 if h_.b[2] == 1 else -1 if h_.b[2] == 0xFF else 0) * (1 if h_.op == "OpAd" else -1)
+                    skip_c = j_.fetch == "Cond"           # jump on C set, else on C clear
+                    D = None
+                    if ins.op == "OpAd" and not skip_c and hd == 1: D = m_
+                    if ins.op == "OpSb" and skip_c and hd == 1: D = 256 - m_
+                    if ins.op == "OpSb" and not skip_c and hd == -1: D = -m_
+                    if ins.op == "OpAd" and skip_c and hd == -1: D = m_ - 256
+                    if D is not None and 0 < abs(D) < 64 and F not in live_in[after]:
+                        nb = enc(lambda t_: (t_.adm_i if D > 0 else t_.sbm_i)(lo, nextreg(lo, 1), abs(D))); d_ = dec(nb)
+                        if d_.fetch == "AryIm6" and d_.op == ("OpAd" if D > 0 else "OpSb") and d_.defs == {lo, nextreg(lo, 1), F}:
+                            repl[n] = nb; dead.update((nx, nexti[nx])); stats["peep add16"] += 1; continue
+            # ld r, k; LDW i, X; STM (+I) r → LDW i, X; ST (+I) #k, r dead after
+            if ins.fetch == "RegIm8" and ins.op == "OpLd" and nx is not None and ok(nx) and insl[nx].fetch == "Ldw" \
+                    and nexti[nx] is not None and ok(nexti[nx]) and not insl[nx].label and not insl[nexti[nx]].label:
+                s_ = insl[nexti[nx]]; r_ = r1b(ins)
+                if s_.fetch == "StmMemoAry" and s_.op == "PreIncw" and r1b(s_) == r_ == regbank(s_.b[0]) | rl1(s_.b[1], s_.b[2]) \
+                        and (s_.b[0] & 3) == (insl[nx].b[0] & 7) and r_ not in live_out(nexti[nx]):
+                    nb = enc(lambda t_: t_.st_imm(s_.b[0] & 3, ins.b[2], "inc")); d_ = dec(nb)
+                    if d_.fetch == "StMemoIm8":
+                        dead.add(n); repl[nexti[nx]] = nb; stats["peep st-imm"] += 1; continue
+            # two adjacent one-register LDM / STM, consecutive registers → one two-register transfer
+            if ins.fetch in ("LdmAryMemo", "StmMemoAry") and ins.op in ("PostIncw", "PreIncw") and nx is not None and ok(nx) \
+                    and not insl[nx].label and insl[nx].b[0] == ins.b[0] and insl[nx].fetch == ins.fetch:
+                i2 = insl[nx]; a_, b_ = r1b(ins), r1b(i2)
+                if a_ == regbank(ins.b[0]) | rl1(ins.b[1], ins.b[2]) and b_ == regbank(i2.b[0]) | rl1(i2.b[1], i2.b[2]) \
+                        and b_ == nextreg(a_, 1) and a_ & 7 != 7:
+                    bk = regbank(ins.b[0]) != 0; ir_ = ins.b[0] & 3
+                    nb = enc(lambda t_: (t_.ldm if ins.fetch == "LdmAryMemo" else t_.stm)(a_, b_, ireg=ir_, bank1=bk)); d_ = dec(nb)
+                    if d_.fetch == ins.fetch and d_.op == ins.op and d_.uses == ins.uses | i2.uses and d_.defs == ins.defs | i2.defs:
+                        repl[n] = nb; dead.add(nx); stats["peep ldm2"] += 1; continue
+            # cal X; rtn → jmp X (X returns to our caller); the rtn stays if something jumps to it
+            if ins.kind == "call" and nx is not None and insl[nx].kind == "rtn" and isinstance(ins.target, str):
+                pass                                     # (handled at emission: needs the fixup kept)
+            # jcc L1; jmp L2; L1: → j(not cc) L2
+            if is_jump(ins, False) and nx is not None and ok(nx) and is_jump(insl[nx], True) and not insl[nx].label \
+                    and nexti[nx] is not None and tgt(ins) == nexti[nx] and isinstance(insl[nx].target, str):
+                JINV[n] = insl[nx].target; dead.add(nx); stats["peep jinv"] += 1; continue
+            # jmp to the next instruction
+            if is_jump(ins, True) and nx is not None and tgt(ins) == nx:
+                dead.add(n); stats["peep jnext"] += 1; continue
+            # jcc L; cal X; L: → cal(not cc) X
+            if is_jump(ins, False) and nx is not None and ok(nx) and not insl[nx].label and insl[nx].kind == "call" \
+                    and (insl[nx].b[0] & 7) in (0, 1) and isinstance(insl[nx].target, str) and nexti[nx] is not None \
+                    and tgt(ins) == nexti[nx]:
+                op0 = (ins.b[0] ^ 0x08) - 0x10; e = M.TABLE[op0]
+                if e["op"] == "Call" and e["fetch"] in ("Cond", "NotCond") and (op0 & 7) == (ins.b[0] & 7):
+                    JCALL[n] = (op0, insl[nx].target); dead.add(nx); stats["peep ccall"] += 1; continue
+        for n in range(len(insl) - 1):                   # cal X; rtn → jmp X
+            ins = insl[n]
+            if ok(n) and ins.kind == "call" and (ins.b[0] & 7) in (0, 1) and nexti[n] is not None \
+                    and insl[nexti[n]].kind == "rtn" and isinstance(ins.target, str):
+                JTAIL.add(n); stats["peep tail"] += 1
     if "ldw" in passes:
         for n, ins in enumerate(insl):
             if ins.fetch == "Ldw" and free(n) and n not in dead and n not in repl:
@@ -677,7 +843,13 @@ def _optimize_once(asms, frozen_end, passes, promote=()):
                     continue
                 b = repl.get(n, it.b)
                 if n in repl and isinstance(it.target, str): raise AssertionError("rewrote a fixup's instruction")
-                if isinstance(it.target, str) and n not in repl: fixups.append((here, it.target))
+                if n in JCALL:                           # (jcc → cal(not cc), to the call's target)
+                    b = bytes([JCALL[n][0], 0, 0]); fixups.append((here, JCALL[n][1]))
+                elif n in JINV:                          # (jcc → j(not cc), to the jump's target)
+                    b = bytes([it.b[0] ^ 0x08, 0, 0]); fixups.append((here, JINV[n]))
+                elif n in JTAIL:                         # (CAL → JMP: $70, NotCond condition 0)
+                    b = bytes([0x70, 0, 0]); fixups.append((here, it.target))
+                elif isinstance(it.target, str) and n not in repl: fixups.append((here, it.target))
                 buf += b
             else:
                 for l in it[3]: labs[l] = a.org + here
