@@ -905,7 +905,7 @@ def emit_guard(a):
     screen). GCL0 / GCL1: move end e by LTF toward the other end."""
     tabs = []
     for e in (0, 1):                                       # per value: its address, the other end's, address - 1
-        o = 1 - e; tabs.append(a._here())
+        o = 1 - e; tabs.append("GUT%d" % e); a.label(tabs[-1])
         for b_, o_ in [(SP_CZ + 4 * e + k, SP_CZ + 4 * o + k) for k in (0, 2)] + \
                       [(SP_H + 8 * e + 2 * i, SP_H + 8 * o + 2 * i) for i in range(4)]:
             for v in (b_, o_, b_ - 1): a.raw(v & 0xFF, v >> 8)
@@ -2049,6 +2049,10 @@ SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00), (CODE4, 0x9FD0), (CODE
 def code_blobs(a):
     """Every code segment, labels resolved across them: [(origin, bytes)]."""
     segs = [a] + a.more
+    if os.environ.get("NMOPT") is not None:                 # tools/nmopt.py: the whole-program optimiser
+        import nmopt
+        ps = tuple(p for p in os.environ["NMOPT"].split(",") if p)
+        a.nmopt_stats = nmopt.optimize(segs, a.labels["FRAME"], passes=ps)
     for x in segs:
         for y in segs: x.labels.update(y.labels)
     out = []

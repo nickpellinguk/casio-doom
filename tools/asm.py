@@ -119,6 +119,7 @@ class Asm:
         self.buf = bytearray()
         self.labels = {}
         self.fixups = []        # (pos, label) for 16-bit absolute targets
+        self.rawspans = []      # (pos, length): data written with raw() (not instructions; for tools/nmopt.py)
 
     def _here(self):
         return self.org + len(self.buf)
@@ -149,8 +150,9 @@ class Asm:
     def rtn(self):
         self.buf += bytes([0x58])
 
-    def ldw(self, idx, imm16):          # LDW I<idx>, imm16  ($40|idx, hi, lo)
-        self.buf += bytes([0x40 | (idx & 7), (imm16 >> 8) & 0xFF, imm16 & 0xFF])
+    def ldw(self, idx, imm16):          # LDW I<idx>, imm16  ($40|idx, hi, lo); imm16 may be a label
+        hi, lo = self._target(imm16)
+        self.buf += bytes([0x40 | (idx & 7), hi, lo])
 
     # --- register immediate (byte1 bit7 set => bit8=1 table half) ---
     def _reg_imm(self, op0, reg, imm):
@@ -382,6 +384,7 @@ class Asm:
         raise ValueError(f"no x,y for ldm_ro dst${dstf:02X} off${off:02X} n{n}")
 
     def raw(self, *bytes_):
+        if bytes_: self.rawspans.append((len(self.buf), len(bytes_)))
         self.buf += bytes(bytes_)
 
     def assemble(self):
