@@ -1260,7 +1260,6 @@ FV = 0x4084                             # FACE2: a, b, then the top's values at 
 EV = 0x408E                             # EDGE2: a, b, va (2), vb (2)
 CHW = 0x4094                            # 2 bytes: the child window (MKWIN2)
 ROWS = 0x4096                           # 4 bytes: the face's rows: top at a, bottom at a, top at b, bottom at b
-SELT, SELB = 0x409A, 0x409B             # the chosen lines
 SPNX = 0x409C                           # the next piece's first column
 PW, PS = 0x40A0, 0x40B0                 # 7 × 2: the lines' values at the piece's last column; their mean (half each)
 CHN, CHS = 0x530F, 0x5310               # the child's spans: count, then lo, hi, top, bottom descriptor addresses, the
@@ -1456,12 +1455,12 @@ def emit_edges(a, b, c, d):
     ld8(a, 0x5E, PCB)                                                      # (past PCB: PCB)
     a.label(sk); a.rtn()
 
-    # --- FVSET: FV = PCA, PCB, the values of SELT, SELB at both ends; ROWS = their rows
+    # --- FVSET: FV = PCA, PCB, the values of lines bank-1 $66 (top), $67 (bottom) at both ends; ROWS = their rows
     a.label("FVSET")
     ld8(a, 0x48, PCA); ld8(a, 0x49, PCB); a.ldw(0, FV - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)
-    for sel, at, bt in ((SELT, FV + 2, FV + 4), (SELB, FV + 6, FV + 8)):
-        ld8(a, 0x5C, sel); _ldv(a, PV, 0x5C, 0x20); _st16(a, 0x20, at)
-        ld8(a, 0x5C, sel); _ldv(a, PW, 0x5C, 0x20); _st16(a, 0x20, bt)
+    for sel, at, bt in ((0x66, FV + 2, FV + 4), (0x67, FV + 6, FV + 8)):
+        _ldv(a, PV, sel, 0x20); _st16(a, 0x20, at)
+        _ldv(a, PW, sel, 0x20); _st16(a, 0x20, bt)
     for k, src in enumerate((FV + 2, FV + 6, FV + 4, FV + 8)):
         _ld16(a, 0x20, src); a.cal("ROWOF"); st8(a, 0x5E, ROWS + k)
     a.rtn()
@@ -1547,6 +1546,7 @@ def emit_edges(a, b, c, d):
         a.jmp(go)
         a.label(ev); ld8(a, 0x4D, at); a.ld(0x64, dst & 0xFF); a.cal("VALS")
         a.label(go)
+    a.label("PIECE0")                                          # (SPANS2's first piece: PV, PW already its ends')
     # the choices at PCA and at PCB, per face a code (bit 0: the top its second line, 1: the bottom its second, 2:
     # drawn: top above bottom), the values in registers with their tops flipped (unsigned compares): lines being
     # straight, the same codes at both ends → the same throughout; else cut where the two lines whose order
@@ -1602,23 +1602,29 @@ def emit_edges(a, b, c, d):
     for f in range(3): check(f)
     a.jmp(same)
     a.label(cut)                                               # the parts: PCA .. k - 1, then k .. PCB
+    kv = L("pkv"); ld8(a, 0x56, WSP); a.an(0x56, 0xFF); a.jmp(kv, cc="NZ")   # the first piece (the stack empty):
+    ld8(a, 0x56, PCA); ld8(a, 0x57, SLO); a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); a.jmp(kv, cc="NZ")
+    ld8(a, 0x56, PCB); ld8(a, 0x57, SHI); a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); a.jmp(kv, cc="NZ")
+    for src, dst in ((PV, VA), (PW, VB)):                      # its ends' values kept for the parts
+        a.ldw(0, src); a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
+        a.ldw(0, dst - 1); a.stm(0x40, 0x47, ireg=0, bank1=True); a.stm(0x48, 0x4B, ireg=0, bank1=True)
+    a.label(kv)
     a.cal("CROSS2")
     ld8(a, 0x48, PCB); b1(a, 0x49, 0x5E); a.cal("PUSHI")      # (k, PCB) under (PCA, k - 1)
     b1(a, 0x48, 0x5E); a.sb(0x48, 1); ld8(a, 0x49, PCA); a.cal("PUSHI")
     a.rtn()
     a.label(same)
     a.ldw(0, DA - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True)   # the codes (at PCA) → DA, for what's drawn
-    def face(f):                                               # SELT, SELB, SFLG = face f's choices
+    def face(f, reg=None):                                     # $66, $67 = face f's top, bottom (FVSET's)
         (t0, t1), (u0, u1), _ = FACES[f]
-        ld8(a, 0x56, DA + f)
-        for r, c0, c1, m in ((0x40, t0, t1, 1), (0x41, u0, u1, 2), (0x42, 0, 1, 4)):
-            k = L("pcf"); a.ld(r, c0); b1(a, 0x57, 0x56); a.an(0x57, m); a.jmp(k, cc="NZ", neg=True); a.ld(r, c1); a.label(k)
-        st8(a, 0x40, SELT); st8(a, 0x41, SELB); st8(a, 0x42, SFLG)
-    face(0)
+        if reg is None: ld8(a, 0x56, DA + f); reg = 0x56
+        for r, c0, c1, m in ((0x66, t0, t1, 1), (0x67, u0, u1, 2)):
+            k = L("pcf"); a.ld(r, c0); b1(a, 0x57, reg); a.an(0x57, m); a.jmp(k, cc="NZ", neg=True); a.ld(r, c1); a.label(k)
+    face(0, CA[0])
     op = L("pco")
     ld8(a, 0x56, SMODE); a.an(0x56, 0xFF); a.jmp(op, cc="NZ")
     a.cal("FVSET")                                             # a wall: max(T, yc), min(B, yf)
-    nd = L("pcn"); ld8(a, 0x56, SFLG); a.an(0x56, 0xFF); a.jmp(nd, cc="NZ", neg=True)
+    nd = L("pcn"); ld8(a, 0x56, DA); a.an(0x56, 4); a.jmp(nd, cc="NZ", neg=True)
     a.cal("FACE2")
     a.label(nd)
     # WMAP: PCA, PCB, RUNV, ROWS
@@ -1694,9 +1700,9 @@ def emit_edges(a, b, c, d):
     ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
     a.movrr0(0x1C, 0x40); b1(a, 0x56, 0x41); a.subrr(0x56, 0x1C); a.jmp(sl, cc="C")   # hi < lo: none
     st8(a, 0x40, SLO); st8(a, 0x41, SHI)
-    ld8(a, 0x4D, SLO); a.ld(0x64, VA & 0xFF); a.cal("VALS")
-    ld8(a, 0x4D, SHI); a.ld(0x64, VB & 0xFF); a.cal("VALS")
-    ld8(a, 0x48, SHI); ld8(a, 0x49, SLO); a.ld(0x56, 0); st8(a, 0x56, WSP); a.cal("PUSHI")
+    ld8(a, 0x4D, SLO); a.ld(0x64, PV & 0xFF); a.cal("VALS")   # (the first piece: the whole stretch, its values
+    ld8(a, 0x4D, SHI); a.ld(0x64, PW & 0xFF); a.cal("VALS")   # straight into PV, PW; VA, VB only if it's cut)
+    a.ld(0x56, 0); st8(a, 0x56, WSP); st8(a, 0x40, PCA); st8(a, 0x41, PCB); a.cal("PIECE0")
     il = L("s2i"); a.label(il)                                 # the next interval
     ld8(a, 0x58, WSP); a.an(0x58, 0xFF); a.jmp(sl, cc="NZ", neg=True)
     a.sb(0x58, 1); st8(a, 0x58, WSP); a.shl(0x58, 1); a.movrr0(0x06, 0x58)
