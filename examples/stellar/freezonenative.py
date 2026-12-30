@@ -82,6 +82,7 @@ WPT = 0x5A04                            # per depth: 2-byte window address (max 
 WDEP = 0x5A20                           # current walk depth (1 byte)
 CURZI = 0x5A21                          # current zone index (1 byte)
 ZCAM = 0x5A22                           # camera's zone (1 byte)
+OSL = 0x5A23                            # 1 byte: OWN slots taken this frame (of OSLMAX; the side cache)
 AWPT = 0x5588                           # arena write pointer (2 bytes) — next free in arena
 WVIS = 0x558A                           # visited zone array (1 byte per zone, 0/1, max 40 zones)
 WSTK = 0x5A40                           # walk stack: 5 bytes per level (IR0 lo,hi; count; CW lo,hi), MAXDEP levels
@@ -425,7 +426,7 @@ def _neg24(a):
 def emit_clear_vcache(a):
     """Clear vertex cache: set z_hi byte to $80 sentinel for every entry that fits before ARENA."""
     a.label("CLR_VC")
-    a.ldm_fill(0x48, 0x4F, 0); a.ldw(2, SST - 1); a.ld(0x57, 32)   # the side cache's statuses: 0 (not met)
+    a.ldm_fill(0x48, 0x4F, 0); st8(a, 0x48, OSL); a.ldw(2, SST - 1); a.ld(0x57, 32)   # the side cache's statuses: 0
     lp = L("css"); a.label(lp); a.stm(0x48, 0x4F, ireg=2, bank1=True); a.sb(0x57, 1); a.jmp(lp, cc="NZ")
     a.ld(0x57, NVC)                    # counter (bank-1): 96 entries
     a.ldw(2, VCACHE + 3 - 1)                             # IY = first z_hi - 1 (st_inc pre-increments)
@@ -665,9 +666,13 @@ def emit_side(a):
     a.label(ok)
     b1(a, 0x56, 0x49); a.movrr0(0x1C, 0x48); a.subrr(0x56, 0x1C); a.jmp(fail, cc="C")   # k_hi < k_lo: between centres
     st_ptr(a, 0x48, SP_KC)                                               # (for DRAWSIDE, DRAWPORTAL, WALK)
-    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.ld0(0x1C, 2); a.st_io(0x1C, 0, 0)    # (the cache: met, columns)
+    met = L("smt")                                                       # (the cache: met, columns; not again)
+    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C); a.an(0x56, 0xFF)
+    a.jmp(met, cc="NZ")
+    a.ld0(0x1C, 2); a.st_io(0x1C, 0, 0)
     a.ld(0x78, SKLO >> 8); a.movrr0(0x1C, 0x48); a.st_io(0x1C, 0, 0)
     a.ld(0x78, SKHI >> 8); a.movrr0(0x1C, 0x49); a.st_io(0x1C, 0, 0)
+    a.label(met)
 
     # --- 9. No window span overlaps k_lo .. k_hi → nothing to draw: reject (before any Y) ---
     a.label("SD_WIN")                                       # (profiling)
@@ -1258,6 +1263,7 @@ def _col_ptr(a, base, dst_b1):
 # between as edges (EDGE2: a toggle per row crossed, the rows that share a column toggled together). A wall's
 # pieces are listed (WMAP: columns, run, rows at both ends) for its corner lines (CORNER2).
 LDESC, WSPAN = 9, 20
+OSLMAX = 64
 OWN = 0x40D0                            # 4 descriptors: the side's yf, yc, ybf, ybc (to $40F4)
 SRCP = 0x4020                           # 7 × 2: the stretch's lines (descriptor addresses): T, B, yf, yc, ybf, ybc
 VA, VB, PV = 0x4030, 0x4040, 0x4050     # 7 × 2: the lines' values at the stretch's first, last column, the piece's first
@@ -1382,7 +1388,7 @@ def emit_edges(a, b, c, d):
 
     # --- OWNL: the side's first bank-1 $64 lines (SP_X0, SP_X1, SP_Y0, SP_Y1, from SP_KC's k_lo) → OWN
     a0, a = a, d
-    a.label("OWNL")
+    a.label("OWNL0")
     ld8(a, 0x56, SP_FF); a.an(0x56, F_SLOPE); a.jmp("DEPTH", cc="NZ", neg=True)   # every line level: DEPTH
     st8(a, 0x64, OCNT)
     a.ldw(0, SP_X0); a.ldm(0x20, 0x23, ireg=0, bank1=False)    # X0, X1
@@ -1806,6 +1812,41 @@ def emit_draw_side(a):
         for k, adr in enumerate((OWN, OWN + LDESC, OWN, OWN + LDESC)):
             a.ld(0x48 + 2 * k, adr & 0xFF); a.ld(0x49 + 2 * k, adr >> 8)
         a.ldw(0, SRCP + 4 - 1); a.stm(0x48, 0x4F, ireg=0, bank1=True)
+    # OWNL: the side's lines → OWN; met already this frame (through another window): copied from its slot. Slots:
+    # 18-byte units (a side's $64 / 2 of them, in one page), OSLMAX in the bitmap pages' tails: unit u at page
+    # BM + (u >> 3), $60 + 18 (u & 7); the side's SST: $80 | its first unit.
+    def slot_adr(lo_ofs):                                      # $5C = $80 | u → $56:$57 = the slot's address + lo_ofs
+        b1(a, 0x57, 0x5C); a.an(0x57, 0x38); a.shr(0x57, 3); a.sb(0x57, 0x100 - BM)
+        b1(a, 0x56, 0x5C); a.an(0x56, 7); b1(a, 0x58, 0x56); a.shl(0x58, 1); a.shl(0x56, 4)
+        a.movrr0(0x1C, 0x58); a.addrr(0x56, 0x1C); a.sb(0x56, 0x100 - 0x60 - lo_ofs)
+    def copy():                                                # I0 → I2 (pre-incremented), 9 $64 bytes
+        two = L("owt")
+        for k in range(2):
+            a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stm(0x48, 0x4F, ireg=2, bank1=True)
+            a.ldm(0x48, 0x4F, ireg=0, bank1=True); a.stm(0x48, 0x4F, ireg=2, bank1=True)
+            a.ldm(0x48, 0x49, ireg=0, bank1=True); a.stm(0x48, 0x49, ireg=2, bank1=True)
+            if k == 0: b1(a, 0x56, 0x64); a.xr(0x56, 2); a.jmp(two, cc="NZ", neg=True)
+        a.label(two)
+    a.label("OWNL")
+    miss, nofit, fit = L("owm"), L("owx"), L("owf")
+    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x5C, 0x1C)
+    a.bit_i(0x5C, 0x80); a.jmp(miss, cc="NZ")
+    slot_adr(0); set_ireg(a, 0, 0x56, 0x57); a.ldw(2, OWN - 1); copy()
+    st8(a, 0x64, OCNT); ld_ptr(a, 0x40, SP_KC); a.rtn()
+    a.label(miss)
+    a.cal("OWNL0")
+    ld8(a, 0x5C, OSL)
+    b1(a, 0x56, 0x64); a.xr(0x56, 2); a.jmp(fit, cc="NZ", neg=True)            # two units: not from a page's last
+    b1(a, 0x56, 0x5C); a.an(0x56, 7); a.xr(0x56, 7); a.jmp(fit, cc="NZ"); a.sb(0x5C, 0xFF)
+    a.label(fit)
+    b1(a, 0x56, 0x64); a.shr(0x56, 1); a.movrr0(0x1C, 0x5C); a.addrr(0x56, 0x1C)   # the units after
+    b1(a, 0x57, 0x56); a.sb(0x57, OSLMAX + 1); a.jmp(nofit, cc="C", neg=True)
+    st8(a, 0x56, OSL)
+    a.sb(0x5C, 0x80)
+    a.movrr0(0x38, SIDX); a.ld(0x78, SST >> 8); a.movrr0(0x1C, 0x5C); a.st_io(0x1C, 0, 0)
+    slot_adr(-1); set_ireg(a, 2, 0x56, 0x57); a.ldw(0, OWN); copy()
+    a.label(nofit)
+    a.rtn()
     a.label("DRAWSIDE")
     a.ld(0x64, 2); a.cal("OWNL"); srcp()
     a.ld(0x48, 0); st8(a, 0x48, SMODE); a.ld(0x48, 4); st8(a, 0x48, NLN)
