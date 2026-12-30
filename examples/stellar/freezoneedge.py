@@ -15,8 +15,8 @@ paired, so nothing smears along a row.
 
 Creases are dotted edges (a pixel every other column: what they are) over the pieces where their conditions
 hold (the screen's middle, 512, as one more line to cut at). Corner lines are drawn as the walls are: where a wall's
-piece meets another wall's (a different run) at one of its ends, a line in that column over the rows both cover
-(but not beside another corner line: a wall one column wide has one), as toggles. Nothing looks at the pixels.
+piece meets another wall's (a different run) at one of its ends, a line in that column over the rows both cover,
+as toggles. Nothing looks at the pixels.
 
     python3 examples/stellar/freezoneedge.py [pose ...]     # pixels against the byte model and the exact one
 """
@@ -144,26 +144,9 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
         if X1 <= X0 or k_hi < k_lo: return None
         return far, run, k_lo, k_hi, [Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]   # yf, yc, ybf, ybc
 
-    want, held = {}, {}                                       # per column, corner lines' rows: asked for, drawn (bits)
-    def flip(k, bits):                                        # column k, the rows in bits: two toggles per run of
-        r = 0                                                 # rows, like a crease dot
-        while bits >> r:
-            if bits >> r & 1:
-                r1 = r
-                while bits >> r1 & 1: r1 += 1
-                fr.tog(k, r, r1); fr.tog(k + 1, r, r1); r = r1
-            else: r += 1
-
-    def settle(k):                                            # column k draws what it asks for but its left
-        while True:                                           # neighbour's rows (a wall one column wide: one
-            now = want.get(k, 0) & ~held.get(k - 1, 0)        # line, not two side by side); then column k + 1
-            if now == held.get(k, 0): return
-            flip(k, now ^ held.get(k, 0)); held[k] = now; k += 1
-
-    def corner(k, T0, B0, T1, B1):                            # a line in column k over the rows both walls cover
+    def corner(k, T0, B0, T1, B1):                            # a line in column k over the rows both walls cover:
         lo_ = max(row(T0, k - 1), row(T1, k)); hi_ = min(row(B0, k - 1), row(B1, k))   # (T0, B0 the left wall's)
-        if hi_ <= lo_: return
-        fr.n("corners"); want[k] = want.get(k, 0) | ((1 << hi_) - (1 << lo_)); settle(k)
+        if hi_ > lo_: fr.n("corners"); fr.tog(k, lo_, hi_); fr.tog(k + 1, lo_, hi_)   # two toggles, like a crease dot
 
     def wall_piece(a_, b_, run, T, B):                        # a wall's piece: a corner where it meets another wall's
         if run != 0xFFFF:                                     # (a different run) at one of its ends
@@ -171,7 +154,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
                 if r2 != run and r2 != 0xFFFF: corner(a_, T2, B2, T, B)
             for r2, T2, B2 in starts.get(b_ + 1, ()):
                 if r2 != run and r2 != 0xFFFF: corner(b_ + 1, T, B, T2, B2)
-        ends.setdefault(b_, []).append((run, T, B)); starts.setdefault(a_, []).append((run, T, B))
+        ends[b_] = [(run, T, B)]; starts[a_] = [(run, T, B)]  # (one per column: the latest)
 
     def walk(zi, win, depth=0):
         fr.n("windows"); fr.n("window spans", len(win))
