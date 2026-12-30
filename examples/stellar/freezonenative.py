@@ -1248,8 +1248,8 @@ LDESC, WSPAN = 9, 20
 OWN = 0x40D0                            # 4 descriptors: the side's yf, yc, ybf, ybc (to $40F4)
 SRCP = 0x4020                           # 7 × 2: the stretch's lines (descriptor addresses): T, B, yf, yc, ybf, ybc
 VA, VB, PV = 0x4030, 0x4040, 0x4050     # 7 × 2: the lines' values at the stretch's first, last column, the piece's first
-DA = 0x4142                             # 9 + 9 bytes: per face (child / wall, lintel, step) the choices: top, bottom,
-DB = DA + 9                             # drawn; at the piece's first column (DA), at its last (DB)
+DA = 0x4142                             # 3 bytes: per face (child / wall, lintel, step) its code: bit 0 the top its
+                                        # second line, 1 the bottom its second, 2 drawn (PIECE)
 SFLG = 0x409D                           # drawn (open)
 WSP, WST, WSMAX = 0x409E, 0x4102, 32    # the work stack: count; (first, last column) each (WST - 1 in its page)
 SLO, SHI, PCA, PCB = 0x4070, 0x4071, 0x4072, 0x4073
@@ -1539,60 +1539,67 @@ def emit_edges(a, b, c, d):
     for at, src, dst in ((PCA, VA, PV), (PCB, VB, PW)):
         ev, go = L("pce"), L("pcg")
         ld8(a, 0x56, at); ld8(a, 0x57, SLO if at == PCA else SHI); a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); a.jmp(ev, cc="NZ")
-        a.ldw(0, src); a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
-        a.ldw(0, dst - 1); a.stm(0x40, 0x47, ireg=0, bank1=True); a.stm(0x48, 0x4B, ireg=0, bank1=True)
+        w4 = L("pc4")
+        a.ldw(0, src); a.ldm(0x40, 0x47, ireg=0, bank1=True)
+        a.ldw(0, dst - 1); a.stm(0x40, 0x47, ireg=0, bank1=True)
+        ld8(a, 0x56, NLN); a.xr(0x56, 4); a.jmp(go, cc="NZ", neg=True)        # (4 lines: done)
+        a.ldw(0, src + 8); a.ldm(0x48, 0x4B, ireg=0, bank1=True); a.ldw(0, dst + 7); a.stm(0x48, 0x4B, ireg=0, bank1=True)
         a.jmp(go)
         a.label(ev); ld8(a, 0x4D, at); a.ld(0x64, dst & 0xFF); a.cal("VALS")
         a.label(go)
-    # the choices at PCA and at PCB (values in registers, tops flipped: unsigned compares): lines being straight,
-    # the same at both ends → the same throughout; else cut where the two lines whose order changed cross
+    # the choices at PCA and at PCB, per face a code (bit 0: the top its second line, 1: the bottom its second, 2:
+    # drawn: top above bottom), the values in registers with their tops flipped (unsigned compares): lines being
+    # straight, the same codes at both ends → the same throughout; else cut where the two lines whose order
+    # changed cross (but a tie at an end doesn't count: at PCA the code takes PCB's bit)
+    FACES = (((0, 3), (1, 2), None), ((0, 5), (1, 3), F_LINTEL), ((0, 2), (1, 4), F_STEP))
+    CA, CB_ = (0x6C, 0x6D, 0x6E), (0x68, 0x69, 0x6A)          # the codes at PCA, at PCB
+    op, cut, same = L("pso"), L("psc"), L("pcq")
+    def lt(x, y, yes):                                         # pair x < pair y (bank-1) → yes
+        t = 0x20 | (x & 7); a.movrr0(t, y); a.movrr0(t + 1, y + 1); a.tsbm(x, t, 2); a.jmp(yes, cc="C")
+    def code(base, f, reg):                                    # reg = face f's code from the values at base
+        (t0, t1), (u0, u1), _ = FACES[f]; k1, k2, k3 = L("pk1"), L("pk2"), L("pk3")
+        a.ld(reg, 0)
+        b1(a, 0x62, base + 2 * t0); b1(a, 0x63, base + 2 * t0 + 1)
+        lt(base + 2 * t0, base + 2 * t1, k1); a.jmp(k1 + "x")                       # top: the larger
+        a.label(k1); a.xr(reg, 1); b1(a, 0x62, base + 2 * t1); b1(a, 0x63, base + 2 * t1 + 1)
+        a.label(k1 + "x")
+        b1(a, 0x66, base + 2 * u0); b1(a, 0x67, base + 2 * u0 + 1)
+        lt(base + 2 * u1, base + 2 * u0, k2); a.jmp(k2 + "x")                       # bottom: the smaller
+        a.label(k2); a.xr(reg, 2); b1(a, 0x66, base + 2 * u1); b1(a, 0x67, base + 2 * u1 + 1)
+        a.label(k2 + "x")
+        lt(0x62, 0x66, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")   # drawn
+    def check(f):                                              # face f's codes differ → a tie, or the cut
+        (t0, t1), (u0, u1), _ = FACES[f]; nf = L("pnf")
+        b1(a, 0x65, CA[f]); a.movrr0(0x1C, CB_[f]); a.xorrr(0x65, 0x1C); a.an(0x65, 0xFF); a.jmp(nf, cc="NZ", neg=True)
+        for bit in (1, 2, 4):
+            nb = L("pnb"); b1(a, 0x57, 0x65); a.an(0x57, bit); a.jmp(nb, cc="NZ", neg=True)
+            if bit == 1: a.ld(0x4C, t0); a.ld(0x4D, t1)
+            elif bit == 2: a.ld(0x4C, u0); a.ld(0x4D, u1)
+            else:                                              # drawn: the chosen bottom and top at PCA
+                for r, (c0, c1), m in ((0x4C, (u0, u1), 2), (0x4D, (t0, t1), 1)):
+                    k = L("pnd"); a.ld(r, c0); b1(a, 0x57, CA[f]); a.an(0x57, m); a.jmp(k, cc="NZ", neg=True); a.ld(r, c1); a.label(k)
+            a.cal("TIE"); a.jmp(cut, cc="C", neg=True)
+            a.an(0x5F, 0xFF); a.jmp(nb, cc="NZ", neg=True)
+            a.xr(CA[f], bit)                                   # (at PCA: PCB's choice throughout)
+            a.label(nb)
+        a.label(nf)
+    ld8(a, 0x64, SMODE); a.an(0x64, 0xFF); a.jmp(op, cc="NZ")
+    a.ldw(0, PV); a.ldm(0x40, 0x47, ireg=0, bank1=True)       # a wall: lines 0 .. 3
+    a.ldw(0, PW); a.ldm(0x50, 0x57, ireg=0, bank1=True)
+    for r in range(4): a.xr(0x41 + 2 * r, 0x80); a.xr(0x51 + 2 * r, 0x80)
+    code(0x40, 0, CA[0]); code(0x50, 0, CB_[0]); check(0); a.jmp(same)
+    a.label(op)                                                # an opening: lines 0 .. 5
     a.ldw(0, PV); a.ldm(0x40, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4B, ireg=0, bank1=True)
     a.ldw(0, PW); a.ldm(0x50, 0x57, ireg=0, bank1=True); a.ldm(0x58, 0x5B, ireg=0, bank1=True)
     for r in range(6): a.xr(0x41 + 2 * r, 0x80); a.xr(0x51 + 2 * r, 0x80)
-    op, cut = L("pso"), L("psc")
-    def lt(x, y, yes):                                         # pair x < pair y (bank-1) → yes
-        t = 0x20 | (x & 7); a.movrr0(t, y); a.movrr0(t + 1, y + 1); a.tsbm(x, t, 2); a.jmp(yes, cc="C")
-    def choose(base, cands, mx, ir, vr):                       # ir = the line, vr:vr+1 = its value
-        a.ld(ir, cands[0]); b1(a, vr, base + 2 * cands[0]); b1(a, vr + 1, base + 2 * cands[0] + 1)
-        for c in cands[1:]:
-            y = base + 2 * c; take, nx = L("pct"), L("pcu")
-            if mx: lt(vr, y, take)                             # best < c → c
-            else: lt(y, vr, take)                              # c < best → c
-            a.jmp(nx)
-            a.label(take); a.ld(ir, c); b1(a, vr, y); b1(a, vr + 1, y + 1)
-            a.label(nx)
-    def face(base, tl, bl, d):                                 # → RAM d: top, bottom, drawn (bottom > top)
-        choose(base, tl, True, 0x6C, 0x68); choose(base, bl, False, 0x6D, 0x6A)
-        a.ld(0x6E, 0); sk = L("pcd"); lt(0x68, 0x6A, sk); a.jmp(sk + "n"); a.label(sk); a.ld(0x6E, 1); a.label(sk + "n")
-        a.ldw(0, d - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True)
-    ld8(a, 0x6F, SMODE); a.an(0x6F, 0xFF); a.jmp(op, cc="NZ")   # ($50..$5B: the values at PCB)
-    for base, d in ((0x40, DA), (0x50, DB)):                   # a wall: max(T, yc), min(B, yf)
-        face(base, [0, 3], [1, 2], d)
-    a.jmp("PC_c")
-    a.label(op)
-    for base, d in ((0x40, DA), (0x50, DB)):                   # an opening: the child (within T, B and the inner
-                                                               # lines 2, 3), the lintel (outer ceiling 5 to the inner
-                                                               # 3), the step (inner floor 2 to the outer 4)
-        for f, (tl, bl, flag_) in enumerate((([0, 3], [1, 2], None), ([0, 5], [1, 3], F_LINTEL), ([0, 2], [1, 4], F_STEP))):
-            nf = L("pnf")
-            if flag_ is not None:
-                a.ld(0x6C, 0); a.ld(0x6D, 0); a.ld(0x6E, 0); ld8(a, 0x6F, SP_FF); a.an(0x6F, flag_); a.jmp(nf, cc="NZ")
-                a.ldw(0, d + 3 * f - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True); a.jmp(nf + "x")
-                a.label(nf)
-            face(base, tl, bl, d + 3 * f)
-            if flag_ is not None: a.label(nf + "x")
-    a.label("PC_c")
-    same = L("pcq")
-    for k in range(9):                                         # (a wall: the first face only)
-        if k == 3: ld8(a, 0x57, SMODE); a.an(0x57, 0xFF); a.jmp(same, cc="NZ", neg=True)
-        nx = L("pcx"); f, c = divmod(k, 3)
-        ld8(a, 0x57, DA + k); ld8(a, 0x58, DB + k); a.movrr0(0x1C, 0x58); a.subrr(0x57, 0x1C); a.jmp(nx, cc="NZ", neg=True)
-        if c < 2: ld8(a, 0x4C, DA + k); ld8(a, 0x4D, DB + k)
-        else: ld8(a, 0x4C, DA + 3 * f + 1); ld8(a, 0x4D, DA + 3 * f)
-        a.cal("TIE"); a.jmp(cut, cc="C", neg=True)            # a tie at an end: no crossing worth a cut
-        a.an(0x5F, 0xFF); a.jmp(nx, cc="NZ", neg=True)
-        ld8(a, 0x57, DB + k); st8(a, 0x57, DA + k)            # (at PCA: PCB's choice throughout)
-        a.label(nx)
+    ld8(a, 0x64, SP_FF)
+    for f, (_, _, flag_) in enumerate(FACES):
+        nf = L("pfl")
+        a.ld(CA[f], 0); a.ld(CB_[f], 0)
+        if flag_ is not None: b1(a, 0x65, 0x64); a.an(0x65, flag_); a.jmp(nf, cc="NZ", neg=True)   # ($56: a value)
+        code(0x40, f, CA[f]); code(0x50, f, CB_[f])
+        a.label(nf)
+    for f in range(3): check(f)
     a.jmp(same)
     a.label(cut)                                               # the parts: PCA .. k - 1, then k .. PCB
     a.cal("CROSS2")
@@ -1600,8 +1607,12 @@ def emit_edges(a, b, c, d):
     b1(a, 0x48, 0x5E); a.sb(0x48, 1); ld8(a, 0x49, PCA); a.cal("PUSHI")
     a.rtn()
     a.label(same)
+    a.ldw(0, DA - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True)   # the codes (at PCA) → DA, for what's drawn
     def face(f):                                               # SELT, SELB, SFLG = face f's choices
-        a.ldw(0, DA + 3 * f); a.ldm(0x40, 0x42, ireg=0, bank1=True)
+        (t0, t1), (u0, u1), _ = FACES[f]
+        ld8(a, 0x56, DA + f)
+        for r, c0, c1, m in ((0x40, t0, t1, 1), (0x41, u0, u1, 2), (0x42, 0, 1, 4)):
+            k = L("pcf"); a.ld(r, c0); b1(a, 0x57, 0x56); a.an(0x57, m); a.jmp(k, cc="NZ", neg=True); a.ld(r, c1); a.label(k)
         st8(a, 0x40, SELT); st8(a, 0x41, SELB); st8(a, 0x42, SFLG)
     face(0)
     op = L("pco")
@@ -1627,18 +1638,24 @@ def emit_edges(a, b, c, d):
     a.label(op)                                                # an opening: the lintel, the step; the child
     nc = L("pcr"); ld8(a, 0x56, CRN); a.an(0x56, 0xFF); a.jmp(nc, cc="NZ", neg=True); a.cal("CREASES"); a.label(nc)
     for f in (1, 2):
-        nd = L("pcl"); ld8(a, 0x56, DA + 3 * f + 2); a.an(0x56, 0xFF); a.jmp(nd, cc="NZ", neg=True)
+        nd = L("pcl"); ld8(a, 0x56, DA + f); a.an(0x56, 4); a.jmp(nd, cc="NZ", neg=True)
         face(f); a.cal("FVSET"); a.cal("FACE2")
         a.label(nd)
-    face(0)
-    ld8(a, 0x56, SFLG); a.an(0x56, 0xFF); a.jmp("PC_x", cc="NZ", neg=True)   # open: max(T, yc, ybc) < min(B, yf, ybf)
+    ld8(a, 0x56, DA); b1(a, 0x57, 0x56); a.an(0x57, 4); a.jmp("PC_x", cc="NZ", neg=True)   # open: the child's
     # CHADD: the child gets PCA .. PCB with these lines (descriptor addresses, values at both ends); merged with
-    # the last span if it ends at PCA - 1 with the same lines
-    ld8(a, 0x5C, SELT); _ldp(a, 0x5C); b1(a, 0x42, 0x4E); b1(a, 0x43, 0x4F)
-    ld8(a, 0x5C, SELB); _ldp(a, 0x5C); b1(a, 0x44, 0x4E); b1(a, 0x45, 0x4F)
-    for sel, r in ((SELT, 0x46), (SELB, 0x4A)):
-        for arr, rr in ((PV, r), (PW, r + 2)):
-            ld8(a, 0x5C, sel); _ldv(a, arr, 0x5C, 0x20); a.movrr(rr, 0x20); a.movrr(rr + 1, 0x21)
+    # the last span if it ends at PCA - 1 with the same lines. The child's top is line 0 or 3, its bottom 1 or 2
+    # (the code's bits 0, 1): four paths, each from fixed addresses
+    (t0, t1), (u0, u1), _ = FACES[0]; got = L("chg")
+    for t in (t0, t1):
+        for u in (u0, u1):
+            nx = L("chp")
+            b1(a, 0x57, 0x56); a.an(0x57, 3); a.xr(0x57, (t == t1) | (u == u1) << 1); a.jmp(nx, cc="NZ")
+            for r, adr in ((0x42, SRCP + 2 * t), (0x44, SRCP + 2 * u), (0x46, PV + 2 * t), (0x48, PW + 2 * t),
+                           (0x4A, PV + 2 * u), (0x4C, PW + 2 * u)):
+                a.ldw(0, adr); a.ldm(r, r + 1, ireg=0, bank1=True)
+            a.jmp(got)
+            a.label(nx)
+    a.label(got)
     ld8(a, 0x40, PCA); ld8(a, 0x41, PCB)
     ld8(a, 0x4F, CHN); new = L("chn")
     def entry(n_b1, off):                                      # $58 = the low byte of CHS + 14 (n - off) - 1
