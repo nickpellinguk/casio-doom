@@ -175,6 +175,32 @@ def semantics(ins):
     ins.uses, ins.defs, ins.kind = frozenset(u), frozenset(d), kind
 
 
+BYTE1_REG = {"RegIm8", "TRegIm8", "UnReg", "RotReg", "LdRegMemo", "StMemoReg", "PstReg", "Gst"}
+BYTE2_REG = {"Xreg", "Yreg", "TXreg", "TYreg"}
+RUN1 = {"LdmAryMemo", "StmMemoAry", "AryIm6", "TAryIm6"}
+
+
+def rename(ins, t, x):
+    """ins's bytes with register t (bank 1) renamed x, or None if its encoding can't (checked by decoding)."""
+    b = bytearray(ins.b); f = ins.fetch; r = x & 0x3F
+    enc1 = lambda o: ((r & 0x38) << 1) | (r & 0x07) | (o & 0x88)
+    if f in BYTE1_REG and regbank(b[0]) and (regbank(b[0]) | reg1(b[1])) == t:
+        b[1] = enc1(b[1])
+    elif f in BYTE2_REG and not b[2] & 0x10 and reg2(b[2]) == t and (f in ("Xreg", "TXreg") or reg1(b[1]) != t):
+        b[2] = ((r & 0x07) << 5) | ((r >> 3) & 0x07) | (b[2] & 0x08)
+    elif f in RUN1 and regbank(b[0]) and (regbank(b[0]) | reg1(b[1])) == t and (regbank(b[0]) | rl1(b[1], b[2])) == t:
+        b[1] = enc1(b[1]); b[2] = (b[2] & 0x1F) | ((r & 0x07) << 5)
+    else:
+        return None
+    chk = Ins(); chk.pos, chk.b, chk.fetch, chk.op, chk.mnem, chk.target, chk.label = ins.pos, bytes(b), f, ins.op, ins.mnem, None, []
+    e = M.TABLE[b[0] | ((b[1] >> 7) << 8)]
+    if e["fetch"] != f or e["op"] != ins.op: return None
+    semantics(chk)
+    sub = lambda S: frozenset(x if v == t else v for v in S)
+    if chk.uses != sub(ins.uses) or chk.defs != sub(ins.defs): return None
+    return bytes(b)
+
+
 class Seg:
     def __init__(self, a, k):
         self.a, self.k, self.items = a, k, []   # items: Ins, or ("raw", bytes), with labels attached
@@ -202,7 +228,7 @@ def decode(a, k, frozen_upto=None):
     return items
 
 
-PASSES = ("bounce-test", "copyprop", "memfwd", "dce", "ldw")
+PASSES = ("bounce-test", "copyprop", "coalesce", "memfwd", "dce", "ldw")
 
 
 def optimize(asms, frozen_end, passes=PASSES, rounds=8):
@@ -452,6 +478,28 @@ def _optimize_once(asms, frozen_end, passes):
             for j in uses:
                 b = insl[j].b; repl[j] = bytes([b[0], b[1], A._byte2_reg2(x)])
             dead.update((n, n + 1)); stats["copyprop"] += 1
+    # --- coalesce: t <- x through $1D with x dead after: t renamed x until t dies (straight-line), the copy goes
+    if "coalesce" in passes:
+        for n in range(len(insl) - 2):
+            a1, a2 = insl[n], insl[n + 1]
+            if not (free(n) and free(n + 1) and not touched(n) and not touched(n + 1) and straight(n, n + 1)): continue
+            if not (a1.fetch == "Yreg" and a1.op == "OpLd" and reg1(a1.b[1]) == 0x1D): continue
+            if not (a2.fetch == "Xreg" and a2.op == "OpLd" and reg1(a2.b[1]) == 0x1D): continue
+            x, t = reg2(a1.b[2]), reg2(a2.b[2])
+            if x == t or 0x1D in live_out(n + 1) or x in live_out(n + 1): continue
+            m, new, ok = n + 2, {}, False
+            while m < len(insl) and free(m) and not touched(m) and straight(m - 1, m):
+                ins = insl[m]
+                if x in ins.uses or x in ins.defs: break
+                if t in ins.uses or t in ins.defs:
+                    nb = rename(ins, t, x)
+                    if nb is None: break
+                    new[m] = nb
+                if t not in live_out(m): ok = bool(new); break
+                if ins.kind != "seq": break
+                m += 1
+            if not ok: continue
+            repl.update(new); dead.update((n, n + 1)); stats["coalesce"] += 1
     # --- memfwd: which registers hold which RAM bytes (forward); a one-byte load of one held becomes a move
     if "memfwd" in passes:
         def addrs(n, ins):                           # the RAM addresses an access touches (None: unknown)
