@@ -8,7 +8,7 @@ ROM layout:
   VERTS $0600 (vertices, 4 bytes: x lo, x hi, y lo, y hi),
   SREC $8C00 (side records, 15 bytes each), ZB $8800 (zone-side lists),
   ZOFFS $8A00 (per zone: 2-byte offset into ZB), OUTSIDE $8B00 (1 bit per zone),
-  POSE $8000 (px, py, a, eye: 2 bytes each, per frame).
+  POSE $8000 (px, py, a, eye: 2 bytes each, per frame), ZNZ / ZORD $8100 (per camera zone: the zones' order).
 
 RAM layout:
   VCACHE $4800 (81 entries × 4 bytes: c lo, c hi, z lo, z hi; $FF at byte 0 = not cached),
@@ -72,17 +72,25 @@ ARENA = 0x4180                          # windows (spans, then any lines of thei
 # a window: its spans' count n, then per span lo, hi (columns), its top and bottom lines' data pointers
 # (column c's value at pointer + 4 c); then any lines of its own (copied: the opening's)
 RCONST = 0xBD10                         # ROM: 96 × (0, 0, 255, 0): the root window's data (to $BE90)
-ARENA_END = 0x4800                      # end of window area (1280 bytes for ~5 depth levels)
+ARENA_END = 0x4800                      # end of window area (1664 bytes: nothing freed within a frame)
 CW = 0x5A00                             # 2 bytes: current window pointer
 NW = 0x5A02                             # 2 bytes: next (child) window pointer
 WPT = 0x5A04                            # per depth: 2-byte window address (max 8 depths = 16 bytes)
-WDEP = 0x5A20                           # current walk depth (1 byte)
-CURZI = 0x5A21                          # current zone index (1 byte)
 ZCAM = 0x5A22                           # camera's zone (1 byte)
 AWPT = 0x5588                           # arena write pointer (2 bytes) — next free in arena
 WVIS = 0x558A                           # visited zone array (1 byte per zone, 0/1, max 40 zones)
-WSTK = 0x5A40                           # walk stack: 5 bytes per level (IR0 lo,hi; count; CW lo,hi), MAXDEP levels
-MAXDEP = 8                              # openings deeper than this are not entered (WSTK: 40 bytes, to $5A67)
+MAXDEP = 8                              # a span this deep (openings it came through) opens no child
+# Each zone walked once, over all its windows (freezonemerge.py), in a fixed order per camera zone (ZORD, built
+# with the level: zone_orders). A zone's windows wait as a chain of blocks (n, the next block (0: none), n spans),
+# the newest first. A window for a zone already walked this frame (the order wrong for this pose) restarts from it.
+ZNZ, ZORD = 0x8100, 0x8102              # ROM: the number of zones; per camera zone a pointer to its order (all zones)
+ZH = 0x4870                             # per zone: 2 bytes, the chain of its waiting windows (bitmap pages' tails)
+ZPO, ZPI = 0x4970, 0x49A0               # the order (RAM copy); per zone its index there
+NZMAX = 40
+SPNXT, SPDEP = 0x5A40, 0x5A42           # SPANS2: the next block (2 bytes); the current span's depth
+ZP, ZRS, ZNP, ZCAP = 0x5A43, 0x5A44, 0x5A45, 0x5A46   # the zone loop: index in ZPO, restart there ($FF: none),
+                                                      # the number of zones, visits left
+ZPEND = 0x5A47                          # zones with windows waiting
 CAB = 0x5A24                            # side's column info: CAB[0]=type, [1:3]=dc, [3:5]=2dc, [5:7]=k0, [7]=n, [8]=start
 SP_K0 = 0x5A9C                          # 1 byte: the side's k0 (SP_K1: k1)
 SP_CL = 0x5A9D                          # 2 bytes: per end, clipped (near or guard): not the vertex's own X, z
@@ -199,12 +207,45 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
         obits[zi >> 3] |= 1 << (zi & 7)
     chunks.append((OUTSIDE, bytes(obits)))
     chunks.append((SFACE, face_bytes(fmt)))
+    nz = len(offs); assert nz <= NZMAX
+    lists = ZORD + 2 * nz; tab, body = bytearray([nz, 0]), bytearray()
+    for seq in zone_orders(zones, fmt, zb, offs):
+        tab += (lists + len(body)).to_bytes(2, "little"); body += bytes(seq)
+    assert lists + len(body) <= ZB
+    chunks.append((ZNZ, bytes(tab + body)))
     xs = sorted({int(x) for x, y in fmt["verts"]}); ys = sorted({int(y) for x, y in fmt["verts"]})
     assert len(xs) <= min(NXT, 64) and len(ys) <= min(NYT, 64), "too many distinct vertex coordinates"
     chunks.append((VXY, bytes(b for x, y in fmt["verts"] for b in (xs.index(int(x)), ys.index(int(y))))))
     chunks.append((XV, b"".join((v & 0xFFFF).to_bytes(2, "little") for v in xs)))
     chunks.append((YV, b"".join((v & 0xFFFF).to_bytes(2, "little") for v in ys)))
     return chunks, fmt, zb, offs, outside
+
+
+def zone_orders(zones, fmt, zb, offs):
+    """Per camera zone, every zone in the order to walk them: reverse post-order of a depth-first search from it
+    through the openings facing its centroid, then the zones not reached. (Any order is correct: one wrong for a
+    pose only walks a zone again.)"""
+    sb, verts = fmt["sb"], fmt["verts"]
+    def sides(zi):
+        o = offs[zi]
+        return [int.from_bytes(zb[o + 1 + 2 * i:o + 3 + 2 * i], "little") for i in range(zb[o])]
+    out = []
+    for z0 in range(len(offs)):
+        poly = zones[z0]["poly"]
+        cx = 16 * sum(x for x, y in poly) / len(poly); cy = 16 * sum(y for x, y in poly) / len(poly)
+        seen, post = set(), []
+        def dfs(zi):
+            seen.add(zi)
+            for g in sides(zi):
+                b = sb[FZ.SIDE_BYTES * g:FZ.SIDE_BYTES * (g + 1)]
+                k0, k1, far = b[0] | b[1] << 8, b[2] | b[3] << 8, b[4]
+                if far == 0xFF or far in seen: continue
+                (vx0, vy0), (vx1, vy1) = verts[k0], verts[k1]
+                if (16 * (vx1 - vx0)) * (cy - 16 * vy0) - (16 * (vy1 - vy0)) * (cx - 16 * vx0) >= 0: dfs(far)
+            post.append(zi)
+        dfs(z0)
+        out.append(list(reversed(post)) + [z for z in range(len(offs)) if z not in seen])
+    return out
 
 
 def face_bytes(fmt):
@@ -653,14 +694,17 @@ def emit_side(a):
 
     # --- 9. No window span overlaps k_lo .. k_hi → nothing to draw: reject (before any Y) ---
     a.label("SD_WIN")                                       # (profiling)
-    ld_ptr(a, 0x56, CW); set_ireg(a, 0, 0x56, 0x57); a.ldm(0x4C, 0x4C, ireg=0, bank1=True)   # n
-    hit, lp = L("swh"), L("swl")
+    hit, lp, blk = L("swh"), L("swl"), L("swb")
+    ld_ptr(a, 0x56, CW)
+    a.label(blk)
+    set_ireg(a, 0, 0x56, 0x57); a.ldm(0x4A, 0x4C, ireg=0, bank1=True)   # n, the next block
     a.label(lp)
     a.ldm(0x4D, 0x4E, ireg=0, bank1=True); a.adw(0, WSPAN - 2)                 # lo, hi
     sk = L("sws")
     a.movrr0(0x1C, 0x4D); b1(a, 0x56, 0x49); a.subrr(0x56, 0x1C); a.jmp(sk, cc="C")   # k_hi < lo
     a.movrr0(0x1C, 0x48); b1(a, 0x56, 0x4E); a.subrr(0x56, 0x1C); a.jmp(hit, cc="C", neg=True)   # hi >= k_lo
-    a.label(sk); a.sb(0x4C, 1); a.jmp(lp, cc="NZ")
+    a.label(sk); a.sb(0x4A, 1); a.jmp(lp, cc="NZ")
+    b1(a, 0x56, 0x4B); b1(a, 0x57, 0x4C); a.an(0x57, 0xFF); a.jmp(blk, cc="NZ")   # (blocks are in RAM: hi > 0)
     a.jmp(fail)
     a.label(hit)
     rd = L("srd"); ld8(a, 0x56, SP_HP); a.an(0x56, 0xFF); a.jmp(rd, cc="NZ"); a.cal("SDREST"); a.label(rd)   # (HPREP read it)
@@ -1139,17 +1183,18 @@ def emit_frame_start(a):
     a.ldm_fill(0x48, 0x4F, 0)
     for b in range(8):
         a.ldw(2, ((BM + b) << 8) - 1); a.cal("ST96")
-    # The root window: the whole screen, its lines flat at 0 and 4 H (one span: 1 + WSPAN bytes); no walls yet
+    # The root window: the whole screen, its lines flat at 0 and 4 H (one block of one span: 3 + WSPAN bytes); no walls yet
     a.ldw(2, ARENA - 1)
-    a.ld(0x48, 1); a.ld(0x49, 0); a.ld(0x4A, FI.W - 1); a.stm(0x48, 0x4A, ireg=2, bank1=True)
+    a.ld(0x48, 1); a.ld(0x49, 0); a.ld(0x4A, 0); a.ld(0x4B, 0); a.ld(0x4C, FI.W - 1); a.stm(0x48, 0x4C, ireg=2, bank1=True)
     for v in (0, 4 * FI.H):
         a.ld(0x48, 0); a.ld(0x49, v & 0xFF); a.ld(0x4A, v >> 8); a.ld(0x4B, 0); a.ld(0x4C, 0); a.ld(0x4D, 2)
         a.ld(0x4E, FI.W - 1); a.ld(0x4F, v & 0xFF); a.ld(0x50, v >> 8)
         a.stm(0x48, 0x4F, ireg=2, bank1=True); a.stm(0x50, 0x50, ireg=2, bank1=True)
+    a.ld(0x48, 0); a.stm(0x48, 0x48, ireg=2, bank1=True)                           # depth 0
     a.ld(0x48, 0); st8(a, 0x48, WMN)
     # CW = the root window, depth 0; AWPT just past it
     a.ld(0x40, ARENA & 0xFF); a.ld(0x41, ARENA >> 8); st_ptr(a, 0x40, CW)
-    awpt_init = ARENA + 1 + WSPAN
+    awpt_init = ARENA + 3 + WSPAN
     a.ld(0x40, awpt_init & 0xFF); a.ld(0x41, awpt_init >> 8); st_ptr(a, 0x40, AWPT)
     a.rtn()
     a.label("ST96")                                         # 96 bytes of $48..$4F from IZ + 1
@@ -1232,7 +1277,7 @@ def _col_ptr(a, base, dst_b1):
 # at its first column; a face over it is a run of rows there, a run past its last column, and its two lines
 # between as edges (EDGE2: a toggle per row crossed, the rows that share a column toggled together). A wall's
 # pieces are listed (WMAP: columns, run, rows at both ends) for its corner lines (CORNER2).
-LDESC, WSPAN = 9, 20
+LDESC, WSPAN = 9, 21                    # (a span: lo, hi, the top line's descriptor, the bottom's, its depth)
 OWN = 0x40D0                            # 4 descriptors: the side's yf, yc, ybf, ybc (to $40F4)
 SRCP = 0x4020                           # 7 × 2: the stretch's lines (descriptor addresses): T, B, yf, yc, ybf, ybc
 VA, VB, PV = 0x4030, 0x4040, 0x4050     # 7 × 2: the lines' values at the stretch's first, last column, the piece's first
@@ -1251,7 +1296,7 @@ ROWS = 0x4096                           # 4 bytes: the face's rows: top at a, bo
 SPNX = 0x409C                           # the next piece's first column
 PW, PS = 0x40A0, 0x40B0                 # 7 × 2: the lines' values at the piece's last column; their mean (half each)
 CHN, CHS = 0x530F, 0x5310               # the child's spans: count, then lo, hi, top, bottom descriptor addresses, the
-CHMAX, CHE = 12, 14                     # top's values at lo, hi, the bottom's (CHE bytes each; within one page)
+CHMAX, CHE = 11, 15                     # top's values at lo, hi, the bottom's, the depth (CHE bytes each; one page)
 WMN, WMAP = 0x5000, 0x5001              # the walls' pieces: count, then a, b, run (2), rows top a, bottom a, top b, bottom b
 WMMAX = 44
 WEND = 0x5200                           # 96 bytes: per column, the wall piece ending there (+ 1; 0: none) (CORNER2; page-aligned)
@@ -1633,6 +1678,7 @@ def emit_edges(a, b, c, d):
         face(f); a.cal("FVSET"); a.cal("FACE2")
         a.label(nd)
     ld8(a, 0x56, DA); b1(a, 0x57, 0x56); a.an(0x57, 4); a.jmp("PC_x", cc="NZ", neg=True)   # open: the child's
+    ld8(a, 0x57, SPDEP); a.sb(0x57, MAXDEP); a.jmp("PC_x", cc="C", neg=True)              # (not from too deep)
     # CHADD: the child gets PCA .. PCB with these lines (descriptor addresses, values at both ends); merged with
     # the last span if it ends at PCA - 1 with the same lines. The child's top is line 0 or 3, its bottom 1 or 2
     # (the code's bits 0, 1): four paths, each from fixed addresses
@@ -1649,14 +1695,16 @@ def emit_edges(a, b, c, d):
     a.label(got)
     ld8(a, 0x40, PCA); ld8(a, 0x41, PCB)
     ld8(a, 0x4F, CHN); new = L("chn")
-    def entry(n_b1, off):                                      # $58 = the low byte of CHS + 14 (n - off) - 1
+    assert CHE == 15
+    ld8(a, 0x4E, SPDEP); a.sb(0x4E, 0xFF)                     # the child's depth
+    def entry(n_b1, off):                                      # $58 = the low byte of CHS + 15 (n - off) - 1
         b1(a, 0x56, n_b1); a.ld(0x57, 0); a.shl16(0x56, 0x57, 4)
-        b1(a, 0x58, n_b1); a.shl(0x58, 1); a.movrr0(0x1C, 0x58); a.subrr(0x56, 0x1C)   # 14 n (< 256)
+        a.movrr0(0x1C, n_b1); a.subrr(0x56, 0x1C)                                       # 15 n (< 256)
         a.ld(0x58, (CHS - CHE * off - 1) & 0xFF); a.movrr0(0x1C, 0x56); a.addrr(0x58, 0x1C)
     a.an(0x4F, 0xFF); a.jmp(new, cc="NZ", neg=True)
     entry(0x4F, 1); a.movrr0(0x38, 0x58); a.ld(0x78, CHS >> 8)
     a.ld_io(0x1C, 0, 2); a.movrr(0x56, 0x1C); a.sb(0x56, 0xFF); a.movrr0(0x1C, 0x40); a.subrr(0x56, 0x1C); a.jmp(new, cc="NZ")   # hi + 1 = PCA
-    for k, r in ((3, 0x42), (4, 0x43), (5, 0x44), (6, 0x45)):
+    for k, r in ((3, 0x42), (4, 0x43), (5, 0x44), (6, 0x45), (15, 0x4E)):
         a.ld_io(0x1C, 0, k); a.movrr(0x56, 0x1C); a.movrr0(0x1C, r); a.subrr(0x56, 0x1C); a.jmp(new, cc="NZ")
     for k, r in ((2, 0x41), (9, 0x48), (10, 0x49), (13, 0x4C), (14, 0x4D)):   # merged: hi, the values at hi
         a.movrr0(0x1C, r); a.st_io(0x1C, 0, k)
@@ -1664,22 +1712,27 @@ def emit_edges(a, b, c, d):
     a.label(new)
     b1(a, 0x56, 0x4F); a.sb(0x56, CHMAX); a.jmp("PC_x", cc="C", neg=True)
     entry(0x4F, 0); a.movrr0(0x38, 0x58); a.ld(0x78, CHS >> 8)
-    a.stm(0x40, 0x47, ireg=0, bank1=True); a.stm(0x48, 0x4D, ireg=0, bank1=True)
+    a.stm(0x40, 0x47, ireg=0, bank1=True); a.stm(0x48, 0x4E, ireg=0, bank1=True)
     a.sb(0x4F, 0xFF); st8(a, 0x4F, CHN)
     a.rtn()
 
     # --- SPANS2: the side (SRCP[2..5], SMODE, NLN, SP_KC) within every span of the window CW
     a.label("SPANS2")
     a.ld(0x48, 0); st8(a, 0x48, CHN)
-    ld_ptr(a, 0x48, CW); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x4A, 0x4A, ireg=0, bank1=True)
-    a.movrr(0x48, 0x38); b1(a, 0x49, 0x78); st_ptr(a, 0x48, SPCUR); st8(a, 0x4A, SPCNT)
-    sl, dn = L("s2l"), L("s2d")
+    sl, dn, nb, sp = L("s2l"), L("s2d"), L("s2n"), L("s2p")
+    ld_ptr(a, 0x48, CW)
+    a.label(nb)                                                # the block at $48:$49: n, the next, its spans
+    set_ireg(a, 0, 0x48, 0x49); a.ldm(0x4A, 0x4C, ireg=0, bank1=True)
+    a.movrr(0x48, 0x38); b1(a, 0x49, 0x78); st_ptr(a, 0x48, SPCUR); st8(a, 0x4A, SPCNT); st_ptr(a, 0x4B, SPNXT)
     a.label(sl)
-    ld8(a, 0x56, SPCNT); a.an(0x56, 0xFF); a.jmp(dn, cc="NZ", neg=True); a.sb(0x56, 1); st8(a, 0x56, SPCNT)
+    ld8(a, 0x56, SPCNT); a.an(0x56, 0xFF); a.jmp(sp, cc="NZ"); ld_ptr(a, 0x48, SPNXT)
+    b1(a, 0x56, 0x49); a.an(0x56, 0xFF); a.jmp(nb, cc="NZ"); a.jmp(dn)                 # the block's next; none: done
+    a.label(sp); a.sb(0x56, 1); st8(a, 0x56, SPCNT)
     ld_ptr(a, 0x48, SPCUR); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x40, 0x41, ireg=0, bank1=True)   # lo, hi
     a.movrr(0x42, 0x38); b1(a, 0x43, 0x78)                     # the top's descriptor
+    a.ld_io(0x1C, 0, 2 * LDESC); a.movrr(0x56, 0x1C); st8(a, 0x56, SPDEP)   # the span's depth
     b1(a, 0x44, 0x42); b1(a, 0x45, 0x43); a.sb(0x44, (-LDESC) & 0xFF); sk = L("s2a"); a.jmp(sk, cc="C"); a.sb(0x45, 0xFF); a.label(sk)
-    b1(a, 0x46, 0x44); b1(a, 0x47, 0x45); a.sb(0x46, (-LDESC) & 0xFF); sk = L("s2b"); a.jmp(sk, cc="C"); a.sb(0x47, 0xFF); a.label(sk)
+    b1(a, 0x46, 0x44); b1(a, 0x47, 0x45); a.sb(0x46, (-LDESC - 1) & 0xFF); sk = L("s2b"); a.jmp(sk, cc="C"); a.sb(0x47, 0xFF); a.label(sk)
     st_ptr(a, 0x46, SPCUR)                                     # the next span
     a.ldw(0, SRCP - 1); a.stm(0x42, 0x45, ireg=0, bank1=True)  # T, B
     ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
@@ -1700,11 +1753,12 @@ def emit_edges(a, b, c, d):
     #     lines' descriptors (copied). Carry set: no room. Bank-1 $4E:$4F = the window; AWPT moves past it.
     h = b
     h.label("MKWIN")
-    assert WSPAN == 20
+    assert WSPAN == 21
     ld8(h, 0x64, CHN)
     b1(h, 0x56, 0x64); h.ld(0x57, 0); h.shl16(0x56, 0x57, 4)                 # 16 n
     b1(h, 0x58, 0x64); h.shl(0x58, 2); h.movrr0(0x1C, 0x58); h.addrr(0x56, 0x1C); sk = L("mka"); h.jmp(sk, cc="C", neg=True); h.sb(0x57, 0xFF); h.label(sk)
-    h.sb(0x56, 0xFF); sk = L("mkb"); h.jmp(sk, cc="C"); h.sb(0x57, 0xFF); h.label(sk)   # size = 20 n + 1
+    h.movrr0(0x1C, 0x64); h.addrr(0x56, 0x1C); sk = L("mkc"); h.jmp(sk, cc="C", neg=True); h.sb(0x57, 0xFF); h.label(sk)
+    h.sb(0x56, 0xFD); sk = L("mkb"); h.jmp(sk, cc="C"); h.sb(0x57, 0xFF); h.label(sk)   # size = 21 n + 3
     h.movrr0(0x2C, 0x56); h.movrr0(0x2D, 0x57)
     ld_ptr(h, 0x4E, AWPT); st_ptr(h, 0x4E, CHW)
     h.movrr0(0x1C, 0x4E); h.movrr0(0x1D, 0x4F); add16(h, 0x1C, 0x2C); h.movrr(0x68, 0x1C); h.movrr(0x69, 0x1D)   # end
@@ -1712,16 +1766,18 @@ def emit_edges(a, b, c, d):
     ld16(h, 0x1E, ARENA_END); sub16(h, 0x1E, 0x1C)
     room = L("mkr"); N.isneg(h, 0x1E); h.jmp(room, cc="NZ", neg=True); h.stc(); h.rtn()
     h.label(room)
-    ld_ptr(h, 0x48, CHW); set_ireg(h, 2, 0x48, 0x49); h.sbw(2, 1); h.stm(0x64, 0x64, ireg=2, bank1=True)
+    ld_ptr(h, 0x48, CHW); set_ireg(h, 2, 0x48, 0x49); h.sbw(2, 1)
+    h.ld(0x65, 0); h.ld(0x66, 0); h.stm(0x64, 0x66, ireg=2, bank1=True)           # n, no next
     h.ldw(1, CHS)
     lp = L("mkl"); h.label(lp)
-    h.ldm(0x40, 0x47, ireg=1, bank1=True); h.ldm(0x48, 0x4D, ireg=1, bank1=True)   # lo, hi, sources, values
+    h.ldm(0x40, 0x47, ireg=1, bank1=True); h.ldm(0x48, 0x4E, ireg=1, bank1=True)   # lo, hi, sources, values, depth
     h.stm(0x40, 0x41, ireg=2, bank1=True)
     for src, va, vb in ((0x42, 0x46, 0x48), (0x44, 0x4A, 0x4C)):   # a descriptor anchored at lo, hi
         set_ireg(h, 0, src, src + 1); h.ldm(0x58, 0x5D, ireg=0, bank1=True)        # (its Ls, flags: $5B..$5D)
         b1(h, 0x68, 0x40); b1(h, 0x69, va); b1(h, 0x6A, va + 1); b1(h, 0x6B, 0x5B); b1(h, 0x6C, 0x5C); b1(h, 0x6D, 0x5D)
         b1(h, 0x65, 0x41); b1(h, 0x66, vb); b1(h, 0x67, vb + 1)
         h.stm(0x68, 0x6D, ireg=2, bank1=True); h.stm(0x65, 0x67, ireg=2, bank1=True)
+    h.stm(0x4E, 0x4E, ireg=2, bank1=True)
     h.sb(0x64, 1); h.jmp(lp, cc="NZ")
     st_ptr(h, 0x62, AWPT)
     ld_ptr(h, 0x4E, CHW); h.clc(); h.rtn()
@@ -1889,9 +1945,10 @@ def emit_depth(a):
 
 
 def emit_walk(a):
-    """WALK: traverse zones with portal recursion via explicit stack.
-    Stack frame at WSTK + 5*depth: IR0 lo,hi (2), count (1), CW lo,hi (2).
-    Push saves state AFTER reading the portal side (IR0 advanced, count not yet decremented)."""
+    """WALK: each zone once, over all its windows (freezonemerge.py), in the camera zone's order (ZORD): the
+    camera's first (the root window); one with windows waiting (ZH) is walked over their chain; an opening's child
+    window joins its far zone's chain. A window for a zone at or before the current one in the order (the order
+    wrong for this pose) walks it again: the loop goes back to it (ZRS)."""
 
     def _enter_zone(a, zone_b1):
         """Set up IR0 → zone's side list in ZB, count in $75."""
@@ -1905,60 +1962,42 @@ def emit_walk(a):
         a.ldm(0x48, 0x48, ireg=0, bank1=True)
         b1(a, 0x75, 0x48)
 
-    def _stk_addr(a):
-        """Compute WSTK + 5*WDEP into bank-1 $4A:$4B."""
-        ld8(a, 0x48, WDEP)
-        b1(a, 0x49, 0x48); a.shl(0x49, 2)                     # 4*dep
-        a.movrr0(0x1C, 0x48); a.addrr(0x49, 0x1C)             # 5*dep in b1 $49
-        # WSTK + offset: use aligned $48:$49 for addm
-        a.ld(0x48, WSTK & 0xFF)
-        a.movrr0(0x00, 0x49); a.ld0(0x01, 0)
-        a.ld(0x49, WSTK >> 8)
-        a.addm(0x48, 0x00, 2)                                  # $48:$49 = WSTK + 5*dep
-        b1(a, 0x4A, 0x48); b1(a, 0x4B, 0x49)
-
-    def _push_state(a):
-        """Push IR0 (from its copy in $72/$73), count($75), CW onto stack. I0, I2 clobbered."""
-        _stk_addr(a)
-        # stm pre-increments, so set IZ = stk_addr - 1
-        a.movrr0(0x1C, 0x4A); a.movrr0(0x1D, 0x4B)  # 16-bit addr to bank-0
-        a.ld0(0x1E, 1); a.ld0(0x1F, 0)
-        sub16(a, 0x1C, 0x1E)                          # addr - 1
-        a.movrr(0x4A, 0x1C); a.movrr(0x4B, 0x1D)
-        set_ireg(a, 2, 0x4A, 0x4B)
-        b1(a, 0x48, 0x72); b1(a, 0x49, 0x73)          # IR0 as saved at WK_l ($38/$78 itself: clobbered by ld8)
-        b1(a, 0x4A, 0x75)
-        ld_ptr(a, 0x4B, CW)
-        a.stm(0x48, 0x4C, ireg=2, bank1=True)
-
-    def _pop_state(a):
-        """Pop IR0, count($75), CW from stack."""
-        _stk_addr(a)
-        set_ireg(a, 0, 0x4A, 0x4B)
-        a.ldm(0x48, 0x4C, ireg=0, bank1=True)
-        st_ptr(a, 0x4B, CW)                           # (st_ptr uses I0: before IR0 is restored)
-        a.movrr0(0x38, 0x48); b1(a, 0x78, 0x49)
-        b1(a, 0x75, 0x4A)
-
-    def _set_vis(a, zone_b1, val):
-        """Set WVIS[zone] = val (0 or 1). zone_b1 is a bank-1 register."""
-        a.movrr0(0x38, zone_b1)
-        a.ad(0x38, WVIS & 0xFF); a.ld(0x78, WVIS >> 8)
-        a.ld0(0x1C, val); a.st_io(0x1C, 0, 0)
-
-    def _check_vis(a, zone_b1, skip_label):
-        """If WVIS[zone] != 0, jump to skip_label."""
-        a.movrr0(0x38, zone_b1)
-        a.ad(0x38, WVIS & 0xFF); a.ld(0x78, WVIS >> 8)
-        a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C); a.an(0x48, 0xFF)
-        a.jmp(skip_label, cc="NZ")                                # visited (non-zero) → skip
+    def at(r, base, k=1):                                      # I0 = base + k r (r bank-1; k = 1 or 2; in one page)
+        if k == 2: b1(a, 0x58, r); a.shl(0x58, 1); r = 0x58
+        a.movrr0(0x38, r); a.ad(0x38, base & 0xFF); a.ld(0x78, base >> 8)
 
     a.label("WALK")
-    # Init depth
-    a.ld(0x48, 0); st8(a, 0x48, WDEP)
-    ld8(a, 0x40, ZCAM)
+    # --- 1. The order: the camera zone's (ZORD) → ZPO, each zone's index → ZPI; no windows waiting
+    a.ldm_fill(0x48, 0x4F, 0)
+    a.ldw(2, ZH - 1)
+    for _ in range(NZMAX // 4): a.stm(0x48, 0x4F, ireg=2, bank1=True)
+    ld8(a, 0x40, ZCAM); b1(a, 0x56, 0x40); a.shl(0x56, 1); a.movrr0(0x38, 0x56); a.ad(0x38, ZORD & 0xFF)
+    a.ld(0x78, ZORD >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C); a.ld_io(0x1C, 0, 1); a.movrr(0x49, 0x1C)
+    ld8(a, 0x42, ZNZ); st8(a, 0x42, ZNP)
+    set_ireg(a, 1, 0x48, 0x49); a.ld(0x41, 0)
+    lp = L("zo"); a.label(lp)
+    a.ldm(0x40, 0x40, ireg=1, bank1=True)                      # the zone at index $41
+    at(0x41, ZPO); a.movrr0(0x1C, 0x40); a.st_io(0x1C, 0, 0)
+    at(0x40, ZPI); a.movrr0(0x1C, 0x41); a.st_io(0x1C, 0, 0)
+    a.sb(0x41, 0xFF); a.sb(0x42, 1); a.jmp(lp, cc="NZ")
+
+    # --- 2. The zones in that order, the camera's first (the root window), each walked over its chain
+    zl, znx, zdone = L("zl"), L("zn"), L("zd")
+    ld8(a, 0x40, ZCAM); at(0x40, ZH, 2)
+    a.ld0(0x1C, ARENA & 0xFF); a.st_io(0x1C, 0, 0); a.ld0(0x1C, ARENA >> 8); a.st_io(0x1C, 0, 1)
+    a.ld(0x56, 0); st8(a, 0x56, ZP)
+    a.ld(0x56, 1); st8(a, 0x56, ZPEND)
+    a.ld(0x56, 4 * NZMAX); st8(a, 0x56, ZCAP)
+    a.label(zl)
+    ld8(a, 0x57, ZP); at(0x57, ZPO); a.ld_io(0x1C, 0, 0); a.movrr(0x40, 0x1C)
+    at(0x40, ZH, 2); a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C); a.ld_io(0x1C, 0, 1); a.movrr(0x49, 0x1C)
+    b1(a, 0x56, 0x49); a.an(0x56, 0xFF); a.jmp(znx, cc="NZ", neg=True)            # nothing waiting
+    a.ld0(0x1C, 0); a.st_io(0x1C, 0, 1)                                           # (taken)
+    ld8(a, 0x56, ZPEND); a.sb(0x56, 1); st8(a, 0x56, ZPEND)
+    st_ptr(a, 0x48, CW); a.ld(0x56, 0xFF); st8(a, 0x56, ZRS)
+    ld8(a, 0x56, ZCAP); a.sb(0x56, 1); a.jmp("WK_x", cc="NZ", neg=True); st8(a, 0x56, ZCAP)   # (a bound on cycles)
     _enter_zone(a, 0x40)
-    a.an(0x75, 0xFF); a.jmp("WK_x", cc="NZ", neg=True)
+    a.an(0x75, 0xFF); a.jmp(zdone, cc="NZ", neg=True)
 
     # --- Side loop ---
     a.label("WK_l")
@@ -1981,42 +2020,32 @@ def emit_walk(a):
     st8(a, 0x75, WCNT)
     a.cal("DRAWPORTAL")                                        # lintel, step, creases; the child's spans
     ld8(a, 0x75, WCNT)
-    ld8(a, 0x56, WDEP); a.sb(0x56, MAXDEP)
-    a.jmp("WK_n", cc="NZ", neg=True)                           # depth >= 6 → skip
-
     # The child window: the opening's open pieces (SPANS: CHN of them, CHS); none, or no room → no child
     ld8(a, 0x56, CHN); a.an(0x56, 0xFF); a.jmp("WK_n", cc="NZ", neg=True)
     a.cal("MKWIN"); a.jmp("WK_n", cc="C")                      # $4E:$4F = the child window
-    _push_state(a)
-    st_ptr(a, 0x4E, CW)                                        # the child's window is current
-
-    # Increment depth
-    ld8(a, 0x48, WDEP); a.movrr0(0x1C, 0x48); a.ad(0x1C, 1)
-    a.movrr(0x48, 0x1C); st8(a, 0x48, WDEP)
-
-    # Enter child zone
-    a.ldw(0, SP_FAR); a.ldm(0x40, 0x40, ireg=0, bank1=True)
-    _enter_zone(a, 0x40)
-    a.an(0x75, 0xFF); a.jmp("WK_up", cc="NZ", neg=True)
-    a.jmp("WK_l")
+    ld8(a, 0x40, SP_FAR)                                       # joins the far zone's chain (first)
+    at(0x40, ZH, 2); a.ld_io(0x1C, 0, 0); a.movrr(0x4C, 0x1C); a.ld_io(0x1C, 0, 1); a.movrr(0x4D, 0x1C)
+    a.movrr0(0x1C, 0x4E); a.st_io(0x1C, 0, 0); a.movrr0(0x1C, 0x4F); a.st_io(0x1C, 0, 1)
+    set_ireg(a, 0, 0x4E, 0x4F); a.movrr0(0x1C, 0x4C); a.st_io(0x1C, 0, 1); a.movrr0(0x1C, 0x4D); a.st_io(0x1C, 0, 2)
+    old = L("zo"); a.an(0x4D, 0xFF); a.jmp(old, cc="NZ")                            # a zone newly waiting
+    ld8(a, 0x56, ZPEND); a.sb(0x56, 0xFF); st8(a, 0x56, ZPEND); a.label(old)
+    at(0x40, ZPI); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C)    # walked already (not after this zone)? again
+    ld8(a, 0x57, ZP); a.movrr0(0x1C, 0x56); a.subrr(0x57, 0x1C); a.jmp("WK_n", cc="C")   # ZP < its index: to come
+    ld8(a, 0x57, ZRS); a.movrr0(0x1C, 0x56); b1(a, 0x58, 0x57); a.subrr(0x58, 0x1C); a.jmp("WK_n", cc="C")   # min
+    st8(a, 0x56, ZRS)
 
     # --- Next side in current zone ---
     a.label("WK_n")
     a.movrr0(0x38, 0x72); b1(a, 0x78, 0x73)                   # restore IR0
     a.sb(0x75, 1); a.jmp("WK_l", cc="NZ")
-    # Zone finished → pop up
 
-    # --- Pop to parent zone ---
-    a.label("WK_up")
-    ld8(a, 0x48, WDEP); a.an(0x48, 0xFF)
-    a.jmp("WK_x", cc="NZ", neg=True)                           # depth 0 → done
-    a.movrr0(0x1C, 0x48); a.ad(0x1C, 0xFF)                    # depth - 1
-    a.movrr(0x48, 0x1C); st8(a, 0x48, WDEP)
-    ld_ptr(a, 0x48, CW); st_ptr(a, 0x48, AWPT)                 # free the child's window
-    _pop_state(a)
-    # After pop: IR0, $75, CW restored. Decrement count and continue.
-    a.sb(0x75, 1); a.jmp("WK_l", cc="NZ")
-    a.jmp("WK_up")                                             # parent zone also done
+    a.label(zdone)                                             # the next zone: back to a restart, else on
+    ld8(a, 0x56, ZRS); b1(a, 0x57, 0x56); a.xr(0x57, 0xFF); a.jmp(znx, cc="NZ", neg=True)
+    st8(a, 0x56, ZP); a.jmp(zl)
+    a.label(znx)
+    ld8(a, 0x56, ZPEND); a.an(0x56, 0xFF); a.jmp("WK_x", cc="NZ", neg=True)        # none waiting: done
+    ld8(a, 0x57, ZP); a.sb(0x57, 0xFF); st8(a, 0x57, ZP)
+    ld8(a, 0x56, ZNP); a.movrr0(0x1C, 0x57); a.subrr(0x56, 0x1C); a.jmp("WK_x", cc="NZ", neg=True); a.jmp(zl)
 
     a.label("WK_x"); a.rtn()
 
