@@ -344,27 +344,22 @@ def _set_ir0(a, lo_b0, hi_b0):
     mov8(a, 0x38, lo_b0); a.movrr(0x78, hi_b0)
 
 
+def _vbase(a):
+    """I0 = VCACHE + 4 VIDX (computed in bank-1 $56:$57)."""
+    sk = L("vb")
+    b1(a, 0x56, VIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 2)
+    assert VCACHE & 0xFF                                    # (SB 0 never borrows: the add below needs lo != 0)
+    a.sb(0x56, 0x100 - (VCACHE & 0xFF)); a.jmp(sk, cc="C"); a.sb(0x57, 0xFF); a.label(sk)
+    a.sb(0x57, 0x100 - (VCACHE >> 8))
+    set_ireg(a, 0, 0x56, 0x57)
+
+
 def emit_vert(a):
-    """VERT: project vertex VIDX → CRES, ZRES. Uses VCACHE."""
+    """VERT: project vertex VIDX → CRES, ZRES. Uses VCACHE (z's high byte $80: not yet this frame)."""
     a.label("VERT")
-
-    # --- Check cache: VCACHE + 4*VIDX, sentinel at offset 3 ---
-    _idx_times_4_b0(a, VIDX, 0x1E, 0x1F)                  # bank-0 $1E:$1F = idx*4
-    a.ad(0x1E, VCACHE & 0xFF)                              # add VCACHE lo
-    sk_vc = L("vcc"); a.jmp(sk_vc, cc="C", neg=True); a.ad(0x1F, 1); a.label(sk_vc)
-    a.ad(0x1F, VCACHE >> 8)                                # add VCACHE hi → $1E:$1F = VCACHE + idx*4
-    # Save base to $2C:$2D (safe from MUL which clobbers $28-$2B)
-    mov16(a, 0x2C, 0x1E)                                   # $2C:$2D = cache base
-    # Read z_hi at base + 3: ldm post-inc reads from IR0, so IR0 = base+3
-    a.ld0(0x28, 3); a.ld0(0x29, 0); add16(a, 0x28, 0x1E)  # $28:$29 = base + 3
-    _set_ir0(a, 0x28, 0x29)
-    a.ldm(0x48, 0x48, ireg=0, bank1=True)                 # pre-inc → reads base+3
     miss = L("vc_miss")
-    a.sb(0x48, 0x80); a.jmp(miss, cc="NZ", neg=True)      # $80 = sentinel → miss
-
-    # Cache hit: load 4 bytes from base; ldm post-inc reads from IR0
-    _set_ir0(a, 0x2C, 0x2D)                                # IR0 = base
-    a.ldm(CRES, ZRES + 1, ireg=0, bank1=True)
+    _vbase(a); a.ldm(CRES, ZRES + 1, ireg=0, bank1=True)      # c, z (if cached)
+    b1(a, 0x56, ZRES + 1); a.xr(0x56, 0x80); a.jmp(miss, cc="NZ", neg=True)
     a.rtn()
 
     a.label(miss)
@@ -383,18 +378,7 @@ def emit_vert(a):
     a.biu(0x53); a.rou(0x54); a.rou(0x55)
     a.movrr0(0x00, 0x51); a.movrr0(0x01, 0x52); a.movrr0(0x02, 0x54); a.movrr0(0x03, 0x55)
     a.movrr(CRES, 0x00); a.movrr(CRES + 1, 0x01); a.movrr(ZRES, 0x02); a.movrr(ZRES + 1, 0x03)
-    # (the cache base again: XTERM / YTERM used $2C)
-    _idx_times_4_b0(a, VIDX, 0x1E, 0x1F)
-    a.ad(0x1E, VCACHE & 0xFF)
-    sk_vc = L("vcd"); a.jmp(sk_vc, cc="C", neg=True); a.ad(0x1F, 1); a.label(sk_vc)
-    a.ad(0x1F, VCACHE >> 8); mov16(a, 0x2C, 0x1E)
-
-    # --- Store to cache via IR0 (stm pre-increments) ---
-    # IR0 = cache_base - 1; cache_base saved in bank-0 $2C:$2D
-    mov16(a, 0x28, 0x2C)                                   # $28:$29 = base (from saved)
-    a.ld0(0x1E, 1); a.ld0(0x1F, 0); sub16(a, 0x28, 0x1E)  # $28:$29 = base - 1
-    _set_ir0(a, 0x28, 0x29)                                # IR0 = base - 1
-    a.stm(CRES, ZRES + 1, ireg=0, bank1=True)              # write 4 bytes via IR0
+    _vbase(a); a.sbw(0, 1); a.stm(CRES, ZRES + 1, ireg=0, bank1=True)   # the cache entry (stm pre-increments)
     a.rtn()
 
 
@@ -403,10 +387,12 @@ def emit_cterm(a):
     then d cs, d sn (x) or d sn, d cs (y), 24-bit, by two MULs the first time in the frame."""
     for name, ram, rom, preg, t1, t2 in (("XTERM", XT, XV, PX, CS_REG, SN_REG), ("YTERM", YT, YV, PY, SN_REG, CS_REG)):
         a.label(name)
-        b1(a, 0x56, 0x4E); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)
-        a.movrr0(0x2C, 0x56); a.movrr0(0x2D, 0x57); ld16(a, 0x1C, ram); add16(a, 0x2C, 0x1C)
-        mov16(a, 0x1E, 0x2C); ld16(a, 0x1C, 6); add16(a, 0x1E, 0x1C)
-        _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x48, ireg=0, bank1=True)
+        ck = L("cta")                                     # the entry, ram + 8 index, in bank-1 $54:$55 (aligned with
+        b1(a, 0x54, 0x4E); a.ld(0x55, 0); a.shl16(0x54, 0x55, 3)   # the caller's b0 $2C:$2D)
+        if ram & 0xFF: a.sb(0x54, 0x100 - (ram & 0xFF)); a.jmp(ck, cc="C"); a.sb(0x55, 0xFF)   # (lo 0: no add: SB 0
+        a.label(ck); a.sb(0x55, 0x100 - (ram >> 8))                                         # never borrows)
+        a.movrr0(0x2C, 0x54); a.movrr0(0x2D, 0x55)
+        set_ireg(a, 0, 0x54, 0x55); a.adw(0, 6); a.ldm(0x48, 0x48, ireg=0, bank1=True)   # its byte 6: $80 not yet
         go = L("ctg"); a.xr(0x48, 0x80); a.jmp(go, cc="NZ", neg=True); a.rtn()   # valid this frame
         a.label(go)
         assert (rom & 0xFF) + 2 * 63 < 0x100
@@ -422,8 +408,7 @@ def emit_cterm(a):
         for r in range(3): a.movrr(0x48 + r, 0x18 + r)
         for r in range(3): b1(a, 0x4B + r, 0x50 + r)
         a.ld(0x4E, 0); a.ld(0x4F, 0)                                             # valid
-        mov16(a, 0x1E, 0x2C); ld16(a, 0x1C, 1); sub16(a, 0x1E, 0x1C)
-        _set_ir0(a, 0x1E, 0x1F); a.stm(0x48, 0x4F, ireg=0, bank1=True)
+        _set_ir0(a, 0x2C, 0x2D); a.sbw(0, 1); a.stm(0x48, 0x4F, ireg=0, bank1=True)
         a.rtn()
 
 
@@ -1004,12 +989,12 @@ def emit_proj_x(a):
     # $02,$03 += saved (LFOC - lz) from bank-1 $42,$43
     a.addm0(0x02, 0x42, 2)
     a.cal("EXP")                                           # → $00,$01
-    # apply sign: 768 ± result
-    ld16(a, 0x26, 768)                                     # $26,$27 = 768
-    sk = L("px"); a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ")
-    add16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
-    a.label(sk)
-    sub16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
+    # 768 +- the result, in bank-1 $40:$41 (aligned with $00:$01: one array move each way); uses $40, $41
+    sk = L("px")
+    a.movrr(0x40, 0x00); a.movrr(0x41, 0x01)
+    a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ", neg=True); a.cmpm(0x40, 0x41)   # (negative: 0 - it)
+    a.label(sk); a.sb(0x41, 0x100 - 3)                     # + 768 ($0300)
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.rtn()
 
 
 def emit_proj_y(a):
@@ -1021,16 +1006,12 @@ def emit_proj_y(a):
     a.addm0(0x02, 0x42, 2)
     a.label("PROJYE")                                      # (from a cached log: $02,$03 = log total, $5F = sign)
     a.cal("EXP")
-    # Shift EXP result right by 2: $00:$01 >>= 2 (unsigned)
-    a.movrr(0x56, 0x00); a.movrr(0x57, 0x01)
-    for _ in range(2):
-        a.clc(); a.rod(0x57); a.rod(0x56)                  # (rod: rotate right through carry, hi first)
-    a.movrr0(0x00, 0x56); a.movrr0(0x01, 0x57)
-    ld16(a, 0x26, 128)
-    sk = L("py"); a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ")
-    add16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
-    a.label(sk)
-    sub16(a, 0x26, 0x00); mov16(a, 0x00, 0x26); a.rtn()
+    # (EXP's result >> 2), negated if negative, + 128, in bank-1 $40:$41 (aligned with $00:$01); uses $40, $41
+    sk, nc = L("py"), L("pyc")
+    a.movrr(0x40, 0x00); a.movrr(0x41, 0x01); a.shr16(0x40, 0x41, 2)
+    a.an(0x5F, 0xFF); a.jmp(sk, cc="NZ", neg=True); a.cmpm(0x40, 0x41)
+    a.label(sk); a.sb(0x40, 0x80); a.jmp(nc, cc="C"); a.sb(0x41, 0xFF); a.label(nc)   # + 128
+    a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.rtn()
 
 
 N.QSQ = 0x5600       # quarter-square tables (4 pages = 1024 bytes) in RAM
@@ -1330,50 +1311,48 @@ def emit_edges(a, b, c, d):
     a.label(ng)
     a.ld(0x5D, 1); a.movrr(0x50, 0x22); a.movrr(0x51, 0x23); a.subm(0x50, 0x20, 2); a.rtn()
     # --- ROWOF: bank-1 $5E = the row of y = b0 $20:$21 (quarter pixels): (y + 2) >> 2, within 0..64.
-    #     Uses $56, $57.
+    #     Uses $50, $51 (aligned with $20:$21: one array move).
     a.label("ROWOF")
     sk, ng, sm = L("rwk"), L("rwn"), L("rws")
-    a.movrr(0x56, 0x20); a.movrr(0x57, 0x21)
-    a.sb(0x56, 0xFE); a.jmp(sk, cc="C"); a.sb(0x57, 0xFF); a.label(sk)      # + 2
-    a.bit_i(0x57, 0x80); a.jmp(ng, cc="NZ", neg=True)
-    a.an(0x57, 0xFF); a.jmp(sm, cc="NZ", neg=True)
+    a.movrr(0x50, 0x20); a.movrr(0x51, 0x21)
+    a.sb(0x50, 0xFE); a.jmp(sk, cc="C"); a.sb(0x51, 0xFF); a.label(sk)      # + 2
+    a.bit_i(0x51, 0x80); a.jmp(ng, cc="NZ", neg=True)
+    a.an(0x51, 0xFF); a.jmp(sm, cc="NZ", neg=True)
     a.ld(0x5E, FI.H); a.rtn()
     a.label(ng); a.ld(0x5E, 0); a.rtn()
-    a.label(sm); b1(a, 0x5E, 0x56); a.shr(0x5E, 2); a.rtn()
-    # --- EVALX: b0 $20:$21 = the line (descriptor in bank-1 $68..$6D, $44..$46: c_a, v_a, Ls, flags, c_b, v_b) at
-    #     column c_a + bank-1 $56 (not c_a, not c_b, the line not flat): v_a +- EXP(Ls + log2 k).
+    a.label(sm); b1(a, 0x5E, 0x50); a.shr(0x5E, 2); a.rtn()
+    # --- EVALX: bank-1 $48:$49 = the line (descriptor in bank-1 $47, $48..$4F: c_a, v_a, Ls, flags, c_b, v_b) at
+    #     column c_a + bank-1 $56 (not c_a, not c_b, the line not flat): v_a +- EXP(Ls + log2 k). (v_a and the
+    #     result share $48:$49, EXP's $00:$01 aligned with them; Ls at $4A:$4B, aligned with EXP's $02:$03.)
     #     Uses I0, $00..$03, $06, $07, $48, $49, $56..$5C, $5E, $62, $63, $1C..$1E.
     a.label("EVALX")
-    sub, st = L("evs"), L("evt")
+    sub = L("evs")
     b1(a, 0x5E, 0x56); _logk(a, 0x5E)
-    a.movrr0(0x02, 0x6B); a.movrr0(0x03, 0x6C); a.addm0(0x02, 0x62, 2)
+    a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.addm0(0x02, 0x62, 2)
     a.cal("EXP")
-    a.movrr(0x48, 0x20); a.movrr(0x49, 0x21)
-    b1(a, 0x56, 0x6D); a.an(0x56, 1); a.jmp(sub, cc="NZ")
-    a.addm(0x48, 0x00, 2); a.jmp(st)
-    a.label(sub); a.subm(0x48, 0x00, 2)
-    a.label(st); a.movrr0(0x20, 0x48); a.movrr0(0x21, 0x49)
-    a.rtn()
-    # --- VALS: the stretch's first NLN lines (SRCP, walked by I1) at column $4D → the array at page $40, low byte
-    #     bank-1 $64 (stored through I2). Each line's descriptor loaded once: flat, at c_b, at c_a: its value; else
-    #     EVALX. LOG / EXP leave I1, I2 alone.
+    a.bit_i(0x4C, 1); a.jmp(sub, cc="NZ", neg=True)            # (BIT: Z if set) falling: subtract
+    a.addm(0x48, 0x00, 2); a.rtn()
+    a.label(sub); a.subm(0x48, 0x00, 2); a.rtn()
+    # --- VALS: the stretch's first NLN lines (SRCP, walked by I1) at column bank-1 $65 → the array at page $40, low
+    #     byte bank-1 $64 (stored through I2, from bank 1). Each line's descriptor loaded once: flat, at c_b, at c_a:
+    #     its value; else EVALX. LOG / EXP leave I1, I2 alone.
     a.label("VALS")
     a.ldw(1, SRCP)
     b1(a, 0x56, 0x64); a.sb(0x56, 1); a.ld(0x57, PV >> 8); set_ireg(a, 2, 0x56, 0x57)
     for k in range(6):
         if k == 4: ld8(a, 0x56, NLN); a.xr(0x56, 4); a.jmp("RT_x", cc="NZ", neg=True)
-        st, nb = L("vls"), L("vlb")
-        a.ldm(0x4E, 0x4F, ireg=1, bank1=True); set_ireg(a, 0, 0x4E, 0x4F)
-        a.ldm(0x68, 0x6D, ireg=0, bank1=True); a.ldm(0x44, 0x46, ireg=0, bank1=True)
-        a.movrr0(0x20, 0x69); a.movrr0(0x21, 0x6A)                     # v_a
-        b1(a, 0x56, 0x6D); a.an(0x56, 2); a.jmp(st, cc="NZ")             # flat
-        b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x44); a.subrr(0x56, 0x1C); a.jmp(nb, cc="NZ")
-        b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x68); a.subrr(0x56, 0x1C); a.jmp(st, cc="NZ", neg=True)   # at c_a (first)
-        a.movrr0(0x20, 0x45); a.movrr0(0x21, 0x46); a.jmp(st)           # at c_b
+        st, nb, sb_ = L("vls"), L("vlb"), L("vlv")
+        a.ldm(0x56, 0x57, ireg=1, bank1=True); set_ireg(a, 0, 0x56, 0x57)
+        a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)   # c_a; v_a, Ls, flags, c_b, v_b
+        b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(st, cc="NZ")             # flat: v_a
+        b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nb, cc="NZ")
+        b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(st, cc="NZ", neg=True)   # at c_a (first)
+        a.stm(0x4E, 0x4F, ireg=2, bank1=True); a.jmp(sb_)              # at c_b: v_b
         a.label(nb)
-        b1(a, 0x56, 0x4D); a.movrr0(0x1C, 0x68); a.subrr(0x56, 0x1C); a.jmp(st, cc="NZ", neg=True)   # at c_a
+        b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(st, cc="NZ", neg=True)   # at c_a
         a.cal("EVALX")
-        a.label(st); a.stm(0x20, 0x21, ireg=2, bank1=False)
+        a.label(st); a.stm(0x48, 0x49, ireg=2, bank1=True)
+        a.label(sb_)
     a.rtn()
 
     # --- OWNL: the side's first bank-1 $64 lines (SP_X0, SP_X1, SP_Y0, SP_Y1, from SP_KC's k_lo) → OWN
@@ -1550,7 +1529,7 @@ def emit_edges(a, b, c, d):
         ld8(a, 0x56, NLN); a.xr(0x56, 4); a.jmp(go, cc="NZ", neg=True)        # (4 lines: done)
         a.ldw(0, src + 8); a.ldm(0x48, 0x4B, ireg=0, bank1=True); a.ldw(0, dst + 7); a.stm(0x48, 0x4B, ireg=0, bank1=True)
         a.jmp(go)
-        a.label(ev); ld8(a, 0x4D, at); a.ld(0x64, dst & 0xFF); a.cal("VALS")
+        a.label(ev); ld8(a, 0x65, at); a.ld(0x64, dst & 0xFF); a.cal("VALS")
         a.label(go)
     a.label("PIECE0")                                          # (SPANS2's first piece: PV, PW already its ends')
     # the choices at PCA and at PCB, per face a code (bit 0: the top its second line, 1: the bottom its second, 2:
@@ -1565,15 +1544,15 @@ def emit_edges(a, b, c, d):
     def code(base, f, reg):                                    # reg = face f's code from the values at base
         (t0, t1), (u0, u1), _ = FACES[f]; k1, k2, k3 = L("pk1"), L("pk2"), L("pk3")
         a.ld(reg, 0)
-        b1(a, 0x62, base + 2 * t0); b1(a, 0x63, base + 2 * t0 + 1)
+        b1(a, 0x5E, base + 2 * t0); b1(a, 0x5F, base + 2 * t0 + 1)
         lt(base + 2 * t0, base + 2 * t1, k1); a.jmp(k1 + "x")                       # top: the larger
-        a.label(k1); a.xr(reg, 1); b1(a, 0x62, base + 2 * t1); b1(a, 0x63, base + 2 * t1 + 1)
+        a.label(k1); a.xr(reg, 1); b1(a, 0x5E, base + 2 * t1); b1(a, 0x5F, base + 2 * t1 + 1)
         a.label(k1 + "x")
         b1(a, 0x66, base + 2 * u0); b1(a, 0x67, base + 2 * u0 + 1)
         lt(base + 2 * u1, base + 2 * u0, k2); a.jmp(k2 + "x")                       # bottom: the smaller
         a.label(k2); a.xr(reg, 2); b1(a, 0x66, base + 2 * u1); b1(a, 0x67, base + 2 * u1 + 1)
         a.label(k2 + "x")
-        lt(0x62, 0x66, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")   # drawn
+        lt(0x5E, 0x66, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")   # drawn
     def check(f):                                              # face f's codes differ → a tie, or the cut
         (t0, t1), (u0, u1), _ = FACES[f]; nf = L("pnf")
         b1(a, 0x65, CA[f]); a.movrr0(0x1C, CB_[f]); a.xorrr(0x65, 0x1C); a.an(0x65, 0xFF); a.jmp(nf, cc="NZ", neg=True)
@@ -1706,8 +1685,8 @@ def emit_edges(a, b, c, d):
     ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
     a.movrr0(0x1C, 0x40); b1(a, 0x56, 0x41); a.subrr(0x56, 0x1C); a.jmp(sl, cc="C")   # hi < lo: none
     st8(a, 0x40, SLO); st8(a, 0x41, SHI)
-    ld8(a, 0x4D, SLO); a.ld(0x64, PV & 0xFF); a.cal("VALS")   # (the first piece: the whole stretch, its values
-    ld8(a, 0x4D, SHI); a.ld(0x64, PW & 0xFF); a.cal("VALS")   # straight into PV, PW; VA, VB only if it's cut)
+    ld8(a, 0x65, SLO); a.ld(0x64, PV & 0xFF); a.cal("VALS")   # (the first piece: the whole stretch, its values
+    ld8(a, 0x65, SHI); a.ld(0x64, PW & 0xFF); a.cal("VALS")   # straight into PV, PW; VA, VB only if it's cut)
     a.ld(0x56, 0); st8(a, 0x56, WSP); st8(a, 0x40, PCA); st8(a, 0x41, PCB); a.cal("PIECE0")
     il = L("s2i"); a.label(il)                                 # the next interval
     ld8(a, 0x58, WSP); a.an(0x58, 0xFF); a.jmp(sl, cc="NZ", neg=True)
@@ -1886,24 +1865,24 @@ def emit_depth(a):
     for i in range(4):                                         # c_a, v_a, Ls, flags, c_b, v_b; LOG / EXP leave I2)
         if i == 2: ld8(a, 0x56, OCNT); a.sb(0x56, 2); a.jmp("RT_x", cc="NZ", neg=True)
         ld8(a, 0x4E, SP_HTS + i); _lh_ir0(a, 0x4E)
-        a.ldm(0x4C, 0x4E, ireg=0, bank1=True)                  # log |E - 16 h|, E - 16 h < 0
-        a.sb(0x4D, 2)                                          # (less 512: v's quarter pixels)
+        a.ldm(0x52, 0x54, ireg=0, bank1=True)                  # log |E - 16 h|, E - 16 h < 0 ($52:$53 aligned with $02:$03)
+        a.sb(0x53, 2)                                          # (less 512: v's quarter pixels)
         a.st_inc(0x40, 2)                                      # c_a = k_lo
         for lw in (0x62, 0x42):
             ng, st = L("dpn"), L("dps")
-            a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, lw, 2); a.cal("EXP")
+            a.movrr0(0x02, 0x52); a.movrr0(0x03, 0x53); a.addm0(0x02, lw, 2); a.cal("EXP")
             a.ld(0x48, 128); a.ld(0x49, 0)
-            a.an(0x4E, 0xFF); a.jmp(ng, cc="NZ")
+            a.an(0x54, 0xFF); a.jmp(ng, cc="NZ")
             a.addm(0x48, 0x00, 2); a.jmp(st)
             a.label(ng); a.subm(0x48, 0x00, 2)
             a.label(st); a.stm(0x48, 0x49, ireg=2, bank1=True)  # v_a, v_b
             if lw == 0x62:
-                a.movrr0(0x02, 0x4C); a.movrr0(0x03, 0x4D); a.addm0(0x02, 0x4A, 2)
+                a.movrr0(0x02, 0x52); a.movrr0(0x03, 0x53); a.addm0(0x02, 0x4A, 2)
                 a.stm(0x02, 0x03, ireg=2, bank1=False)         # Ls
                 fd = L("dfd")
                 a.ld(0x6D, 2); a.an(0x67, 0xFF); a.jmp(fd, cc="NZ")
-                b1(a, 0x6D, 0x4E); a.an(0x66, 0xFF); a.jmp(fd, cc="NZ", neg=True)
-                a.ld(0x6D, 1); a.movrr0(0x1C, 0x4E); a.subrr(0x6D, 0x1C)                       # w falls: flip
+                b1(a, 0x6D, 0x54); a.an(0x66, 0xFF); a.jmp(fd, cc="NZ", neg=True)
+                a.ld(0x6D, 1); a.movrr0(0x1C, 0x54); a.subrr(0x6D, 0x1C)                       # w falls: flip
                 a.label(fd)
                 a.st_inc(0x6D, 2); a.st_inc(0x41, 2)           # flags, c_b = k_hi
     a.rtn()

@@ -752,6 +752,29 @@ def _optimize_once(asms, frozen_end, passes, promote=()):
                         nb = enc(lambda t_: t_.ldm_fill(r_, r2, ins.b[2])); d_ = dec(nb)
                         if d_.fetch == "AryIm6" and d_.op == "OpLd" and d_.defs == {r_, r2}:
                             repl[n] = nb; dead.add(nx); stats["peep fill"] += 1; continue
+            # a run of moves (one direction) between consecutive, aligned registers → one array move (LDM: 6 + 4 n
+            # cycles, not 10 n)
+            if ins.fetch in ("Xreg", "Yreg") and ins.op == "OpLd":
+                def mvpair(i_):
+                    if i_.fetch == "Xreg": return reg2(i_.b[2]), reg1(i_.b[1])      # dst (bank 1), src (bank 0)
+                    return reg1(i_.b[1]), reg2(i_.b[2])                              # dst (bank 0), src (bank 1)
+                d0_, s0_ = mvpair(ins)
+                if (d0_ & 7) == (s0_ & 7) and 0x1D not in (d0_, s0_):
+                    runm = [n]; m = n
+                    while len(runm) < 8:
+                        m2 = nexti[m]
+                        if m2 is None or not ok(m2) or insl[m2].label or insl[m2].fetch != ins.fetch or insl[m2].op != "OpLd": break
+                        d2_, s2_ = mvpair(insl[m2])
+                        if d2_ != d0_ + len(runm) or s2_ != s0_ + len(runm) or (d2_ & 7) == 0: break
+                        runm.append(m2); m = m2
+                    if len(runm) >= 2:
+                        k_ = len(runm)
+                        if ins.fetch == "Xreg": x1, x2 = A._xy_for_aluarr(d0_, s0_, k_); nb = bytes([0x55, x1 | 0x80, x2])
+                        else: x1, x2 = A._xy_for_aluarr(s0_, d0_, k_); nb = bytes([0x5D, x1 | 0x80, x2])
+                        d_ = dec(nb)
+                        want_u = frozenset().union(*[insl[j].uses for j in runm]); want_d = frozenset().union(*[insl[j].defs for j in runm])
+                        if d_.fetch == ("Xary" if ins.fetch == "Xreg" else "Yary") and d_.op == "OpLd" and d_.uses == want_u and d_.defs == want_d:
+                            repl[n] = nb; dead.update(runm[1:]); stats["peep movm"] += 1; continue
             # ld r, 0 → BYU r (2 bytes), the flags dead
             if ins.fetch == "RegIm8" and ins.op == "OpLd" and ins.b[2] == 0 and F not in live_out(n):
                 r_ = r1b(ins); nb = enc(lambda t_: t_.byu(r_)); d_ = dec(nb)
