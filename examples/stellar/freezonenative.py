@@ -228,7 +228,7 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
     assert lists + len(body) <= ZB
     chunks.append((ZNZ, bytes(tab + body)))
     assert ZJF + nz <= ZNZ
-    jf = join_zones(zones, fmt, zb, offs, pkl_path)
+    jf = join_zones(nz, pkl_path)
     if os.environ.get("ZJOIN") in ("0", "1"): jf = [int(os.environ["ZJOIN"])] * len(jf)   # (measuring: off / on)
     chunks.append((ZJF, bytes(jf)))
     xs = sorted({int(x) for x, y in fmt["verts"]}); ys = sorted({int(y) for x, y in fmt["verts"]})
@@ -266,54 +266,13 @@ def zone_orders(zones, fmt, zb, offs):
     return out
 
 
-JOIN_POINTS, JOIN_ANGLES, EYE_UNITS = 12, 8, 41
-# The native cost of each item of work (thousands of cycles, from the profiles), to weigh joining's saving
-# against ZJOIN's own cost (a call on a window of more than one span; a join)
-JOIN_W = {"side tests": 4.2, "sides drawn": 6.5, "stretches": 4.0, "pieces": 3.0, "faces": 10.4, "child windows": 1.9}
-JOIN_CALL, JOIN_EACH = 2.5, 1.5
-
-
-def join_zones(zones, fmt, zb, offs, pkl_path):
-    """Per camera zone, 1 if joining pays in the frames seen from it: views sampled with the level (JOIN_POINTS
-    random points inside the zone, JOIN_ANGLES directions at each, the eye EYE_UNITS above the floor) rendered by
-    freezonemerge.py with and without joining; the work saved (JOIN_W) against ZJOIN's own (JOIN_CALL a call,
-    JOIN_EACH a join). (A frame without joining only misses joins: its pixels are as without them.) Cached beside
-    the level."""
-    import hashlib, random
-    key = "camera/%s/%d/%d/%d/%s/%s/%s" % (hashlib.sha1(open(pkl_path, "rb").read()).hexdigest(), JOIN_POINTS,
-                                           JOIN_ANGLES, JTOL, sorted(JOIN_W.items()), JOIN_CALL, JOIN_EACH)
-    cache = os.path.join(os.path.dirname(pkl_path), "joinzones.json")
-    try:
-        d = json.load(open(cache))
-        if d["key"] == key: return d["flags"]
-    except (OSError, ValueError, KeyError): pass
-    import freezonemerge as M, freezoneedge as G
-    saved = dict(M.OPT)
-    rng = random.Random(1); flags, gain = [], []
-    def work(st): return sum(w * st.get(k, 0) for k, w in JOIN_W.items())
-    for z0, Z in enumerate(zones):
-        xs = [x for x, y in Z["poly"]]; ys = [y for x, y in Z["poly"]]
-        got = tries = 0; saving = cost = 0.0
-        while got < JOIN_POINTS and tries < 2000:
-            tries += 1
-            x, y = rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys))
-            if FZ.zone_at(zones, x, y) != z0: continue
-            got += 1
-            E = round(16 * FZ.height(Z["floor"], x, y)) + 16 * EYE_UNITS
-            for k in range(JOIN_ANGLES):
-                ang = (k * 1024 // JOIN_ANGLES + rng.randrange(1024 // JOIN_ANGLES)) % 1024
-                st = []
-                for j in (False, True):
-                    M.OPT.update(join=j, tol=16 * JTOL / 4); fr = G.Frame()
-                    M.render(fmt, zb, offs, z0, round(16 * x), round(16 * y), ang, E, fr, order="static", prepend=True)
-                    st.append(fr.st)
-                saving += work(st[0]) - work(st[1])
-                cost += JOIN_CALL * sum(v for k_, v in st[1].items() if isinstance(k_, tuple) and k_[0] == "multi-span visits")
-                cost += JOIN_EACH * st[1].get("spans joined", 0)
-        flags.append(int(saving > cost)); gain.append(round((saving - cost) / max(1, got * JOIN_ANGLES), 1))
-    M.OPT.clear(); M.OPT.update(saved)
-    json.dump(dict(key=key, flags=flags, gain_k_per_frame=gain), open(cache, "w"))
-    return flags
+def join_zones(nz, pkl_path):
+    """Per camera zone, 1: ZJOIN this frame's zones. The level's choice: joincam.json beside it (a list of camera
+    zones), else none. (Joining pays only where a room cut into zones is seen through several of them; elsewhere
+    its search costs more than it saves. A frame without it only misses joins: its pixels are as without.)"""
+    try: cams = set(json.load(open(os.path.join(os.path.dirname(pkl_path), "joincam.json"))))
+    except OSError: cams = set()
+    return [int(z in cams) for z in range(nz)]
 
 
 def face_bytes(fmt):
