@@ -84,7 +84,8 @@ MAXDEP = 8                              # a span this deep (openings it came thr
 # with the level: zone_orders). A zone's windows wait as a chain of blocks (n, the next block (0: none), n spans),
 # the newest first. A window for a zone already walked this frame (the order wrong for this pose) restarts from it.
 ZNZ, ZORD = 0x8100, 0x8102              # ROM: the number of zones; per camera zone a pointer to its order (all zones)
-ZJF = 0x8080                            # ROM: per zone, 1: ZJOIN its spans (join_zones), 0: not worth the search
+ZJF = 0x8080                            # ROM: per camera zone, 1: ZJOIN this frame's zones (join_zones), 0: not
+JON = 0x5A54                            # this frame: ZJF of the camera's zone
 ZH = 0x4870                             # per zone: 2 bytes, the chain of its waiting windows (bitmap pages' tails)
 ZPO, ZPI = 0x4970, 0x49A0               # the order (RAM copy); per zone its index there
 NZMAX = 40
@@ -96,6 +97,8 @@ ZPEND = 0x5A47                          # zones with windows waiting
 # continuing each other (the same flags and slope, the first's line within JTOL at k of the second's value there),
 # become one (the first extended; the second's lo $FF: empty; the shallower depth). They are windows split only
 # where they came by different routes (openings that draw nothing: the same room cut into zones).
+JCA, JCB, JV2 = 0x5A55, 0x5A56, 0x5A57  # ZJOIN: Q's line's c_a, c_b, v_b
+JLS = 8                                 # ZJOIN: two lines' slopes (log2, 8.8) this close are one (rounding apart)
 JL, JLMAX, JTOL = 0x4C70, 32, 2         # per span 4 bytes: its address, lo, hi + 1 (bitmap page tail); at most;
                                         # quarter pixels
 LOAT = 0x4D70                           # per column (0 .. 96): 1 + the index in JL of a span starting there (0: none;
@@ -225,7 +228,9 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
     assert lists + len(body) <= ZB
     chunks.append((ZNZ, bytes(tab + body)))
     assert ZJF + nz <= ZNZ
-    chunks.append((ZJF, bytes(join_zones(zones, fmt, zb, offs, pkl_path))))
+    jf = join_zones(zones, fmt, zb, offs, pkl_path)
+    if os.environ.get("ZJOIN") in ("0", "1"): jf = [int(os.environ["ZJOIN"])] * len(jf)   # (measuring: off / on)
+    chunks.append((ZJF, bytes(jf)))
     xs = sorted({int(x) for x, y in fmt["verts"]}); ys = sorted({int(y) for x, y in fmt["verts"]})
     assert len(xs) <= min(NXT, 64) and len(ys) <= min(NYT, 64), "too many distinct vertex coordinates"
     chunks.append((VXY, bytes(b for x, y in fmt["verts"] for b in (xs.index(int(x)), ys.index(int(y))))))
@@ -261,28 +266,34 @@ def zone_orders(zones, fmt, zb, offs):
     return out
 
 
-JOIN_POINTS, JOIN_ANGLES, JOIN_MIN, EYE_UNITS = 12, 8, 0.1, 41
+JOIN_POINTS, JOIN_ANGLES, EYE_UNITS = 12, 8, 41
+# The native cost of each item of work (thousands of cycles, from the profiles), to weigh joining's saving
+# against ZJOIN's own cost (a call on a window of more than one span; a join)
+JOIN_W = {"side tests": 4.2, "sides drawn": 6.5, "stretches": 4.0, "pieces": 3.0, "faces": 10.4, "child windows": 1.9}
+JOIN_CALL, JOIN_EACH = 2.5, 1.5
 
 
 def join_zones(zones, fmt, zb, offs, pkl_path):
-    """Per zone, 1 if ZJOIN is worth running there: from views sampled with the level (JOIN_POINTS random points
-    inside each zone, JOIN_ANGLES directions at each, the eye EYE_UNITS above the floor), rendered by
-    freezonemerge.py with joining, a zone whose windows of more than one span joined in at least JOIN_MIN of its
-    visits. (A zone left out only misses joins: its pixels are as without them.) Cached beside the level."""
-    import hashlib, random, collections
-    key = "%s/%d/%d/%s/%d" % (hashlib.sha1(open(pkl_path, "rb").read()).hexdigest(), JOIN_POINTS, JOIN_ANGLES,
-                              JOIN_MIN, JTOL)
+    """Per camera zone, 1 if joining pays in the frames seen from it: views sampled with the level (JOIN_POINTS
+    random points inside the zone, JOIN_ANGLES directions at each, the eye EYE_UNITS above the floor) rendered by
+    freezonemerge.py with and without joining; the work saved (JOIN_W) against ZJOIN's own (JOIN_CALL a call,
+    JOIN_EACH a join). (A frame without joining only misses joins: its pixels are as without them.) Cached beside
+    the level."""
+    import hashlib, random
+    key = "camera/%s/%d/%d/%d/%s/%s/%s" % (hashlib.sha1(open(pkl_path, "rb").read()).hexdigest(), JOIN_POINTS,
+                                           JOIN_ANGLES, JTOL, sorted(JOIN_W.items()), JOIN_CALL, JOIN_EACH)
     cache = os.path.join(os.path.dirname(pkl_path), "joinzones.json")
     try:
         d = json.load(open(cache))
         if d["key"] == key: return d["flags"]
     except (OSError, ValueError, KeyError): pass
     import freezonemerge as M, freezoneedge as G
-    saved = dict(M.OPT); M.OPT.update(join=True, tol=16 * JTOL / 4)
-    rng = random.Random(1); joins, visits = collections.Counter(), collections.Counter()
+    saved = dict(M.OPT)
+    rng = random.Random(1); flags, gain = [], []
+    def work(st): return sum(w * st.get(k, 0) for k, w in JOIN_W.items())
     for z0, Z in enumerate(zones):
         xs = [x for x, y in Z["poly"]]; ys = [y for x, y in Z["poly"]]
-        got = tries = 0
+        got = tries = 0; saving = cost = 0.0
         while got < JOIN_POINTS and tries < 2000:
             tries += 1
             x, y = rng.uniform(min(xs), max(xs)), rng.uniform(min(ys), max(ys))
@@ -291,14 +302,17 @@ def join_zones(zones, fmt, zb, offs, pkl_path):
             E = round(16 * FZ.height(Z["floor"], x, y)) + 16 * EYE_UNITS
             for k in range(JOIN_ANGLES):
                 ang = (k * 1024 // JOIN_ANGLES + rng.randrange(1024 // JOIN_ANGLES)) % 1024
-                fr = G.Frame()
-                M.render(fmt, zb, offs, z0, round(16 * x), round(16 * y), ang, E, fr, order="static", prepend=True)
-                for k_, v in fr.st.items():
-                    if isinstance(k_, tuple): (joins if k_[0] == "joins" else visits)[k_[1]] += v
+                st = []
+                for j in (False, True):
+                    M.OPT.update(join=j, tol=16 * JTOL / 4); fr = G.Frame()
+                    M.render(fmt, zb, offs, z0, round(16 * x), round(16 * y), ang, E, fr, order="static", prepend=True)
+                    st.append(fr.st)
+                saving += work(st[0]) - work(st[1])
+                cost += JOIN_CALL * sum(v for k_, v in st[1].items() if isinstance(k_, tuple) and k_[0] == "multi-span visits")
+                cost += JOIN_EACH * st[1].get("spans joined", 0)
+        flags.append(int(saving > cost)); gain.append(round((saving - cost) / max(1, got * JOIN_ANGLES), 1))
     M.OPT.clear(); M.OPT.update(saved)
-    flags = [int(visits[z] > 0 and joins[z] / visits[z] >= JOIN_MIN) for z in range(len(offs))]
-    json.dump(dict(key=key, flags=flags, joins=[joins[z] for z in range(len(offs))],
-                   visits=[visits[z] for z in range(len(offs))]), open(cache, "w"))
+    json.dump(dict(key=key, flags=flags, gain_k_per_frame=gain), open(cache, "w"))
     return flags
 
 
@@ -2030,6 +2044,7 @@ def emit_walk(a, j=None):
     ld8(a, 0x40, ZCAM); b1(a, 0x56, 0x40); a.shl(0x56, 1); a.movrr0(0x38, 0x56); a.ad(0x38, ZORD & 0xFF)
     a.ld(0x78, ZORD >> 8); a.ld_io(0x1C, 0, 0); a.movrr(0x48, 0x1C); a.ld_io(0x1C, 0, 1); a.movrr(0x49, 0x1C)
     ld8(a, 0x42, ZNZ); st8(a, 0x42, ZNP)
+    at(0x40, ZJF); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C); st8(a, 0x56, JON)     # joining, from this camera zone?
     set_ireg(a, 1, 0x48, 0x49); a.ld(0x41, 0)
     lp = L("zo"); a.label(lp)
     a.ldm(0x40, 0x40, ireg=1, bank1=True)                      # the zone at index $41
@@ -2054,7 +2069,7 @@ def emit_walk(a, j=None):
     one = L("z1")                                              # (one window of one span: nothing to join)
     set_ireg(a, 0, 0x48, 0x49); a.ld_io(0x1C, 0, 2); a.movrr(0x56, 0x1C); a.ld_io(0x1C, 0, 0); a.movrr(0x57, 0x1C)
     a.xr(0x57, 1); a.movrr0(0x1C, 0x57); a.orrr(0x56, 0x1C); a.jmp(one, cc="NZ", neg=True)
-    at(0x40, ZJF); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C); a.an(0x56, 0xFF); a.jmp(one, cc="NZ", neg=True)   # (the zone's flag)
+    ld8(a, 0x56, JON); a.an(0x56, 0xFF); a.jmp(one, cc="NZ", neg=True)                # (not from this camera zone)
     st8(a, 0x40, JZ); a.cal("ZJOIN"); ld8(a, 0x40, JZ)
     a.label(one)
     ld8(a, 0x56, ZCAP); a.sb(0x56, 1); a.jmp("WK_x", cc="NZ", neg=True); st8(a, 0x56, ZCAP)   # (a bound on cycles)
@@ -2150,24 +2165,32 @@ def emit_walk(a, j=None):
     set_ireg(a, 0, 0x48, 0x49); a.ld_io(0x1C, 0, 0); a.movrr(0x56, 0x1C)           # Q still starts there? (not empty)
     a.movrr0(0x1C, 0x4B); a.subrr(0x56, 0x1C); a.jmp(ni, cc="NZ")
     st_ptr(a, 0x48, JQ)
-    for d in (2, 2 + LDESC):                                   # each line: does P's continue into Q's?
-        flat = L("jl")
-        ld_ptr(a, 0x56, JQ); set_ireg(a, 0, 0x56, 0x57); a.adw(0, d)
-        a.ldm(0x50, 0x55, ireg=0, bank1=True)                  # Q: c_a, v_a, Ls, flags
-        b1(a, 0x58, 0x51); b1(a, 0x59, 0x52); st_ptr(a, 0x58, JV)
-        ld_ptr(a, 0x56, JP); set_ireg(a, 0, 0x56, 0x57); a.adw(0, d)
-        a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)   # P: c_a; v_a, Ls, flags, ..
-        b1(a, 0x56, 0x4C); a.movrr0(0x1C, 0x55); a.xorrr(0x56, 0x1C); a.jmp(fail, cc="NZ")   # flags differ
-        b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(flat, cc="NZ")
-        b1(a, 0x56, 0x4A); a.movrr0(0x1C, 0x53); a.subrr(0x56, 0x1C); a.jmp(fail, cc="NZ")   # the same slope
-        b1(a, 0x56, 0x4B); a.movrr0(0x1C, 0x54); a.subrr(0x56, 0x1C); a.jmp(fail, cc="NZ")
-        b1(a, 0x56, 0x50); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C)                    # Q's c_a - P's c_a
-        a.cal("EVALX")                                         # P's line there → $48:$49
-        a.label(flat)
-        a.ldw(0, JV); a.ldm(0x00, 0x01, ireg=0, bank1=False); a.subm(0x48, 0x00, 2)
+    def near(adr):                                             # $48:$49 within JTOL of the 2 bytes at adr, else fail
+        a.ldw(0, adr); a.ldm(0x00, 0x01, ireg=0, bank1=False); a.subm(0x48, 0x00, 2)
         a.sb(0x48, 0x100 - JTOL); sk = L("jt"); a.jmp(sk, cc="C"); a.sb(0x49, 0xFF); a.label(sk)   # + JTOL
         b1(a, 0x56, 0x49); a.an(0x56, 0xFF); a.jmp(fail, cc="NZ")
         b1(a, 0x56, 0x48); a.sb(0x56, 2 * JTOL + 1); a.jmp(fail, cc="C", neg=True)
+    def pdesc(d):                                              # P's line d: c_a $47; v_a, Ls, flags, c_b, v_b $48..
+        ld_ptr(a, 0x56, JP); set_ireg(a, 0, 0x56, 0x57); a.adw(0, d)
+        a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)
+    for d in (2, 2 + LDESC):                                   # each line: P's (extended) through Q's at both ends?
+        flat, both = L("jl"), L("jb2")
+        ld_ptr(a, 0x56, JQ); set_ireg(a, 0, 0x56, 0x57); a.adw(0, d)
+        a.ldm(0x50, 0x57, ireg=0, bank1=True); a.ldm(0x58, 0x58, ireg=0, bank1=True)   # Q: c_a, v_a, Ls, flags, c_b, v_b
+        b1(a, 0x5E, 0x57); b1(a, 0x5F, 0x58)
+        st8(a, 0x50, JCA); st_ptr(a, 0x51, JV); st8(a, 0x56, JCB); st_ptr(a, 0x5E, JV2)
+        b1(a, 0x5B, 0x55)                                      # (Q's flags)
+        pdesc(d)
+        b1(a, 0x56, 0x4C); a.movrr0(0x1C, 0x5B); a.xorrr(0x56, 0x1C); a.jmp(fail, cc="NZ")   # flags differ
+        b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(flat, cc="NZ")
+        a.movrr0(0x02, 0x53); a.movrr0(0x03, 0x54); b1(a, 0x42, 0x4A); b1(a, 0x43, 0x4B); a.subm(0x42, 0x02, 2)
+        a.sb(0x42, 0x100 - JLS); sk = L("jls"); a.jmp(sk, cc="C"); a.sb(0x43, 0xFF); a.label(sk)   # slopes within JLS
+        b1(a, 0x56, 0x43); a.an(0x56, 0xFF); a.jmp(fail, cc="NZ")
+        b1(a, 0x56, 0x42); a.sb(0x56, 2 * JLS + 1); a.jmp(fail, cc="C", neg=True)
+        ld8(a, 0x56, JCA); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.cal("EVALX"); near(JV)   # at Q's lo
+        a.jmp(both)
+        a.label(flat); near(JV)                                # flat: the same value
+        a.label(both)
     # joined: P takes Q's hi, its lines' c_b, v_b; the shallower depth; Q empty
     ld_ptr(a, 0x56, JQ); set_ireg(a, 0, 0x56, 0x57)
     offs8 = (1, 8, 9, 10, 8 + LDESC, 9 + LDESC, 10 + LDESC, 2 * LDESC + 2)
@@ -2241,7 +2264,7 @@ def emit_subs(a):
     emit_finish(a)
     emit_corner(hi)
     emit_frame_start(a)
-    emit_walk(lo4, hi)
+    emit_walk(lo4, a)
     emit_edges(hi, hi, a, lo4)
     emit_depth(a)
 
