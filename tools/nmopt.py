@@ -29,6 +29,7 @@ NB_FIX = {"BlockCopy": 0, "BlockSearch": 1, "Cani": 0, "ExchAry": 2, "LdRegMemo"
 def nbytes(e): return NB_FIX.get(e["fetch"], M.nbytes_of(e))
 
 DIAG = collections.Counter()               # (why candidates fail: for tuning)
+PROMOTED = {}                              # the last promotion: RAM address → its register
 F = 128                                   # the flags, as a pseudo-register
 ALL = frozenset(range(129))
 SP = 7                                    # the stack pointer's index register number
@@ -231,13 +232,19 @@ def decode(a, k, frozen_upto=None):
 PASSES = ("bounce-test", "copyprop", "coalesce", "memfwd", "dce", "ldw")
 
 
-def optimize(asms, frozen_end, passes=PASSES, rounds=8):
+HOMES_B0 = (0x15, 0x2A, 0x2B, 0x3B, 0x3C, 0x3D)     # (registers nothing else touches: checked when used)
+HOMES_B1 = (0x71, 0x76, 0x77, 0x7B, 0x7C, 0x7D)
+SCR_B0, SCR_B1 = 0x3E, 0x7E                          # scratch for a move within one bank
+
+
+def optimize(asms, frozen_end, passes=PASSES, rounds=8, promote=()):
     """asms: the segments (Asm, labels shared once merged); frozen_end: an address in asms[0] up to which nothing
     changes. Rewrites each Asm's buf / labels / fixups / rawspans, the passes again until nothing changes. Returns
-    a Counter of what each pass did."""
+    a Counter of what each pass did. promote: RAM bytes (addresses, hottest first) the program accesses only at
+    constant addresses (its promise: no computed pointer reaches them), to keep in registers nothing else uses."""
     total = collections.Counter()
-    for _ in range(rounds):
-        st = _optimize_once(asms, frozen_end, passes)
+    for r_ in range(rounds):
+        st = _optimize_once(asms, frozen_end, passes, promote if r_ == 0 else ())
         total += st
         if not st: break
     return total
@@ -247,7 +254,7 @@ STORES = {"StMemoReg", "StMemoIm8", "StmMemoAry", "StImOffsReg", "StRegOffsReg",
 LOADS = {"LdRegMemo", "LdmAryMemo", "LdRegImOffs", "LdRegRegOffs", "LdmAryImOffs", "LdmAryRegOffs"}
 
 
-def _optimize_once(asms, frozen_end, passes):
+def _optimize_once(asms, frozen_end, passes, promote=()):
     labels = {}
     for a in asms: labels.update(a.labels)
     segs = [decode(a, k) for k, a in enumerate(asms)]
@@ -500,9 +507,7 @@ def _optimize_once(asms, frozen_end, passes):
                 m += 1
             if not ok: continue
             repl.update(new); dead.update((n, n + 1)); stats["coalesce"] += 1
-    # --- memfwd: which registers hold which RAM bytes (forward); a one-byte load of one held becomes a move
-    if "memfwd" in passes:
-        def addrs(n, ins):                           # the RAM addresses an access touches (None: unknown)
+    def addrs(n, ins):                           # the RAM addresses an access touches (None: unknown)
             st = state_in.get(n, UNK); i = ireg_of(ins); v = st[i]
             if not isinstance(v, int): return None
             f, op = ins.fetch, ins.op
@@ -518,7 +523,7 @@ def _optimize_once(asms, frozen_end, passes):
             if op == "PostDecw": return [(v - k) & 0xFFFF for k in range(cnt)]
             if op == "PreDecw": return [(v - 1 - k) & 0xFFFF for k in range(cnt)]
             return None
-        def regs_of(ins):                            # the registers a transfer moves, in address order
+    def regs_of(ins):                                # the registers a transfer moves, in address order
             f, op = ins.fetch, ins.op
             if f in ("LdmAryMemo", "StmMemoAry"):
                 return run(regbank(ins.b[0]) | reg1(ins.b[1]), regbank(ins.b[0]) | rl1(ins.b[1], ins.b[2]),
@@ -526,6 +531,67 @@ def _optimize_once(asms, frozen_end, passes):
             if f in ("LdRegMemo", "StMemoReg"): return [regbank(ins.b[0]) | reg1(ins.b[1])]
             if f in ("StImOffsReg", "LdRegImOffs"): return [reg1(ins.b[1])]
             return None
+    # --- promote: RAM scalars into registers no instruction uses (each access a move; the program's promise: no
+    #     computed pointer reaches them)
+    if promote:
+        used = set()
+        for ins in insl: used |= ins.uses | ins.defs
+        homes = [h for h in HOMES_B0 + HOMES_B1 if h not in used]
+        assert SCR_B0 not in used and SCR_B1 not in used, "promotion's scratch registers in use"
+        cand = [a_ for a_ in promote]
+        sites = collections.defaultdict(list)
+        for n, ins in enumerate(insl):
+            mem = ins.fetch in STORES or ins.fetch in LOADS
+            st = state_in.get(n, UNK)
+            if not mem:                              # an index register read as data, pointing near one: escaped
+                for i in range(8):
+                    if ireg_regs(i) & ins.uses and ins.fetch not in ("AdwSbw",) and ins.kind not in ("call", "ccall", "rtn") \
+                            and isinstance(st[i], int):
+                        cand = [a_ for a_ in cand if not (a_ - 16 <= st[i] <= a_ + 16)]
+                continue
+            ad = addrs(n, ins)
+            if ad is None: continue                  # (computed: the promise)
+            hit = [a_ for a_ in ad if a_ in cand]
+            if not hit: continue
+            ok = free(n) and len(hit) == len(ad) and (regs_of(ins) is not None or ins.fetch == "StMemoIm8") \
+                and ins.op in ("PostIncw", "PreIncw") \
+                and ins.fetch in ("LdmAryMemo", "StmMemoAry", "LdRegMemo", "StMemoReg", "StMemoIm8")
+            for a_ in hit: sites[a_].append((n, ok))
+        bad = {a_ for a_, ss in sites.items() if not all(ok for _, ok in ss)}
+        # an instruction touching a bad one and a good one makes both bad
+        changed = True
+        while changed:
+            changed = False
+            for a_, ss in sites.items():
+                if a_ in bad: continue
+                for n, _ in ss:
+                    if any(b_ in bad for b_ in (addrs(n, insl[n]) or [])): bad.add(a_); changed = True; break
+        chosen = [a_ for a_ in cand if a_ in sites and a_ not in bad][:len(homes)]
+        home = dict(zip(chosen, homes))
+        def mv(dst, src):                            # dst <- src, any banks (scratch for a same-bank move)
+            if src < 0x40 and dst >= 0x40: return bytes([0x54, A._byte1_reg1(src, True), A._byte2_reg2(dst)])
+            if src >= 0x40 and dst < 0x40: return bytes([0x5C, A._byte1_reg1(dst, True), A._byte2_reg2(src)])
+            if src < 0x40: return mv(SCR_B1, src) + mv(dst, SCR_B1)
+            return mv(SCR_B0, src) + mv(dst, SCR_B0)
+        for a_ in chosen:
+            for n, _ in sites[a_]:
+                if n in repl or n in dead: continue
+                ins = insl[n]; ad = addrs(n, ins); rs = regs_of(ins); nb = b""
+                if any(x_ not in home for x_ in ad): continue
+                if ins.fetch == "StMemoIm8":
+                    h = home[ad[0]]
+                    nb = bytes([0x56 if h >= 0x40 else 0x5E, A._byte1_for_reg(0x56 if h >= 0x40 else 0x5E, h) | 0x80, ins.b[1]])
+                else:
+                    for x_, r in zip(ad, rs):
+                        nb += mv(r, home[x_]) if ins.fetch in LOADS else mv(home[x_], r)
+                i = ireg_of(ins)
+                if ireg_regs(i) & live_out(n):        # its pointer step still wanted: ADW I, n
+                    nb += bytes([0x48 | (i & 3), len(ad)])
+                repl[n] = nb; stats["promote"] += 1
+        stats["promoted bytes"] += len(chosen)
+        PROMOTED.clear(); PROMOTED.update({a_: h for a_, h in home.items()})
+    # --- memfwd: which registers hold which RAM bytes (forward); a one-byte load of one held becomes a move
+    if "memfwd" in passes:
         def mtransfer(n, facts):
             ins = insl[n]; facts = dict(facts)
             if ins.kind == "barrier": return {}

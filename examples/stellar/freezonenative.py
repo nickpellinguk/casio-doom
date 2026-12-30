@@ -2046,13 +2046,19 @@ CODE5, CODE6 = 0xBEA0, 0xBB00
 SEGS = [(CODE, 0x4000), (CODE2, 0xB120), (CODE3, 0xBA00), (CODE4, 0x9FD0), (CODE5, 0xC000), (CODE6, 0xBC00)]   # code segments: origin, end
 
 
+# RAM scalars accessed only at their constant addresses (no computed pointer reaches them), hottest first: nmopt may
+# keep them in registers nothing else uses
+PROMOTE = (CAMK, SP_K1, PCA, SP_FF, SP_FT, SPCNT, PCB, SHI, NLN, SMODE, SP_CB, SP_K0)
+
+
 def code_blobs(a):
     """Every code segment, labels resolved across them: [(origin, bytes)]."""
     segs = [a] + a.more
-    if os.environ.get("NMOPT") is not None:                 # tools/nmopt.py: the whole-program optimiser
+    spec = os.environ.get("NMOPT", "all")                  # tools/nmopt.py, the whole-program optimiser: NMOPT=off
+    if spec not in ("off", "0", "none", ""):                 # skips it, a list (bounce-test,ldw,...) picks passes
         import nmopt
-        ps = tuple(p for p in os.environ["NMOPT"].split(",") if p)
-        a.nmopt_stats = nmopt.optimize(segs, a.labels["FRAME"], passes=ps)
+        ps = ("promote",) + nmopt.PASSES if spec == "all" else tuple(p for p in spec.split(",") if p)
+        a.nmopt_stats = nmopt.optimize(segs, a.labels["FRAME"], passes=ps, promote=PROMOTE if "promote" in ps else ())
     for x in segs:
         for y in segs: x.labels.update(y.labels)
     out = []
