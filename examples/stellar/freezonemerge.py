@@ -25,7 +25,16 @@ W, H, NEAR = FI.W, FI.H, FI.NEAR
 MAXDEP = 8                                                    # freezoneedge's: children only below depth 8
 
 
-def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "crease"), order="topo"):
+_STATIC = {}
+def static_order(fmt, zb, offs, z0, zones=None):
+    """The fixed order for camera zone z0, as the native build's ZORD (freezonenative.zone_orders)."""
+    if not _STATIC:
+        if zones is None: zones = F.load_level()[0]
+        _STATIC.update(enumerate(F.zone_orders(zones, fmt, zb, offs)))
+    return _STATIC[z0]
+
+
+def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "crease"), order="topo", prepend=False):
     """order: "topo" (each zone once where the opening graph allows), "dfs" (freezoneedge's walk, for the
     counts)."""
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
@@ -138,7 +147,11 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
                         if child and child[-1][2] is ct and child[-1][3] is cb and child[-1][1] == a_ - 1 and child[-1][4] == dep + 1:
                             child[-1] = (child[-1][0], b_, ct, cb, dep + 1)
                         else: child.append((a_, b_, ct, cb, dep + 1))
-            if far != 0xFF and child: fr.n("child windows"); emit(far, child)
+            if far != 0xFF and child:
+                fr.n("child windows"); fr.n("spans made", len(child))
+                fr.st["max child spans"] = max(fr.st.get("max child spans", 0), len(child))
+                fr.st["max depth"] = max(fr.st.get("max depth", 0), max(c[4] for c in child))
+                emit(far, child)
 
     def dfs(zi, win):                                         # freezoneedge's walk
         hold(len(win)); visit(zi, win, dfs); hold(-len(win))
@@ -146,6 +159,24 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
     root = [(0, W - 1, const(0), const(16 * H), 0)]
     if order == "dfs":
         dfs(z0, root)
+    elif order == "static":
+        # A fixed order per camera zone (ROM in a native build): reverse post-order of a depth-first search from it
+        # through the openings facing its centroid, then every other zone. A window for a zone already walked
+        # restarts the walk from that zone (the native loop: correct for any order, only slower).
+        seq = static_order(fmt, zb, offs, z0)
+        rank = {z: i for i, z in enumerate(seq)}
+        pend, restart = {z0: list(root)}, [len(seq)]
+        p = [0]
+        def emit(far, spans):
+            hold(len(spans)); pend[far] = spans + pend.get(far, [])
+            if rank[far] <= p[0]: fr.n("late windows"); restart[0] = min(restart[0], rank[far])
+        while p[0] < len(seq):
+            zi = seq[p[0]]
+            if zi in pend:
+                win = pend.pop(zi); restart[0] = len(seq)
+                visit(zi, win, emit); hold(-len(win))
+                if restart[0] <= p[0]: p[0] = restart[0]; continue
+            p[0] += 1
     elif order == "fifo":
         # First come, first walked: a zone's windows merged while it waits; one arriving after it was walked
         # waits again (a second visit).
@@ -178,6 +209,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
         def emit(far, spans):
             hold(len(spans))
             if far in done or far not in rank: fr.n("late windows"); visit(far, spans, emit); hold(-len(spans))
+            elif prepend: pend[far] = spans + pend.get(far, [])     # (the native chain: the newest block first)
             else: pend.setdefault(far, []).extend(spans)
         hold(1)
         for zi in sorted(rank, key=rank.get):
@@ -205,7 +237,7 @@ if __name__ == "__main__":
     keys = ("visits", "side tests", "projections", "outside the window", "sides drawn", "window spans",
             "stretches", "pieces", "faces", "child windows", "late windows",
             "order: zones", "order: openings", "order: facing tests", "peak spans held")
-    ORD = ("dfs", "topo", "screen", "fifo")
+    ORD = ("dfs", "topo", "screen", "fifo", "static")
     tot = {o: {} for o in ORD}; diffs = []; rows = []
     for i in idxs:
         px, py, a, z, E = poses[i]
