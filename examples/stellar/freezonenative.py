@@ -1380,15 +1380,9 @@ def edge_tables():
 
 
 def _ldv(a, arr, idx_b1, dst_b0):
-    """Bank-0 dst:dst+1 = arr[idx] (2-byte entries; idx bank-1). Uses I0, $56, b0 $06, $07."""
-    b1(a, 0x56, idx_b1); a.shl(0x56, 1); a.movrr0(0x06, 0x56); a.movrr0(0x07, 0x56); a.ad(0x07, 1)
-    a.ldw(0, arr); a.ld_ro(0x56, 0x06, ireg=0); a.movrr0(dst_b0, 0x56); a.ld_ro(0x56, 0x07, ireg=0); a.movrr0(dst_b0 + 1, 0x56)
-
-
-def _ldp(a, idx_b1):
-    """Bank-1 $4E:$4F = SRCP[idx] (idx bank-1). Uses I0, $56, b0 $06, $07."""
-    b1(a, 0x56, idx_b1); a.shl(0x56, 1); a.movrr0(0x06, 0x56); a.movrr0(0x07, 0x56); a.ad(0x07, 1)
-    a.ldw(0, SRCP); a.ld_ro(0x4E, 0x06, ireg=0); a.ld_ro(0x4F, 0x07, ireg=0)
+    """Bank-0 dst:dst+1 = arr[idx] (2-byte entries; idx bank-1, under 128). Uses I0, $56, $66, $67, b0 $06."""
+    b1(a, 0x56, idx_b1); a.biu(0x56); a.movrr0(0x06, 0x56)
+    a.ldw(0, arr); a.ldm_ro(0x66, 0x06, 2, ireg=0); a.movrr0(dst_b0, 0x66); a.movrr0(dst_b0 + 1, 0x67)
 
 
 def _logk(a, k_b1):
@@ -1843,8 +1837,8 @@ def emit_edges(a, b, c, d):
     a.ld(0x56, 0); st8(a, 0x56, WSP); st8(a, 0x40, PCA); st8(a, 0x41, PCB); a.cal("PIECE0")
     il = L("s2i"); a.label(il)                                 # the next interval
     ld8(a, 0x58, WSP); a.an(0x58, 0xFF); a.jmp(sl, cc="NZ", neg=True)
-    a.sb(0x58, 1); st8(a, 0x58, WSP); a.shl(0x58, 1); a.movrr0(0x06, 0x58)
-    a.ldw(0, WST); a.ld_ro(0x48, 0x06, ireg=0); a.ad(0x06, 1); a.ld_ro(0x49, 0x06, ireg=0)
+    a.sb(0x58, 1); st8(a, 0x58, WSP); a.shl(0x58, 1); a.movrr0(0x00, 0x58)
+    a.ldw(0, WST); a.ldm_ro(0x48, 0x00, 2, ireg=0)
     st8(a, 0x48, PCA); st8(a, 0x49, PCB)
     a.cal("PIECE"); a.jmp(il)
     a.label(dn); a.rtn()
