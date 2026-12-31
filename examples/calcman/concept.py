@@ -50,8 +50,8 @@ def poly(d, pts, cam, fill, outline=None):
     d.polygon(pp, fill=fill, outline=outline)
 
 
-def platform(d, k, cam):
-    (x, y, z) = PLATS[k]
+def platform(d, k, cam, at=None, n=None):
+    (x, y, z) = at or PLATS[k]
     a, b = HALF, HALF
     top = [(x - a, y, z - b), (x + a, y, z - b), (x + a, y, z + b), (x - a, y, z + b)]
     front = [(x - a, y, z - b), (x + a, y, z - b), (x + a, y - THICK, z - b), (x - a, y - THICK, z - b)]
@@ -61,7 +61,7 @@ def platform(d, k, cam):
         xs = x + a if sx < 0 else x - a
         poly(d, [(xs, y, z - b), (xs, y, z + b), (xs, y - THICK, z + b), (xs, y - THICK, z - b)], cam, 0)
     poly(d, top, cam, 1, 0)                                    # white top, black edge
-    n = k + 1                                                  # its number, seven segments on the top
+    n = k + 1 if n is None else n                              # its number, seven segments on the top
     sc = 1.05
     for sname in DIGITS[n % 10]:
         q = [(x - 0.5 * sc + u * sc, y + 0.001, z - 0.75 * sc + v * sc * 0.95) for u, v in SEG[sname]]
@@ -153,63 +153,98 @@ def frames():
         # the number of the portal, whirling round as segments
         hero(d, None, None, t, True, spin=t * 0.6, scale_px=16 * (1 - t / 40))
         out.append(np.array(im))
-    out = title() + out + surf()
+    out = title() + out + surf() + land()
     return out
 
 
 def surf():
-    """Out of the tunnel into a graph: axes, ticks, a dotted grid and a sine wave rolling along the x axis. The
-    calculator surfs two waves just fine; then the third kicks up under it and flings it way into the air, off the
-    top of the screen (an arrow at the top edge tracks it), legs flailing, while the board surfs on alone."""
+    """Out of the tunnel into a graph. A sine wave rolls right to left, and the calculator rides it: the view keeps up
+    with the surfer, so the grid and the y axis scroll by. Two good waves; then the third kicks, the whole graph
+    drops away off the bottom, and the calculator pops up a little, tumbling, and falls (on into land(): platform 0)."""
     out = []
-    ox, oy = 8, 44                                  # the graph's origin on screen
-    k = 2 * math.pi / 56; om = 0.22                 # a wave every 2 pi / om = 28.6 frames
-    TK = 62                                         # the kick: the third crest rises under the surfer
-    hx = hy = hvx = hvy = None; spin = 0.0
-    for t in range(110):
+    oy = 40                                         # the x axis on screen
+    k = 2 * math.pi / 56; om = 0.22; v = om / k     # the wave's speed, pixels a frame, leftward
+    XS = 63                                         # the surfer's screen column: on the front face, left of a crest
+    TK = 64                                         # the kick
+    hy = hvy = None; spin = 0.0; dy = 0.0; dvy = 0.0
+    for t in range(TK + 24):
         im = Image.new("1", (W, H), 1); d = ImageDraw.Draw(im)
-        for x in range(ox, W, 8):
-            for y in range(4, H, 8): d.point((x, y), fill=0)
-        d.line([(0, oy), (W - 1, oy)], fill=0); d.line([(ox, 0), (ox, H - 1)], fill=0)
-        for x in range(ox, W, 8): d.line([(x, oy - 1), (x, oy + 1)], fill=0)
-        for y in range(oy % 8, H, 8): d.line([(ox - 1, y), (ox + 1, y)], fill=0)
-        d.polygon([(W - 1, oy), (W - 4, oy - 2), (W - 4, oy + 2)], fill=0)
-        d.polygon([(ox, 0), (ox - 2, 3), (ox + 2, 3)], fill=0)
-        A = 12 * min(1.0, t / 14)
-        ph = om * t + math.pi * 0.62                     # the surfer's place on the face, just ahead of a crest
-        xs = ox + (ph / k) % 56
-        while xs < 40: xs += 56
-        # the kick: a bump that rides with the crest, shooting up fast and settling back down
+        sx = -v * t                                 # world x at screen column 0 (the view moves left with the wave)
         u = t - TK
-        kick = 0.0 if u < -6 else (34 * math.exp(-((u - 2) / 5.0) ** 2))
-        crest = ox + ((om * t + math.pi / 2) / k)        # the crest of the surfer's wave
-        def f(x):
-            c = crest
-            while c - x > 28: c -= 56
-            while x - c > 28: c += 56
-            return A * math.sin(k * (x - ox) - om * t) + kick * math.exp(-((x - c) / 7.0) ** 2) * (abs(c - xs) < 28)
-        d.line([(x, oy - f(x)) for x in range(W)], fill=0, width=2)
-        ys = oy - f(xs)
-        sl = (f(xs - 1) - f(xs + 1)) / 2                 # screen slope (y down)
-        ang = math.atan(sl)
+        if u > 0: dvy += 0.9; dy += dvy             # kicked: the whole graph falls away
+        def Y(y): return y + dy
+        ox = 8 - sx                                 # the y axis, scrolling right
+        g0 = (-sx) % 8
+        for x in np.arange(g0, W, 8):
+            for y in range(4, H, 8): d.point((x, Y(y)), fill=0)
+        d.line([(0, Y(oy)), (W - 1, Y(oy))], fill=0)
+        for x in np.arange(g0, W, 8): d.line([(x, Y(oy - 1)), (x, Y(oy + 1))], fill=0)
+        if 0 <= ox < W:
+            d.line([(ox, Y(0) - 64), (ox, Y(H - 1))], fill=0)
+        d.polygon([(W - 1, Y(oy)), (W - 4, Y(oy - 2)), (W - 4, Y(oy + 2))], fill=0)
+        A = 12 * min(1.0, t / 14) * (1 + (2.2 if -6 < u <= 0 else 0) * (1 - abs(u + 3) / 3) * (u > -6))
+        def f(x):                                   # screen column -> height
+            return A * math.sin(k * (x + sx) + om * t)
+        d.line([(x, Y(oy - f(x))) for x in range(W)], fill=0, width=2)
+        # the board stays at a fixed phase on the front (left) face: the screen column stays XS
+        xs = XS + 2 * math.sin(t * 0.15)
+        ys = oy - f(xs); sl = (f(xs - 1) - f(xs + 1)) / 2; ang = math.atan(sl)
         c, si = math.cos(ang), math.sin(ang)
-        d.polygon([(xs + c * a_ - si * b_, ys + si * a_ + c * b_) for a_, b_ in ((-9, -1), (9, -1), (8, -3), (-8, -3))], fill=0)
-        if u < 3:                                         # still riding (and getting a little bob as the kick starts)
+        d.polygon([(xs + c * a_ - si * b_, Y(ys) + si * a_ + c * b_) for a_, b_ in ((-9, -1), (9, -1), (8, -3), (-8, -3))], fill=0)
+        if u <= 0:
             hx, hy = xs - si * 2, ys - 2
-            hero(d, (hx, hy), None, t, False, spin=-ang * 0.7, scale_px=12)
-            hvx, hvy = 1.1, -7.5                          # the launch: way up
-            spin = -ang
+            hero(d, (hx, hy), None, t, False, spin=-ang, scale_px=12)
+            hvy = -3.2; spin = -ang
         else:
-            hx += hvx; hy += hvy; hvy += 0.18; spin += 0.45
-            if hy > -16: hero(d, (hx, hy), None, t * 3, True, spin=spin, scale_px=12)
-            else:                                         # off the top: an arrow at the edge marks where it is
-                x = min(max(int(hx), 3), W - 4)
-                d.polygon([(x, 0), (x - 3, 4), (x + 3, 4)], fill=0)
-            if 3 <= u < 16:                               # "!" by the launch point
-                d.rectangle([hx0 + 10, 6, hx0 + 11, 12], fill=0); d.rectangle([hx0 + 10, 14, hx0 + 11, 15], fill=0)
-        if u == 2: hx0 = int(min(xs, W - 16))
+            hy += hvy; hvy += 0.35; spin += 0.5
+            hero(d, (hx, hy), None, t * 3, True, spin=spin, scale_px=12)
         out.append(np.array(im))
     return out
+
+
+def land():
+    """Level 2: the calculator drops out of the sky onto a new platform, "0", squashes, picks itself up, and the
+    next platforms (1, 2, ...) rise into place ahead."""
+    out = []
+    P0 = [(3.4 * k, 0.55 * k + 0.4 * math.sin(1.3 * k + 2), 1.2 * math.sin(0.9 * k + 1)) for k in range(4)]
+    cam = (P0[0][0] + 1.6, P0[0][1] + 3.6, -5.2)
+    for t in range(54):
+        im = Image.new("1", (W, H), 1); d = ImageDraw.Draw(im)
+        for kk in range(3, -1, -1):
+            rise = 0.0 if kk == 0 else max(0.0, 1 - max(0, t - 20 - 6 * kk) / 8)      # 1, 2, 3 rise up in turn
+            x, y, z = P0[kk]
+            if kk and rise >= 1: continue
+            platform(d, kk, cam, at=(x, y - 4 * rise ** 2, z), n=kk)
+        if t < 14:
+            y = P0[0][1] + 0.08 * (14 - t) ** 2; air = True       # falling, tumbling
+            sp = (14 - t) * 0.5
+        else:
+            y = P0[0][1]; air = False; sp = 0.0
+        p = (P0[0][0], y, P0[0][2])
+        if 14 <= t < 18:                                              # the squash on landing: drawn flatter
+            (px, py), z = project(p, cam); s_ = 1.5 * F / z
+            d.rectangle([px - 0.5 * s_, py - 0.45 * s_, px + 0.5 * s_, py], fill=1, outline=0)
+            d.rectangle([px - 0.35 * s_, py - 0.4 * s_, px + 0.35 * s_, py - 0.25 * s_], fill=0)
+        else:
+            hero(d, p, cam, t if t > 30 else 0, air, spin=sp)
+        if t >= 36:                                                   # LEVEL 2, in seven segments at the top
+            seven(d, "LEVEL 2", 6, 2, 5, 4)
+        out.append(np.array(im))
+    return out
+
+
+L7 = {"S": "afgcd", "U": "bcdef", "P": "abefg", "E": "adefg", "R": "eg", "C": "adef", "A": "abcefg", "V": "bcdef",
+      "I": "ef", "O": "abcdef", "L": "def", "N": "ceg", "D": "bcdeg", "2": "abdeg", " ": ""}
+SEGL = {"a": ((0, 0), (1, 0)), "b": ((1, 0), (1, 1)), "c": ((1, 1), (1, 2)), "d": ((0, 2), (1, 2)),
+        "e": ((0, 1), (0, 2)), "f": ((0, 0), (0, 1)), "g": ((0, 1), (1, 1))}
+
+
+def seven(d, w, x0, y0, sw, sh, width=1):
+    for i, ch in enumerate(w):
+        x = x0 + i * (sw + 4)
+        for sg in L7[ch]:
+            (u0, v0), (u1, v1) = SEGL[sg]
+            d.line([(x + u0 * sw, y0 + v0 * sh), (x + u1 * sw, y0 + v1 * sh)], fill=0, width=width)
 
 
 def title():
