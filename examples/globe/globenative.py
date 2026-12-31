@@ -89,6 +89,15 @@ def map_pages(c):
     bd |= land & np.roll(land, -1, 1) & (c != np.roll(c, -1, 1))              # east
     bd[:-1] |= land[:-1] & land[1:] & (c[:-1] != c[1:])                        # the row below
     ink = land & ~bd
+    # the grid, dotted, on the sea: meridians every 45 degrees (on alternate rows), parallels at 0, 30 and 60
+    # degrees north and south (the nearest row; on alternate cells)
+    lat = np.degrees(np.arcsin([(CY - y - 0.5) / R for y in ROWS]))
+    par = {int(np.argmin(abs(lat - t))) for t in (-60, -30, 0, 30, 60)}
+    grid = np.zeros_like(land)
+    for i, y in enumerate(ROWS):
+        if y % 2 == 0: grid[i, ::NL // 8] = True
+        if i in par: grid[i, ::2] = True
+    ink |= grid & ~land
     pages = {}
     for i, y in enumerate(ROWS):
         row = bytes(lcdmask(y % 8) if v else 0 for v in ink[i])
