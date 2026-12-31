@@ -86,7 +86,8 @@ def portal(d, cam, t):
 
 def hero(d, p, cam, phase, airborne, spin=0.0, scale_px=None):
     """The calculator: a white body with a black outline, an LCD window, a keypad of dots, stubby legs."""
-    if scale_px: sx, sy, s = W / 2, H / 2 + 0.8 * scale_px, scale_px
+    if scale_px and p is not None: sx, sy = p; s = scale_px
+    elif scale_px: sx, sy, s = W / 2, H / 2 + 0.8 * scale_px, scale_px
     else: (sx, sy), z = project(p, cam); s = 1.5 * F / z                                      # pixels per world unit
     w, h = 0.75 * s, 1.1 * s
     c, si = math.cos(spin), math.sin(spin)
@@ -152,6 +153,42 @@ def frames():
         # the number of the portal, whirling round as segments
         hero(d, None, None, t, True, spin=t * 0.6, scale_px=16 * (1 - t / 40))
         out.append(np.array(im))
+    out += surf()
+    return out
+
+
+def surf(n=72):
+    """Out of the tunnel into a graph: axes, ticks and a dotted grid, a sine wave rolling along the x axis, and the
+    calculator on a surfboard riding its front face, the board tilted to the slope under it."""
+    out = []
+    ox, oy = 8, 40                                  # the graph's origin on screen
+    for t in range(n):
+        im = Image.new("1", (W, H), 1); d = ImageDraw.Draw(im)
+        for x in range(ox, W, 8):                       # the grid
+            for y in range(4, H, 8): d.point((x, y), fill=0)
+        d.line([(0, oy), (W - 1, oy)], fill=0); d.line([(ox, 0), (ox, H - 1)], fill=0)
+        for x in range(ox, W, 8): d.line([(x, oy - 1), (x, oy + 1)], fill=0)
+        for y in range(oy % 8, H, 8): d.line([(ox - 1, y), (ox + 1, y)], fill=0)
+        d.polygon([(W - 1, oy), (W - 4, oy - 2), (W - 4, oy + 2)], fill=0)
+        d.polygon([(ox, 0), (ox - 2, 3), (ox + 2, 3)], fill=0)
+        grow = min(1.0, t / 14)                         # the wave rises out of the axis
+        A = 14 * grow; k = 2 * math.pi / 56; om = 0.22
+        def f(x): return A * math.sin(k * (x - ox) - om * t)
+        pts = [(x, oy - f(x)) for x in range(W)]
+        d.line(pts, fill=0, width=2)
+        # the surfer: on the wave's front face (a quarter wave ahead of the crest), drifting a little
+        ph = om * t + math.pi * (0.62 + 0.08 * math.sin(t * 0.15))   # just ahead of the crest (at phase pi/2)
+        xs = ox + (ph / k) % 56
+        while xs < 40: xs += 56
+        ys = oy - f(xs); sl = -A * k * math.cos(k * (xs - ox) - om * t)
+        ang = math.atan(sl)
+        c, si = math.cos(ang), math.sin(ang)
+        board = [(-9, -1), (9, -1), (8, -3), (-8, -3)]
+        d.polygon([(xs + c * u - si * v, ys + si * u + c * v) for u, v in board], fill=0)
+        # the hero rides at the board's middle, lean with the slope; landing from the tunnel in the first frames
+        drop = max(0, 10 - t) ** 2 * 0.5
+        hero(d, (xs - si * 2, ys - 2 - drop), None, t, True, spin=-ang * 0.7, scale_px=12)
+        out.append(np.array(im))
     return out
 
 
@@ -163,7 +200,7 @@ def save_gif(fr, path):
 if __name__ == "__main__":
     fr = frames()
     save_gif(fr, os.path.join(HERE, "concept.gif"))
-    pick = [fr[i] for i in np.linspace(0, len(fr) - 1, 12).astype(int)]
-    sheet = np.vstack([np.hstack([np.pad(f, 1, constant_values=False) for f in pick[r * 4:(r + 1) * 4]]) for r in range(3)])
+    pick = [fr[i] for i in np.linspace(0, len(fr) - 1, 16).astype(int)]
+    sheet = np.vstack([np.hstack([np.pad(f, 1, constant_values=False) for f in pick[r * 4:(r + 1) * 4]]) for r in range(4)])
     Image.fromarray(np.where(sheet, 200, 40).astype(np.uint8)).resize((sheet.shape[1] * 3, sheet.shape[0] * 3), Image.NEAREST).save(os.path.join(HERE, "concept.png"))
     print(len(fr), "frames")
