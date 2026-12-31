@@ -292,6 +292,26 @@ so the ball meets the wall ahead at the same point of a bounce, so the loop clos
 python3 examples/boing/bounce.py rec 30000       # build out/rom-boing-bounce, record it, check every shown frame
 ```
 
+## A rotating globe
+
+![A rotating globe](examples/globe/globe.gif)
+
+[**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-globe&title=Globe)
+
+Continents in black, country borders in white, turning west to east at about 6.7 frames a second, rendered live
+(`examples/globe/globenative.py`). With the axis upright every screen row is one latitude, so each row has its
+own 256-byte map page: the land along that latitude in 128 longitude cells, written twice so the index wraps for
+free, and stored already masked with that row's bit in the LCD byte. Each pixel keeps one fixed number, the cell
+it shows at rest. The spin sits in I0's low byte and the row's page in its high byte, so a pixel is a single
+18-cycle `ld_ro`. Eight rows of eight pixels are ORed into eight LCD bytes, masked to the disc, given the limb
+ring, and sent straight to the LCD. Every recorded frame matches the Python model bit for bit. Map data: Natural
+Earth 1:110m countries (public domain), reduced to `globe-cells.bin`.
+
+```
+python3 examples/globe/globenative.py rec 25000     # build out/rom-globe, record, check every frame, globe.gif
+GLOBE_GEOJSON=countries.geojson python3 examples/globe/globenative.py rom   # remake the cells from Natural Earth
+```
+
 ## Frak! (playable)
 
 ![Frak! on the calculator](frak/frak_a1.gif)
