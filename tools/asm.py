@@ -443,6 +443,7 @@ def _stm_io(self, first, last, ireg, off, minus=False):  # (I +/- imm6).. <- ban
     _run_io(self, (0x9C if minus else 0x98) | (ireg & 3), first, last, off)
 def _aryim(op1):                          # AryIm6 / TAryIm6: run op= imm6 (imm only into the first reg,
     def f(self, first, last, imm):        # carry chained); bank from first; LDM fill puts imm in every reg
+        assert 0 <= imm < 64, f"6-bit immediate: {imm}"
         op0 = op1 | (0 if first >= 0x40 else 0x08)
         x, y = _xy_for_array(op0, first, last, imm, force_high=True)
         self.buf += bytes([op0, x, y])
