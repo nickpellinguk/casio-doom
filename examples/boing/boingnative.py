@@ -8,9 +8,9 @@ Per frame (imodel.py has the arithmetic):
   LIMB    the limb arcs, walked once round from the ends' bits in FL
   FINISH  the XOR along the rows, straight to the LCD (freezonenative's)
 
-    python3 native.py test     frame bitmaps against imodel (RAM dumps)
-    python3 native.py rom      out/rom-boing (the endless loop)
-    python3 native.py bench    cycles a frame
+    python3 boingnative.py test     frame bitmaps against imodel (RAM dumps)
+    python3 boingnative.py rom      out/rom-boing (the endless loop)
+    python3 boingnative.py bench    cycles a frame
 """
 import os, sys, math
 import numpy as np
@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, os.pardir, os.pardir)
 for p in (HERE, os.path.join(ROOT, "tools"), os.path.join(ROOT, "frak"), os.path.join(ROOT, "doom")):
     sys.path.insert(0, p)
-import native as N            # doom/native.py: make_rom, run  (this file is imported as __main__ or boingnative)
+import native as N            # doom/native.py: make_rom, run
 from asm import Asm, CMD, DAT
 from mac import L
 import drawkernel as DK
@@ -28,8 +28,8 @@ CODE = 0x1800
 
 # ---- RAM
 BM = 0x48                     # bitmap pages $48..$4F: band b at (BM + b) << 8, byte = column
-UB = 0x4000                   # U[24] (x, y, z)
-SAT = 0x4048                  # sin(15 i) A for i < 12
+UB = 0x4000                   # U[24] (x, y, z), then U[0] again (the equator's points)
+SAT = 0x4050                  # sin(15 i) A for i < 12
 PB = 0x4080                   # the circle's points P[0..23], then P[0] again
 FL = 0x4100                   # 64 bytes: bit (a & 3) of FL[a >> 2] = an end at limb angle a (mod 2)
 RAMBUF = 0x4200
@@ -44,7 +44,7 @@ LXP, LYP = T0P + 0xB00, T0P + 0xC00
 MISC = T0P + 0xD00           # small tables, below
 RMP = T0P + 0xE00            # [page, mask] for rows, 2 r
 A4P = 0xAE00                 # A4P: a >> 2 (the FL index); A4P + $100: 1 << (a & 3)
-SLP = T0P + 0x1000           # SLOPE lo, 1K: SLP + 32 adx + dy;  hi at SLP + 0x400
+SLP = T0P + 0x1000           # SLOPE (lo, hi) at SLP + 64 |dx| + 2 dy
 FTP = T0P + 0x1800           # FT: FTP + 32 pz + den
 MTP = 0xA100                 # MT: MTP + 64 fr + (d & 63)   (17 x 64; past the kept firmware at $9FD0)
 ASP = 0xA600                 # ASIN[k], k < 128
@@ -91,14 +91,14 @@ def unbands(data):
 def tables():
     t = []
     for k in I.KEYS: t.append((KTP[k], bytes(v & 255 for v in I.KT[k])))
-    t.append((ROWP, bytes(I.ROW0[y] & 255 for y in range(256))))
+    t.append((ROWP, bytes(2 * I.ROW0[y] & 255 for y in range(256))))     # 2 ROW0: RMP's index
     t.append((TOFP, bytes(I.T0[y] & 255 for y in range(256))))
     s0 = [(64 * I.sb(x) + I.SOFF) & 0xFFFF for x in range(256)]
     t.append((S0LP, bytes(v & 255 for v in s0))); t.append((S0HP, bytes(v >> 8 for v in s0)))
     t.append((LXP, bytes(v & 255 for v in I.LX))); t.append((LYP, bytes(v & 255 for v in I.LY)))
     m = bytearray(256)
     for d in range(32):
-        m[M_SAL + d] = (SLP + 32 * d) & 255; m[M_SAH + d] = (SLP + 32 * d) >> 8
+        m[M_SAL + d] = (SLP + 64 * d) & 255; m[M_SAH + d] = (SLP + 64 * d) >> 8
         m[M_FTL + d] = (FTP + 32 * d) & 255; m[M_FTH + d] = (FTP + 32 * d) >> 8
     for f in range(17):
         m[M_MTL + f] = (MTP + 64 * f) & 255; m[M_MTH + f] = (MTP + 64 * f) >> 8
@@ -112,13 +112,16 @@ def tables():
     sl = bytearray(2048)
     for adx in range(32):
         for dy in range(32):
-            v = I.SLOPE[dy][adx]; sl[32 * adx + dy] = v & 255; sl[0x400 + 32 * adx + dy] = v >> 8
+            v = I.SLOPE[dy][adx]; sl[64 * adx + 2 * dy] = v & 255; sl[64 * adx + 2 * dy + 1] = v >> 8
     t.append((SLP, bytes(sl)))
     t.append((FTP, bytes(I.FT[pz][den] for pz in range(32) for den in range(32))))
     t.append((MTP, bytes(I.MT[f][d] & 255 for f in range(17) for d in range(64))))
     t.append((ASP, bytes(I.ASIN)))
     t.append((PATH, bytes(v & 255 for f in range(I.NF) for v in I.orient_bytes(f))))
     t.append((TPL, bands(ring_bits())))
+    ptr, lists = limb_lists()
+    assert LLS + len(lists) <= 0x4000, hex(len(lists))
+    t += [(LLP, bytes(ptr)), (LLS, lists)]
     return t
 
 
@@ -154,7 +157,8 @@ def smul_to(a, dst, src, i):
 
 
 def emit_uvec(a):
-    """UVEC: U[i] = cos(15i) E1 + sin(15i) E2 into UB (and -U[i] at i + 12); SAT[i] = sin(15i) A. Unrolled."""
+    """UVEC: U[i] = cos(15i) E1 + sin(15i) E2 into UB (and -U[i] at i + 12, U[0] again at 24); SAT[i] = sin(15i) A.
+    Unrolled."""
     a.label("UVEC")
     a.ld0(0x38, 0); a.ldw(2, UB)
     E1, E2 = AX + 3, AX + 6
@@ -163,6 +167,7 @@ def emit_uvec(a):
             cmul_to(a, 0x40, E1 + c, i); smul_to(a, 0x41, E2 + c, i)
             a.movrr0(0x1C, 0x41); a.addrr(0x40, 0x1C)
             a.movrr0(0x1C, 0x40); a.st_io(0x1C, 2, 3 * i + c)
+            if i == 0: a.st_io(0x1C, 2, 72 + c)
             a.cmp(0x40); a.movrr0(0x1C, 0x40); a.st_io(0x1C, 2, 3 * (i + 12) + c)
     a.ldw(2, SAT)
     for i in range(12):
@@ -172,21 +177,21 @@ def emit_uvec(a):
 
 
 def emit_parallel(a):
-    """PARA: PB[i] = SA + c U[i], i < 24, then PB[24] = PB[0]. In: I0 = the c table's page (low byte 0), or
-    $47 = 1 for c = 1; bank-0 $14..$16 = SA."""
-    a.label("PARA")
-    a.ldw(1, UB); a.ldw(2, PB - 1); a.ld(0x46, 24)
-    lp, one, st = L("pa"), L("p1"), L("ps")
-    a.label(lp)
-    a.ldm(0x10, 0x12, ireg=1, bank1=False)
-    a.an(0x47, 0xFF); a.jmp(one, cc="NZ")
-    a.ld_ro(0x50, 0x10); a.ld_ro(0x51, 0x11); a.ld_ro(0x52, 0x12); a.jmp(st)
-    a.label(one); a.movrr(0x50, 0x10); a.movrr(0x51, 0x11); a.movrr(0x52, 0x12)
-    a.label(st)
-    a.addrr(0x50, 0x14); a.addrr(0x51, 0x15); a.addrr(0x52, 0x16)
-    a.stm(0x50, 0x52, ireg=2)
-    a.sb(0x46, 1); a.jmp(lp, cc="NZ")
-    a.label("CLOSE")                                         # PB[24] = PB[0]
+    """PARA (24 points) / PARA12 (every other U): PB[i] = SA + c U[i], then PB[n] = PB[0]. In: I0 = the c table's
+    page (low byte 0); bank-0 $14..$16 = SA."""
+    for name, n in (("PARA", 24), ("PARA12", 12)):
+        a.label(name)
+        a.ldw(1, UB); a.ldw(2, PB - 1); a.ld(0x46, n)
+        lp = L("pa")
+        a.label(lp)
+        a.ldm(0x10, 0x12, ireg=1, bank1=False)
+        if n == 12: a.adw(1, 3)
+        a.ld_ro(0x50, 0x10); a.ld_ro(0x51, 0x11); a.ld_ro(0x52, 0x12)
+        a.addrr(0x50, 0x14); a.addrr(0x51, 0x15); a.addrr(0x52, 0x16)
+        a.stm(0x50, 0x52, ireg=2)
+        a.sb(0x46, 1); a.jmp(lp, cc="NZ")
+        if n == 24: a.jmp("CLOSE")
+    a.label("CLOSE")                                         # PB[n] = PB[0]
     a.ldw(1, PB); a.ldm(0x50, 0x52, ireg=1); a.stm(0x50, 0x52, ireg=2)
     a.rtn()
 
@@ -212,53 +217,49 @@ def neg_test(a, reg):
 
 
 def emit_tog(a):
-    """TOG: row toggles for the segment (X0, Y0) = bank-0 $00, $01 to (X1, Y1) = $03, $04. Uses $06-$0B, bank-1
-    $40-$47, $60-$67, I0, IY. imodel.toggles_segment."""
+    """TOG: row toggles for the segment (X, Y) = bank-0 ($00, $01) to ($03, $04), which it keeps. Uses $06-$0F,
+    bank-1 $40-$47, $60-$63, I0, IY and IZ's high byte $7A. imodel.toggles_segment."""
     a.label("TOG")
-    sw, ok, ret = L("tsw"), L("tok"), L("tre")
+    neg = L("tng")
     a.movrr(0x40, 0x04); a.subrr(0x40, 0x01)                 # dy = Y1 - Y0
-    a.bit_i(0x40, 0x80); a.jmp(ok, cc="NZ")                   # dy >= 0
-    a.cmp(0x40)                                              # swap the ends: X0 <-> X1, Y0 <-> Y1
-    a.movrr(0x41, 0x00); a.movrr(0x42, 0x01); a.movrr(0x43, 0x03); a.movrr(0x44, 0x04)
-    a.movrr0(0x00, 0x43); a.movrr0(0x01, 0x44); a.movrr0(0x03, 0x41); a.movrr0(0x04, 0x42)
-    a.label(ok)
-    a.ldw(0, ROWP); a.ld_ro(0x41, 0x01); a.ld_ro(0x42, 0x04)  # r0, r1
-    a.movrr0(0x06, 0x41); a.subrr(0x42, 0x06)                  # n rows
+    a.bit_i(0x40, 0x80); a.jmp(neg, cc="NZ", neg=True)        # dy < 0: the other way round
+    tog_body(a, 0x00, 0x01, 0x03, 0x04)
+    a.label(neg); a.cmp(0x40)
+    tog_body(a, 0x03, 0x04, 0x00, 0x01)
+
+
+def tog_body(a, xl, yl, xh, yh):
+    """TOG from (xl, yl) down to (xh, yh): bank-1 $40 = dy >= 0."""
+    ret, pos, sp = L("tre"), L("tdx"), L("tsp")
+    a.ldw(0, ROWP); a.ld_ro(0x41, yl); a.ld_ro(0x42, yh)     # 2 r0, 2 r1
+    a.movrr0(0x06, 0x41); a.subrr(0x42, 0x06)                  # 2 n
     a.jmp(ret, cc="NZ", neg=True)
-    # dx, |dx|
-    a.movrr(0x43, 0x03); a.subrr(0x43, 0x00); a.ld(0x45, 0)
-    pos = L("tdx")
+    a.movrr(0x43, xh); a.subrr(0x43, xl); a.ld(0x45, 0)        # dx
     a.bit_i(0x43, 0x80); a.jmp(pos, cc="NZ"); a.cmp(0x43); a.ld(0x45, 1)
     a.label(pos)
-    # slope: I0 = SLP + 32 |dx|, offset dy
-    a.movrr0(0x07, 0x43); a.ldw(0, MISC)
-    a.movrr0(0x08, 0x43); a.ad(0x08, M_SAH)
-    a.ld_ro(0x46, 0x07); a.ld_ro(0x78, 0x08); a.movrr0(0x38, 0x46)     # (M_SAL = 0)
-    a.movrr0(0x09, 0x40)
-    a.ld_ro(0x60, 0x09); a.sb(0x78, 0x100 - 4); a.ld_ro(0x61, 0x09)    # slope lo, hi
-    sp = L("tsp")
+    a.movrr0(0x07, 0x43); a.movrr0(0x0F, 0x43); a.ad(0x0F, M_SAH); a.ldw(0, MISC)
+    a.ld_ro(0x46, 0x07); a.ld_ro(0x78, 0x0F); a.movrr0(0x38, 0x46)   # I0 = SLP + 64 |dx|
+    a.biu(0x40); a.movrr0(0x08, 0x40); a.ldm_ro(0x60, 0x08, 2)      # slope
     a.an(0x45, 0xFF); a.jmp(sp, cc="NZ", neg=True); a.cmpm(0x60, 0x61)
     a.label(sp)
-    # s = S0[X0] + slope * T0[Y0]
-    a.ldw(0, S0LP); a.ld_ro(0x62, 0x00); a.ld(0x78, S0HP >> 8); a.ld_ro(0x63, 0x00)
-    a.ld(0x78, TOFP >> 8); a.ld_ro(0x44, 0x01)
-    a.movrr0(0x0A, 0x60); a.movrr0(0x0B, 0x61)               # slope in bank 0 $0A, $0B (aligned with $62, $63)
-    t0, t0e = L("tt"), L("tte")
-    a.label(t0); a.an(0x44, 0xFF); a.jmp(t0e, cc="NZ", neg=True)
-    a.addm(0x62, 0x0A, 2); a.sb(0x44, 1); a.jmp(t0)
-    a.label(t0e)
-    for _ in range(2): a.biu(0x60); a.rou(0x61)              # step = 4 slope
+    a.ldw(0, S0LP); a.ld_ro(0x62, xl); a.ld(0x78, S0HP >> 8); a.ld_ro(0x63, xl)   # s = 64 x + SOFF
+    a.ld(0x78, TOFP >> 8); a.ld_ro(0x44, yl)                                     # t0
+    s1, s2 = L("ts1"), L("ts2")
     a.movrr0(0x0A, 0x60); a.movrr0(0x0B, 0x61)
-    # rows: IY = bitmap byte, I0 = RMP + 2 r
-    a.ldw(0, RMP); a.movrr0(0x06, 0x41); a.movrr(0x46, 0x06)
-    a.biu(0x46); a.movrr0(0x09, 0x46)                         # 2 r0 (ldm_ro: offset aligned with $79)
+    a.bit_i(0x44, 1); a.jmp(s1, cc="NZ"); a.addm(0x62, 0x0A, 2)
+    a.label(s1)
+    a.biu(0x60); a.rou(0x61); a.movrr0(0x0A, 0x60); a.movrr0(0x0B, 0x61)
+    a.bit_i(0x44, 2); a.jmp(s2, cc="NZ"); a.addm(0x62, 0x0A, 2)
+    a.label(s2)
+    a.biu(0x60); a.rou(0x61); a.movrr0(0x0A, 0x60); a.movrr0(0x0B, 0x61)        # step = 4 slope
+    a.movrr0(0x38, 0x41); a.ld(0x78, RMP >> 8)                                   # I0 = RMP + 2 r0
     rl = L("trl")
     a.label(rl)
-    a.ldm_ro(0x79, 0x09, 2)                                    # $79 = page, $7A = mask
+    a.ldm(0x79, 0x7A, ireg=0)                                  # $79 = page, $7A = mask
     a.movrr0(0x39, 0x63)                                       # column = s >> 8
     a.ld_io(0x1C, 1, 0); a.xorrr(0x7A, 0x1C); a.movrr0(0x1C, 0x7A); a.st_io(0x1C, 1, 0)
-    a.addm(0x62, 0x0A, 2); a.ad(0x09, 2)
-    a.sb(0x42, 1); a.jmp(rl, cc="NZ")
+    a.addm(0x62, 0x0A, 2)
+    a.sb(0x42, 2); a.jmp(rl, cc="NZ")
     a.label(ret); a.rtn()
 
 
@@ -336,41 +337,51 @@ def xstate_if_gt(a, x, y):
 
 
 def emit_segs(a):
-    """SEGS: the 24 segments of the circle in PB (imodel.render's inner loop)."""
-    a.label("SEGS")
-    a.ld0(NFR, 0); a.ld0(HSTART, 0); a.ld0(HFEND, 0); a.ldw(2, PB); a.ld(SEGN, 24)
-    lp, nxt, pb, both = L("sl"), L("sn"), L("spb"), L("sbo")
-    a.label(lp)
-    a.ld(0x7A, PB >> 8); a.ldm(0x00, 0x05, ireg=2, bank1=False); a.sbw(2, 3)
-    for z, fl in ((0x02, 0x4A), (0x05, 0x4B)):                              # front flags: z > 0
-        nf = L("nf")
-        a.ld(fl, 0); a.movrr(0x40, z); a.an(0x40, 0xFF); a.jmp(nf, cc="NZ", neg=True)
-        a.bit_i(0x40, 0x80); a.jmp(nf, cc="NZ", neg=True); a.ld(fl, 1)
-        a.label(nf)
-    c = L("sc")
-    a.an(0x4A, 0xFF); a.jmp(pb, cc="NZ", neg=True)
-    a.ad(NFR, 1)
-    a.an(0x4B, 0xFF); a.jmp(both, cc="NZ")
-    # leaving: f = p, b = q
-    for k in range(6): a.movrr(0x40 + k, k)
-    for k in range(6): a.movrr0(0x08 + k, 0x40 + k)
-    a.cal("CUT"); a.movrr(0x40, 0x0E); a.movrr0(START, 0x40); a.ld0(HSTART, 1)
-    a.cal("FLIPA"); lxy(a, 0x0E, 0x03, 0x04)
-    a.label(both); a.cal("TOG"); a.jmp(nxt)
-    a.label(pb)
-    a.an(0x4B, 0xFF); a.jmp(nxt, cc="NZ", neg=True)
-    # returning: f = q, b = p
-    for k in range(6): a.movrr(0x40 + k, k)
-    for k in range(3): a.movrr0(0x08 + k, 0x43 + k)
-    for k in range(3): a.movrr0(0x0B + k, 0x40 + k)
-    a.cal("CUT"); a.cal("FLIPA"); lxy(a, 0x0E, 0x00, 0x01)
-    ns, rj = L("sns"), L("srj")
-    a.movrr(0x40, HSTART); a.an(0x40, 0xFF); a.jmp(ns, cc="NZ", neg=True)
-    xstate_if_gt(a, START, 0x0E); a.ld0(HSTART, 0); a.jmp(rj)
-    a.label(ns); a.movrr(0x40, 0x0E); a.movrr0(FEND, 0x40); a.ld0(HFEND, 1)
-    a.label(rj); a.cal("TOG")
-    a.label(nxt)
-    a.sb(SEGN, 1); a.jmp(lp, cc="NZ")
+    """SEGS: the 24 segments of the circle at IZ (PB, or UB for the equator): imodel.render's inner loop. The points
+    alternate between bank-0 $00-$02 and $03-$05 (TOG takes either order), and whether p is in front is where
+    the code is: blocks (parity, p in front)."""
+    a.label("SEGS12"); a.ld(SEGN, 12); a.jmp("SEGSN")
+    a.label("SEGS"); a.ld(SEGN, 24)
+    a.label("SEGSN")
+    a.ld0(NFR, 0); a.ld0(HSTART, 0); a.ld0(HFEND, 0)
+    blk = {(par, pf): L(f"sb{par}{pf}") for par in (0, 1) for pf in (0, 1)}
+    end = L("se")
+    def front(z, back):
+        a.movrr(0x40, z); a.sb(0x40, 1); a.bit_i(0x40, 0x80); a.jmp(back, cc="NZ", neg=True)
+    def step(target): a.sb(SEGN, 1); a.jmp(target, cc="NZ"); a.jmp(end)
+    def copy_fb(f, b):                                       # CUT's f, b = bank-0 runs f, b (3 each)
+        for k in range(3): a.movrr(0x40 + k, f + k); a.movrr(0x43 + k, b + k)
+        for k in range(6): a.movrr0(0x08 + k, 0x40 + k)
+    a.ld(0x7A, PB >> 8); a.ldm(0x00, 0x02, ireg=2, bank1=False)
+    b0 = L("sb0")
+    front(0x02, blk[(0, 0)]); a.jmp(blk[(0, 1)])
+    for (par, pf), lab in blk.items():
+        p, q = (0x00, 0x03) if par == 0 else (0x03, 0x00)
+        nxt = lambda f: blk[(1 - par, f)]
+        qb = L("sqb")
+        a.label(lab)
+        a.ld(0x7A, PB >> 8); a.ldm(q, q + 2, ireg=2, bank1=False)
+        front(q + 2, qb)
+        a.ad(NFR, 1)
+        if pf:
+            a.cal("TOG"); step(nxt(1))
+        else:                                                # coming back to the front: f = q, b = p
+            copy_fb(q, p)
+            a.cal("CUT"); a.cal("FLIPA"); lxy(a, 0x0E, p, p + 1)
+            ns, rj = L("sns"), L("srj")
+            a.movrr(0x40, HSTART); a.an(0x40, 0xFF); a.jmp(ns, cc="NZ", neg=True)
+            xstate_if_gt(a, START, 0x0E); a.ld0(HSTART, 0); a.jmp(rj)
+            a.label(ns); a.movrr(0x40, 0x0E); a.movrr0(FEND, 0x40); a.ld0(HFEND, 1)
+            a.label(rj); a.cal("TOG"); step(nxt(1))
+        a.label(qb)
+        if pf:                                               # leaving the front: f = p, b = q
+            copy_fb(p, q)
+            a.cal("CUT"); a.movrr(0x40, 0x0E); a.movrr0(START, 0x40); a.ld0(HSTART, 1)
+            a.cal("FLIPA"); lxy(a, 0x0E, q, q + 1)
+            a.cal("TOG")
+            a.movrr(0x40, 0x0B); a.movrr(0x41, 0x0C); a.movrr0(q, 0x40); a.movrr0(q + 1, 0x41)   # q again
+        step(nxt(0))
+    a.label(end)
     e = L("se")
     a.movrr(0x40, HSTART); a.an(0x40, 0xFF); a.jmp(e, cc="NZ", neg=True)
     a.movrr(0x40, HFEND); a.an(0x40, 0xFF); a.jmp(e, cc="NZ", neg=True)
@@ -378,47 +389,108 @@ def emit_segs(a):
     a.label(e); a.rtn()
 
 
+def limb_lists():
+    """The limb pieces' toggles, precomputed (the limb never moves): L1[a] = chord 4v -> a, L2[a] = chord
+    a -> 4v + 4 (v = a >> 2; L2[4v] is the whole piece). Each list: a count, then [page, mask, column] a toggle.
+    Returns (pointer tables blob, lists blob)."""
+    def tl(a0, a1):
+        T = np.zeros((64, 96), bool); I.limb_seg(T, a0, a1)
+        rows, cols = np.nonzero(T)
+        return [(BM + r // 8, lcdmask(r % 8), c) for r, c in zip(rows, cols)]
+    lists = bytearray(); ptr = bytearray(1024)
+    cache = {}
+    for kind in (0, 1):
+        for a in range(256):
+            v4 = a & ~3
+            t = tl(v4, a) if kind == 0 else tl(a, v4 + 4)
+            key = tuple(t)
+            if key not in cache:
+                cache[key] = LLS + len(lists)
+                lists.append(len(t))
+                for e in t: lists += bytes(e)
+            adr = cache[key]
+            ptr[512 * kind + a] = adr & 255; ptr[512 * kind + 256 + a] = adr >> 8
+    return ptr, bytes(lists)
+
+
+LLP = 0x3000                   # pointer tables: L1 lo, L1 hi, L2 lo, L2 hi (a page each)
+LLS = 0x3400                   # the lists
+
+
+def run_list(a, src, kind):
+    """Apply list L1/L2[bank-0 src]: IY walks it, IZ addresses the bitmap ($3A = column, $7A = page, $7B = mask)."""
+    a.ldw(0, LLP + 512 * kind); a.ld_ro(0x40, src); a.ld(0x78, (LLP + 512 * kind + 256) >> 8); a.ld_ro(0x79, src)
+    a.movrr0(0x39, 0x40)
+    a.cal("RUNL")
+
+
 def emit_limb(a):
-    """LIMB: walk the 64 buckets of FL (imodel.render's last loop). bank-0 $12 = 4 v, $13 = cur, $14 = to,
-    $15 = v; bank-1 $50 = FL[v], $51 = count."""
+    """LIMB: walk the 64 buckets of FL (imodel.render's last loop), the pieces from the lists; a piece between
+    two ends in one bucket by TOG. bank-0 $12 = 4 v, $13 = cur, $14 = to, $15 = v, $16 = 1 while cur = 4 v;
+    bank-1 $50 = FL[v], $51 = count."""
+    a.label("RUNL")
+    e, lp = L("re"), L("rl")
+    a.ldm(0x52, 0x52, ireg=1); a.an(0x52, 0xFF); a.jmp(e, cc="NZ", neg=True)
+    a.label(lp)
+    a.ldm(0x7A, 0x7B, ireg=1); a.ldm(0x3A, 0x3A, ireg=1, bank1=False)
+    a.ld_io(0x1C, 2, 0); a.xorrr(0x7B, 0x1C); a.movrr0(0x1C, 0x7B); a.st_io(0x1C, 2, 0)
+    a.sb(0x52, 1); a.jmp(lp, cc="NZ")
+    a.label(e); a.rtn()
     a.label("SEGA")                                     # TOG from limb angle $13 to $14
     lxy(a, 0x13, 0x00, 0x01); lxy(a, 0x14, 0x03, 0x04); a.jmp("TOG")
     a.label("LIMB")
     a.ld0(0x12, 0); a.ld0(0x15, 0); a.ld(0x51, 64)
     lp, slow, nx = L("ll"), L("lsl"), L("lnx")
-    def to(j):                                          # $14 = 4 v + j
-        a.movrr(0x40, 0x12); a.movrr0(0x14, 0x40)
-        if j: a.ad(0x14, j)
     def if_state(skip): a.an(STATE, 1); a.jmp(skip, cc="NZ", neg=True)
     a.label(lp)
-    a.movrr(0x40, 0x12); a.movrr0(0x13, 0x40)           # cur = 4 v
     a.ldw(0, FL); a.ld_ro(0x50, 0x15)
     a.an(0x50, 0xFF); a.jmp(slow, cc="NZ")
-    if_state(nx); to(4); a.cal("SEGA"); a.jmp(nx)
+    if_state(nx); run_list(a, 0x12, 1); a.jmp(nx)
     a.label(slow)
+    a.movrr(0x40, 0x12); a.movrr0(0x13, 0x40); a.ld0(0x16, 1)    # cur = 4 v, at the start
     for j in range(4):
-        sk, ns = L("lj"), L("lns")
+        sk, ns, mid, pd = L("lj"), L("lns"), L("lmd"), L("lpd")
         a.bit_i(0x50, 1 << j); a.jmp(sk, cc="NZ")       # NZ: the bit is clear
-        to(j); if_state(ns); a.cal("SEGA")
-        a.label(ns); a.xr(STATE, 1); a.movrr(0x40, 0x14); a.movrr0(0x13, 0x40)
+        a.movrr(0x40, 0x12); a.movrr0(0x14, 0x40)
+        if j: a.ad(0x14, j)
+        if_state(ns)
+        a.movrr(0x40, 0x16); a.an(0x40, 0xFF); a.jmp(mid, cc="NZ", neg=True)
+        run_list(a, 0x14, 0); a.jmp(ns)                 # 4 v -> a
+        a.label(mid); a.cal("SEGA")                     # end -> end, in one bucket
+        a.label(ns); a.xr(STATE, 1); a.movrr(0x40, 0x14); a.movrr0(0x13, 0x40); a.ld0(0x16, 0)
         a.label(sk)
-    e = L("le")
-    if_state(nx); to(4); a.cal("SEGA")
+    if_state(nx); run_list(a, 0x13, 1)                  # cur -> 4 v + 4 (L2[4 v] when cur = 4 v)
     a.label(nx)
     a.ad(0x12, 4); a.ad(0x15, 1); a.sb(0x51, 1); a.jmp(lp, cc="NZ")
     a.rtn()
 
+C0, C1 = 3, 9                   # the 8-byte chunks that can hold toggles (columns 24..71); the rest stay 0
+
 
 def emit_finish(a):
+    """FINISH: per band, the XOR along the rows, 8 columns in registers, straight to the LCD; the chunks
+    outside the ring are sent as zeros."""
     a.label("FINISH")
     for b in range(8):
         if b % 4 == 0: DK.gfx_cmd(a, b // 4)
-        a.ldw(1, (BM + b) << 8); a.ld(0x47, 12); a.ld0(0x1D, 0x00)
+        a.ldm_fill(0x48, 0x4F, 0)
+        for _ in range(C0): a.stlem(0x48, 0x4F, DAT)
+        a.ldw(1, ((BM + b) << 8) + 8 * C0); a.ld(0x47, C1 - C0); a.ld0(0x1D, 0x00)
         g = L("lc"); a.label(g)
         a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.xorrr(0x48, 0x1D)
         for k in range(1, 8): a.movrr0(0x1D, 0x47 + k); a.xorrr(0x48 + k, 0x1D)
         a.movrr0(0x1D, 0x4F); a.stlem(0x48, 0x4F, DAT)
         a.sb(0x47, 1); a.jmp(g, cc="NZ")
+        a.ldm_fill(0x48, 0x4F, 0)
+        for _ in range(12 - C1): a.stlem(0x48, 0x4F, DAT)
+    a.rtn()
+
+
+def emit_clear(a):
+    """CLEAR: the whole bitmap to 0 (once: FRAME only rewrites chunks C0..C1)."""
+    a.label("CLEAR")
+    a.ldw(2, (BM << 8) - 1); a.ldm_fill(0x48, 0x4F, 0); a.ld(0x47, 0)
+    g = L("cl"); a.label(g); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp(g, cc="NZ")
     a.rtn()
 
 
@@ -429,7 +501,7 @@ def emit_frame(a):
     """FRAME: one picture into the bitmap (not shown): the frame's path entry at PPL:PPH."""
     a.label("FRAME")
     for b in range(8):                                  # the ring's toggles
-        a.ldw(1, TPL + 96 * b); a.ldw(2, ((BM + b) << 8) - 1); a.ld(0x47, 12)
+        a.ldw(1, TPL + 96 * b + 8 * C0); a.ldw(2, ((BM + b) << 8) + 8 * C0 - 1); a.ld(0x47, C1 - C0)
         g = L("tp"); a.label(g)
         a.ldm(0x48, 0x4F, ireg=1); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp(g, cc="NZ")
     a.ldw(2, FL - 1); a.ldm_fill(0x48, 0x4F, 0)
@@ -447,13 +519,13 @@ def emit_frame(a):
                 a.ld(0x78, KTP[sk] >> 8); a.ld_ro(0x40 + c, AX + c)
                 if sg < 0: a.cmp(0x40 + c)
             a.movrr0(0x14 + c, 0x40 + c)
-        if ck is None: a.ld(0x47, 1)
-        else: a.ld(0x47, 0); a.ld(0x78, KTP[ck] >> 8)
-        a.cal("PARA"); a.cal("SEGS")
+        if ck is None: a.ldw(2, UB)                     # the equator: U itself
+        else: a.ld(0x78, KTP[ck] >> 8); a.cal("PARA" if I.NPK[k] == 24 else "PARA12"); a.ldw(2, PB)
+        a.cal("SEGS" if I.NPK[k] == 24 else "SEGS12")
         post(a, k)
     for j in range(4):
         a.ldw(1, UB + 9 * j); a.ldm(0x29, 0x2B, ireg=1, bank1=False)
-        a.cal("MERI"); a.cal("SEGS")
+        a.cal("MERI"); a.ldw(2, PB); a.cal("SEGS")
         post(a, 7 + j)
     a.cal("LIMB")
     a.rtn()
@@ -462,7 +534,7 @@ def emit_frame(a):
 def post(a, k):
     """After circle k's segments: the all-front and none-front terms."""
     na, dn = L("pna"), L("pdn")
-    a.movrr(0x40, NFR); a.sb(0x40, 24); a.jmp(na, cc="NZ")
+    a.movrr(0x40, NFR); a.sb(0x40, I.NPK[k]); a.jmp(na, cc="NZ")
     if k < 7 and I.LATS[k][0] < 0: a.xr(STATE, 1)
     a.jmp(dn)
     a.label(na)
@@ -482,7 +554,7 @@ def post(a, k):
 
 def emit_subs(a):
     emit_uvec(a); emit_parallel(a); emit_meridian(a); emit_tog(a); emit_cut(a); emit_flipa(a)
-    emit_segs(a); emit_limb(a); emit_finish(a); emit_frame(a)
+    emit_segs(a); emit_limb(a); emit_finish(a); emit_clear(a); emit_frame(a)
 
 
 def set_path(a, f):
@@ -493,7 +565,7 @@ def set_path(a, f):
 def build_one(f, show=False):
     """A ROM drawing frame f once (A .. B), then halting."""
     a = Asm(CODE); a.pst("IE", 0)
-    set_path(a, f)
+    set_path(a, f); a.cal("CLEAR")
     a.label("A"); a.cal("FRAME")
     if show: a.cal("FINISH")
     a.label("B"); a.jmp("B")
@@ -503,10 +575,13 @@ def build_one(f, show=False):
 
 def build_loop():
     a = Asm(CODE); a.pst("IE", 0)
+    a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)                # the display on (freezonenative's start)
+    a.cal("CLEAR")
     a.label("A")
     a.label("top"); set_path(a, 0); a.ld0(FRM, 0)
     a.label("fr")
     a.cal("FRAME"); a.cal("FINISH")
+    a.label("SHOT")
     a.movrr0(0x39, PPL); a.movrr(0x79, PPH); a.adw(1, 9); a.movrr(PPL, 0x39); a.movrr0(PPH, 0x79)
     a.ad(FRM, 1); a.movrr(0x40, FRM); a.sb(0x40, I.NF); a.jmp("fr", cc="NZ")
     a.label("B")
@@ -516,8 +591,27 @@ def build_loop():
 
 
 def rom(a, name):
+    spec = os.environ.get("NMOPT", "all")              # tools/nmopt.py; NMOPT=off skips it
+    if spec not in ("off", "0", "none", ""):
+        import nmopt
+        ps = nmopt.PASSES if spec == "all" else tuple(p for p in spec.split(",") if p)
+        a.nmopt_stats = nmopt.optimize([a], a.labels["UVEC"], passes=ps)
     b = a.assemble()
+    assert CODE + len(b) <= LLP, f"code {len(b)} bytes"
     return N.make_rom([(CODE, b)] + tables(), name), len(b)
+
+
+def save_gif(frames, cycles, path, hz=910_000):
+    """LCD frames (True = dark) at the emulator's own pace: each frame's delay from the cycle counts."""
+    from PIL import Image
+    ims = [Image.fromarray(np.where(f, 40, 200).astype(np.uint8)).resize((96 * 4, 64 * 4), Image.NEAREST) for f in frames]
+    t = [round((c - cycles[0]) * 100 / hz) for c in cycles] + [round((2 * cycles[-1] - cycles[-2] - cycles[0]) * 100 / hz)]
+    ims[0].save(path, save_all=True, append_images=ims[1:], duration=[10 * (b - a) for a, b in zip(t, t[1:])], loop=0)
+
+
+def M2ring():
+    import model2 as M2
+    return M2.ring_template()
 
 
 def model_bitmap(f):
@@ -539,6 +633,29 @@ def test(frames):
     return bad
 
 
+def record(dst, labels, ms):
+    """Run the loop ROM for ms emulated ms, one picture each time a frame is shown (BENCH_SHOT): [(cycle, img)]."""
+    import subprocess, tempfile, glob, re
+    d = tempfile.mkdtemp()
+    env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}", BENCH_SHOT=f"{labels['SHOT']:04X}")
+    sc = os.path.join(d, "s.txt")
+    open(sc, "w").write(f"wait 2500\npress AC\nscale 1\nrecord {d}\nwait {ms}\nrecord off\n")
+    out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
+    cyc = [int(l.split()[2]) for l in out.splitlines() if l.startswith("SHOT ")]
+    frames = []
+    for i, c in enumerate(cyc):
+        p = os.path.join(d, f"frame{i:05d}.pgm")
+        if os.path.exists(p): frames.append((c, read_pgm(p)))
+    return frames
+
+
+def read_pgm(path):
+    b = open(path, "rb").read()
+    parts = b.split(maxsplit=4)
+    w, h = int(parts[1]), int(parts[2])
+    return np.frombuffer(parts[4][-w * h:], np.uint8).reshape(h, w)
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "test"
     if cmd == "test":
@@ -546,3 +663,13 @@ if __name__ == "__main__":
         test(fs)
     elif cmd == "rom":
         dst, n = rom(build_loop(), "rom-boing"); print(dst, n, "bytes of code")
+    elif cmd == "rec":
+        a = build_loop(); dst, n = rom(a, "rom-boing")
+        fr = record(dst, a.labels, int(sys.argv[2]) if len(sys.argv) > 2 else 3000)
+        cyc = np.diff([c for c, _ in fr])
+        print(len(fr), "frames; cycles a frame", cyc.min() if len(cyc) else None, int(cyc.mean()) if len(cyc) else None, cyc.max() if len(cyc) else None)
+        W = [I.picture(model_bitmap(f)) for f in range(I.NF)]
+        f0 = int(np.argmin([((fr[0][1] < 128) != w).sum() for w in W]))      # the loop was running before the recording
+        ok = sum(bool(((img < 128) == W[(f0 + i) % I.NF]).all()) for i, (c, img) in enumerate(fr))
+        print(ok, "of", len(fr), f"shown frames match the model exactly (from frame {f0})")
+        save_gif([img < 128 for _, img in fr], [c for c, _ in fr], os.path.join(HERE, "boing-native.gif"))

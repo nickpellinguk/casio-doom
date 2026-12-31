@@ -27,6 +27,7 @@ import numpy as np
 W, H = 96, 64
 RQ = 88                                    # radius, quarter pixels
 NP = 24
+NPK = [12, 24, 24, 24, 24, 24, 12] + [24] * 4       # points a circle: the small parallels (67.5) take every other U
 NF = 96
 LIMBSTEP = 4
 
@@ -129,7 +130,8 @@ def circle_points(Ab, U, k):
     if k < 7:
         sg, sk, ck = LATS[k]
         sa = [sg * lmul(sk, c) if sg else 0 for c in Ab]
-        return [tuple(sa[c] + lmul(ck, U[i][c]) for c in range(3)) for i in range(NP)]
+        st = NP // NPK[k]
+        return [tuple(sa[c] + lmul(ck, U[st * i][c]) for c in range(3)) for i in range(NPK[k])]
     u = U[3 * (k - 7)]
     half = [tuple(cmul(i, u[c]) - smul(i, Ab[c]) for c in range(3)) for i in range(12)]
     return half + [tuple(-v for v in p) for p in half]
@@ -163,8 +165,9 @@ def render(f, T=None):
             else:
                 state ^= int(U[3 * (k - 7) + 6][2] > 0)       # a meridian on the limb: its normal toward us
         start, first_end = None, None
-        for i in range(NP):
-            p, q = pts[i], pts[(i + 1) % NP]
+        n = len(pts)
+        for i in range(n):
+            p, q = pts[i], pts[(i + 1) % n]
             fp, fq = p[2] > 0, q[2] > 0
             if not fp and not fq: continue
             if fp != fq:
