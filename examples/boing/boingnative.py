@@ -216,8 +216,9 @@ def emit_meridian(a):
         for c in range(3): cmul_to(a, 0x50 + c, u + c, i)
         for c in range(3): a.subrr(0x50 + c, 0x14 + c)
         a.stm(0x50, 0x52, ireg=2)                            # IZ -> PB + 3 i + 2
-        for c in range(3):
-            a.cmp(0x50 + c); a.movrr0(0x1C, 0x50 + c); a.st_io(0x1C, 2, 34 + c)
+        for c in range(3): a.cmp(0x50 + c)
+        for c in range(3): a.movrr0(0x10 + c, 0x50 + c)      # (one array move after nmopt)
+        a.stm_io(0x10, 0x12, 2, 34)                          # -P[i] at PB + 3 (i + 12)
     a.ldw(2, PB + 71); a.jmp("CLOSE")
 
 
@@ -427,9 +428,11 @@ def limb_lists():
                 for e in t: lists += bytes(e)
             adr = cache[key]
             ptr[512 * kind + a] = adr & 255; ptr[512 * kind + 256 + a] = adr >> 8
-    ring = rel(I.ring_toggles())
-    adr = LLS + len(lists); lists.append(len(ring))
-    for e in ring: lists += bytes(e)
+    # the ring: two toggles in each of its rows: [2 first row, rows], then [left, right] columns a row
+    T = I.ring_toggles(); rows = [r for r in range(64) if T[r].any()]
+    assert all(T[r].sum() == 2 for r in rows) and rows == list(range(rows[0], rows[-1] + 1))
+    adr = LLS + len(lists); lists += bytes([2 * rows[0], len(rows)])
+    for r in rows: lists += bytes(int(c) for c in np.nonzero(T[r])[0])
     return ptr, bytes(lists), adr
 
 
@@ -512,6 +515,22 @@ def pos_bytes():
     return bytes(out)
 
 
+def emit_ring(a):
+    """RING: the ring's two toggles a row, moved; I0 steps through RMP a row at a time."""
+    a.label("RING")
+    a.ldw(1, RINGL); a.ldm(0x53, 0x54, ireg=1)                              # 2 first row, rows
+    a.addrr(0x53, DY2); a.movrr0(0x38, 0x53); a.ld(0x78, RMP >> 8)
+    lp = L("rg")
+    a.label(lp)
+    a.ldm(0x7A, 0x7B, ireg=0); a.movrr0(0x1B, 0x7B)                         # page, mask (kept in $1B)
+    a.ldm(0x55, 0x56, ireg=1); a.addrr(0x55, DXC); a.addrr(0x56, DXC)
+    for c in (0x55, 0x56):
+        a.movrr0(0x3A, c); a.ld_io(0x1C, 2, 0); a.movrr(0x57, 0x1B); a.xorrr(0x57, 0x1C)
+        a.movrr0(0x1C, 0x57); a.st_io(0x1C, 2, 0)
+    a.sb(0x54, 1); a.jmp(lp, cc="NZ")
+    a.rtn()
+
+
 def emit_finish(a):
     """FINISH: per band, zeros for the chunks left of the ball; NCH chunks XORed along the rows, 8 columns in
     registers, straight to the LCD, each cleared behind it; zeros for the rest."""
@@ -553,7 +572,7 @@ def emit_frame(a):
     a.label("FRAME")
     a.movrr0(0x39, PQL); a.movrr(0x79, PQH)             # the position
     a.ldm(DXC, DY2, ireg=1, bank1=False); a.ldm(C08, CA, ireg=1)
-    a.ldw(1, RINGL); a.cal("RUNL")                      # the ring's toggles (FINISH left the bitmap clear)
+    a.cal("RING")                                       # the ring's toggles (FINISH left the bitmap clear)
     a.ldw(2, FL - 1); a.ldm_fill(0x48, 0x4F, 0)
     for _ in range(8): a.stm(0x48, 0x4F, ireg=2)
     a.movrr0(0x39, PPL); a.movrr(0x79, PPH)
@@ -604,7 +623,7 @@ def post(a, k):
 
 def emit_subs(a):
     emit_uvec(a); emit_parallel(a); emit_meridian(a); emit_tog(a); emit_cut(a); emit_flipa(a)
-    emit_segs(a); emit_limb(a); emit_finish(a); emit_clear(a); emit_frame(a)
+    emit_segs(a); emit_limb(a); emit_ring(a); emit_finish(a); emit_clear(a); emit_frame(a)
 
 
 def set_path(a, f):

@@ -27,7 +27,9 @@ import numpy as np
 W, H = 96, 64
 RQ = int(os.environ.get("BOING_RQ", 88))     # radius, quarter pixels (88: the centred demo; the bounce sets less)
 NP = 24
-NPK = [12, 24, 24, 24, 24, 24, 12] + [24] * 4       # points a circle: the small parallels (67.5) take every other U
+NPK = ([12, 24, 24, 24, 24, 24, 12] if RQ > 80 else [12, 12, 24, 24, 24, 12, 12]) + [24] * 4
+# points a circle: the small parallels take every other U (67.5; and 45 when the ball is small enough that their
+# chords still fit the 32-entry tables)
 NF = 96
 LIMBSTEP = 4
 
@@ -142,6 +144,7 @@ def circle_points(Ab, U, k):
 
 def cut(f_, b_):
     """The limb angle where segment front f_ -> back b_ crosses Z = 0."""
+    assert f_[2] - b_[2] < 32 and abs(b_[0] - f_[0]) < 32 and abs(b_[1] - f_[1]) < 32, "past the tables"
     fr = FT[f_[2]][f_[2] - b_[2]]
     mx = f_[0] + MT[fr][(b_[0] - f_[0]) & 63]
     my = f_[1] + MT[fr][(b_[1] - f_[1]) & 63]

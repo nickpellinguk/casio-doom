@@ -284,7 +284,7 @@ to the right, bouncing; when it reaches the wall ahead, at whatever height, that
 its velocity resets: it rebounds straight off the new floor and falls all the way back to it before
 bouncing on, up the right edge, along the top to the left, then down the left edge. Each leg's speed is chosen
 so the ball meets the wall ahead at the same point of a bounce, so the loop closes. The fill only works on the
-8-column chunks the ball covers, and clears them as it goes. About 3.8 frames a second.
+8-column chunks the ball covers, and clears them as it goes. About 4.1 frames a second.
 
 [**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-boing-bounce&title=Boing%20bounce)
 
