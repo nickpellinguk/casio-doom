@@ -390,11 +390,11 @@ def _ent_ir0(a, r, base, n):
 
 def _lh_ir0(a, idx_b1, off=0):
     """I0 = LH + 4 idx + off: LH is page-aligned and holds at most 16 heights (LH + 4 n <= VCACHE), so one page.
-    Uses $56."""
+    idx (bank 1) is shifted in place."""
     assert LH & 0xFF == 0 and VCACHE - LH <= 0x100
-    b1(a, 0x56, idx_b1); a.shl(0x56, 2)
-    if off: a.sb(0x56, (256 - off) & 0xFF)
-    a.movrr0(0x38, 0x56); a.ld(0x78, LH >> 8)
+    a.biu(idx_b1); a.biu(idx_b1)                               # (in place: every caller's index is a fresh copy)
+    if off: a.sb(idx_b1, (256 - off) & 0xFF)
+    a.movrr0(0x38, idx_b1); a.ld(0x78, LH >> 8)
 
 
 def _shift_left_4_b0(a, lo, hi):
