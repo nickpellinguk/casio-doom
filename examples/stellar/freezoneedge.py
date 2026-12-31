@@ -30,7 +30,7 @@ W, H, NEAR = FI.W, FI.H, FI.NEAR
 
 
 class Line:
-    __slots__ = ("X0", "X1", "Y0", "Y1", "k")
+    __slots__ = ("X0", "X1", "Y0", "Y1", "k", "side", "level")
 
     def __init__(self, X0, X1, Y0, Y1):
         self.X0, self.X1, self.Y0, self.Y1 = X0, X1, Y0, Y1
@@ -43,7 +43,9 @@ class Line:
         return (self.X0 + (yv - self.Y0) / self.k - 8) / 16
 
 
-def const(v): return Line(0, 1, v, v)
+def const(v):
+    L = Line(0, 1, v, v); L.side, L.level = None, True                # (trace: no side; level)
+    return L
 
 
 def row(L, c): return min(max(math.floor((L.y(c) + 8) / 16), 0), H)
@@ -142,7 +144,9 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
         if X0 > X1: X0, X1, Y0, Y1 = X1, X0, Y1, Y0
         k_lo = max(0, (X0 - 8 + 15) // 16); k_hi = min(W - 1, (X1 - 8 - 1) // 16)
         if X1 <= X0 or k_hi < k_lo: return None
-        return far, run, k_lo, k_hi, [Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]   # yf, yc, ybf, ybc
+        ls = [Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]   # yf, yc, ybf, ybc
+        for i, L in enumerate(ls): L.side, L.level = g, h0[i] == h1[i]   # (trace: its side; level or not)
+        return far, run, k_lo, k_hi, ls
 
     def corner(k, T0, B0, T1, B1):                            # a line in column k over the rows both walls cover:
         lo_ = max(row(T0, k - 1), row(T1, k)); hi_ = min(row(B0, k - 1), row(B1, k))   # (T0, B0 the left wall's)
@@ -166,12 +170,15 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
             far, run, kl, kh, (Lf, Lc, Lbf, Lbc) = pr
             fr.n("sides")
             child = []
-            for lo, hi, T, B in win:
-                lo, hi = max(lo, kl), min(hi, kh)
+            for slo, shi, T, B in win:
+                lo, hi = max(slo, kl), min(shi, kh)
                 if lo > hi: continue
                 fr.n("stretches")
+                trace = getattr(fr, "trace", None)            # (freezonelog.py: what each stretch evaluates)
                 if far == 0xFF:                               # a wall: [max(T, yc), min(B, yf))
-                    for a_, b_ in pieces(lo, hi, [T, B, Lf, Lc], fr):
+                    ps = pieces(lo, hi, [T, B, Lf, Lc], fr)
+                    if trace is not None: trace.append((lo, hi, slo, shi, kl, kh, (T, B), (Lf, Lc), ps))
+                    for a_, b_ in ps:
                         m = (a_ + b_) / 2; t, bt = amax([T, Lc], m), amin([B, Lf], m)
                         fr.n("pieces")
                         if bt.y(m) > t.y(m): fr.face(a_, b_, t, bt)
@@ -179,7 +186,9 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
                     continue
                 same = Lbc is Lc
                 ls = [T, B, Lf, Lc, Lbf, Lbc, MID]
-                for a_, b_ in pieces(lo, hi, ls, fr):
+                ps = pieces(lo, hi, ls, fr)
+                if trace is not None: trace.append((lo, hi, slo, shi, kl, kh, (T, B), (Lf, Lc, Lbf, Lbc), ps))
+                for a_, b_ in ps:
                     m = (a_ + b_) / 2; fr.n("pieces")
                     t, bt, yf, yc, ybf, ybc = (L.y(m) for L in (T, B, Lf, Lc, Lbf, Lbc))
                     if ybc > yc and "lintel" in parts:        # the lintel
