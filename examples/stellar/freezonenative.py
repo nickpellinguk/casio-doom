@@ -839,7 +839,7 @@ def emit_creases(a, b, c):
     foot only if the far ceiling is below the eye, the step's top only if the far floor is above it (a level line
     keeps its side of the screen's middle). CREASES (b): those whose line, at the piece's middle, is within the
     window's (T <= v < B) dotted over PCA .. PCB. CRDOT (c): line bank-1 $5C from PV to PW, stepped in 16.8, a pixel
-    (two BT toggles) on each even column. SUMV (b): b0 $24:$25 = PV[$5D] + PW[$5D]."""
+    (two BT toggles) on each even column."""
     a.label("CRLIST")
     lp, nx, ok = L("cll"), L("cln"), L("clo")
     a.ld(0x48, 0); ld8(a, 0x49, SP_CB); a.ldw(1, CRT); a.ldw(2, CRS - 1)
@@ -855,16 +855,21 @@ def emit_creases(a, b, c):
     a.label(nx); a.an(0x49, 0xFF); a.jmp(lp, cc="NZ")
     st8(a, 0x48, CRN); a.rtn()
 
-    b.label("SUMV")
-    _ldv(b, PV, 0x5D, 0x24); _ldv(b, PW, 0x5D, 0x26); add16(b, 0x24, 0x26); b.rtn()
-    b.label("CREASES")
-    lp, nx = L("crl"), L("crn")
+    def vsum(a, l, dst):                                       # bank-1 dst (low 3 bits 4) = PV[l] + PW[l] (l: a bank-1
+        if isinstance(l, tuple): a.ld0(0x14, 2 * l[0])         # register, or (a line,)). Uses I0, $4C, $4D, $56, b0 $0C,
+        else: b1(a, 0x56, l); a.biu(0x56); a.movrr0(0x14, 0x56)    # $0D, $14
+        a.ldw(0, PV); a.ldm_ro(dst, 0x14, 2); a.ldw(0, PW); a.ldm_ro(0x4C, 0x14, 2)
+        a.movrr0(0x0C, 0x4C); a.movrr0(0x0D, 0x4D); a.addm(dst, 0x0C, 2)
+    b.label("CREASES")                                         # (sums of the two ends: twice the middle; signed, compared
+    lp, nx = L("crl"), L("crn")                                # unsigned with their tops flipped)
+    for ln, d in ((0, 0x2C), (1, 0x24)):                       # T's, B's: b0 $2C:$2D, $24:$25 (kept over CRDOT)
+        vsum(b, (ln,), 0x54); b.xr(0x55, 0x80); b.movrr0(d, 0x54); b.movrr0(d + 1, 0x55)
     b.ld(0x48, 0); st8(b, 0x48, CRK)
     b.label(lp)
     ld8(b, 0x56, CRK); b.movrr0(0x06, 0x56); b.ldw(0, CRS); b.ld_ro(0x5C, 0x06, ireg=0)
-    for w, cc, neg in ((0, "C", False), (1, "C", True)):      # v < T, v >= B: not this piece
-        b1(b, 0x5D, 0x5C); b.cal("SUMV"); mov16(b, 0x20, 0x24)
-        b.ld(0x5D, w); b.cal("SUMV"); mov16(b, 0x22, 0x24); b.cal("SCMP"); b.jmp(nx, cc=cc, neg=neg)
+    vsum(b, 0x5C, 0x54); b.xr(0x55, 0x80)
+    b.tsbm(0x54, 0x2C, 2); b.jmp(nx, cc="C")                   # v < T, v >= B: not this piece
+    b.tsbm(0x54, 0x24, 2); b.jmp(nx, cc="C", neg=True)
     b.cal("CRDOT")
     b.label(nx)
     ld8(b, 0x56, CRK); b.sb(0x56, 0xFF); st8(b, 0x56, CRK)
@@ -1251,7 +1256,7 @@ def emit_finish(a):
 
 
 def emit_corner_geo(a):
-    """WCORN (PIECE's tail, a wall's piece: PCA, PCB, RUNV, ROWS): a corner line where it meets a wall piece drawn
+    """WCORN (PIECE's tail, a wall's piece: PCA, PCB, RUNV, REC[0]'s rows): a corner line where it meets a wall piece drawn
     already (another run) at either end: two toggle runs (RTR) over the rows both cover; then it among the pieces
     drawn (WE, WS). (freezoneedge.py's.)"""
     def at(c, t):                                              # I0 = table t's byte for column c (bank-1)
@@ -1259,17 +1264,19 @@ def emit_corner_geo(a):
     def get(c, t, r): at(c, t); a.ld_io(0x1C, 0, 0); a.movrr(r, 0x1C)
     def put(c, t, r): at(c, t); a.movrr0(0x1C, r); a.st_io(0x1C, 0, 0)
     a.label("WCORN")
-    ld8(a, 0x40, PCA); ld8(a, 0x41, PCB); ld8(a, 0x42, RUNV); a.ldw(0, ROWS); a.ldm(0x44, 0x47, ireg=0, bank1=True)
-    reg = L("wcr")                                             # $42: its run ($FF: none); $44, $45: rows at PCA; $46, $47 at PCB
+    ld8(a, 0x40, PCA); ld8(a, 0x41, PCB); ld8(a, 0x42, RUNV)
+    a.ldw(0, REC[0] + 6); a.ldm(0x44, 0x45, ireg=0, bank1=True); a.ldw(0, REC[0] + 14); a.ldm(0x46, 0x47, ireg=0, bank1=True)
+    reg = L("wcr")                                             # $42: its run ($FF: none); its top's rows $44, $45 (at PCA,
+                                                               # PCB), its bottom's $46, $47
     b1(a, 0x56, 0x42); a.xr(0x56, 0xFF); a.jmp(reg, cc="NZ", neg=True)
     for side in ("left", "right"):
         nx = L("wcn")
         if side == "left":                                     # a piece ending at PCA - 1: a line at PCA
             b1(a, 0x48, 0x40); a.an(0x48, 0xFF); a.jmp(nx, cc="NZ", neg=True); a.sb(0x48, 1)
-            tr, tt, tb, k, mine = WE_R, WE_T, WE_B, 0x40, (0x44, 0x45)
+            tr, tt, tb, k, mine = WE_R, WE_T, WE_B, 0x40, (0x44, 0x46)
         else:                                                  # one starting at PCB + 1: a line at PCB + 1
             b1(a, 0x48, 0x41); a.sb(0x48, 0xFF)
-            tr, tt, tb, k, mine = WS_R, WS_T, WS_B, 0x48, (0x46, 0x47)
+            tr, tt, tb, k, mine = WS_R, WS_T, WS_B, 0x48, (0x45, 0x47)
         get(0x48, tr, 0x49); b1(a, 0x56, 0x49); a.xr(0x56, 0xFF); a.jmp(nx, cc="NZ", neg=True)   # none
         b1(a, 0x56, 0x49); a.movrr0(0x1C, 0x42); a.subrr(0x56, 0x1C); a.jmp(nx, cc="NZ", neg=True)   # the same run
         get(0x48, tt, 0x5A); get(0x48, tb, 0x5B)               # its rows there; the rows both cover
@@ -1282,8 +1289,8 @@ def emit_corner_geo(a):
         a.ldw(0, WCS); a.ldm(0x40, 0x47, ireg=0, bank1=True)
         a.label(nx)
     a.label(reg)                                               # it, among the pieces drawn: ending at PCB, from PCA
-    put(0x41, WE_R, 0x42); put(0x41, WE_T, 0x46); put(0x41, WE_B, 0x47)
-    put(0x40, WS_R, 0x42); put(0x40, WS_T, 0x44); put(0x40, WS_B, 0x45)
+    put(0x41, WE_R, 0x42); put(0x41, WE_T, 0x45); put(0x41, WE_B, 0x47)
+    put(0x40, WS_R, 0x42); put(0x40, WS_T, 0x44); put(0x40, WS_B, 0x46)
     a.rtn()
 
 
@@ -1337,6 +1344,8 @@ LDESC, WSPAN = 9, 21                    # (a span: lo, hi, the top line's descri
 OWN = 0x40D0                            # 4 descriptors: the side's yf, yc, ybf, ybc (to $40F4)
 SRCP = 0x4020                           # 7 × 2: the stretch's lines (descriptor addresses): T, B, yf, yc, ybf, ybc
 VA, VB, PV = 0x4030, 0x4040, 0x4050     # 7 × 2: the lines' values at the stretch's first, last column, the piece's first
+REC = (0x4148, 0x4158, 0x4168)          # per face (child / wall, lintel, step) its record, as EDGE2 reads its edges: the top's
+                                        # (a, b, va (2), vb (2), ra, rb), then the bottom's (PIECE0 writes, FACE2, WCORN, CHADD read)
 DA = 0x4142                             # 3 bytes: per face (child / wall, lintel, step) its code: bit 0 the top its
                                         # second line, 1 the bottom its second, 2 drawn (PIECE)
 SFLG = 0x409D                           # drawn (open)
@@ -1345,9 +1354,7 @@ SLO, SHI, PCA, PCB = 0x4070, 0x4071, 0x4072, 0x4073
 SPCUR, SPCNT, SMODE, NLN = 0x4074, 0x4076, 0x4077, 0x4078   # next window span, spans left, mode, lines (4, 6)
 LDX, LT, TZ, OCNT = 0x40C0, 0x40C2, 0x40C6, 0x40C7     # OWNL: log dX, log t (at k_lo, k_hi), t = 0, the count
 RUNV = 0x4082                           # 2 bytes: the wall's run
-FV = 0x4084                             # FACE2: its two edges as EDGE2 reads them (a, b, va (2), vb (2), ra, rb): the top, the bottom
 CHW = 0x4094                            # 2 bytes: the child window (MKWIN2)
-ROWS = 0x4096                           # 4 bytes: the face's rows: top at a, bottom at a, top at b, bottom at b
 SPNX = 0x409C                           # the next piece's first column
 PW, PS = 0x40A0, 0x40B0                 # 7 × 2: the lines' values at the piece's last column; their mean (half each)
 CHN, CHS = 0x530F, 0x5310               # the child's spans: count, then lo, hi, top, bottom descriptor addresses, the
@@ -1415,17 +1422,6 @@ def emit_edges(a, b, c, d):
     a.ld(0x5D, 0); a.movrr(0x52, 0x20); a.movrr(0x53, 0x21); a.subm(0x52, 0x22, 2); b1(a, 0x50, 0x52); b1(a, 0x51, 0x53); a.rtn()
     a.label(ng)
     a.ld(0x5D, 1); a.movrr(0x50, 0x22); a.movrr(0x51, 0x23); a.subm(0x50, 0x20, 2); a.rtn()
-    # --- ROWOF: bank-1 $5E = the row of y = b0 $20:$21 (quarter pixels): (y + 2) >> 2, within 0..64.
-    #     Uses $50, $51 (aligned with $20:$21: one array move).
-    a.label("ROWOF")
-    sk, ng, sm = L("rwk"), L("rwn"), L("rws")
-    a.movrr(0x50, 0x20); a.movrr(0x51, 0x21)
-    a.sb(0x50, 0xFE); a.jmp(sk, cc="C"); a.sb(0x51, 0xFF); a.label(sk)      # + 2
-    a.bit_i(0x51, 0x80); a.jmp(ng, cc="NZ", neg=True)
-    a.an(0x51, 0xFF); a.jmp(sm, cc="NZ", neg=True)
-    a.ld(0x5E, FI.H); a.rtn()
-    a.label(ng); a.ld(0x5E, 0); a.rtn()
-    a.label(sm); b1(a, 0x5E, 0x50); a.shr(0x5E, 2); a.rtn()
     # --- EVALX: bank-1 $48:$49 = the line (descriptor in bank-1 $47, $48..$4F: c_a, v_a, Ls, flags, c_b, v_b) at
     #     column c_a + bank-1 $56 (not c_a, not c_b, the line not flat): v_a +- EXP(Ls + log2 k). (v_a and the
     #     result share $48:$49, EXP's $00:$01 aligned with them; Ls at $4A:$4B, aligned with EXP's $02:$03.)
@@ -1583,28 +1579,42 @@ def emit_edges(a, b, c, d):
     ld8(a, 0x5E, PCB)                                                      # (past PCB: PCB)
     a.label(sk); a.rtn()
 
-    # --- FVSET: FV = PCA, PCB, the values of lines bank-1 $66 (top), $67 (bottom) at both ends; ROWS = their rows
-    a.label("FVSET")
-    ld8(a, 0x48, PCA); ld8(a, 0x49, PCB); a.ldw(0, FV - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)
-    a.adw(0, 6); a.stm(0x48, 0x49, ireg=0, bank1=True)
-    for sel, rec, k in ((0x66, FV, 0), (0x67, FV + 8, 1)):   # (ROWS: top, bottom at a; at b)
-        _ldv(a, PV, sel, 0x20); _st16(a, 0x20, rec + 2); a.cal("ROWOF"); st8(a, 0x5E, ROWS + k); st8(a, 0x5E, rec + 6)
-        _ldv(a, PW, sel, 0x20); _st16(a, 0x20, rec + 4); a.cal("ROWOF"); st8(a, 0x5E, ROWS + 2 + k); st8(a, 0x5E, rec + 7)
+    # --- EREC: line bank-1 $6F's edge over PCA .. PCB → its record at I2 + 1 (I2 then past it): a, b, its values
+    #     there (PV, PW), their rows ((v + 2) >> 2, within 0 .. H). Uses I0, $48..$4D, $56, $1D, b0 $1A, $24.
+    a.label("EREC")
+    b1(a, 0x56, 0x6F); a.biu(0x56); a.movrr0(0x1A, 0x56); a.movrr0(0x24, 0x56)
+    ld8(a, 0x48, PCA); ld8(a, 0x49, PCB)
+    a.ldw(0, PV); a.ldm_ro(0x4A, 0x1A, 2, ireg=0); a.ldw(0, PW); a.ldm_ro(0x4C, 0x24, 2, ireg=0)
+    a.stm(0x48, 0x4D, ireg=2, bank1=True)                     # a, b, va, vb
+    for lo in (0x4A, 0x4C):                                    # the rows, in place
+        ng, big, dn = L("erg"), L("erb"), L("erd")
+        a.adm_i(lo, lo + 1, 2)
+        a.bit_i(lo + 1, 0x80); a.jmp(ng, cc="NZ", neg=True)
+        a.an(lo + 1, 0xFF); a.jmp(big, cc="NZ")
+        a.shr(lo, 2); a.jmp(dn)
+        a.label(ng); a.ld(lo, 0); a.jmp(dn)
+        a.label(big); a.ld(lo, FI.H)
+        a.label(dn)
+    b1(a, 0x4B, 0x4C); a.stm(0x4A, 0x4B, ireg=2, bank1=True)  # ra, rb
     a.rtn()
 
-    # --- FACE2: the face FV (rows ROWS): runs at a and past b, the two lines as edges
-    a.label("FACE2")
-    ld8(a, 0x74, FV); ld8(a, 0x5A, ROWS); ld8(a, 0x5B, ROWS + 1); a.cal("RTR")
-    for e in (FV, FV + 8):
-        a.ldw(0, e); a.cal("EDGE2")
-    ld8(a, 0x74, FV + 1); a.sb(0x74, 0xFF); b1(a, 0x56, 0x74); a.sb(0x56, FI.W); a.jmp("RT_x", cc="C", neg=True)
-    ld8(a, 0x5A, ROWS + 2); ld8(a, 0x5B, ROWS + 3); a.jmp("RTR")
+    # --- FACE2_k: face k's record REC[k]: runs at a and past b (the rows at each), its two lines as edges
+    for k, rec in enumerate(REC):
+        a.label(f"FACE2_{k}")
+        a.ldw(0, rec); a.ldm(0x74, 0x74, ireg=0, bank1=True)
+        a.ldw(0, rec + 6); a.ldm(0x5A, 0x5A, ireg=0, bank1=True); a.ldw(0, rec + 14); a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+        a.cal("RTR")
+        a.ldw(0, rec); a.cal("EDGE2"); a.ldw(0, rec + 8); a.cal("EDGE2")
+        a.ldw(0, rec + 1); a.ldm(0x74, 0x74, ireg=0, bank1=True)
+        a.sb(0x74, 0xFF); b1(a, 0x56, 0x74); a.sb(0x56, FI.W); a.jmp("RT_x", cc="C", neg=True)
+        a.ldw(0, rec + 7); a.ldm(0x5A, 0x5A, ireg=0, bank1=True); a.ldw(0, rec + 15); a.ldm(0x5B, 0x5B, ireg=0, bank1=True)
+        a.jmp("RTR")
 
     # --- EDGE2: the line at I0 (a, b, va, vb, their rows ra, rb) as an edge over columns a + 1 .. b: the row boundaries it crosses, each a
     #     toggle of the row before it at the first column past the crossing; rows sharing a column, one RTR
     a = b
     a.label("EDGE2")
-    a.ldm(0x40, 0x47, ireg=0, bank1=True)                      # a, b, va, vb, ra, rb (FVSET's rows)
+    a.ldm(0x40, 0x47, ireg=0, bank1=True)                      # a, b, va, vb, ra, rb (EREC's)
     a.movrr0(0x1C, 0x46); b1(a, 0x56, 0x47); a.subrr(0x56, 0x1C); a.jmp("E2_x", cc="NZ", neg=True)
     fl = L("e2f"); a.jmp(fl, cc="C"); a.ld(0x54, 0); a.jmp("E2_u")
     a.label(fl); a.ld(0x54, 1)                                             # $54: rows fall
@@ -1679,18 +1689,21 @@ def emit_edges(a, b, c, d):
     op, cut, same = L("pso"), L("psc"), L("pcq")
     def lt(x, y, yes):                                         # pair x < pair y (bank-1) → yes
         t = 0x20 | (x & 7); a.movrr0(t, y); a.movrr0(t + 1, y + 1); a.tsbm(x, t, 2); a.jmp(yes, cc="C")
-    def code(base, f, reg):                                    # reg = face f's code from the values at base
-        (t0, t1), (u0, u1), _ = FACES[f]; k1, k2, k3 = L("pk1"), L("pk2"), L("pk3")
+    def code(base, f, reg):                                    # reg = face f's code from the values at base: the top
+        (t0, t1), (u0, u1), _ = FACES[f]                       # the larger, the bottom the smaller, then in each branch
+        T, U = (base + 2 * t0, base + 2 * t1), (base + 2 * u0, base + 2 * u1)   # drawn: the two chosen, compared
+        def rest(top):
+            k2, d2 = L("pk2"), L("pk2")
+            lt(U[1], U[0], k2); drawn(top, U[0]); a.jmp(d2)
+            a.label(k2); a.xr(reg, 2); drawn(top, U[1])
+            a.label(d2)
+        def drawn(top, bot):
+            k3 = L("pk3"); lt(top, bot, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")
+        k1, d1 = L("pk1"), L("pk1")
         a.ld(reg, 0)
-        b1(a, 0x5E, base + 2 * t0); b1(a, 0x5F, base + 2 * t0 + 1)
-        lt(base + 2 * t0, base + 2 * t1, k1); a.jmp(k1 + "x")                       # top: the larger
-        a.label(k1); a.xr(reg, 1); b1(a, 0x5E, base + 2 * t1); b1(a, 0x5F, base + 2 * t1 + 1)
-        a.label(k1 + "x")
-        b1(a, 0x66, base + 2 * u0); b1(a, 0x67, base + 2 * u0 + 1)
-        lt(base + 2 * u1, base + 2 * u0, k2); a.jmp(k2 + "x")                       # bottom: the smaller
-        a.label(k2); a.xr(reg, 2); b1(a, 0x66, base + 2 * u1); b1(a, 0x67, base + 2 * u1 + 1)
-        a.label(k2 + "x")
-        lt(0x5E, 0x66, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")   # drawn
+        lt(T[0], T[1], k1); rest(T[0]); a.jmp(d1)
+        a.label(k1); a.xr(reg, 1); rest(T[1])
+        a.label(d1)
     def check(f):                                              # face f's codes differ → a tie, or the cut
         (t0, t1), (u0, u1), _ = FACES[f]; nf = L("pnf")
         b1(a, 0x65, CA[f]); a.movrr0(0x1C, CB_[f]); a.xorrr(0x65, 0x1C); a.an(0x65, 0xFF); a.jmp(nf, cc="NZ", neg=True)
@@ -1738,17 +1751,17 @@ def emit_edges(a, b, c, d):
     a.rtn()
     a.label(same)
     a.ldw(0, DA - 1); a.stm(0x6C, 0x6E, ireg=0, bank1=True)   # the codes (at PCA) → DA, for what's drawn
-    def face(f, reg=None):                                     # $66, $67 = face f's top, bottom (FVSET's)
+    def rec(f):                                                # face f's record: its top and bottom lines' edges
         (t0, t1), (u0, u1), _ = FACES[f]
-        if reg is None: ld8(a, 0x56, DA + f); reg = 0x56
-        for r, c0, c1, m in ((0x66, t0, t1, 1), (0x67, u0, u1, 2)):
-            k = L("pcf"); a.ld(r, c0); b1(a, 0x57, reg); a.an(0x57, m); a.jmp(k, cc="NZ", neg=True); a.ld(r, c1); a.label(k)
-    face(0, CA[0])
+        a.ldw(2, REC[f] - 1)
+        for c0, c1, m in ((t0, t1, 1), (u0, u1, 2)):
+            k = L("pcf"); a.ld(0x6F, c0); b1(a, 0x57, CA[f]); a.an(0x57, m); a.jmp(k, cc="NZ", neg=True); a.ld(0x6F, c1); a.label(k)
+            a.cal("EREC")
     op = L("pco")
     ld8(a, 0x56, SMODE); a.an(0x56, 0xFF); a.jmp(op, cc="NZ")
-    a.cal("FVSET")                                             # a wall: max(T, yc), min(B, yf)
+    rec(0)                                                     # a wall: max(T, yc), min(B, yf) (WCORN's rows: drawn or not)
     nd = L("pcn"); ld8(a, 0x56, DA); a.an(0x56, 4); a.jmp(nd, cc="NZ", neg=True)
-    a.cal("FACE2")
+    a.cal("FACE2_0")
     a.label(nd)
     a.jmp("WCORN")                                             # its corner lines
     a.label("PC_x"); a.rtn()
@@ -1760,27 +1773,26 @@ def emit_edges(a, b, c, d):
     b1(a, 0x4A, 0x49); b1(a, 0x4B, 0x48); a.stm(0x4A, 0x4B, ireg=0, bank1=True)
     a.sb(0x56, 0xFF); st8(a, 0x56, WSP); a.rtn()
     a.label(op)                                                # an opening: the lintel, the step; the child
+    for f in (1, 2):                                           # (the records first, from the codes still in registers)
+        nd = L("pcr"); b1(a, 0x57, CA[f]); a.an(0x57, 4); a.jmp(nd, cc="NZ", neg=True); rec(f); a.label(nd)
     nc = L("pcr"); ld8(a, 0x56, CRN); a.an(0x56, 0xFF); a.jmp(nc, cc="NZ", neg=True); a.cal("CREASES"); a.label(nc)
     for f in (1, 2):
         nd = L("pcl"); ld8(a, 0x56, DA + f); a.an(0x56, 4); a.jmp(nd, cc="NZ", neg=True)
-        face(f); a.cal("FVSET"); a.cal("FACE2")
+        a.cal(f"FACE2_{f}")
         a.label(nd)
     ld8(a, 0x56, DA); b1(a, 0x57, 0x56); a.an(0x57, 4); a.jmp("PC_x", cc="NZ", neg=True)   # open: the child's
     ld8(a, 0x57, SPDEP); a.sb(0x57, MAXDEP); a.jmp("PC_x", cc="C", neg=True)              # (not from too deep)
     # CHADD: the child gets PCA .. PCB with these lines (descriptor addresses, values at both ends); merged with
     # the last span if it ends at PCA - 1 with the same lines. The child's top is line 0 or 3, its bottom 1 or 2
-    # (the code's bits 0, 1): four paths, each from fixed addresses
-    (t0, t1), (u0, u1), _ = FACES[0]; got = L("chg")
-    for t in (t0, t1):
-        for u in (u0, u1):
-            nx = L("chp")
-            b1(a, 0x57, 0x56); a.an(0x57, 3); a.xr(0x57, (t == t1) | (u == u1) << 1); a.jmp(nx, cc="NZ")
-            for r, adr in ((0x42, SRCP + 2 * t), (0x44, SRCP + 2 * u), (0x46, PV + 2 * t), (0x48, PW + 2 * t),
-                           (0x4A, PV + 2 * u), (0x4C, PW + 2 * u)):
-                a.ldw(0, adr); a.ldm(r, r + 1, ireg=0, bank1=True)
-            a.jmp(got)
-            a.label(nx)
-    a.label(got)
+    # (the code's bits 0, 1): each its descriptor and its values at both ends
+    (t0, t1), (u0, u1), _ = FACES[0]
+    for (rd, rva, rvb), (c0, c1), m in (((0x42, 0x46, 0x48), (t0, t1), 1), ((0x44, 0x4A, 0x4C), (u0, u1), 2)):
+        k = L("chp"); b1(a, 0x57, 0x56); a.an(0x57, m); a.jmp(k, cc="NZ")
+        for c in (c0, c1):
+            if c == c1: a.label(k)
+            for r, base in ((rd, SRCP), (rva, PV), (rvb, PW)): a.ldw(0, base + 2 * c); a.ldm(r, r + 1, ireg=0, bank1=True)
+            if c == c0: a.jmp(k + "x")
+        a.label(k + "x")
     ld8(a, 0x40, PCA); ld8(a, 0x41, PCB)
     ld8(a, 0x4F, CHN); new = L("chn")
     assert CHE == 15
