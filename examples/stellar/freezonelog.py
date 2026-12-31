@@ -16,6 +16,7 @@ and what still needs a value in fixed point: each cut (a crossing or a near-tie:
 face's rows (top and bottom at both ends: in sign and log, a table could give the row).
 
     python3 examples/stellar/freezonelog.py [pose ...]       # (default: the 14 slowest poses profiled)
+    python3 examples/stellar/freezonelog.py pixels           # the arithmetic itself: pixels against freezoneedge
 """
 import os, sys, json
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,9 +51,81 @@ def count(fmt, zb, offs, pose):
     return st
 
 
+# ---- the arithmetic: level lines as a sign and a log (integer tables, 8.8 logs as the native LOG / EXP)
+def gauss_table(shift):
+    """G(n) = log2(1 + 2^(-n / 256)) in 8.8, n >= 0, by n >> shift (n >= 16 octaves: 0)."""
+    import math
+    return [round(256 * math.log2(1 + 2 ** (-(((k << shift) + (1 << shift) / 2) / 256)))) for k in range((16 * 256) >> shift)]
+
+
+class LNSLine(G.Line):
+    """A level line: the horizon +- EXP(LH + LFOC + log w(c) - 16): its sign and LH (log2 |E - 16 h|, as LH's
+    table), and its side's depth profile: log w at the far end's column (w = 2^16 / z), log of w's change per column.
+    log w(c) = the larger of (log w there, LD + log2 t) plus G(their difference): t columns from there."""
+    __slots__ = ("sgn", "lh", "prof", "cache")
+
+    def y(self, c):
+        if c != int(c): return (self.y(int(c)) + self.y(int(c) + 1)) / 2        # (between columns: their mean)
+        c = int(c)
+        if c not in self.cache:
+            cref, lwref, ld, gt, sh = self.prof
+            t = abs(c - cref)
+            if t == 0 or ld is None: lw = lwref
+            else:
+                la, lb = lwref, ld + F.log88(t)
+                n = abs(lb - la); lw = max(la, lb) + (gt[n >> sh] if n >> sh < len(gt) else 0)
+            mag = F.exp88(self.lh + F.LFOC + lw - 16 * 256)
+            self.cache[c] = 512 + (mag if self.sgn > 0 else -mag)
+        return self.cache[c]
+
+
+def lns_hook(gt, sh, stats):
+    import math
+    def hook(ls, g, X0, X1, zl, zr, hl, hr, E, k_lo, k_hi):
+        wl, wr = (1 << 16) / zl, (1 << 16) / zr                     # w = 2^16 / z at the two ends
+        far_left = wl < wr
+        cref = k_lo if far_left else k_hi
+        wref = wl + (wr - wl) * (16 * cref + 8 - X0) / (X1 - X0)
+        dw = abs(wr - wl) * 16 / (X1 - X0)                            # per column
+        prof = (cref, round(256 * math.log2(max(wref, 1e-9))), round(256 * math.log2(dw)) if dw > 0 else None, gt, sh)
+        out = []
+        for i, L in enumerate(ls):
+            if not L.level or hl[i] == E: out.append(L); stats["sloped/flat"] = stats.get("sloped/flat", 0) + 1; continue
+            n = LNSLine(L.X0, L.X1, L.Y0, L.Y1); n.side, n.level = L.side, L.level
+            n.sgn = 1 if E - hl[i] > 0 else -1; n.lh = F.log88(abs(E - hl[i])); n.prof = prof; n.cache = {}
+            out.append(n); stats["lns"] = stats.get("lns", 0) + 1
+        return out
+    return hook
+
+
+def render_lns(fmt, zb, offs, pose, shift, stats=None):
+    px, py, a, z, E = pose
+    G.LINE_HOOK = lns_hook(gauss_table(shift), shift, stats if stats is not None else {})
+    try: return G.render(fmt, zb, offs, z, px, py, a, E)
+    finally: G.LINE_HOOK = None
+
+
 if __name__ == "__main__":
     zones, sd, rn, outside, fmt, zb, offs = F.load_level()
     poses = [[int(v) for v in p] for p in json.load(open("/tmp/claude-0/e1/poses.json"))]
+    if sys.argv[1:2] == ["pixels"]:
+        import freezoneint as FI
+        idxs = list(range(len(poses)))
+        ref = {i: G.render(fmt, zb, offs, poses[i][3], *poses[i][:3], poses[i][4]) for i in idxs}
+        byte = {i: F.byte_render(fmt, zb, offs, poses[i][3], *poses[i][:3], poses[i][4], outside=outside) for i in idxs}
+        ex = {i: FI.render(fmt, zb, offs, poses[i][3], *poses[i][:3], poses[i][4]) for i in idxs}
+        n = len(idxs)
+        print(f"freezoneedge (float lines): {sum(int((ref[i] != byte[i]).sum()) for i in idxs) / n:.1f} px a frame off the byte model,"
+              f" {sum(int((ref[i] != ex[i]).sum()) for i in idxs) / n:.1f} off the exact one")
+        for sh in (0, 2, 3, 4, 5):
+            st = {}; d = db = dx = 0; worst = (0, 0)
+            for i in idxs:
+                img = render_lns(fmt, zb, offs, poses[i], sh, st)
+                k = int((img != ref[i]).sum()); d += k; worst = max(worst, (k, i))
+                db += int((img != byte[i]).sum()); dx += int((img != ex[i]).sum())
+            print(f"sign and log, G table {(16 * 256) >> sh} entries: {d / n:.1f} px a frame off freezoneedge (worst {worst}),"
+                  f" {db / n:.1f} off byte, {dx / n:.1f} off exact; lines {st}")
+        sys.exit()
     idxs = [int(v) for v in sys.argv[1:]] or SLOW
     tot = {}
     for i in idxs:

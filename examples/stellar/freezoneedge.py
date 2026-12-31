@@ -43,6 +43,9 @@ class Line:
         return (self.X0 + (yv - self.Y0) / self.k - 8) / 16
 
 
+LINE_HOOK = None                                              # (freezonelog.py: a side's lines made otherwise)
+
+
 def const(v):
     L = Line(0, 1, v, v); L.side, L.level = None, True                # (trace: no side; level)
     return L
@@ -141,11 +144,13 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
             h0 = [16 * u for u in h0]; h1 = [16 * v for v in h1]
         X0 = 768 + F.foc_div(c0, z0_); X1 = 768 + F.foc_div(c1, z1)
         Y0 = [512 + F.foc_div(E - u, z0_) for u in h0]; Y1 = [512 + F.foc_div(E - v, z1) for v in h1]
-        if X0 > X1: X0, X1, Y0, Y1 = X1, X0, Y1, Y0
+        zl, zr, hl, hr = z0_, z1, h0, h1
+        if X0 > X1: X0, X1, Y0, Y1, zl, zr, hl, hr = X1, X0, Y1, Y0, z1, z0_, h1, h0
         k_lo = max(0, (X0 - 8 + 15) // 16); k_hi = min(W - 1, (X1 - 8 - 1) // 16)
         if X1 <= X0 or k_hi < k_lo: return None
         ls = [Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]   # yf, yc, ybf, ybc
         for i, L in enumerate(ls): L.side, L.level = g, h0[i] == h1[i]   # (trace: its side; level or not)
+        if LINE_HOOK: ls = LINE_HOOK(ls, g, X0, X1, zl, zr, hl, hr, E, k_lo, k_hi)   # (freezonelog.py: other lines)
         return far, run, k_lo, k_hi, ls
 
     def corner(k, T0, B0, T1, B1):                            # a line in column k over the rows both walls cover:
