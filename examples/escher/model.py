@@ -22,6 +22,7 @@ C = 2.0                                   # camera distance in front of the room
 F = 32 * C                                # focal length (px): the front opening fills the screen
 BALL = np.array([0.0, 0.0, 0.8]); BR = 0.38
 LIGHT = np.array([-0.5, 0.6, -0.62]); LIGHT /= np.linalg.norm(LIGHT)
+WITH_BALL = False                         # the ball is now a separate procedural layer (ball())
 BANDS = 9                                 # hatching bands across the ball
 
 ys, xs = np.mgrid[0:H * S, 0:W * S].astype(float)
@@ -71,6 +72,7 @@ def frame(f):
     hit = disc > 0
     tbl = np.where(hit, (-b - np.sqrt(np.maximum(disc, 0))) / dd, np.inf)
     hit &= tbl < t
+    if not WITH_BALL: hit &= False
     Q = cam + D * tbl[..., None]; N = (Q - Bc) / BR
     lam = np.clip((N * LIGHT).sum(-1), 0, 1)
     R = 2 * (N * LIGHT).sum(-1)[..., None] * N - LIGHT
@@ -89,8 +91,53 @@ def frame(f):
     g = val.reshape(H, S, W, S).mean((1, 3))
     return g > 0.5                                            # True = light pixel (no dither)
 
+# ---- the ball: a separate layer, procedural as the calculator would do it live
+BX, BY, BRAD = 48, 32, 12.5               # screen centre and radius (px)
+STRIPES, WHITE = 8, 170                   # stripes round the ball; white share of each (of 256)
+TILT = np.radians(28)                     # the spin axis leans toward the viewer and to the left
+
+def ball_tables():
+    """Per pixel of the ball: inside?, outline?, and its longitude round the spin axis as a byte."""
+    y, x = np.mgrid[0:H, 0:W].astype(float)
+    dx, dy = (x + 0.5 - BX) / BRAD, (BY - y - 0.5) / BRAD
+    r2 = dx * dx + dy * dy
+    inside = r2 < 1
+    outline = (r2 >= 1) & (r2 < (1 + 1.4 / BRAD) ** 2)
+    dz = np.sqrt(np.clip(1 - r2, 0, 1))                     # toward the viewer
+    ax = np.array([-np.sin(TILT) * 0.4, np.cos(TILT), np.sin(TILT)]); ax /= np.linalg.norm(ax)
+    e1 = np.cross(ax, [0, 0, 1.0]); e1 /= np.linalg.norm(e1); e2 = np.cross(ax, e1)
+    p = np.stack([dx, dy, dz], -1)
+    lon = np.arctan2(p @ e2, p @ e1)
+    phase = np.round((lon / (2 * np.pi) % 1) * 256 * STRIPES) % 256
+    return inside, outline, phase.astype(np.uint8)
+
+INSIDE, OUTLINE, PHASE = ball_tables()
+
+def ball(t, period=12):
+    """The ball's bits at ball time t: stripes spin one stripe every `period` frames."""
+    off = (t * 256 // period) % 256
+    return ((PHASE.astype(int) + off) % 256) < WHITE          # True = white
+
+def wall_column(f):
+    """Screen column where the room boundary is at the ball's depth (right of it: the next room)."""
+    cam = RW * 2 * f / NR; zb = BALL[2]
+    xw = 2 * RW * np.floor((cam + RW) / (2 * RW)) + RW         # the right wall of the camera's room
+    return W / 2 + F * (xw - cam) / (C + zb), int(np.floor((cam + RW) / (2 * RW)))
+
+def compose(bg, f, t):
+    """Background frame f, ball at ball time t; the ball is inverted past the wall (and in odd rooms)."""
+    col, k = wall_column(f)
+    x = np.arange(W)[None, :]
+    inv = ((x + 0.5 > col) ^ (k % 2 == 1))                    # the next room's side, or an inverse room
+    b = ball(t) ^ inv
+    out = bg.copy()
+    out[INSIDE] = b[INSIDE]
+    out[OUTLINE] = ~np.broadcast_to(inv, (H, W))[OUTLINE]      # white outline in a black room, black in a white one
+    return out
+
 if __name__ == "__main__":
-    frames = [frame(f) for f in range(2 * NR)]
+    bgs = [frame(f) for f in range(2 * NR)]
+    frames = [compose(bgs[f], f, f) for f in range(2 * NR)]
     np.save(os.path.join(HERE, "escher.npy"), np.array(frames))
     ims = [Image.fromarray(np.where(fr, 200, 40).astype(np.uint8)).resize((W * 4, H * 4), Image.NEAREST) for fr in frames]
     tc = [round(i * 100 / FPS) for i in range(len(ims) + 1)]
