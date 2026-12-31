@@ -66,6 +66,21 @@ def pieces_sym(lo, hi, lines, fr, rec):
     return [(ends[i], ends[i + 1] - 1) for i in range(len(ends) - 1)]
 
 
+CLIP = os.environ.get("CLIP", "near")                         # near: freezonemerge's (pixel-identical); frustum
+KCLIP = 0.85                                                  # the frustum's sides: |c| <= KCLIP z (the screen: 0.8)
+
+
+def frustum(c0, z0, c1, z1):
+    """The part t0..t1 of a view-space segment inside the wedge |c| <= KCLIP z (and z >= NEAR): each end then
+    projects just past the screen's edge at most, so no screen coordinate is out of range of the true line's."""
+    t0, t1 = 0.0, 1.0
+    for f0, f1 in ((KCLIP * z0 - c0, KCLIP * z1 - c1), (KCLIP * z0 + c0, KCLIP * z1 + c1), (z0 - NEAR, z1 - NEAR)):
+        if f0 < 0 and f1 < 0: return None
+        if f0 < 0: t0 = max(t0, f0 / (f0 - f1))
+        elif f1 < 0: t1 = min(t1, f0 / (f0 - f1))
+    return (t0, t1) if t1 > t0 else None
+
+
 def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
     """freezonemerge.render(order="static"), every decision recorded. Returns (image, program) where program is
     a list of visits: (zone, entry window (its spans' line identities), [per side: (g, outcome, [stretches])])."""
@@ -90,7 +105,23 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
             (c0, z0_), (c1, z1) = vert(k0), vert(k1)
             h0, h1 = h[0:4], h[4:8]
             out = "behind"
-            if not (z0_ < NEAR and z1 < NEAR):
+            if CLIP == "frustum":
+                fc = frustum(c0, z0_, c1, z1)
+                if fc is not None:
+                    t0, t1 = fc
+                    pa = [(c0 + (c1 - c0) * t, z0_ + (z1 - z0_) * t, [16 * (u + (v - u) * t) for u, v in zip(h0, h1)])
+                          for t in (t0, t1)]
+                    (ca, za, ha), (cb, zb_, hb) = pa
+                    X0 = 768 + round(FI.FOC * ca / za); X1 = 768 + round(FI.FOC * cb / zb_)
+                    Y0 = [512 + round(FI.FOC * (E - u) / za) for u in ha]; Y1 = [512 + round(FI.FOC * (E - v) / zb_) for v in hb]
+                    if X0 > X1: X0, X1, Y0, Y1 = X1, X0, Y1, Y0
+                    k_lo = max(0, (X0 - 8 + 15) // 16); k_hi = min(W - 1, (X1 - 8 - 1) // 16)
+                    out = "offscreen"
+                    if not (X1 <= X0 or k_hi < k_lo):
+                        ls = [G.Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]
+                        for i, L in enumerate(ls): L.side, L.level = (g, i), None
+                        out = far, run, k_lo, k_hi, ls
+            elif not (z0_ < NEAR and z1 < NEAR):
                 if z0_ < NEAR:
                     n, d = NEAR - z0_, z1 - z0_
                     c0 = c0 + (c1 - c0) * n // d; h0 = [16 * u + (16 * v - 16 * u) * n // d for u, v in zip(h0, h1)]; z0_ = NEAR
