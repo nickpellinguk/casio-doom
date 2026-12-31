@@ -1689,18 +1689,21 @@ def emit_edges(a, b, c, d):
     op, cut, same = L("pso"), L("psc"), L("pcq")
     def lt(x, y, yes):                                         # pair x < pair y (bank-1) → yes
         t = 0x20 | (x & 7); a.movrr0(t, y); a.movrr0(t + 1, y + 1); a.tsbm(x, t, 2); a.jmp(yes, cc="C")
-    def code(base, f, reg):                                    # reg = face f's code from the values at base
-        (t0, t1), (u0, u1), _ = FACES[f]; k1, k2, k3 = L("pk1"), L("pk2"), L("pk3")
+    def code(base, f, reg):                                    # reg = face f's code from the values at base: the top
+        (t0, t1), (u0, u1), _ = FACES[f]                       # the larger, the bottom the smaller, then in each branch
+        T, U = (base + 2 * t0, base + 2 * t1), (base + 2 * u0, base + 2 * u1)   # drawn: the two chosen, compared
+        def rest(top):
+            k2, d2 = L("pk2"), L("pk2")
+            lt(U[1], U[0], k2); drawn(top, U[0]); a.jmp(d2)
+            a.label(k2); a.xr(reg, 2); drawn(top, U[1])
+            a.label(d2)
+        def drawn(top, bot):
+            k3 = L("pk3"); lt(top, bot, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")
+        k1, d1 = L("pk1"), L("pk1")
         a.ld(reg, 0)
-        b1(a, 0x5E, base + 2 * t0); b1(a, 0x5F, base + 2 * t0 + 1)
-        lt(base + 2 * t0, base + 2 * t1, k1); a.jmp(k1 + "x")                       # top: the larger
-        a.label(k1); a.xr(reg, 1); b1(a, 0x5E, base + 2 * t1); b1(a, 0x5F, base + 2 * t1 + 1)
-        a.label(k1 + "x")
-        b1(a, 0x66, base + 2 * u0); b1(a, 0x67, base + 2 * u0 + 1)
-        lt(base + 2 * u1, base + 2 * u0, k2); a.jmp(k2 + "x")                       # bottom: the smaller
-        a.label(k2); a.xr(reg, 2); b1(a, 0x66, base + 2 * u1); b1(a, 0x67, base + 2 * u1 + 1)
-        a.label(k2 + "x")
-        lt(0x5E, 0x66, k3); a.jmp(k3 + "x"); a.label(k3); a.xr(reg, 4); a.label(k3 + "x")   # drawn
+        lt(T[0], T[1], k1); rest(T[0]); a.jmp(d1)
+        a.label(k1); a.xr(reg, 1); rest(T[1])
+        a.label(d1)
     def check(f):                                              # face f's codes differ → a tie, or the cut
         (t0, t1), (u0, u1), _ = FACES[f]; nf = L("pnf")
         b1(a, 0x65, CA[f]); a.movrr0(0x1C, CB_[f]); a.xorrr(0x65, 0x1C); a.an(0x65, 0xFF); a.jmp(nf, cc="NZ", neg=True)
