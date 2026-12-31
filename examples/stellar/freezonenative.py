@@ -1275,7 +1275,8 @@ def emit_frame_start(a):
         a.ld(0x4E, FI.W - 1); a.ld(0x4F, v & 0xFF); a.ld(0x50, v >> 8)
         a.stm(0x48, 0x4F, ireg=2, bank1=True); a.stm(0x50, 0x50, ireg=2, bank1=True)
     a.ld(0x48, 0); a.stm(0x48, 0x48, ireg=2, bank1=True)                           # depth 0
-    a.ldm_fill(0x48, 0x4F, 0xFF)                                                     # no walls drawn yet
+    a.ldm_fill(0x48, 0x4F, 0); a.invm(0x48, 0x4F)                                   # no walls drawn yet ($FF: the
+                                                                                     # fill's immediate is 6 bits)
     for t in (WE_R, WS_R):
         a.ldw(2, t - 1)
         for _ in range(13): a.stm(0x48, 0x4F, ireg=2, bank1=True)
@@ -2731,6 +2732,40 @@ def build_frame(pose, z0, name="rom-freezone"):
     dst = N.make_rom(blobs + [(POSE, pose_data)] + chunks
                      + rom_tables(a.labels) + tog_tables(), name)
     return dst, a.labels, len(code)
+
+
+WPOSE, WZONE = 0xAC40, 0x8542              # build_walk: a chunk's poses (8 bytes each, to $B11F), every pose's zone
+WPP, WZP, WCN = 0x40F8, 0x40FA, 0x40FC     # (RAM) the next pose, the next zone, poses left
+
+
+def build_walk(poses, name="rom-fzwalk"):
+    """A ROM that renders the poses in turn ([px, py, a, z0, E] each), as build_frame does each: for recording
+    at the emulator's own speed (fxbench's record). At most (WEND - WPOSE) / 8 poses; then it halts at B."""
+    assert len(poses) <= (0xB120 - WPOSE) // 8 and len(poses) <= 0x8800 - WZONE and len(poses) < 256
+    chunks, fmt, zb, offs, outside = build_data()
+    a = Asm(CODE); a.pst("IE", 0)
+    a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
+    emit_qsq_init(a)
+    a.ld(0x40, WPOSE & 0xFF); a.ld(0x41, WPOSE >> 8); a.ld(0x42, WZONE & 0xFF); a.ld(0x43, WZONE >> 8)
+    a.ld(0x44, len(poses)); a.ldw(0, WPP - 1); a.stm(0x40, 0x44, ireg=0, bank1=True)
+    a.label("A")
+    a.label("wk_l")
+    ld_ptr(a, 0x48, WPP); set_ireg(a, 2, 0x48, 0x49); a.ldm(PX, 0x37, ireg=2, bank1=False)
+    a.movrr(0x48, 0x3A); b1(a, 0x49, 0x7A); st_ptr(a, 0x48, WPP)          # (IZ past it)
+    a.label("wk_s"); a.cal("FRAME"); a.cal("CLR_VC"); a.cal("FSTART")
+    ld_ptr(a, 0x48, WZP); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x40, 0x40, ireg=0, bank1=True)   # its zone
+    a.movrr(0x48, 0x38); b1(a, 0x49, 0x78); st_ptr(a, 0x48, WZP)
+    st8(a, 0x40, ZCAM)
+    a.cal("WALK"); a.cal("FINISH")
+    ld8(a, 0x56, WCN); a.sb(0x56, 1); st8(a, 0x56, WCN); a.jmp("wk_l", cc="NZ")
+    a.label("B"); a.jmp("B")
+    emit_subs(a)
+    blobs = code_blobs(a)
+    assert all(o + len(b) <= WZONE or o >= WZONE + len(poses) for o, b in blobs)
+    assert all(o + len(b) <= WPOSE or o >= WPOSE + 8 * len(poses) for o, b in blobs)
+    data = [(WPOSE, pose_bytes([(p[0], p[1], p[2], p[4]) for p in poses])), (WZONE, bytes(int(p[3]) & 0xFF for p in poses))]
+    dst = N.make_rom(blobs + data + chunks + rom_tables(a.labels) + tog_tables(), name)
+    return dst, a.labels
 
 
 def test_frame():
