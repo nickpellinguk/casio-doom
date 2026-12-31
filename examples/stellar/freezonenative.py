@@ -1345,7 +1345,7 @@ SLO, SHI, PCA, PCB = 0x4070, 0x4071, 0x4072, 0x4073
 SPCUR, SPCNT, SMODE, NLN = 0x4074, 0x4076, 0x4077, 0x4078   # next window span, spans left, mode, lines (4, 6)
 LDX, LT, TZ, OCNT = 0x40C0, 0x40C2, 0x40C6, 0x40C7     # OWNL: log dX, log t (at k_lo, k_hi), t = 0, the count
 RUNV = 0x4082                           # 2 bytes: the wall's run
-FV = 0x4084                             # FACE2: its two edges as EDGE2 reads them (a, b, va (2), vb (2)): the top, the bottom
+FV = 0x4084                             # FACE2: its two edges as EDGE2 reads them (a, b, va (2), vb (2), ra, rb): the top, the bottom
 CHW = 0x4094                            # 2 bytes: the child window (MKWIN2)
 ROWS = 0x4096                           # 4 bytes: the face's rows: top at a, bottom at a, top at b, bottom at b
 SPNX = 0x409C                           # the next piece's first column
@@ -1583,27 +1583,25 @@ def emit_edges(a, b, c, d):
     # --- FVSET: FV = PCA, PCB, the values of lines bank-1 $66 (top), $67 (bottom) at both ends; ROWS = their rows
     a.label("FVSET")
     ld8(a, 0x48, PCA); ld8(a, 0x49, PCB); a.ldw(0, FV - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)
-    a.adw(0, 4); a.stm(0x48, 0x49, ireg=0, bank1=True)
-    for sel, at, bt, k in ((0x66, FV + 2, FV + 4, 0), (0x67, FV + 8, FV + 10, 1)):   # (ROWS: top, bottom at a; at b)
-        _ldv(a, PV, sel, 0x20); _st16(a, 0x20, at); a.cal("ROWOF"); st8(a, 0x5E, ROWS + k)
-        _ldv(a, PW, sel, 0x20); _st16(a, 0x20, bt); a.cal("ROWOF"); st8(a, 0x5E, ROWS + 2 + k)
+    a.adw(0, 6); a.stm(0x48, 0x49, ireg=0, bank1=True)
+    for sel, rec, k in ((0x66, FV, 0), (0x67, FV + 8, 1)):   # (ROWS: top, bottom at a; at b)
+        _ldv(a, PV, sel, 0x20); _st16(a, 0x20, rec + 2); a.cal("ROWOF"); st8(a, 0x5E, ROWS + k); st8(a, 0x5E, rec + 6)
+        _ldv(a, PW, sel, 0x20); _st16(a, 0x20, rec + 4); a.cal("ROWOF"); st8(a, 0x5E, ROWS + 2 + k); st8(a, 0x5E, rec + 7)
     a.rtn()
 
     # --- FACE2: the face FV (rows ROWS): runs at a and past b, the two lines as edges
     a.label("FACE2")
     ld8(a, 0x74, FV); ld8(a, 0x5A, ROWS); ld8(a, 0x5B, ROWS + 1); a.cal("RTR")
-    for e in (FV, FV + 6):
+    for e in (FV, FV + 8):
         a.ldw(0, e); a.cal("EDGE2")
     ld8(a, 0x74, FV + 1); a.sb(0x74, 0xFF); b1(a, 0x56, 0x74); a.sb(0x56, FI.W); a.jmp("RT_x", cc="C", neg=True)
     ld8(a, 0x5A, ROWS + 2); ld8(a, 0x5B, ROWS + 3); a.jmp("RTR")
 
-    # --- EDGE2: the line at I0 (a, b, va, vb) as an edge over columns a + 1 .. b: the row boundaries it crosses, each a
+    # --- EDGE2: the line at I0 (a, b, va, vb, their rows ra, rb) as an edge over columns a + 1 .. b: the row boundaries it crosses, each a
     #     toggle of the row before it at the first column past the crossing; rows sharing a column, one RTR
     a = b
     a.label("EDGE2")
-    a.ldm(0x40, 0x45, ireg=0, bank1=True)                      # a, b, va, vb
-    a.movrr0(0x20, 0x42); a.movrr0(0x21, 0x43); a.cal("ROWOF"); b1(a, 0x46, 0x5E)   # ra
-    a.movrr0(0x20, 0x44); a.movrr0(0x21, 0x45); a.cal("ROWOF"); b1(a, 0x47, 0x5E)   # rb
+    a.ldm(0x40, 0x47, ireg=0, bank1=True)                      # a, b, va, vb, ra, rb (FVSET's rows)
     a.movrr0(0x1C, 0x46); b1(a, 0x56, 0x47); a.subrr(0x56, 0x1C); a.jmp("E2_x", cc="NZ", neg=True)
     fl = L("e2f"); a.jmp(fl, cc="C"); a.ld(0x54, 0); a.jmp("E2_u")
     a.label(fl); a.ld(0x54, 1)                                             # $54: rows fall
@@ -1621,7 +1619,7 @@ def emit_edges(a, b, c, d):
     a.ld(0x48, 0); a.ld(0x49, 0)
     z = L("e2z"); b1(a, 0x56, 0x50); a.movrr0(0x1C, 0x51); a.orrr(0x56, 0x1C); a.jmp(z, cc="NZ", neg=True)
     a.movrr0(0x00, 0x50); a.movrr0(0x01, 0x51); a.cal("LOG")
-    _logk(a, 0x4A); a.addm0(0x02, 0x62, 2); a.ad(0x03, 8); a.subm0(0x02, 0x6A, 2)
+    a.addm0(0x02, 0x62, 2); a.ad(0x03, 8); a.subm0(0x02, 0x6A, 2)                    # (LOGK[dc] still in $62:$63)
     a.cal("EXP"); a.movrr(0x48, 0x00); a.movrr(0x49, 0x01)                 # U: e0 dc 256 / |dv|
     a.label(z)
     # count |rb - ra|; R: rise: ra, fall: ra - 1
