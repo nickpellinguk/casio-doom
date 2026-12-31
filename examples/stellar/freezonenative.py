@@ -1477,17 +1477,20 @@ def emit_edges(a, b, c, d):
     a.ldm(0x56, 0x57, ireg=1, bank1=True); set_ireg(a, 0, 0x56, 0x57)
     a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)   # c_a; v_a, Ls, flags, c_b, v_b
     b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(fl, cc="NZ")                 # flat: v_a at both
-    b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nbb, cc="NZ")
-    a.movrr0(0x00, 0x4E); a.movrr0(0x01, 0x4F); a.jmp(bd)                # the second column at c_b: v_b
+    # (as VALS: at c_a, v_a, before at c_b, v_b: they differ where c_a = c_b)
+    va_ = L("v2v")
+    b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nbb, cc="NZ")   # the second column (mostly c_b)
+    b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(va_, cc="NZ", neg=True)
+    a.movrr0(0x00, 0x4E); a.movrr0(0x01, 0x4F); a.jmp(bd)                # at c_b (not c_a): v_b
     a.label(nbb)
     b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(evb, cc="NZ")
-    a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(bd)                # at c_a: v_a
-    a.label(evb); a.cal("EVALX0")
+    a.label(va_); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(bd)  # at c_a: v_a
+    a.label(evb); a.cal("EVALX0")                                        # ($56: k)
     a.label(bd); a.st_io(0x00, 2, PW - PV + 1); a.st_io(0x01, 2, PW - PV + 2)
-    b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nba, cc="NZ")
-    a.stm(0x4E, 0x4F, ireg=2, bank1=True); a.jmp(nx)                     # the first column at c_b: v_b
+    b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(sta, cc="NZ", neg=True)   # the first: at c_a
+    b1(a, 0x57, 0x65); a.movrr0(0x1C, 0x4D); a.subrr(0x57, 0x1C); a.jmp(nba, cc="NZ")
+    a.stm(0x4E, 0x4F, ireg=2, bank1=True); a.jmp(nx)                     # at c_b: v_b
     a.label(nba)
-    b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(sta, cc="NZ", neg=True)   # at c_a: v_a
     a.cal("EVALX")
     a.label(sta); a.stm(0x48, 0x49, ireg=2, bank1=True); a.jmp(nx)
     a.label(fl); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
