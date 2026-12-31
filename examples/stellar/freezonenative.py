@@ -1235,30 +1235,18 @@ def emit_frame_start(a):
 
 
 def emit_finish(a):
-    """Band-XOR fill straight to LCD (no prefix table). From zonewalknative.py."""
+    """The fill along the rows, straight to the LCD (as zonewalknative.py's): per band, a byte (8 rows of a column)
+    is the last column's XOR its toggles, 8 columns at a time in registers."""
     import drawkernel as DK
     a.label("FINISH")
-    a.ld(0x5E, BM)                              # each band (page $5E): XOR along the row (differences → pixels)
-    bl = L("lb"); a.label(bl)
-    a.ld0(0x39, 0); b1(a, 0x79, 0x5E)           # IY = read
-    a.ld0(0x38, 0xFF); b1(a, 0x56, 0x5E); a.sb(0x56, 1); b1(a, 0x78, 0x56)   # IX = write - 1 (stm pre-inc)
-    a.ld(0x47, 12); a.ld0(0x1D, 0x00)
-    g = L("lc"); a.label(g)
-    a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.xorrr(0x48, 0x1D)
-    for k in range(1, 8): a.movrr0(0x1D, 0x47 + k); a.xorrr(0x48 + k, 0x1D)
-    a.movrr0(0x1D, 0x4F)
-    a.stm(0x48, 0x4F, ireg=0, bank1=True)       # write back to bitmap RAM
-    a.sb(0x47, 1); a.jmp(g, cc="NZ")
-    a.sb(0x5E, 0xFF); b1(a, 0x56, 0x5E); a.xr(0x56, BM + 8); a.jmp(bl, cc="NZ")
-    for h in range(2):
-        DK.gfx_cmd(a, h); a.ld(0x5E, BM + 4 * h)
-        bl = L("lp"); a.label(bl)
-        a.ld0(0x39, 0); b1(a, 0x79, 0x5E); a.ld(0x47, 12)
-        g = L("lo"); a.label(g)
-        a.ldm(0x48, 0x4F, ireg=1, bank1=True)
-        a.stlem(0x48, 0x4F, DAT)                 # write to LCD
+    for b in range(8):
+        if b % 4 == 0: DK.gfx_cmd(a, b // 4)
+        a.ldw(1, (BM + b) << 8); a.ld(0x47, 12); a.ld0(0x1D, 0x00)
+        g = L("lc"); a.label(g)
+        a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.xorrr(0x48, 0x1D)
+        for k in range(1, 8): a.movrr0(0x1D, 0x47 + k); a.xorrr(0x48 + k, 0x1D)
+        a.movrr0(0x1D, 0x4F); a.stlem(0x48, 0x4F, DAT)
         a.sb(0x47, 1); a.jmp(g, cc="NZ")
-        a.sb(0x5E, 0xFF); b1(a, 0x56, 0x5E); a.xr(0x56, BM + 4 * h + 4); a.jmp(bl, cc="NZ")
     a.rtn()
 
 
