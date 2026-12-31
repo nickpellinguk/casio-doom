@@ -277,11 +277,14 @@ python3 examples/boing/boingnative.py rec 30000  # build out/rom-boing, record i
 
 ![A smaller Boing ball bouncing round the screen, each wall becoming the floor in turn](examples/boing/boing-bounce.gif)
 
-The same renderer with a 12-pixel ball, moved each frame by a column and row offset (the toggles, the
-limb lists and the ring list all take it). The ball bounces along the bottom edge to the right; when it
-reaches the right edge, that becomes the floor and it bounces up it, then along the top to the left, then down
-the left edge. Each leg is a whole number of bounces, so it meets every corner on the floor. The fill only
-works on the 8-column chunks the ball covers, and clears them as it goes. About 4.3 frames a second.
+The same renderer with a 20-pixel ball, moved each frame by a column and row offset (the toggles, the
+limb lists and the ring list all take it), and a wilder tumble: the axis sweeps round twice a loop and nods
+from 10° to 100°, so the poles roll into view. Gravity points at the floor. The ball travels along the bottom
+to the right, bouncing; when it reaches the wall ahead, at whatever height, that wall becomes the floor and
+its velocity resets: it rebounds straight off the new floor and falls all the way back to it before
+bouncing on, up the right edge, along the top to the left, then down the left edge. Each leg's speed is chosen
+so the ball meets the wall ahead at the same point of a bounce, so the loop closes. The fill only works on the
+8-column chunks the ball covers, and clears them as it goes. About 3.8 frames a second.
 
 [**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-boing-bounce&title=Boing%20bounce)
 

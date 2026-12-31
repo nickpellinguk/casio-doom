@@ -111,7 +111,10 @@ def limb_seg(T, a0, a1):
 # ---- the tumble path
 def orient_bytes(f):
     s = 2 * math.pi * f / 24; p = 2 * math.pi * f / NF
-    tilt = math.radians(35 + 20 * math.sin(2 * p))
+    if RQ == 88: tilt = math.radians(35 + 20 * math.sin(2 * p))
+    else:                                                         # the bounce: a wilder tumble, the axis
+        p = 2 * p                                                 # sweeping round twice a loop and nodding
+        tilt = math.radians(55 + 45 * math.sin(1.5 * p))          # from 10 to 100 degrees
     A = np.array([math.sin(tilt) * math.cos(p), math.cos(tilt), math.sin(tilt) * math.sin(p)])
     u = np.cross(A, [0, 0, 1.0]); u /= np.linalg.norm(u); w = np.cross(A, u)
     E1 = math.cos(s) * u + math.sin(s) * w; E2 = np.cross(A, E1)
@@ -215,23 +218,31 @@ def extent():
     return rows.min(), rows.max(), cols.min(), cols.max()
 
 
-def bounce_path(v=3.0, height=0.8, rhythm=7.0):
-    """(dx, dy) pixel offsets a frame. Four legs, each along a floor from the back wall to the wall ahead, which
-    then becomes the floor: bottom (moving right), right (moving up), top (moving left), left (moving down). On
-    each leg the ball bounces whole parabolas, so it meets each corner on the floor."""
+def bounce_path(T=8, frac=0.75):
+    """(dx, dy) pixel offsets a frame. Gravity points at the floor; the ball travels along it with a fixed speed and
+    bounces off it in parabolas of period T frames. When it reaches the wall ahead (at whatever height), that wall
+    becomes the floor: bottom (moving right), right (moving up), top (moving left), left (moving down). Its velocity
+    resets there: it rebounds straight off the new floor and falls all the way back to it before bouncing on.
+    Each leg's speed is chosen so the ball meets the wall ahead at frac of its bounce height, on the way down,
+    after one or more whole bounces; then every leg starts the same way and the loop closes."""
     r0, r1, c0, c1 = extent()
     x0, x1 = -c0, W - c1                  # toggles may reach column 96 (never shown, never read)
     y0, y1 = -r0, H - 1 - r1
-    hh = height * (y1 - y0)
-    legs = [((x0, y1), (x1, y1), (0, -1)), ((x1, y1), (x1, y0), (-1, 0)),
-            ((x1, y0), (x0, y0), (0, 1)), ((x0, y0), (x0, y1), (1, 0))]
+    rx, ry = x1 - x0, y1 - y0             # room across and up
+    hb, hs = 0.9 * ry, 0.6 * rx           # bounce heights: floor at the bottom or top, floor at a side
+    ab, as_ = frac * hb, frac * hs        # where the ball meets the wall ahead
+    tdown = T * (1 + math.sqrt(1 - frac)) / 2                     # when a bounce falls back to frac of its height
+    legs = [((x0, y1), (1, 0), (0, -1), rx, hb, as_), ((x1, y1), (0, -1), (-1, 0), ry, hs, ab),
+            ((x1, y0), (-1, 0), (0, 1), rx, hb, as_), ((x0, y0), (0, 1), (1, 0), ry, hs, ab)]
     out = []
-    for (ax, ay), (bx, by), (ux, uy) in legs:
-        L = abs(bx - ax) + abs(by - ay)
-        n = max(1, round(L / v)); nb = max(1, round(n / rhythm))
+    for (cx, cy), (ux, uy), (nx, ny), room, hh, start in legs:
+        k = 1 if room > 40 else 1                                 # whole bounces before the one that meets the wall
+        n = round(k * T + tdown)                                  # frames on this leg
+        v = (room - start) / (k * T + tdown)
         for t in range(n):
-            ph = (nb * t / n) % 1.0; h = 4 * hh * ph * (1 - ph)
-            out.append((r(ax + (bx - ax) * t / n + ux * h), r(ay + (by - ay) * t / n + uy * h)))
+            ph = (t / T) % 1.0; h = 4 * hh * ph * (1 - ph)
+            al = start + v * t
+            out.append((r(cx + ux * al + nx * h), r(cy + uy * al + ny * h)))
     return out
 
 
