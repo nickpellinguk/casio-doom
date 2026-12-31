@@ -79,6 +79,7 @@ def _exp_ends(a):
     for i in range(16):
         a.label(f"ex_i{i}")
         if i == 0: a.ld(0x58, 1); a.byu(0x59)                            # M >> 8 = 1 (byu: 0 in 4 cycles)
+        elif i == 1: a.biu(0x58); a.rou(0x59); a.movrr0(0x00, 0x59); a.movrr(0x58, 0x00); a.ld(0x59, 0)   # right 7: left 1, the high byte down
         elif i < 8:                                                      # right n (the high byte ends 0)
             n = 8 - i
             if n >= 4: a.didm(0x59, 0x58); n -= 4
@@ -94,29 +95,34 @@ def _exp_ends(a):
 def emit_exp_ends(a):
     """EXP's endings and exits, for a page start (ngame puts them first in the main code: no padding)."""
     a.label("ex_run"); _exp_ends(a)
+    a.label("ex_zj"); a.jmp("ex_z"); a.label("ex_bj"); a.jmp("ex_big")   # (full: the saturated ones' entries, in the page)
     a.label("ex_z"); a.ld(0x58, 0); a.ld(0x59, 0); a.jmp("ex_o")      # (all paths: result in $58,$59 too)
     a.label("ex_big"); a.ld(0x58, 0xFF); a.ld(0x59, 0xFF)
     a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
 
 
-def emit_exp(a, ends=True):
+def emit_exp(a, ends=True, full=False):
     """EXP: bank0 $02 frac, $03 int (signed) -> $00,$01 = 2^(L/256) (0 if L < 0, $FFFF if >= 16.0).
     256 + EXPM[frac] shifted by int - 8: a jump (by a table, one page) to that shift's own ending.
-    ends=False: emit_exp_ends was emitted already."""
+    ends=False: emit_exp_ends was emitted already. full: no range tests: the int byte (the exponent, all 256 values)
+    picks the ending by the table alone, 16..127 the saturated one, 128..255 (negative) the zero one."""
     a.label("EXP")
-    test8(a, 0x03, 0x80); a.jmp("ex_z", cc="NZ")
-    a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp("ex_big", cc="C", neg=True)
+    if full: a.label("ex_full")                                      # (the jump table covers every int byte)
+    else:
+        test8(a, 0x03, 0x80); a.jmp("ex_z", cc="NZ")
+        a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp("ex_big", cc="C", neg=True)
     a.ldw(0, EXPM); a.ld_ro(0x58, 0x02); a.ld(0x59, 1)
     a.ldw(0, EJLO); a.ld_ro(0x5B, 0x03)
     a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.ijmp(0x1E, 0x5C)
     if ends:
-        t = Asm(0); _exp_ends(t); t.assemble(); in_page(a, t.labels["ex_i15"] + 1)
+        t = Asm(0); emit_exp_ends(t); t.assemble(); in_page(a, (t.labels["ex_bj"] if full else t.labels["ex_i15"]) + 1)
         emit_exp_ends(a)
     a.buf[pg + 2] = a.labels["ex_run"] >> 8
 
 
 def exp_tables(labels):
     adr = [labels[f"ex_i{i}"] for i in range(16)]
+    if "ex_full" in labels: adr += [labels["ex_bj"]] * 112 + [labels["ex_zj"]] * 128
     assert len({x >> 8 for x in adr}) == 1
     return [(EJLO, bytes(x & 0xFF for x in adr))]
 

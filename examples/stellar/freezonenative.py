@@ -2187,7 +2187,7 @@ def emit_subs(a):
     """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
     (assemble both with code_blobs(a))."""
     hi, hi3, lo4, hi5, hi6 = Asm(CODE2), Asm(CODE3), Asm(CODE4), Asm(CODE5), Asm(CODE6); a.more = [hi, hi3, lo4, hi5, hi6]
-    N.emit_log(a); N.emit_exp(a); N.emit_mul(a)
+    N.emit_log(a); N.emit_exp(a, full=True); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
     emit_cterm(hi)
