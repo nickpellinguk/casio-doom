@@ -244,6 +244,35 @@ The FX-8000G is the fx-7000G's sibling: same 96×64 screen, keyboard and
 programming language, but with more program memory. Anything drawn here works
 the same way on an fx-7000G, as long as it fits in that model's 422 steps.
 
+## A Boing ball, live
+
+![A checkered Boing ball spinning and tumbling, recorded from the emulator](examples/boing/boing-native.gif)
+
+`examples/boing/` draws a checkered Amiga-style Boing ball live, in machine code from the external ROM. The ball
+spins about its axis while the axis tumbles and wobbles, and every frame is worked out from scratch: only the
+axis's path (9 bytes a frame) is a table. It runs at about 4 frames a second on the emulator.
+
+- **Squares from circles.** A square's colour is the parity of which side of 11 circles the point is on: 7
+  parallels and 4 meridians. So the picture is just the visible parts of 11 circles, drawn as row toggles
+  and filled by a running XOR along each row as the bytes stream to the LCD (the free-zone renderer's fill).
+- **Points by table.** Each circle is 24 points, 12 for the small ones near the poles. A point is a sum of
+  the axis vectors times fixed sines (15° steps), so every multiply is a lookup in a 256-byte table.
+- **The limb.** A segment that goes behind the ball is cut where it crosses the edge, and the cut's angle
+  round the edge is noted. The edge arcs that close each region are then XORed together in one walk round
+  the edge, from precomputed toggle lists.
+- **Exact.** `imodel.py` is an integer model with the same tables and arithmetic. The emulator's screen
+  matches it pixel for pixel, frame by frame.
+
+[**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-boing&title=Boing)
+
+```bash
+python3 examples/boing/boingnative.py test       # frames' toggle bitmaps against the model (RAM dumps)
+```
+
+```bash
+python3 examples/boing/boingnative.py rec 30000  # build out/rom-boing, record it, check every shown frame
+```
+
 ## Frak! (playable)
 
 ![Frak! on the calculator](frak/frak_a1.gif)

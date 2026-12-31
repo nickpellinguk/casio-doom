@@ -1,0 +1,21 @@
+# Types the sphere into Prog 0 and runs it.
+# Run with:  ./build/fxrun examples/sphere/run.txt
+wait 1500
+press AC
+press MODE 2
+wait 300
+press EXE
+program examples/sphere/sphere.fx
+press AC
+press MODE 1
+wait 300
+press AC
+type Prog 0
+press EXE
+record out/sphere-frames 30000
+wait 3600000
+record off
+scale 2
+shot out/sphere-end.pgm
+wait 600000
+shot out/sphere-late.pgm
