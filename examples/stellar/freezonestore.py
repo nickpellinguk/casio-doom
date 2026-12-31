@@ -52,7 +52,14 @@ def cuts_sym(lines, lo, hi, fr, rec):
             fr.n("pair tests")
             if (d0 < 0) == (d1 < 0) or d0 == d1: continue
             fr.n("crossings")
-            c = lo + d0 * (hi - lo) / (d0 - d1)
+            if CLIP == "frustum":                             # where the two lines meet (inside both bands)
+                if p.k == q.k: continue
+                X = (q.Y0 - p.Y0 + p.k * p.X0 - q.k * q.X0) / (p.k - q.k)
+                inside = lambda L: (not isinstance(L, YLine)) or L.X0 - 1 <= X <= L.X1 + 1
+                if not (inside(p) and inside(q)): continue           # they meet where one is off its band
+                if abs(p.Y0 + p.k * (X - p.X0) - 512) >= YBAND - 1: continue  # (on the edge: a tie of clamps)
+                c = (X - 8) / 16
+            else: c = lo + d0 * (hi - lo) / (d0 - d1)
             k = math.floor(c) + 1
             if lo < k <= hi: out.setdefault(k, []).append((ident(p), ident(q)))
     ks = sorted(out)
@@ -68,6 +75,38 @@ def pieces_sym(lo, hi, lines, fr, rec):
 
 CLIP = os.environ.get("CLIP", "near")                         # near: freezonemerge's (pixel-identical); frustum
 KCLIP = 0.85                                                  # the frustum's sides: |c| <= KCLIP z (the screen: 0.8)
+
+
+YBAND = int(os.environ.get("YBAND", "768"))                  # lines kept within |Y - 512| <= YBAND (1/16 px)
+
+
+class YLine(G.Line):
+    """A line clipped to the band |Y - 512| <= YBAND: its stored ends are the clipped ones (integers), so every
+    stored value fits 16 bits; past them it holds the band's edge (it only has to say which side of the screen
+    it is on there). Crossings are found where two lines meet (cuts_sym), never by interpolating clamped ends:
+    a crossing with a window line is on the screen, so inside both lines' bands."""
+    __slots__ = ()
+
+    def y(self, c):
+        return min(max(G.Line.y(self, c), 512 - YBAND), 512 + YBAND)
+
+
+def band_line(X0, X1, Y0, Y1):
+    lo, hi = 512 - YBAND, 512 + YBAND
+    if X1 == X0: return YLine(X0, X0 + 1, min(max(Y0, lo), hi), min(max(Y0, lo), hi))
+    k = (Y1 - Y0) / (X1 - X0)
+    ta, tb = X0, X1                                           # the X range where the line is inside the band
+    if k != 0:
+        xa, xb = X0 + (lo - Y0) / k, X0 + (hi - Y0) / k
+        ta, tb = max(ta, min(xa, xb)), min(tb, max(xa, xb))
+    elif not lo <= Y0 <= hi:
+        v = lo if Y0 < lo else hi; return YLine(X0, X1, v, v)
+    if tb - ta < 1:                                           # wholly outside: flat at the edge it is beyond
+        v = lo if (Y0 + Y1) / 2 < 512 else hi; return YLine(X0, X1, v, v)
+    xa, xb = math.ceil(ta), math.floor(tb)
+    if xb <= xa: xa, xb = math.floor(ta), math.ceil(tb)
+    ya, yb = round(Y0 + k * (xa - X0)), round(Y0 + k * (xb - X0))
+    return YLine(xa, xb, min(max(ya, lo), hi), min(max(yb, lo), hi))
 
 
 def frustum(c0, z0, c1, z1):
@@ -118,7 +157,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
                     k_lo = max(0, (X0 - 8 + 15) // 16); k_hi = min(W - 1, (X1 - 8 - 1) // 16)
                     out = "offscreen"
                     if not (X1 <= X0 or k_hi < k_lo):
-                        ls = [G.Line(X0, X1, Y0[i], Y1[i]) for i in range(4)]
+                        ls = [band_line(X0, X1, Y0[i], Y1[i]) for i in range(4)]
                         for i, L in enumerate(ls): L.side, L.level = (g, i), None
                         out = far, run, k_lo, k_hi, ls
             elif not (z0_ < NEAR and z1 < NEAR):
