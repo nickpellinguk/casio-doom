@@ -7,7 +7,7 @@ walked once, over all their spans. The zones are taken in an order in which a zo
 a facing opening into it (depth first from the camera's zone through facing openings, reverse post-order); a
 window that arrives at a zone already walked (only where that order has a cycle) is walked at once, on its own,
 as freezoneedge does. A window's pixels are disjoint from every other window's into the same zone, so drawing
-does not depend on the order; only the corner lines' interval map (the last wall in a column) can.
+does not depend on the order.
 
 Each span carries its depth (the openings it came through), so the depth limit is freezoneedge's.
 
@@ -44,7 +44,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
     sb, verts, hts = fmt["sb"], fmt["verts"], fmt["hts"]
     sn, cs = F.BSIN[a % FI.NA], F.BSIN[(a + FI.NA // 4) % FI.NA]
     fr = fr or Frame()
-    vc = {}; walls = []; CR = []; pc = {}
+    vc = {}; ends, starts = {}, {}; CR = []; pc = {}          # (wall pieces drawn, by last column, by first)
     MID = const(16 * H // 2)
 
     def vert(k):
@@ -88,13 +88,17 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
         pc[g] = out
         return out
 
-    def last_wall(a_, b_, run, T, B):
-        nw = []
-        for w in walls:
-            if w[1] < a_ or w[0] > b_: nw.append(w); continue
-            if w[0] < a_: nw.append((w[0], a_ - 1) + w[2:])
-            if w[1] > b_: nw.append((b_ + 1, w[1]) + w[2:])
-        nw.append((a_, b_, run, T, B)); nw.sort(key=lambda w: w[0]); walls[:] = nw
+    def corner(k, T0, B0, T1, B1):                            # a line in column k over the rows both walls cover:
+        lo_ = max(row(T0, k - 1), row(T1, k)); hi_ = min(row(B0, k - 1), row(B1, k))   # (T0, B0 the left wall's)
+        if hi_ > lo_: fr.n("corners"); fr.tog(k, lo_, hi_); fr.tog(k + 1, lo_, hi_)   # two toggles, like a crease dot
+
+    def wall_piece(a_, b_, run, T, B):                        # a wall's piece: a corner where it meets another wall's
+        if run != 0xFFFF:                                     # (a different run) at one of its ends
+            for r2, T2, B2 in ends.get(a_ - 1, ()):
+                if r2 != run and r2 != 0xFFFF: corner(a_, T2, B2, T, B)
+            for r2, T2, B2 in starts.get(b_ + 1, ()):
+                if r2 != run and r2 != 0xFFFF: corner(b_ + 1, T, B, T2, B2)
+        ends[b_] = [(run, T, B)]; starts[a_] = [(run, T, B)]  # (one per column: the latest)
 
     def sides(zi):
         o = offs[zi]
@@ -137,7 +141,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
                         m = (a_ + b_) / 2; t, bt = amax([T, Lc], m), amin([B, Lf], m)
                         fr.n("pieces")
                         if bt.y(m) > t.y(m): fr.face(a_, b_, t, bt)
-                        last_wall(a_, b_, run, t, bt)
+                        wall_piece(a_, b_, run, t, bt)
                     continue
                 ls = [T, B, Lf, Lc, Lbf, Lbc, MID]
                 for a_, b_ in pieces(lo, hi, ls, fr):
@@ -243,12 +247,6 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None, parts=("lintel", "step", "c
     for L, c in CR:
         r = min(H - 1, max(0, math.floor((L.y(c) + 8) / 16))); fr.tog(c, r, r + 1); fr.tog(c + 1, r, r + 1)
     img = np.logical_xor.accumulate(fr.D[:H, :W], axis=1)
-    for (a0, b0, r0, T0, B0), (a1, b1, r1, T1, B1) in zip(walls, walls[1:]):
-        if a1 != b0 + 1 or r0 == r1 or r0 == 0xFFFF or r1 == 0xFFFF: continue
-        k = a1; fr.n("corners")
-        lo_ = max(row(T0, k - 1), row(T1, k)); hi_ = min(row(B0, k - 1), row(B1, k))
-        if hi_ > lo_:
-            col = img[lo_:hi_, k] & img[lo_:hi_, k - 1]; img[lo_:hi_, k][col] = False
     return img
 
 

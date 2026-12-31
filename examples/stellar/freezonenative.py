@@ -221,6 +221,8 @@ def build_data(pkl_path="/tmp/claude-0/e1/free.pkl"):
         obits[zi >> 3] |= 1 << (zi & 7)
     chunks.append((OUTSIDE, bytes(obits)))
     chunks.append((SFACE, face_bytes(fmt)))
+    runs = {fmt["sb"][FZ.SIDE_BYTES * g + 5] | fmt["sb"][FZ.SIDE_BYTES * g + 6] << 8 for g in range(len(fmt["sb"]) // FZ.SIDE_BYTES)}
+    assert all(r < 0xFF for r in runs - {0xFFFF}), "a run id past a byte (WCORN keeps one)"
     nz = len(offs); assert nz <= NZMAX
     lists = ZORD + 2 * nz; tab, body = bytearray([nz, 0]), bytearray()
     for seq in zone_orders(zones, fmt, zb, offs):
@@ -1218,7 +1220,10 @@ def emit_frame_start(a):
         a.ld(0x4E, FI.W - 1); a.ld(0x4F, v & 0xFF); a.ld(0x50, v >> 8)
         a.stm(0x48, 0x4F, ireg=2, bank1=True); a.stm(0x50, 0x50, ireg=2, bank1=True)
     a.ld(0x48, 0); a.stm(0x48, 0x48, ireg=2, bank1=True)                           # depth 0
-    a.ld(0x48, 0); st8(a, 0x48, WMN)
+    a.ldm_fill(0x48, 0x4F, 0xFF)                                                     # no walls drawn yet
+    for t in (WE_R, WS_R):
+        a.ldw(2, t - 1)
+        for _ in range(13): a.stm(0x48, 0x4F, ireg=2, bank1=True)
     # CW = the root window, depth 0; AWPT just past it
     a.ld(0x40, ARENA & 0xFF); a.ld(0x41, ARENA >> 8); st_ptr(a, 0x40, CW)
     awpt_init = ARENA + 3 + WSPAN
@@ -1245,7 +1250,6 @@ def emit_finish(a):
     a.stm(0x48, 0x4F, ireg=0, bank1=True)       # write back to bitmap RAM
     a.sb(0x47, 1); a.jmp(g, cc="NZ")
     a.sb(0x5E, 0xFF); b1(a, 0x56, 0x5E); a.xr(0x56, BM + 8); a.jmp(bl, cc="NZ")
-    a.cal("CORNER2")                            # corner lines, on the pixels
     for h in range(2):
         DK.gfx_cmd(a, h); a.ld(0x5E, BM + 4 * h)
         bl = L("lp"); a.label(bl)
@@ -1255,6 +1259,43 @@ def emit_finish(a):
         a.stlem(0x48, 0x4F, DAT)                 # write to LCD
         a.sb(0x47, 1); a.jmp(g, cc="NZ")
         a.sb(0x5E, 0xFF); b1(a, 0x56, 0x5E); a.xr(0x56, BM + 4 * h + 4); a.jmp(bl, cc="NZ")
+    a.rtn()
+
+
+def emit_corner_geo(a):
+    """WCORN (PIECE's tail, a wall's piece: PCA, PCB, RUNV, ROWS): a corner line where it meets a wall piece drawn
+    already (another run) at either end: two toggle runs (RTR) over the rows both cover; then it among the pieces
+    drawn (WE, WS). (freezoneedge.py's.)"""
+    def at(c, t):                                              # I0 = table t's byte for column c (bank-1)
+        a.movrr0(0x38, c); a.ad(0x38, t & 0xFF); a.ld(0x78, t >> 8)
+    def get(c, t, r): at(c, t); a.ld_io(0x1C, 0, 0); a.movrr(r, 0x1C)
+    def put(c, t, r): at(c, t); a.movrr0(0x1C, r); a.st_io(0x1C, 0, 0)
+    a.label("WCORN")
+    ld8(a, 0x40, PCA); ld8(a, 0x41, PCB); ld8(a, 0x42, RUNV); a.ldw(0, ROWS); a.ldm(0x44, 0x47, ireg=0, bank1=True)
+    reg = L("wcr")                                             # $42: its run ($FF: none); $44, $45: rows at PCA; $46, $47 at PCB
+    b1(a, 0x56, 0x42); a.xr(0x56, 0xFF); a.jmp(reg, cc="NZ", neg=True)
+    for side in ("left", "right"):
+        nx = L("wcn")
+        if side == "left":                                     # a piece ending at PCA - 1: a line at PCA
+            b1(a, 0x48, 0x40); a.an(0x48, 0xFF); a.jmp(nx, cc="NZ", neg=True); a.sb(0x48, 1)
+            tr, tt, tb, k, mine = WE_R, WE_T, WE_B, 0x40, (0x44, 0x45)
+        else:                                                  # one starting at PCB + 1: a line at PCB + 1
+            b1(a, 0x48, 0x41); a.sb(0x48, 0xFF)
+            tr, tt, tb, k, mine = WS_R, WS_T, WS_B, 0x48, (0x46, 0x47)
+        get(0x48, tr, 0x49); b1(a, 0x56, 0x49); a.xr(0x56, 0xFF); a.jmp(nx, cc="NZ", neg=True)   # none
+        b1(a, 0x56, 0x49); a.movrr0(0x1C, 0x42); a.subrr(0x56, 0x1C); a.jmp(nx, cc="NZ", neg=True)   # the same run
+        get(0x48, tt, 0x5A); get(0x48, tb, 0x5B)               # its rows there; the rows both cover
+        _umax(a, 0x5A, mine[0]); _umin(a, 0x5B, mine[1])
+        b1(a, 0x56, 0x5B); a.movrr0(0x1C, 0x5A); a.subrr(0x56, 0x1C); a.jmp(nx, cc="C"); a.jmp(nx, cc="NZ", neg=True)
+        a.ldw(0, WCS - 1); a.stm(0x40, 0x47, ireg=0, bank1=True)                     # (kept over RTR)
+        b1(a, 0x74, k); b1(a, 0x4C, 0x5A); b1(a, 0x4D, 0x5B); a.cal("RTR")           # column k
+        b1(a, 0x5A, 0x4C); b1(a, 0x5B, 0x4D); a.ldw(0, WCS); a.ldm(0x40, 0x47, ireg=0, bank1=True)
+        b1(a, 0x74, k); a.sb(0x74, 0xFF); a.cal("RTR")         # and back at k + 1
+        a.ldw(0, WCS); a.ldm(0x40, 0x47, ireg=0, bank1=True)
+        a.label(nx)
+    a.label(reg)                                               # it, among the pieces drawn: ending at PCB, from PCA
+    put(0x41, WE_R, 0x42); put(0x41, WE_T, 0x46); put(0x41, WE_B, 0x47)
+    put(0x40, WS_R, 0x42); put(0x40, WS_T, 0x44); put(0x40, WS_B, 0x45)
     a.rtn()
 
 
@@ -1303,7 +1344,7 @@ def _col_ptr(a, base, dst_b1):
 # lines cross: where, from their values at the stretch's two ends (one LOG/EXP divide). Each piece is decided
 # at its first column; a face over it is a run of rows there, a run past its last column, and its two lines
 # between as edges (EDGE2: a toggle per row crossed, the rows that share a column toggled together). A wall's
-# pieces are listed (WMAP: columns, run, rows at both ends) for its corner lines (CORNER2).
+# pieces' corner lines are drawn as they are (WCORN).
 LDESC, WSPAN = 9, 21                    # (a span: lo, hi, the top line's descriptor, the bottom's, its depth)
 OWN = 0x40D0                            # 4 descriptors: the side's yf, yc, ybf, ybc (to $40F4)
 SRCP = 0x4020                           # 7 × 2: the stretch's lines (descriptor addresses): T, B, yf, yc, ybf, ybc
@@ -1324,14 +1365,17 @@ SPNX = 0x409C                           # the next piece's first column
 PW, PS = 0x40A0, 0x40B0                 # 7 × 2: the lines' values at the piece's last column; their mean (half each)
 CHN, CHS = 0x530F, 0x5310               # the child's spans: count, then lo, hi, top, bottom descriptor addresses, the
 CHMAX, CHE = 11, 15                     # top's values at lo, hi, the bottom's, the depth (CHE bytes each; one page)
-WMN, WMAP = 0x5000, 0x5001              # the walls' pieces: count, then a, b, run (2), rows top a, bottom a, top b, bottom b
-WMMAX = 44
-WEND = 0x5200                           # 96 bytes: per column, the wall piece ending there (+ 1; 0: none) (CORNER2; page-aligned)
+# Corner lines, as the walls are drawn (freezoneedge.py): a wall's piece meeting another wall's (a different run)
+# at one of its ends, a line in that column over the rows both cover: two toggle runs (RTR), at k and k + 1. Per
+# column the piece ending there (WE: run, its rows there) and the one starting there (WS); the latest only.
+WE_R, WE_T, WE_B = 0x5000, 0x5068, 0x5100     # per column 0 .. 96 (run $FF: none)
+WS_R, WS_T, WS_B = 0x5180, 0x5200, 0x5270
+WCS = 0x52E0                                  # (WCORN: its registers kept over RTR, 8 bytes)
 TEPS = 2                                # PIECE: lines this close at a piece's end (quarter pixels) tie there
 LOGK = 0x0200                           # ROM: 96 × 2: log2 k (8.8, LOG's)
 CRT = 0x02C0                            # ROM: 8 × 3 bytes: per crease bit (CB_*), its line (slot), and the height
                                         # (SP_HTS index) whose sign must be the given one (else $FF: none)
-assert CHS + CHE * CHMAX <= XT and (CHS & 0xFF) >= CHE + 1 and (CHS & 0xFF) + CHE * CHMAX <= 0x100 and PS + 14 <= LDX and OWN + 4 * LDESC <= 0x4100 and WMAP + 8 * WMMAX <= 0x5180 and WEND & 0xFF == 0
+assert CHS + CHE * CHMAX <= XT and (CHS & 0xFF) >= CHE + 1 and (CHS & 0xFF) + CHE * CHMAX <= 0x100 and PS + 14 <= LDX and OWN + 4 * LDESC <= 0x4100 and all(t & 0xFF <= 0xFF - 96 for t in (WE_R, WE_T, WE_B, WS_R, WS_T, WS_B)) and WE_T >= WE_R + 104 and WS_T >= WS_R + 104 and WS_B + 97 <= WCS and WCS + 8 <= CHN
 
 
 def edge_tables():
@@ -1588,7 +1632,7 @@ def emit_edges(a, b, c, d):
     a.sb(0x5B, 0xFF); a.jmp("RTR")                                         # rising: [$4E, $4F + 1)
     a.label(sk); a.sb(0x5A, 0xFF); a.jmp("RTR")                            # falling: [$4F, $4E + 1)
 
-    # --- PIECE: columns PCA .. PCB of the stretch: decided at PCA; a wall's face (and its WMAP entry), an
+    # --- PIECE: columns PCA .. PCB of the stretch: decided at PCA; a wall's face (and its corner lines), an
     #     opening's child span
     a = c
     a.label("PIECE")
@@ -1684,12 +1728,7 @@ def emit_edges(a, b, c, d):
     nd = L("pcn"); ld8(a, 0x56, DA); a.an(0x56, 4); a.jmp(nd, cc="NZ", neg=True)
     a.cal("FACE2")
     a.label(nd)
-    # WMAP: PCA, PCB, RUNV, ROWS
-    ld8(a, 0x56, WMN); b1(a, 0x57, 0x56); a.sb(0x57, WMMAX); a.jmp("PC_x", cc="C", neg=True)
-    a.shl(0x56, 3); a.ld(0x57, (WMAP - 1) & 0xFF); a.movrr0(0x1C, 0x56); a.addrr(0x57, 0x1C)
-    ld8(a, 0x48, PCA); ld8(a, 0x49, PCB); ld_ptr(a, 0x4A, RUNV); a.ldw(0, ROWS); a.ldm(0x4C, 0x4F, ireg=0, bank1=True)
-    a.movrr0(0x38, 0x57); a.ld(0x78, WMAP >> 8); a.stm(0x48, 0x4F, ireg=0, bank1=True)
-    ld8(a, 0x56, WMN); a.sb(0x56, 0xFF); st8(a, 0x56, WMN)
+    a.jmp("WCORN")                                             # its corner lines
     a.label("PC_x"); a.rtn()
     # PUSHI: (bank-1 $49, $48) onto the work stack (first, last column)
     a.label("PUSHI")
@@ -1809,50 +1848,6 @@ def emit_edges(a, b, c, d):
     st_ptr(h, 0x62, AWPT)
     ld_ptr(h, 0x4E, CHW); h.clc(); h.rtn()
 
-    # --- CORNER2 (from FINISH, on the pixels): where one wall's piece ends at column k - 1 and another's (a
-    #     different run) starts at k, the rows both cover go black in column k where both columns are white
-    h.label("CORNER2")
-    h.ldm_fill(0x48, 0x4F, 0); h.ldw(2, WEND - 1); h.cal("ST96")
-    ld8(h, 0x64, WMN); h.an(0x64, 0xFF); h.jmp("RT_x", cc="NZ", neg=True)
-    h.ld(0x65, 0); h.ldw(1, WMAP)                              # WEND[b] = the entry + 1
-    lp = L("cwl"); h.label(lp)
-    h.ldm(0x40, 0x47, ireg=1, bank1=True); h.sb(0x65, 0xFF)
-    h.movrr0(0x38, 0x41); h.ld(0x78, WEND >> 8); h.movrr0(0x1C, 0x65); h.st_io(0x1C, 0, 0)
-    b1(h, 0x56, 0x65); h.movrr0(0x1C, 0x64); h.subrr(0x56, 0x1C); h.jmp(lp, cc="NZ")
-    h.ldw(1, WMAP)
-    lp, nx = L("cwm"), L("cwn")
-    h.label(lp)
-    h.ldm(0x40, 0x47, ireg=1, bank1=True)                     # e1: a, b, run, rows
-    h.an(0x40, 0xFF); h.jmp(nx, cc="NZ", neg=True)
-    b1(h, 0x4F, 0x40); h.sb(0x4F, 1)                           # k - 1
-    h.movrr0(0x38, 0x4F); h.ld(0x78, WEND >> 8); h.ld_io(0x1C, 0, 0); h.movrr(0x56, 0x1C)
-    h.an(0x56, 0xFF); h.jmp(nx, cc="NZ", neg=True)
-    h.sb(0x56, 1); h.shl(0x56, 3); h.ld(0x57, WMAP & 0xFF); h.movrr0(0x1C, 0x56); h.addrr(0x57, 0x1C)
-    h.movrr0(0x38, 0x57); h.ld(0x78, WMAP >> 8); h.ldm(0x48, 0x4F, ireg=0, bank1=True)   # e0
-    b1(h, 0x56, 0x42); h.movrr0(0x1C, 0x4A); h.xorrr(0x56, 0x1C); sk = L("cwd"); h.jmp(sk, cc="NZ")
-    b1(h, 0x56, 0x43); h.movrr0(0x1C, 0x4B); h.xorrr(0x56, 0x1C); h.jmp(nx, cc="NZ", neg=True)   # the same run
-    h.label(sk)
-    _umax(h, 0x44, 0x4E); _umin(h, 0x45, 0x4F)                 # rows: max of the tops, min of the bottoms
-    b1(h, 0x4F, 0x40); h.sb(0x4F, 1)                           # k - 1
-    h.movrr(0x66, 0x39); b1(h, 0x67, 0x79)                     # (keep the stream)
-    rl, rn, rd = L("cr"), L("cx"), L("ce")
-    h.label(rl)
-    h.movrr0(0x1C, 0x45); b1(h, 0x56, 0x44); h.subrr(0x56, 0x1C); h.jmp(rd, cc="C", neg=True)   # r0 >= r1 → done
-    h.movrr0(0x06, 0x44)
-    h.ldw(0, ROWPG); h.ld_ro(0x5A, 0x06, ireg=0)
-    h.ldw(0, ROWBIT); h.ld_ro(0x5B, 0x06, ireg=0)
-    b1(h, 0x78, 0x5A); h.movrr0(0x38, 0x4F)
-    h.ldm(0x48, 0x49, ireg=0, bank1=True)                     # pixels of k - 1, k
-    b1(h, 0x4A, 0x48); h.movrr0(0x1C, 0x49); h.andrr(0x4A, 0x1C); h.movrr0(0x1C, 0x5B); h.andrr(0x4A, 0x1C)
-    h.an(0x4A, 0xFF); h.jmp(rn, cc="NZ", neg=True)            # not both white
-    h.xorrr(0x49, 0x1C)                                        # black in column k
-    b1(h, 0x78, 0x5A); h.movrr0(0x38, 0x4F); h.stm(0x49, 0x49, ireg=0, bank1=True)   # (pre-increment: column k)
-    h.label(rn); h.sb(0x44, 0xFF); h.jmp(rl)
-    h.label(rd)
-    h.movrr0(0x39, 0x66); b1(h, 0x79, 0x67)
-    h.label(nx)
-    h.sb(0x64, 1); h.jmp(lp, cc="NZ")
-    h.rtn()
 
 
 def emit_draw_side(a):
@@ -2222,6 +2217,7 @@ def emit_subs(a):
     emit_creases(hi6, hi, lo4)
     emit_finish(a)
     emit_corner(hi)
+    emit_corner_geo(a)
     emit_frame_start(a)
     emit_walk(lo4, a)
     emit_edges(hi, hi, a, lo4)
