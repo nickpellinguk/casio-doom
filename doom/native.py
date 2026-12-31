@@ -23,21 +23,28 @@ LJLO, LLZ = 0xBA00, 0xBC00                         # LOG: per high byte b, jump 
 
 def in_page(a, n):                                  # (after a jump) pad so the next n bytes share a page
     h = a._here()
-    if (h & 0xFF) + n > 0x100: a.buf += bytes([0xFF] * (0x100 - (h & 0xFF)))
+    if (h & 0xFF) + n > 0x100: a.raw(*([0xFF] * (0x100 - (h & 0xFF))))
 
 
-def emit_log(a):
+def emit_log(a, l8=None):
     """LOG: bank0 $00,$01 (unsigned 16-bit, 0 counts as 1) -> $02 frac, $03 int (8.8 log2).
     Normalising: shift left until the leading 1 falls out (lz + 1 shifts), by a jump to that shift's own
-    ending (all in one page: the jump's high byte is a constant). LLZ[b] = 15 - lz(b); LJLO[b] = the ending."""
+    ending (all in one page: the jump's high byte is a constant). LLZ[b] = 15 - lz(b); LJLO[b] = the ending.
+    l8: a page for log8_table: a value under 256 is two lookups there (the int from LLZ), no shifting."""
     a.label("LOG")
     a.ld0(0x38, 0); a.ld(0x78, LLZ >> 8)
     a.movrr(0x59, 0x01); test8(a, 0x01); a.jmp("lg_hi", cc="NZ")
     a.movrr(0x59, 0x00); test8(a, 0x00); a.jmp("lg_lo", cc="NZ")
     a.ld0(0x02, 0); a.ld0(0x03, 0); a.rtn()                            # 0 -> log 1 = 0
     a.label("lg_lo")
-    a.ld(0x58, 0); a.ld_ro(0x5A, 0x00); a.sb(0x5A, 8)                  # int = 7 - lz
-    a.ld(0x78, LJLO >> 8); a.ld_ro(0x5B, 0x00); a.jmp("lg_go")
+    if l8 is not None:
+        assert l8 & 0xFF == 0
+        a.ld_ro(0x5A, 0x00); a.sb(0x5A, 8)                             # int = 7 - lz
+        a.ld(0x78, l8 >> 8); a.ld_ro(0x5B, 0x00)                       # frac
+        a.movrr0(0x02, 0x5B); a.movrr0(0x03, 0x5A); a.rtn()
+    else:
+        a.ld(0x58, 0); a.ld_ro(0x5A, 0x00); a.sb(0x5A, 8)              # int = 7 - lz
+        a.ld(0x78, LJLO >> 8); a.ld_ro(0x5B, 0x00); a.jmp("lg_go")
     a.label("lg_hi")
     a.movrr(0x58, 0x00); a.ld_ro(0x5A, 0x01)                           # int = 15 - lz
     a.ld(0x78, LJLO >> 8); a.ld_ro(0x5B, 0x01)
@@ -63,6 +70,11 @@ def _log_ends(a):
         a.ld(0x78, LOGM >> 8); a.ldm(0x02, 0x02, ireg=0, bank1=False); a.movrr0(0x03, 0x5A); a.rtn()
 
 
+def log8_table(l8):
+    """LOG's fractions for 1..255 (8 - lz shifts of b's top byte → LOGM, as its endings)."""
+    return (l8, bytes(M.LOGM[(b << (8 - b.bit_length() + 1)) & 0xFF] if b else 0 for b in range(256)))
+
+
 def log_tables(labels):
     lz = [7 - b.bit_length() + 1 if b else 0 for b in range(256)]
     adr = [labels[f"lg_s{7 - lz[b]}"] for b in range(256)]
@@ -79,6 +91,7 @@ def _exp_ends(a):
     for i in range(16):
         a.label(f"ex_i{i}")
         if i == 0: a.ld(0x58, 1); a.byu(0x59)                            # M >> 8 = 1 (byu: 0 in 4 cycles)
+        elif i == 1: a.biu(0x58); a.rou(0x59); a.movrr0(0x00, 0x59); a.movrr(0x58, 0x00); a.ld(0x59, 0)   # right 7: left 1, the high byte down
         elif i < 8:                                                      # right n (the high byte ends 0)
             n = 8 - i
             if n >= 4: a.didm(0x59, 0x58); n -= 4
@@ -94,29 +107,34 @@ def _exp_ends(a):
 def emit_exp_ends(a):
     """EXP's endings and exits, for a page start (ngame puts them first in the main code: no padding)."""
     a.label("ex_run"); _exp_ends(a)
+    a.label("ex_zj"); a.jmp("ex_z"); a.label("ex_bj"); a.jmp("ex_big")   # (full: the saturated ones' entries, in the page)
     a.label("ex_z"); a.ld(0x58, 0); a.ld(0x59, 0); a.jmp("ex_o")      # (all paths: result in $58,$59 too)
     a.label("ex_big"); a.ld(0x58, 0xFF); a.ld(0x59, 0xFF)
     a.label("ex_o"); a.movrr0(0x00, 0x58); a.movrr0(0x01, 0x59); a.rtn()
 
 
-def emit_exp(a, ends=True):
+def emit_exp(a, ends=True, full=False):
     """EXP: bank0 $02 frac, $03 int (signed) -> $00,$01 = 2^(L/256) (0 if L < 0, $FFFF if >= 16.0).
     256 + EXPM[frac] shifted by int - 8: a jump (by a table, one page) to that shift's own ending.
-    ends=False: emit_exp_ends was emitted already."""
+    ends=False: emit_exp_ends was emitted already. full: no range tests: the int byte (the exponent, all 256 values)
+    picks the ending by the table alone, 16..127 the saturated one, 128..255 (negative) the zero one."""
     a.label("EXP")
-    test8(a, 0x03, 0x80); a.jmp("ex_z", cc="NZ")
-    a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp("ex_big", cc="C", neg=True)
+    if full: a.label("ex_full")                                      # (the jump table covers every int byte)
+    else:
+        test8(a, 0x03, 0x80); a.jmp("ex_z", cc="NZ")
+        a.movrr(0x57, 0x03); a.sb(0x57, 16); a.jmp("ex_big", cc="C", neg=True)
     a.ldw(0, EXPM); a.ld_ro(0x58, 0x02); a.ld(0x59, 1)
     a.ldw(0, EJLO); a.ld_ro(0x5B, 0x03)
     a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.ijmp(0x1E, 0x5C)
     if ends:
-        t = Asm(0); _exp_ends(t); t.assemble(); in_page(a, t.labels["ex_i15"] + 1)
+        t = Asm(0); emit_exp_ends(t); t.assemble(); in_page(a, (t.labels["ex_bj"] if full else t.labels["ex_i15"]) + 1)
         emit_exp_ends(a)
     a.buf[pg + 2] = a.labels["ex_run"] >> 8
 
 
 def exp_tables(labels):
     adr = [labels[f"ex_i{i}"] for i in range(16)]
+    if "ex_full" in labels: adr += [labels["ex_bj"]] * 112 + [labels["ex_zj"]] * 128
     assert len({x >> 8 for x in adr}) == 1
     return [(EJLO, bytes(x & 0xFF for x in adr))]
 
