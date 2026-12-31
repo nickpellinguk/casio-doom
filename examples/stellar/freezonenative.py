@@ -379,6 +379,15 @@ def _idx_times_4_b0(a, idx_b1, dst_lo, dst_hi):
     a.movrr0(dst_lo, 0x57); a.movrr0(dst_hi, 0x58)
 
 
+def _ent_ir0(a, r, base, n):
+    """I0 = base + 2^n r (base page-aligned; r bank-1, destroyed; $57 too): BYU clears the carry, then n rotates
+    of the pair, the page added."""
+    assert base & 0xFF == 0 and r != 0x57
+    a.byu(0x57)
+    for _ in range(n): a.rou(r); a.rou(0x57)
+    a.sb(0x57, 0x100 - (base >> 8)); a.movrr0(0x38, r); b1(a, 0x78, 0x57)
+
+
 def _lh_ir0(a, idx_b1, off=0):
     """I0 = LH + 4 idx + off: LH is page-aligned and holds at most 16 heights (LH + 4 n <= VCACHE), so one page.
     Uses $56."""
@@ -557,9 +566,8 @@ def emit_side(a):
     # --- 1. Facing, from SFACE alone (type, flags, d, normal angle, k0, k1): the angle first (one subtract): within
     #     FAN of the view direction → away; past 128 - FAN → facing; between, an axis side's position (one compare;
     #     any other side: the X order, later). The side record (far, run, heights) only once needed: SDREST. ---
-    b1(a, 0x56, SIDX); a.ld(0x57, 0); a.shl16(0x56, 0x57, 3)              # 8 SIDX
-    a.movrr0(0x1E, 0x56); a.movrr0(0x1F, 0x57); a.ad(0x1F, SFACE >> 8)
-    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4F, ireg=0, bank1=True)       # type, flags, d, angle, k0, k1, creases
+    b1(a, 0x56, SIDX); _ent_ir0(a, 0x56, SFACE, 3)                       # SFACE + 8 SIDX
+    a.ldm(0x48, 0x4F, ireg=0, bank1=True)                                  # type, flags, d, angle, k0, k1, creases
     fdone = L("fd")
     ld8(a, 0x56, CAMK); a.movrr0(0x1C, 0x56); a.subrr(0x4C, 0x1C)        # e = angle - camera + FAN
     b1(a, 0x56, 0x4C); a.sb(0x56, 2 * FAN + 1); a.jmp(fail, cc="C")      # e <= 2 FAN: away
@@ -795,9 +803,8 @@ def emit_sdvx(a):
     """SDVX: vertex bank-1 $48 → $48:$49 = its X, $4A:$4B = log z (from VX; projected and cached now if not yet
     this frame), carry clear. Carry set: it needs clipping (z < NEAR, or |c| >> 3 >= z: GUARD's full clip)."""
     a.label("SDVX")
-    b1(a, VIDX, 0x48)
-    _idx_times_4_b0(a, 0x48, 0x1E, 0x1F); a.ad(0x1F, VX >> 8)
-    _set_ir0(a, 0x1E, 0x1F); a.ldm(0x48, 0x4B, ireg=0, bank1=True)       # X, log z
+    b1(a, VIDX, 0x48); _ent_ir0(a, 0x48, VX, 2)                           # VX + 4 k
+    a.ldm(0x48, 0x4B, ireg=0, bank1=True)                                  # X, log z
     miss, clip, nz, ps = L("svm"), L("svc"), L("svz"), L("svp")
     b1(a, 0x56, 0x4B); a.xr(0x56, 0x80); a.jmp(miss, cc="NZ", neg=True)
     a.clc(); a.rtn()
@@ -815,7 +822,7 @@ def emit_sdvx(a):
     a.movrr0(0x00, ZRES); a.movrr0(0x01, ZRES + 1); a.cal("LOG"); a.movrr(0x4A, 0x02); a.movrr(0x4B, 0x03)
     a.ld(0x42, LFOC & 0xFF); a.ld(0x43, LFOC >> 8); a.subm(0x42, 0x02, 2)   # LFOC - lz (PROJX's)
     a.movrr0(0x00, CRES); a.movrr0(0x01, CRES + 1); a.cal("PROJX"); a.movrr(0x48, 0x00); a.movrr(0x49, 0x01)
-    _idx_times_4_b0(a, VIDX, 0x1E, 0x1F); a.ad(0x1F, VX >> 8); _set_ir0(a, 0x1E, 0x1F); a.sbw(0, 1)
+    b1(a, 0x56, VIDX); _ent_ir0(a, 0x56, VX, 2); a.sbw(0, 1)
     a.stm(0x48, 0x4B, ireg=0, bank1=True)                                 # VX: X, log z
     a.clc(); a.rtn()
     a.label(clip); a.stc(scratch=0x57); a.rtn()
