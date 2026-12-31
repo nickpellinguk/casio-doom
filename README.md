@@ -298,7 +298,7 @@ python3 examples/boing/bounce.py rec 30000       # build out/rom-boing-bounce, r
 
 [**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-globe&title=Globe)
 
-Continents in black, country borders in white, turning west to east at about 6.7 frames a second, rendered live
+Continents in black, country borders in white, a dotted latitude and longitude grid on the sea, turning west to east at about 6.7 frames a second, rendered live
 (`examples/globe/globenative.py`). With the axis upright every screen row is one latitude, so each row has its
 own 256-byte map page: the land along that latitude in 128 longitude cells, written twice so the index wraps for
 free, and stored already masked with that row's bit in the LCD byte. Each pixel keeps one fixed number, the cell
