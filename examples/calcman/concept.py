@@ -153,41 +153,82 @@ def frames():
         # the number of the portal, whirling round as segments
         hero(d, None, None, t, True, spin=t * 0.6, scale_px=16 * (1 - t / 40))
         out.append(np.array(im))
-    out += surf()
+    out = title() + out + surf()
     return out
 
 
-def surf(n=72):
-    """Out of the tunnel into a graph: axes, ticks and a dotted grid, a sine wave rolling along the x axis, and the
-    calculator on a surfboard riding its front face, the board tilted to the slope under it."""
+def surf():
+    """Out of the tunnel into a graph: axes, ticks, a dotted grid and a sine wave rolling along the x axis. The
+    calculator surfs two waves just fine; then the third kicks up under it and flings it way into the air, off the
+    top of the screen (an arrow at the top edge tracks it), legs flailing, while the board surfs on alone."""
     out = []
-    ox, oy = 8, 40                                  # the graph's origin on screen
-    for t in range(n):
+    ox, oy = 8, 44                                  # the graph's origin on screen
+    k = 2 * math.pi / 56; om = 0.22                 # a wave every 2 pi / om = 28.6 frames
+    TK = 62                                         # the kick: the third crest rises under the surfer
+    hx = hy = hvx = hvy = None; spin = 0.0
+    for t in range(110):
         im = Image.new("1", (W, H), 1); d = ImageDraw.Draw(im)
-        for x in range(ox, W, 8):                       # the grid
+        for x in range(ox, W, 8):
             for y in range(4, H, 8): d.point((x, y), fill=0)
         d.line([(0, oy), (W - 1, oy)], fill=0); d.line([(ox, 0), (ox, H - 1)], fill=0)
         for x in range(ox, W, 8): d.line([(x, oy - 1), (x, oy + 1)], fill=0)
         for y in range(oy % 8, H, 8): d.line([(ox - 1, y), (ox + 1, y)], fill=0)
         d.polygon([(W - 1, oy), (W - 4, oy - 2), (W - 4, oy + 2)], fill=0)
         d.polygon([(ox, 0), (ox - 2, 3), (ox + 2, 3)], fill=0)
-        grow = min(1.0, t / 14)                         # the wave rises out of the axis
-        A = 14 * grow; k = 2 * math.pi / 56; om = 0.22
-        def f(x): return A * math.sin(k * (x - ox) - om * t)
-        pts = [(x, oy - f(x)) for x in range(W)]
-        d.line(pts, fill=0, width=2)
-        # the surfer: on the wave's front face (a quarter wave ahead of the crest), drifting a little
-        ph = om * t + math.pi * (0.62 + 0.08 * math.sin(t * 0.15))   # just ahead of the crest (at phase pi/2)
+        A = 12 * min(1.0, t / 14)
+        ph = om * t + math.pi * 0.62                     # the surfer's place on the face, just ahead of a crest
         xs = ox + (ph / k) % 56
         while xs < 40: xs += 56
-        ys = oy - f(xs); sl = -A * k * math.cos(k * (xs - ox) - om * t)
+        # the kick: a bump that rides with the crest, shooting up fast and settling back down
+        u = t - TK
+        kick = 0.0 if u < -6 else (34 * math.exp(-((u - 2) / 5.0) ** 2))
+        crest = ox + ((om * t + math.pi / 2) / k)        # the crest of the surfer's wave
+        def f(x):
+            c = crest
+            while c - x > 28: c -= 56
+            while x - c > 28: c += 56
+            return A * math.sin(k * (x - ox) - om * t) + kick * math.exp(-((x - c) / 7.0) ** 2) * (abs(c - xs) < 28)
+        d.line([(x, oy - f(x)) for x in range(W)], fill=0, width=2)
+        ys = oy - f(xs)
+        sl = (f(xs - 1) - f(xs + 1)) / 2                 # screen slope (y down)
         ang = math.atan(sl)
         c, si = math.cos(ang), math.sin(ang)
-        board = [(-9, -1), (9, -1), (8, -3), (-8, -3)]
-        d.polygon([(xs + c * u - si * v, ys + si * u + c * v) for u, v in board], fill=0)
-        # the hero rides at the board's middle, lean with the slope; landing from the tunnel in the first frames
-        drop = max(0, 10 - t) ** 2 * 0.5
-        hero(d, (xs - si * 2, ys - 2 - drop), None, t, True, spin=-ang * 0.7, scale_px=12)
+        d.polygon([(xs + c * a_ - si * b_, ys + si * a_ + c * b_) for a_, b_ in ((-9, -1), (9, -1), (8, -3), (-8, -3))], fill=0)
+        if u < 3:                                         # still riding (and getting a little bob as the kick starts)
+            hx, hy = xs - si * 2, ys - 2
+            hero(d, (hx, hy), None, t, False, spin=-ang * 0.7, scale_px=12)
+            hvx, hvy = 1.1, -7.5                          # the launch: way up
+            spin = -ang
+        else:
+            hx += hvx; hy += hvy; hvy += 0.18; spin += 0.45
+            if hy > -16: hero(d, (hx, hy), None, t * 3, True, spin=spin, scale_px=12)
+            else:                                         # off the top: an arrow at the edge marks where it is
+                x = min(max(int(hx), 3), W - 4)
+                d.polygon([(x, 0), (x - 3, 4), (x + 3, 4)], fill=0)
+            if 3 <= u < 16:                               # "!" by the launch point
+                d.rectangle([hx0 + 10, 6, hx0 + 11, 12], fill=0); d.rectangle([hx0 + 10, 14, hx0 + 11, 15], fill=0)
+        if u == 2: hx0 = int(min(xs, W - 16))
+        out.append(np.array(im))
+    return out
+
+
+def title():
+    """SUPER CASIO LAND, in seven-segment letters, with a little calculator under it."""
+    L = {"S": "afgcd", "U": "bcdef", "P": "abefg", "E": "adefg", "R": "eg", "C": "adef", "A": "abcefg",
+         "I": "ef", "O": "abcdef", "L": "def", "N": "ceg", "D": "bcdeg"}
+    def word(d, w, x0, y0, sw, sh):
+        for i, ch in enumerate(w):
+            x = x0 + i * (sw + 4)
+            for sg in L[ch]:
+                (u0, v0), (u1, v1) = {"a": ((0, 0), (1, 0)), "b": ((1, 0), (1, 1)), "c": ((1, 1), (1, 2)), "d": ((0, 2), (1, 2)),
+                                      "e": ((0, 1), (0, 2)), "f": ((0, 0), (0, 1)), "g": ((0, 1), (1, 1))}[sg]
+                d.line([(x + u0 * sw, y0 + v0 * sh), (x + u1 * sw, y0 + v1 * sh)], fill=0, width=2)
+    out = []
+    for t in range(30):
+        im = Image.new("1", (W, H), 1); d = ImageDraw.Draw(im)
+        word(d, "SUPER", 20, 4, 8, 6)
+        word(d, "CASIO", 20, 22, 8, 6)
+        word(d, "LAND", 26, 40, 8, 6)
         out.append(np.array(im))
     return out
 
