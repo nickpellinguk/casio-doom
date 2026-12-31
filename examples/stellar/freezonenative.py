@@ -839,7 +839,7 @@ def emit_creases(a, b, c):
     foot only if the far ceiling is below the eye, the step's top only if the far floor is above it (a level line
     keeps its side of the screen's middle). CREASES (b): those whose line, at the piece's middle, is within the
     window's (T <= v < B) dotted over PCA .. PCB. CRDOT (c): line bank-1 $5C from PV to PW, stepped in 16.8, a pixel
-    (two BT toggles) on each even column. SUMV (b): b0 $24:$25 = PV[$5D] + PW[$5D]."""
+    (two BT toggles) on each even column."""
     a.label("CRLIST")
     lp, nx, ok = L("cll"), L("cln"), L("clo")
     a.ld(0x48, 0); ld8(a, 0x49, SP_CB); a.ldw(1, CRT); a.ldw(2, CRS - 1)
@@ -855,16 +855,21 @@ def emit_creases(a, b, c):
     a.label(nx); a.an(0x49, 0xFF); a.jmp(lp, cc="NZ")
     st8(a, 0x48, CRN); a.rtn()
 
-    b.label("SUMV")
-    _ldv(b, PV, 0x5D, 0x24); _ldv(b, PW, 0x5D, 0x26); add16(b, 0x24, 0x26); b.rtn()
-    b.label("CREASES")
-    lp, nx = L("crl"), L("crn")
+    def vsum(a, l, dst):                                       # bank-1 dst (low 3 bits 4) = PV[l] + PW[l] (l: a bank-1
+        if isinstance(l, tuple): a.ld0(0x14, 2 * l[0])         # register, or (a line,)). Uses I0, $4C, $4D, $56, b0 $0C,
+        else: b1(a, 0x56, l); a.biu(0x56); a.movrr0(0x14, 0x56)    # $0D, $14
+        a.ldw(0, PV); a.ldm_ro(dst, 0x14, 2); a.ldw(0, PW); a.ldm_ro(0x4C, 0x14, 2)
+        a.movrr0(0x0C, 0x4C); a.movrr0(0x0D, 0x4D); a.addm(dst, 0x0C, 2)
+    b.label("CREASES")                                         # (sums of the two ends: twice the middle; signed, compared
+    lp, nx = L("crl"), L("crn")                                # unsigned with their tops flipped)
+    for ln, d in ((0, 0x2C), (1, 0x24)):                       # T's, B's: b0 $2C:$2D, $24:$25 (kept over CRDOT)
+        vsum(b, (ln,), 0x54); b.xr(0x55, 0x80); b.movrr0(d, 0x54); b.movrr0(d + 1, 0x55)
     b.ld(0x48, 0); st8(b, 0x48, CRK)
     b.label(lp)
     ld8(b, 0x56, CRK); b.movrr0(0x06, 0x56); b.ldw(0, CRS); b.ld_ro(0x5C, 0x06, ireg=0)
-    for w, cc, neg in ((0, "C", False), (1, "C", True)):      # v < T, v >= B: not this piece
-        b1(b, 0x5D, 0x5C); b.cal("SUMV"); mov16(b, 0x20, 0x24)
-        b.ld(0x5D, w); b.cal("SUMV"); mov16(b, 0x22, 0x24); b.cal("SCMP"); b.jmp(nx, cc=cc, neg=neg)
+    vsum(b, 0x5C, 0x54); b.xr(0x55, 0x80)
+    b.tsbm(0x54, 0x2C, 2); b.jmp(nx, cc="C")                   # v < T, v >= B: not this piece
+    b.tsbm(0x54, 0x24, 2); b.jmp(nx, cc="C", neg=True)
     b.cal("CRDOT")
     b.label(nx)
     ld8(b, 0x56, CRK); b.sb(0x56, 0xFF); st8(b, 0x56, CRK)
