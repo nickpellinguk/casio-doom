@@ -93,8 +93,8 @@ def frame(f):
 
 # ---- the ball: a separate layer, procedural as the calculator would do it live
 BX, BY, BRAD = 48, 32, 12.5               # screen centre and radius (px)
-STRIPES, WHITE = 8, 170                   # stripes round the ball; white share of each (of 256)
-TILT = np.radians(28)                     # the spin axis leans toward the viewer and to the left
+SEGS, BANDS_LAT = 8, 8                    # chequer: squares round the ball (an even number), bands pole to pole
+TILT = np.radians(22)                     # the spin axis leans toward the viewer and to the left
 
 def ball_tables():
     """Per pixel of the ball: inside?, outline?, and its longitude round the spin axis as a byte."""
@@ -108,15 +108,18 @@ def ball_tables():
     e1 = np.cross(ax, [0, 0, 1.0]); e1 /= np.linalg.norm(e1); e2 = np.cross(ax, e1)
     p = np.stack([dx, dy, dz], -1)
     lon = np.arctan2(p @ e2, p @ e1)
-    phase = np.round((lon / (2 * np.pi) % 1) * 256 * STRIPES) % 256
-    return inside, outline, phase.astype(np.uint8)
+    phase = np.round((lon / (2 * np.pi) % 1) * 128 * SEGS) % 256      # bit 7 flips every square
+    lat = np.arcsin(np.clip(p @ ax, -1, 1))
+    latbit = (np.floor((lat / np.pi + 0.5) * BANDS_LAT) % 2).astype(bool)
+    return inside, outline, phase.astype(np.uint8), latbit
 
-INSIDE, OUTLINE, PHASE = ball_tables()
+INSIDE, OUTLINE, PHASE, LATBIT = ball_tables()
 
-def ball(t, period=12):
-    """The ball's bits at ball time t: stripes spin one stripe every `period` frames."""
-    off = (t * 256 // period) % 256
-    return ((PHASE.astype(int) + off) % 256) < WHITE          # True = white
+def ball(t, period=6):
+    """The ball's bits at ball time t: a chequer spinning one square every `period` frames.
+    Live, per pixel: ((PHASE + off) & $80) XOR LATBIT."""
+    off = (t * 128 // period) % 256
+    return (((PHASE.astype(int) + off) & 0x80) > 0) ^ LATBIT   # True = white
 
 def wall_column(f):
     """Screen column where the room boundary is at the ball's depth (right of it: the next room)."""
