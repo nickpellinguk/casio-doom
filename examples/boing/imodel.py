@@ -21,11 +21,11 @@ Per frame:
   6. A segment toggles, at each row whose centre Yc = 4 row - 126 is in [Y0, Y1) (ends ordered by Y), the
      column s >> 8, s = 64 X + SOFF stepped by the slope; FINISH XORs each band's bytes along the rows.
 """
-import math
+import math, os
 import numpy as np
 
 W, H = 96, 64
-RQ = 88                                    # radius, quarter pixels
+RQ = int(os.environ.get("BOING_RQ", 88))     # radius, quarter pixels (88: the centred demo; the bounce sets less)
 NP = 24
 NPK = [12, 24, 24, 24, 24, 24, 12] + [24] * 4       # points a circle: the small parallels (67.5) take every other U
 NF = 96
@@ -193,7 +193,61 @@ def render(f, T=None):
     return T
 
 
-def picture(T): return np.logical_xor.accumulate(T, axis=1)
+def picture(T): return np.logical_xor.accumulate(T, axis=1)[:, :W]
+
+
+# ---- the ring and the bounce
+RINGQ = RQ + 5                     # the black ring's radius, quarter pixels (1.25 px out)
+
+
+def ring_toggles(T=None):
+    """The ring: a filled 64-gon, its toggles (XORed with the ball's, it leaves a black rim)."""
+    if T is None: T = np.zeros((H, W + 1), bool)
+    pts = [(r(RINGQ * math.cos(2 * math.pi * k / 64)), r(-RINGQ * math.sin(2 * math.pi * k / 64))) for k in range(64)]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]): toggles_segment(T, x0, y0, x1, y1)
+    return T
+
+
+def extent():
+    """Rows and columns the centred ball's and ring's toggles can reach."""
+    T = ring_toggles()
+    rows, cols = np.nonzero(T)
+    return rows.min(), rows.max(), cols.min(), cols.max()
+
+
+def bounce_path(v=3.0, height=0.8, rhythm=7.0):
+    """(dx, dy) pixel offsets a frame. Four legs, each along a floor from the back wall to the wall ahead, which
+    then becomes the floor: bottom (moving right), right (moving up), top (moving left), left (moving down). On
+    each leg the ball bounces whole parabolas, so it meets each corner on the floor."""
+    r0, r1, c0, c1 = extent()
+    x0, x1 = -c0, W - c1                  # toggles may reach column 96 (never shown, never read)
+    y0, y1 = -r0, H - 1 - r1
+    hh = height * (y1 - y0)
+    legs = [((x0, y1), (x1, y1), (0, -1)), ((x1, y1), (x1, y0), (-1, 0)),
+            ((x1, y0), (x0, y0), (0, 1)), ((x0, y0), (x0, y1), (1, 0))]
+    out = []
+    for (ax, ay), (bx, by), (ux, uy) in legs:
+        L = abs(bx - ax) + abs(by - ay)
+        n = max(1, round(L / v)); nb = max(1, round(n / rhythm))
+        for t in range(n):
+            ph = (nb * t / n) % 1.0; h = 4 * hh * ph * (1 - ph)
+            out.append((r(ax + (bx - ax) * t / n + ux * h), r(ay + (by - ay) * t / n + uy * h)))
+    return out
+
+
+def shifted(T, dx, dy):
+    """T (H, W + 1) moved by dx columns and dy rows (nothing falls off: the path keeps it on screen)."""
+    S = np.zeros_like(T)
+    rows, cols = np.nonzero(T)
+    S[rows + dy, cols + dx] = True
+    return S
+
+
+def screen(k, path):
+    """Frame k of the bounce: the spin's frame k mod NF at the path's position k mod len(path)."""
+    T = np.zeros((H, W + 1), bool); render(k % NF, T); ring_toggles(T)
+    dx, dy = path[k % len(path)]
+    return picture(shifted(T, dx, dy))
 
 
 if __name__ == "__main__":

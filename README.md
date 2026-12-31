@@ -250,7 +250,7 @@ the same way on an fx-7000G, as long as it fits in that model's 422 steps.
 
 `examples/boing/` draws a checkered Amiga-style Boing ball live, in machine code from the external ROM. The ball
 spins about its axis while the axis tumbles and wobbles, and every frame is worked out from scratch: only the
-axis's path (9 bytes a frame) is a table. It runs at about 4 frames a second on the emulator.
+axis's path (9 bytes a frame) is a table. It runs at about 3.7 frames a second on the emulator.
 
 - **Squares from circles.** A square's colour is the parity of which side of 11 circles the point is on: 7
   parallels and 4 meridians. So the picture is just the visible parts of 11 circles, drawn as row toggles
@@ -271,6 +271,22 @@ python3 examples/boing/boingnative.py test       # frames' toggle bitmaps agains
 
 ```bash
 python3 examples/boing/boingnative.py rec 30000  # build out/rom-boing, record it, check every shown frame
+```
+
+### Bouncing, with the floor turning
+
+![A smaller Boing ball bouncing round the screen, each wall becoming the floor in turn](examples/boing/boing-bounce.gif)
+
+The same renderer with a 12-pixel ball, moved each frame by a column and row offset (the toggles, the
+limb lists and the ring list all take it). The ball bounces along the bottom edge to the right; when it
+reaches the right edge, that becomes the floor and it bounces up it, then along the top to the left, then down
+the left edge. Each leg is a whole number of bounces, so it meets every corner on the floor. The fill only
+works on the 8-column chunks the ball covers, and clears them as it goes. About 4.3 frames a second.
+
+[**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-boing-bounce&title=Boing%20bounce)
+
+```bash
+python3 examples/boing/bounce.py rec 30000       # build out/rom-boing-bounce, record it, check every shown frame
 ```
 
 ## Frak! (playable)
