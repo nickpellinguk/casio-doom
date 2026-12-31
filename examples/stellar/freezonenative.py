@@ -1092,7 +1092,50 @@ def emit_proj_y(a):
     a.movrr0(0x00, 0x40); a.movrr0(0x01, 0x41); a.rtn()
 
 
-N.QSQ = 0x5600       # quarter-square tables (4 pages = 1024 bytes) in RAM
+N.QSQ = 0x5600       # quarter squares in RAM (4 pages): q(n) = n n / 4 at QSQ + 2 n (lo, hi), n < 512
+
+
+def emit_qsq_init(a):
+    """At start: the quarter squares into RAM, interleaved (native.py's, which keeps lo and hi bytes in separate
+    pages: the Doom renderer's): q(n + 1) = q(n) + d, d growing by 1 after each odd n."""
+    a.ld(0x50, 0); a.ld(0x51, 0); a.ld0(0x10, 0); a.ld0(0x11, 0); a.ld(0x58, 1); a.ld(0x59, 0)   # q, d, 1
+    a.ld0(0x14, 0); a.ld(0x5D, 2); a.ldw(2, N.QSQ - 1)
+    a.label("qs_l"); a.st_inc(0x50, 2); a.st_inc(0x51, 2)
+    a.movrr(0x57, 0x14); a.an(0x57, 1); a.jmp("qs_e", cc="NZ", neg=True); a.addm0(0x10, 0x58, 2)
+    a.label("qs_e"); a.addm(0x50, 0x10, 2); a.ad(0x14, 1)
+    a.movrr(0x57, 0x14); a.an(0x57, 0xFF); a.jmp("qs_l", cc="NZ"); a.sb(0x5D, 1); a.jmp("qs_l", cc="NZ")
+
+
+def emit_mul(a):
+    """MUL: bank-1 acc $50..$52 = -(p * k), p = T1 (unsigned 16-bit), k = KP (signed byte, |k| <= 64): two 8 x 8
+    products by quarter squares, a m = q(a + m) - q(|a - m|) (the high byte's skipped when it is 0), each q one
+    2-byte LDM at QSQ + 2 n (native.py's MUL, with its tables interleaved)."""
+    QB = N.QSQ >> 8
+    a.label("MUL")
+    a.ld(0x5D, 0); mov8(a, KP + 1, KP)
+    p = L("mk")
+    test8(a, KP, 0x80); a.jmp(p, cc="NZ", neg=True); a.ld(0x5D, 1); neg8(a, KP + 1, KP)
+    a.label(p); a.movrr(0x5C, KP + 1)
+    def qs(src, sq, s_b1, dq, d_b1):                           # q(a + m) -> sq, sq + 1; q(|a - m|) -> dq, dq + 1
+        a.movrr(0x48, src); a.byu(0x49); a.addm(0x48, 0x00, 2)  # a + m (m: bank 0 $00, $01 = 0; no carry out)
+        a.roum(0x48, 0x49); a.sb(0x49, 0x100 - QB)              # QSQ + 2 (a + m)
+        a.movrr0(0x38, 0x48); b1(a, 0x78, 0x49); a.ldm(sq, sq + 1, ireg=0, bank1=s_b1)
+        ab = L("qa"); a.movrr(0x5E, src); a.subrr(0x5E, 0x00); a.jmp(ab, cc="C", neg=True); a.cmp(0x5E)
+        a.label(ab)
+        a.byu(0x5F); a.biu(0x5E); a.rou(0x5F); a.sb(0x5F, 0x100 - QB)   # QSQ + 2 |a - m|
+        a.movrr0(0x38, 0x5E); b1(a, 0x78, 0x5F); a.ldm(dq, dq + 1, ireg=0, bank1=d_b1)
+    a.movrr0(0x00, 0x5C); a.ld0(0x01, 0)
+    qs(T1, 0x50, True, 0x00, False)                            # p lo * m -> $50, $51
+    a.subm(0x50, 0x00, 2); a.ld(0x52, 0)
+    z = L("mz"); a.movrr(0x5E, T1 + 1); a.an(0x5E, 0xFF); a.jmp(z, cc="NZ", neg=True)
+    a.movrr0(0x00, 0x5C); a.ld0(0x01, 0)
+    qs(T1 + 1, 0x01, False, 0x49, True)                        # p hi * m -> bank 0 $01, $02
+    a.subm0(0x01, 0x49, 2); a.ld0(0x00, 0); a.addm(0x50, 0x00, 3)
+    a.label(z)
+    q = L("mn"); a.an(0x5D, 0xFF); a.jmp(q, cc="NZ")          # k < 0: -(p k) = +p |k|
+    for r in range(3): a.movrr0(r, 0x50 + r)
+    a.ld(0x50, 0); a.ld(0x51, 0); a.ld(0x52, 0); a.subm(0x50, 0x00, 3)
+    a.label(q); a.rtn()
 RAMBUF = 0x7000      # scratch output for tests
 
 
@@ -1380,15 +1423,9 @@ def edge_tables():
 
 
 def _ldv(a, arr, idx_b1, dst_b0):
-    """Bank-0 dst:dst+1 = arr[idx] (2-byte entries; idx bank-1). Uses I0, $56, b0 $06, $07."""
-    b1(a, 0x56, idx_b1); a.shl(0x56, 1); a.movrr0(0x06, 0x56); a.movrr0(0x07, 0x56); a.ad(0x07, 1)
-    a.ldw(0, arr); a.ld_ro(0x56, 0x06, ireg=0); a.movrr0(dst_b0, 0x56); a.ld_ro(0x56, 0x07, ireg=0); a.movrr0(dst_b0 + 1, 0x56)
-
-
-def _ldp(a, idx_b1):
-    """Bank-1 $4E:$4F = SRCP[idx] (idx bank-1). Uses I0, $56, b0 $06, $07."""
-    b1(a, 0x56, idx_b1); a.shl(0x56, 1); a.movrr0(0x06, 0x56); a.movrr0(0x07, 0x56); a.ad(0x07, 1)
-    a.ldw(0, SRCP); a.ld_ro(0x4E, 0x06, ireg=0); a.ld_ro(0x4F, 0x07, ireg=0)
+    """Bank-0 dst:dst+1 = arr[idx] (2-byte entries; idx bank-1, under 128). Uses I0, $56, $66, $67, b0 $06."""
+    b1(a, 0x56, idx_b1); a.biu(0x56); a.movrr0(0x06, 0x56)
+    a.ldw(0, arr); a.ldm_ro(0x66, 0x06, 2, ireg=0); a.movrr0(dst_b0, 0x66); a.movrr0(dst_b0 + 1, 0x67)
 
 
 def _logk(a, k_b1):
@@ -1843,8 +1880,8 @@ def emit_edges(a, b, c, d):
     a.ld(0x56, 0); st8(a, 0x56, WSP); st8(a, 0x40, PCA); st8(a, 0x41, PCB); a.cal("PIECE0")
     il = L("s2i"); a.label(il)                                 # the next interval
     ld8(a, 0x58, WSP); a.an(0x58, 0xFF); a.jmp(sl, cc="NZ", neg=True)
-    a.sb(0x58, 1); st8(a, 0x58, WSP); a.shl(0x58, 1); a.movrr0(0x06, 0x58)
-    a.ldw(0, WST); a.ld_ro(0x48, 0x06, ireg=0); a.ad(0x06, 1); a.ld_ro(0x49, 0x06, ireg=0)
+    a.sb(0x58, 1); st8(a, 0x58, WSP); a.shl(0x58, 1); a.movrr0(0x00, 0x58)
+    a.ldw(0, WST); a.ldm_ro(0x48, 0x00, 2, ireg=0)
     st8(a, 0x48, PCA); st8(a, 0x49, PCB)
     a.cal("PIECE"); a.jmp(il)
     a.label(dn); a.rtn()
@@ -2233,7 +2270,7 @@ def emit_subs(a):
     """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
     (assemble both with code_blobs(a))."""
     hi, hi3, lo4, hi5, hi6 = Asm(CODE2), Asm(CODE3), Asm(CODE4), Asm(CODE5), Asm(CODE6); a.more = [hi, hi3, lo4, hi5, hi6]
-    N.emit_log(a, l8=L8F); N.emit_exp(a, full=True); N.emit_mul(a)
+    N.emit_log(a, l8=L8F); N.emit_exp(a, full=True); emit_mul(a)
     emit_frame(a)
     emit_vert(a)
     emit_cterm(hi)
@@ -2273,7 +2310,7 @@ def test_vert():
         a = Asm(CODE); a.pst("IE", 0)
         a.label("A")
         # QSQ init
-        N.emit_qsq_init(a)
+        emit_qsq_init(a)
         # Load pose
         a.ldw(2, POSE); a.ldm(PX, 0x37, ireg=2, bank1=False)
         a.cal("FRAME")
@@ -2590,7 +2627,7 @@ def test_side():
             # --- Emulator ---
             a = Asm(CODE); a.pst("IE", 0)
             a.label("A")
-            N.emit_qsq_init(a)
+            emit_qsq_init(a)
             a.ldw(2, POSE); a.ldm(PX, 0x37, ireg=2, bank1=False)
             a.cal("FRAME"); a.cal("CLR_VC")
             # Set SIDX and call SIDE
@@ -2668,7 +2705,7 @@ def build_frame(pose, z0, name="rom-freezone"):
 
     a = Asm(CODE); a.pst("IE", 0)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
-    N.emit_qsq_init(a)                                     # once, at start-up (not part of a frame)
+    emit_qsq_init(a)                                     # once, at start-up (not part of a frame)
     a.label("A")
     a.ldw(2, POSE); a.ldm(PX, 0x37, ireg=2, bank1=False)
     a.cal("FRAME")
