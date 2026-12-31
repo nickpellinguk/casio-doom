@@ -25,6 +25,9 @@ import drawkernel as DK
 import imodel as I
 
 CODE = 0x1800
+BOUNCE = I.RQ != 88                        # BOING_RQ set: the bouncing ball (bounce.py); else the centred one
+I_PATH = I.bounce_path() if BOUNCE else [(0, 0)]
+ROMNAME, GIF = ("rom-boing-bounce", "boing-bounce.gif") if BOUNCE else ("rom-boing", "boing-native.gif")
 
 # ---- RAM
 BM = 0x48                     # bitmap pages $48..$4F: band b at (BM + b) << 8, byte = column
@@ -49,7 +52,7 @@ FTP = T0P + 0x1800           # FT: FTP + 32 pz + den
 MTP = 0xA100                 # MT: MTP + 64 fr + (d & 63)   (17 x 64; past the kept firmware at $9FD0)
 ASP = 0xA600                 # ASIN[k], k < 128
 PATH = 0xA700                # 96 x 9
-TPL = 0xAB00                 # the ring's toggles: 8 bands x 96
+POSP = 0xAB00                # the bounce path: 5 bytes a frame (pos_bytes)
 # MISC offsets
 M_SAL, M_SAH = 0x00, 0x20    # SLP + 32 adx: lo, hi (adx < 32)
 M_FTL, M_FTH = 0x40, 0x60    # FTP + 32 pz
@@ -121,8 +124,9 @@ def tables():
     t.append((MTP, bytes(I.MT[f][d] & 255 for f in range(17) for d in range(64))))
     t.append((ASP, bytes(I.ASIN)))
     t.append((PATH, bytes(v & 255 for f in range(I.NF) for v in I.orient_bytes(f))))
-    t.append((TPL, bands(ring_bits())))
-    ptr, lists = limb_lists()
+    pb = pos_bytes(); assert POSP + len(pb) <= A4P
+    t.append((POSP, pb))
+    ptr, lists, _ = _LIMB
     assert LLS + len(lists) <= 0x4000, hex(len(lists))
     t += [(LLP, bytes(ptr)), (LLS, lists)]
     return t
@@ -137,6 +141,9 @@ A4B = A4P + 0x100
 # bank 1: $40-$4F scratch; $50-$57 point loop; $60-$67 TOG; $70 limb state; $71 segment counter
 AX, FRM, NFR, START, FEND, HAVE = 0x20, 0x30, 0x31, 0x33, 0x34, 0x35   # HAVE: bit 0 start pending, bit 1 first end seen
 STATE, SEGN = 0x70, 0x71
+DXC, DY2 = 0x2C, 0x2D          # the frame's offsets: columns, 2 rows (bank 0)
+C08, CB, CA = 0x73, 0x74, 0x75  # its first chunk's byte, chunks before, chunks after (bank 1)
+PQL, PQH, PCNT = 0x76, 0x37, 0x32   # the position pointer (lo bank 1, hi bank 0), its frame count
 
 
 def b1(a, d, s): a.movrr0(0x1D, s); a.movrr(d, 0x1D)
@@ -252,6 +259,7 @@ def tog_tail(a, xl, yl, negdx, ret):
     a.movrr0(0x38, 0x79); a.ldm_ro(0x60, 0x08, 2)              # slope
     if negdx: a.cmpm(0x60, 0x61)
     a.ldw(0, S0LP); a.ld_ro(0x62, xl); a.ld(0x78, S0HP >> 8); a.ld_ro(0x63, xl)   # s = 64 x + SOFF
+    a.addrr(0x63, DXC)                                                           # + the frame's column offset
     a.ld(0x78, TOFP >> 8); a.ld_ro(0x44, yl)                                     # t0
     s1, s2 = L("ts1"), L("ts2")
     a.movrr0(0x0A, 0x60); a.movrr0(0x0B, 0x61)
@@ -261,7 +269,7 @@ def tog_tail(a, xl, yl, negdx, ret):
     a.bit_i(0x44, 2); a.jmp(s2, cc="NZ"); a.addm(0x62, 0x0A, 2)
     a.label(s2)
     a.biu(0x60); a.rou(0x61); a.movrr0(0x0A, 0x60); a.movrr0(0x0B, 0x61)        # step = 4 slope
-    a.movrr0(0x38, 0x41); a.ld(0x78, RMP >> 8)                                   # I0 = RMP + 2 r0
+    a.addrr(0x41, DY2); a.movrr0(0x38, 0x41); a.ld(0x78, RMP >> 8)              # I0 = RMP + 2 (r0 + dy)
     rl = L("trl")
     a.label(rl)
     a.ldm(0x79, 0x7A, ireg=0)                                  # $79 = page, $7A = mask
@@ -386,9 +394,10 @@ def emit_segs(a):
         if pf:                                               # leaving the front: f = p, b = q
             copy_fb(p, q)
             a.cal("CUT"); a.movrr(0x40, 0x0E); a.movrr0(START, 0x40); a.ld0(HSTART, 1)
+            a.movrr(0x4E, q); a.movrr(0x4F, q + 1)          # q's x, y: TOG keeps bank-1 $4E, $4F
             a.cal("FLIPA"); lxy(a, 0x0E, q, q + 1)
             a.cal("TOG")
-            a.movrr(0x40, 0x0B); a.movrr(0x41, 0x0C); a.movrr0(q, 0x40); a.movrr0(q + 1, 0x41)   # q again
+            a.movrr0(q, 0x4E); a.movrr0(q + 1, 0x4F)          # q again, for the next segment
         step(nxt(0))
     a.label(end)
     e = L("se")
@@ -400,12 +409,11 @@ def emit_segs(a):
 
 def limb_lists():
     """The limb pieces' toggles, precomputed (the limb never moves): L1[a] = chord 4v -> a, L2[a] = chord
-    a -> 4v + 4 (v = a >> 2; L2[4v] is the whole piece). Each list: a count, then [page, mask, column] a toggle.
+    a -> 4v + 4 (v = a >> 2; L2[4v] is the whole piece). Each list: a count, then [2 row, column] a toggle (centred; RUNL moves them).
     Returns (pointer tables blob, lists blob)."""
     def tl(a0, a1):
-        T = np.zeros((64, 96), bool); I.limb_seg(T, a0, a1)
-        rows, cols = np.nonzero(T)
-        return [(BM + r // 8, lcdmask(r % 8), c) for r, c in zip(rows, cols)]
+        T = np.zeros((64, 97), bool); I.limb_seg(T, a0, a1)
+        return rel(T)
     lists = bytearray(); ptr = bytearray(1024)
     cache = {}
     for kind in (0, 1):
@@ -419,11 +427,24 @@ def limb_lists():
                 for e in t: lists += bytes(e)
             adr = cache[key]
             ptr[512 * kind + a] = adr & 255; ptr[512 * kind + 256 + a] = adr >> 8
-    return ptr, bytes(lists)
+    ring = rel(I.ring_toggles())
+    adr = LLS + len(lists); lists.append(len(ring))
+    for e in ring: lists += bytes(e)
+    return ptr, bytes(lists), adr
+
+
+def rel(T):
+    """Toggles of the centred ball as [2 row, column] entries (RUNL adds the frame's offsets)."""
+    rows, cols = np.nonzero(T)
+    return [(2 * r, c) for r, c in zip(rows, cols)]
 
 
 LLP = 0x3000                   # pointer tables: L1 lo, L1 hi, L2 lo, L2 hi (a page each)
 LLS = 0x3400                   # the lists
+
+
+_LIMB = limb_lists()
+RINGL = _LIMB[2]                 # the ring's list, after the limb's
 
 
 def run_list(a, src, kind):
@@ -440,8 +461,11 @@ def emit_limb(a):
     a.label("RUNL")
     e, lp = L("re"), L("rl")
     a.ldm(0x52, 0x52, ireg=1); a.an(0x52, 0xFF); a.jmp(e, cc="NZ", neg=True)
+    a.ld(0x78, RMP >> 8)
     a.label(lp)
-    a.ldm(0x7A, 0x7B, ireg=1); a.ldm(0x3A, 0x3A, ireg=1, bank1=False)
+    a.ldm(0x53, 0x54, ireg=1); a.addrr(0x53, DY2); a.addrr(0x54, DXC)        # 2 row, column, moved
+    a.movrr0(0x38, 0x53); a.ldm(0x7A, 0x7B, ireg=0)                         # $7A = page, $7B = mask
+    a.movrr0(0x3A, 0x54)
     a.ld_io(0x1C, 2, 0); a.xorrr(0x7B, 0x1C); a.movrr0(0x1C, 0x7B); a.st_io(0x1C, 2, 0)
     a.sb(0x52, 1); a.jmp(lp, cc="NZ")
     a.label(e); a.rtn()
@@ -473,25 +497,43 @@ def emit_limb(a):
     a.ad(0x12, 4); a.ad(0x15, 1); a.sb(0x51, 1); a.jmp(lp, cc="NZ")
     a.rtn()
 
-C0, C1 = 3, 9                   # the 8-byte chunks that can hold toggles (columns 24..71); the rest stay 0
+def nch():
+    """How many 8-column chunks the ball and ring cover, wherever they are."""
+    r0, r1, c0, c1 = I.extent()
+    return max(min(11, (c1 + dx) >> 3) - ((c0 + dx) >> 3) + 1 for dx, _ in I_PATH)
+
+
+def pos_bytes():
+    """A frame of the path: [dx, 2 dy, 8 c, c, 12 - NCH - c] (c: the first chunk FINISH works on)."""
+    n = nch(); r0, r1, c0, c1 = I.extent(); out = bytearray()
+    for dx, dy in I_PATH:
+        c = min((c0 + dx) >> 3, 12 - n)
+        out += bytes(v & 255 for v in (dx, 2 * dy, 8 * c, c, 12 - n - c))
+    return bytes(out)
 
 
 def emit_finish(a):
-    """FINISH: per band, the XOR along the rows, 8 columns in registers, straight to the LCD; the chunks
-    outside the ring are sent as zeros."""
+    """FINISH: per band, zeros for the chunks left of the ball; NCH chunks XORed along the rows, 8 columns in
+    registers, straight to the LCD, each cleared behind it; zeros for the rest."""
     a.label("FINISH")
+    n = nch()
+    a.ldm_fill(0x58, 0x5F, 0)
+    def zeros(cnt):
+        sk, lp = L("fz"), L("fzl")
+        a.movrr0(0x1D, cnt); a.movrr(0x56, 0x1D); a.an(0x56, 0xFF); a.jmp(sk, cc="NZ", neg=True)
+        a.label(lp); a.stlem(0x58, 0x5F, DAT); a.sb(0x56, 1); a.jmp(lp, cc="NZ")
+        a.label(sk)
     for b in range(8):
         if b % 4 == 0: DK.gfx_cmd(a, b // 4)
-        a.ldm_fill(0x48, 0x4F, 0)
-        for _ in range(C0): a.stlem(0x48, 0x4F, DAT)
-        a.ldw(1, ((BM + b) << 8) + 8 * C0); a.ld(0x47, C1 - C0); a.ld0(0x1D, 0x00)
+        zeros(CB)
+        a.ld(0x79, BM + b); a.movrr0(0x39, C08); a.ld(0x7A, BM + b); a.movrr0(0x3A, C08); a.sbw(2, 1)
+        a.ld(0x57, n); a.ld0(0x1D, 0x00)
         g = L("lc"); a.label(g)
         a.ldm(0x48, 0x4F, ireg=1, bank1=True); a.xorrr(0x48, 0x1D)
         for k in range(1, 8): a.movrr0(0x1D, 0x47 + k); a.xorrr(0x48 + k, 0x1D)
-        a.movrr0(0x1D, 0x4F); a.stlem(0x48, 0x4F, DAT)
-        a.sb(0x47, 1); a.jmp(g, cc="NZ")
-        a.ldm_fill(0x48, 0x4F, 0)
-        for _ in range(12 - C1): a.stlem(0x48, 0x4F, DAT)
+        a.movrr0(0x1D, 0x4F); a.stlem(0x48, 0x4F, DAT); a.stm(0x58, 0x5F, ireg=2)
+        a.sb(0x57, 1); a.jmp(g, cc="NZ")
+        zeros(CA)
     a.rtn()
 
 
@@ -509,10 +551,9 @@ PPL, PPH = 0x72, 0x2F           # the path pointer: lo bank 1, hi bank 0
 def emit_frame(a):
     """FRAME: one picture into the bitmap (not shown): the frame's path entry at PPL:PPH."""
     a.label("FRAME")
-    for b in range(8):                                  # the ring's toggles
-        a.ldw(1, TPL + 96 * b + 8 * C0); a.ldw(2, ((BM + b) << 8) + 8 * C0 - 1); a.ld(0x47, C1 - C0)
-        g = L("tp"); a.label(g)
-        a.ldm(0x48, 0x4F, ireg=1); a.stm(0x48, 0x4F, ireg=2); a.sb(0x47, 1); a.jmp(g, cc="NZ")
+    a.movrr0(0x39, PQL); a.movrr(0x79, PQH)             # the position
+    a.ldm(DXC, DY2, ireg=1, bank1=False); a.ldm(C08, CA, ireg=1)
+    a.ldw(1, RINGL); a.cal("RUNL")                      # the ring's toggles (FINISH left the bitmap clear)
     a.ldw(2, FL - 1); a.ldm_fill(0x48, 0x4F, 0)
     for _ in range(8): a.stm(0x48, 0x4F, ireg=2)
     a.movrr0(0x39, PPL); a.movrr(0x79, PPH)
@@ -571,10 +612,15 @@ def set_path(a, f):
     a.ld(PPL, p & 255); a.ld0(PPH, p >> 8)
 
 
+def set_pos(a, k):
+    p = POSP + 5 * k
+    a.ld(PQL, p & 255); a.ld0(PQH, p >> 8); a.ld0(PCNT, k)
+
+
 def build_one(f, show=False):
-    """A ROM drawing frame f once (A .. B), then halting."""
+    """A ROM drawing frame f of the loop once (A .. B), then halting."""
     a = Asm(CODE); a.pst("IE", 0)
-    set_path(a, f); a.cal("CLEAR")
+    set_path(a, f % I.NF); set_pos(a, f % len(I_PATH)); a.cal("CLEAR")
     a.label("A"); a.cal("FRAME")
     if show: a.cal("FINISH")
     a.label("B"); a.jmp("B")
@@ -587,10 +633,15 @@ def build_loop():
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)                # the display on (freezonenative's start)
     a.cal("CLEAR")
     a.label("A")
+    set_pos(a, 0)
     a.label("top"); set_path(a, 0); a.ld0(FRM, 0)
     a.label("fr")
     a.cal("FRAME"); a.cal("FINISH")
     a.label("SHOT")
+    a.movrr0(0x39, PQL); a.movrr(0x79, PQH); a.adw(1, 5); a.movrr(PQL, 0x39); a.movrr0(PQH, 0x79)
+    pn = L("pn")
+    a.ad(PCNT, 1); a.movrr(0x40, PCNT); a.sb(0x40, len(I_PATH)); a.jmp(pn, cc="NZ"); set_pos(a, 0)
+    a.label(pn)
     a.movrr0(0x39, PPL); a.movrr(0x79, PPH); a.adw(1, 9); a.movrr(PPL, 0x39); a.movrr0(PPH, 0x79)
     a.ad(FRM, 1); a.movrr(0x40, FRM); a.sb(0x40, I.NF); a.jmp("fr", cc="NZ")
     a.label("B")
@@ -624,8 +675,10 @@ def M2ring():
 
 
 def model_bitmap(f):
-    T = np.zeros((64, 96), bool); I.render(f, T)
-    return T ^ ring_bits()
+    """Frame f's toggles, moved to its place (columns 0..96)."""
+    T = np.zeros((64, 97), bool); I.render(f % I.NF, T); I.ring_toggles(T)
+    dx, dy = I_PATH[f % len(I_PATH)]
+    return I.shifted(T, dx, dy)
 
 
 def test(frames):
@@ -636,7 +689,7 @@ def test(frames):
         cyc, ram = N.run(dst, a.labels, ram=(BM << 8, 0x800))
         if ram is None: print("no RAM dump (did it reach B?)", cyc); return 1
         got = unbands(bytes(sum((ram[256 * b:256 * b + 96] for b in range(8)), [])))
-        want = model_bitmap(f)
+        want = model_bitmap(f)[:, :96]
         e = int((got != want).sum()); bad += e
         print(f"frame {f}: {cyc} cycles, {e} toggle bits differ (code {n} bytes)")
     return bad
@@ -671,14 +724,15 @@ if __name__ == "__main__":
         fs = [int(x) for x in sys.argv[2:]] or [0, 13, 40, 77]
         test(fs)
     elif cmd == "rom":
-        dst, n = rom(build_loop(), "rom-boing"); print(dst, n, "bytes of code")
+        dst, n = rom(build_loop(), ROMNAME); print(dst, n, "bytes of code")
     elif cmd == "rec":
-        a = build_loop(); dst, n = rom(a, "rom-boing")
+        a = build_loop(); dst, n = rom(a, ROMNAME)
         fr = record(dst, a.labels, int(sys.argv[2]) if len(sys.argv) > 2 else 3000)
         cyc = np.diff([c for c, _ in fr])
         print(len(fr), "frames; cycles a frame", cyc.min() if len(cyc) else None, int(cyc.mean()) if len(cyc) else None, cyc.max() if len(cyc) else None)
-        W = [I.picture(model_bitmap(f)) for f in range(I.NF)]
-        f0 = int(np.argmin([((fr[0][1] < 128) != w).sum() for w in W]))      # the loop was running before the recording
-        ok = sum(bool(((img < 128) == W[(f0 + i) % I.NF]).all()) for i, (c, img) in enumerate(fr))
+        period = I.NF * len(I_PATH) // math.gcd(I.NF, len(I_PATH))
+        first = fr[0][1] < 128
+        f0 = next(f for f in range(period) if (I.picture(model_bitmap(f)) == first).all())   # it ran before the recording
+        ok = sum(bool(((img < 128) == I.picture(model_bitmap(f0 + i))).all()) for i, (c, img) in enumerate(fr))
         print(ok, "of", len(fr), f"shown frames match the model exactly (from frame {f0})")
-        save_gif([img < 128 for _, img in fr], [c for c, _ in fr], os.path.join(HERE, "boing-native.gif"))
+        save_gif([img < 128 for _, img in fr], [c for c, _ in fr], os.path.join(HERE, GIF))
