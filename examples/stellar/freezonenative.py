@@ -1094,7 +1094,7 @@ RAMBUF = 0x7000      # scratch output for tests
 def rom_tables(labels):
     # LOGM, EXPM from N.tables() (skip N.SINT — we have our own 1024-byte SIN table)
     blobs = [(a, b) for a, b in N.tables() if a != N.SINT]
-    blobs += N.log_tables(labels) + N.exp_tables(labels)
+    blobs += N.log_tables(labels) + [N.log8_table(L8F)] + N.exp_tables(labels)
     return blobs
 
 
@@ -1361,6 +1361,7 @@ WS_R, WS_T, WS_B = 0x5180, 0x5200, 0x5270
 WCS = 0x52E0                                  # (WCORN: its registers kept over RTR, 8 bytes)
 TEPS = 2                                # PIECE: lines this close at a piece's end (quarter pixels) tie there
 LOGK = 0x0200                           # ROM: 96 × 2: log2 k (8.8, LOG's)
+L8F = 0x1500                            # ROM: LOG's fractions for values under 256 (one page)
 CRT = 0x02C0                            # ROM: 8 × 3 bytes: per crease bit (CB_*), its line (slot), and the height
                                         # (SP_HTS index) whose sign must be the given one (else $FF: none)
 assert CHS + CHE * CHMAX <= XT and (CHS & 0xFF) >= CHE + 1 and (CHS & 0xFF) + CHE * CHMAX <= 0x100 and PS + 14 <= LDX and OWN + 4 * LDESC <= 0x4100 and all(t & 0xFF <= 0xFF - 96 for t in (WE_R, WE_T, WE_B, WS_R, WS_T, WS_B)) and WE_T >= WE_R + 104 and WS_T >= WS_R + 104 and WS_B + 97 <= WCS and WCS + 8 <= CHN
@@ -2187,7 +2188,7 @@ def emit_subs(a):
     """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
     (assemble both with code_blobs(a))."""
     hi, hi3, lo4, hi5, hi6 = Asm(CODE2), Asm(CODE3), Asm(CODE4), Asm(CODE5), Asm(CODE6); a.more = [hi, hi3, lo4, hi5, hi6]
-    N.emit_log(a); N.emit_exp(a, full=True); N.emit_mul(a)
+    N.emit_log(a, l8=L8F); N.emit_exp(a, full=True); N.emit_mul(a)
     emit_frame(a)
     emit_vert(a)
     emit_cterm(hi)
