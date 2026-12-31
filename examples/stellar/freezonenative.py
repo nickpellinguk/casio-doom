@@ -1345,8 +1345,7 @@ SLO, SHI, PCA, PCB = 0x4070, 0x4071, 0x4072, 0x4073
 SPCUR, SPCNT, SMODE, NLN = 0x4074, 0x4076, 0x4077, 0x4078   # next window span, spans left, mode, lines (4, 6)
 LDX, LT, TZ, OCNT = 0x40C0, 0x40C2, 0x40C6, 0x40C7     # OWNL: log dX, log t (at k_lo, k_hi), t = 0, the count
 RUNV = 0x4082                           # 2 bytes: the wall's run
-FV = 0x4084                             # FACE2: a, b, then the top's values at a, b, the bottom's (2 bytes each)
-EV = 0x408E                             # EDGE2: a, b, va (2), vb (2)
+FV = 0x4084                             # FACE2: its two edges as EDGE2 reads them (a, b, va (2), vb (2)): the top, the bottom
 CHW = 0x4094                            # 2 bytes: the child window (MKWIN2)
 ROWS = 0x4096                           # 4 bytes: the face's rows: top at a, bottom at a, top at b, bottom at b
 SPNX = 0x409C                           # the next piece's first column
@@ -1386,9 +1385,10 @@ def _ldp(a, idx_b1):
 
 
 def _logk(a, k_b1):
-    """Bank-1 $62:$63 = LOGK[k] (k bank-1). Uses I0, $56, b0 $06, $07."""
-    b1(a, 0x56, k_b1); a.shl(0x56, 1); a.movrr0(0x06, 0x56); a.movrr0(0x07, 0x56); a.ad(0x07, 1)
-    a.ldw(0, LOGK); a.ld_ro(0x62, 0x06, ireg=0); a.ld_ro(0x63, 0x07, ireg=0)
+    """Bank-1 $62:$63 = LOGK[k] (k bank-1, under 128; $56 ends 2 k). Uses I0, $56, b0 $1A."""
+    if k_b1 != 0x56: b1(a, 0x56, k_b1)
+    a.biu(0x56); a.movrr0(0x1A, 0x56)
+    a.ldw(0, LOGK); a.ldm_ro(0x62, 0x1A, 2, ireg=0)
 
 
 def _st16(a, src_b0, adr):
@@ -1432,12 +1432,21 @@ def emit_edges(a, b, c, d):
     #     Uses I0, $00..$03, $06, $07, $48, $49, $56..$5C, $5E, $62, $63, $1C..$1E.
     a.label("EVALX")
     sub = L("evs")
-    b1(a, 0x5E, 0x56); _logk(a, 0x5E)
+    _logk(a, 0x56)
     a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.addm0(0x02, 0x62, 2)
     a.cal("EXP")
     a.bit_i(0x4C, 1); a.jmp(sub, cc="NZ", neg=True)            # (BIT: Z if set) falling: subtract
     a.addm(0x48, 0x00, 2); a.rtn()
     a.label(sub); a.subm(0x48, 0x00, 2); a.rtn()
+    # --- EVALX0: EVALX's value in bank-0 $00:$01 instead, v_a ($48:$49) kept
+    a.label("EVALX0")
+    sub = L("evt")
+    _logk(a, 0x56)
+    a.movrr0(0x02, 0x4A); a.movrr0(0x03, 0x4B); a.addm0(0x02, 0x62, 2)
+    a.cal("EXP")
+    a.bit_i(0x4C, 1); a.jmp(sub, cc="NZ", neg=True)
+    a.addm0(0x00, 0x48, 2); a.rtn()
+    a.label(sub); a.subm0(0x00, 0x48, 2); a.cmpm(0x00, 0x01); a.rtn()   # v_a - e = -(e - v_a)
     # --- VALS: the stretch's first NLN lines (SRCP, walked by I1) at column bank-1 $65 → the array at page $40, low
     #     byte bank-1 $64 (stored through I2, from bank 1). Each line's descriptor loaded once: flat, at c_b, at c_a:
     #     its value; else EVALX. LOG / EXP leave I1, I2 alone.
@@ -1458,6 +1467,32 @@ def emit_edges(a, b, c, d):
         a.cal("EVALX")
         a.label(st); a.stm(0x48, 0x49, ireg=2, bank1=True)
         a.label(sb_)
+    a.rtn()
+    # --- VALS2: VALS at two columns at once, each descriptor loaded once: bank-1 $65 → PV, $66 → PW (the second
+    #     value from bank 0, at I2 + PW - PV + 1). Uses VALS's, EVALX's, $67.
+    a.label("VALS2")
+    a.ldw(1, SRCP); a.ldw(2, PV - 1); ld8(a, 0x67, NLN)
+    lp = L("v2l"); a.label(lp)
+    fl, nbb, evb, bd, nba, sta, nx = L("v2f"), L("v2b"), L("v2e"), L("v2d"), L("v2a"), L("v2s"), L("v2n")
+    a.ldm(0x56, 0x57, ireg=1, bank1=True); set_ireg(a, 0, 0x56, 0x57)
+    a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)   # c_a; v_a, Ls, flags, c_b, v_b
+    b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(fl, cc="NZ")                 # flat: v_a at both
+    b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nbb, cc="NZ")
+    a.movrr0(0x00, 0x4E); a.movrr0(0x01, 0x4F); a.jmp(bd)                # the second column at c_b: v_b
+    a.label(nbb)
+    b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(evb, cc="NZ")
+    a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(bd)                # at c_a: v_a
+    a.label(evb); a.cal("EVALX0")
+    a.label(bd); a.st_io(0x00, 2, PW - PV + 1); a.st_io(0x01, 2, PW - PV + 2)
+    b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nba, cc="NZ")
+    a.stm(0x4E, 0x4F, ireg=2, bank1=True); a.jmp(nx)                     # the first column at c_b: v_b
+    a.label(nba)
+    b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(sta, cc="NZ", neg=True)   # at c_a: v_a
+    a.cal("EVALX")
+    a.label(sta); a.stm(0x48, 0x49, ireg=2, bank1=True); a.jmp(nx)
+    a.label(fl); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
+    a.st_io(0x00, 2, PW - PV + 1); a.st_io(0x01, 2, PW - PV + 2); a.stm(0x48, 0x49, ireg=2, bank1=True)
+    a.label(nx); a.sb(0x67, 1); a.jmp(lp, cc="NZ")
     a.rtn()
 
     # --- OWNL: the side's first bank-1 $64 lines (SP_X0, SP_X1, SP_Y0, SP_Y1, from SP_KC's k_lo) → OWN
@@ -1548,28 +1583,25 @@ def emit_edges(a, b, c, d):
     # --- FVSET: FV = PCA, PCB, the values of lines bank-1 $66 (top), $67 (bottom) at both ends; ROWS = their rows
     a.label("FVSET")
     ld8(a, 0x48, PCA); ld8(a, 0x49, PCB); a.ldw(0, FV - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)
-    for sel, at, bt in ((0x66, FV + 2, FV + 4), (0x67, FV + 6, FV + 8)):
-        _ldv(a, PV, sel, 0x20); _st16(a, 0x20, at)
-        _ldv(a, PW, sel, 0x20); _st16(a, 0x20, bt)
-    for k, src in enumerate((FV + 2, FV + 6, FV + 4, FV + 8)):
-        _ld16(a, 0x20, src); a.cal("ROWOF"); st8(a, 0x5E, ROWS + k)
+    a.adw(0, 4); a.stm(0x48, 0x49, ireg=0, bank1=True)
+    for sel, at, bt, k in ((0x66, FV + 2, FV + 4, 0), (0x67, FV + 8, FV + 10, 1)):   # (ROWS: top, bottom at a; at b)
+        _ldv(a, PV, sel, 0x20); _st16(a, 0x20, at); a.cal("ROWOF"); st8(a, 0x5E, ROWS + k)
+        _ldv(a, PW, sel, 0x20); _st16(a, 0x20, bt); a.cal("ROWOF"); st8(a, 0x5E, ROWS + 2 + k)
     a.rtn()
 
     # --- FACE2: the face FV (rows ROWS): runs at a and past b, the two lines as edges
     a.label("FACE2")
     ld8(a, 0x74, FV); ld8(a, 0x5A, ROWS); ld8(a, 0x5B, ROWS + 1); a.cal("RTR")
-    for va, vb in ((FV + 2, FV + 4), (FV + 6, FV + 8)):
-        ld8(a, 0x48, FV); ld8(a, 0x49, FV + 1); a.ldw(0, EV - 1); a.stm(0x48, 0x49, ireg=0, bank1=True)
-        _ld16(a, 0x20, va); _st16(a, 0x20, EV + 2); _ld16(a, 0x20, vb); _st16(a, 0x20, EV + 4)
-        a.cal("EDGE2")
+    for e in (FV, FV + 6):
+        a.ldw(0, e); a.cal("EDGE2")
     ld8(a, 0x74, FV + 1); a.sb(0x74, 0xFF); b1(a, 0x56, 0x74); a.sb(0x56, FI.W); a.jmp("RT_x", cc="C", neg=True)
     ld8(a, 0x5A, ROWS + 2); ld8(a, 0x5B, ROWS + 3); a.jmp("RTR")
 
-    # --- EDGE2: line EV (a, b, va, vb) as an edge over columns a + 1 .. b: the row boundaries it crosses, each a
+    # --- EDGE2: the line at I0 (a, b, va, vb) as an edge over columns a + 1 .. b: the row boundaries it crosses, each a
     #     toggle of the row before it at the first column past the crossing; rows sharing a column, one RTR
     a = b
     a.label("EDGE2")
-    a.ldw(0, EV); a.ldm(0x40, 0x45, ireg=0, bank1=True)        # a, b, va, vb
+    a.ldm(0x40, 0x45, ireg=0, bank1=True)                      # a, b, va, vb
     a.movrr0(0x20, 0x42); a.movrr0(0x21, 0x43); a.cal("ROWOF"); b1(a, 0x46, 0x5E)   # ra
     a.movrr0(0x20, 0x44); a.movrr0(0x21, 0x45); a.cal("ROWOF"); b1(a, 0x47, 0x5E)   # rb
     a.movrr0(0x1C, 0x46); b1(a, 0x56, 0x47); a.subrr(0x56, 0x1C); a.jmp("E2_x", cc="NZ", neg=True)
@@ -1793,8 +1825,8 @@ def emit_edges(a, b, c, d):
     ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
     a.movrr0(0x1C, 0x40); b1(a, 0x56, 0x41); a.subrr(0x56, 0x1C); a.jmp(sl, cc="C")   # hi < lo: none
     st8(a, 0x40, SLO); st8(a, 0x41, SHI)
-    ld8(a, 0x65, SLO); a.ld(0x64, PV & 0xFF); a.cal("VALS")   # (the first piece: the whole stretch, its values
-    ld8(a, 0x65, SHI); a.ld(0x64, PW & 0xFF); a.cal("VALS")   # straight into PV, PW; VA, VB only if it's cut)
+    b1(a, 0x65, 0x40); b1(a, 0x66, 0x41); a.cal("VALS2")     # (the first piece: the whole stretch, its values
+                                                               # straight into PV, PW; VA, VB only if it's cut)
     a.ld(0x56, 0); st8(a, 0x56, WSP); st8(a, 0x40, PCA); st8(a, 0x41, PCB); a.cal("PIECE0")
     il = L("s2i"); a.label(il)                                 # the next interval
     ld8(a, 0x58, WSP); a.an(0x58, 0xFF); a.jmp(sl, cc="NZ", neg=True)
