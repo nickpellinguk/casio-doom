@@ -158,18 +158,18 @@ def frames():
 
 
 def surf():
-    """Out of the tunnel into a graph. A sine wave rolls right to left, and the calculator rides it: the view keeps up
-    with the surfer, so the grid and the y axis scroll by. Two good waves; then the third kicks, the whole graph
+    """Out of the tunnel into a graph. A sine wave rolls right to left, and the calculator "surfs" it: it stays in one
+    column and just bobs up and down as the crests go by (it isn't real surfing). Two good waves; then the third kicks, the whole graph
     drops away off the bottom, and the calculator pops up a little, tumbling, and falls (on into land(): platform 0)."""
     out = []
     oy = 40                                         # the x axis on screen
     k = 2 * math.pi / 56; om = 0.22; v = om / k     # the wave's speed, pixels a frame, leftward
-    XS = 63                                         # the surfer's screen column: on the front face, left of a crest
-    TK = 64                                         # the kick
+    XS = 54                                         # the surfer's screen column: it just bobs up and down there
+    TK = 65                                         # the kick: the third crest reaches XS then
     hy = hvy = None; spin = 0.0; dy = 0.0; dvy = 0.0
     for t in range(TK + 24):
         im = Image.new("1", (W, H), 1); d = ImageDraw.Draw(im)
-        sx = -v * t                                 # world x at screen column 0 (the view moves left with the wave)
+        sx = 0.0                                    # the graph stays put; the wave rolls through it
         u = t - TK
         if u > 0: dvy += 0.9; dy += dvy             # kicked: the whole graph falls away
         def Y(y): return y + dy
@@ -184,10 +184,10 @@ def surf():
         d.polygon([(W - 1, Y(oy)), (W - 4, Y(oy - 2)), (W - 4, Y(oy + 2))], fill=0)
         A = 12 * min(1.0, t / 14) * (1 + (2.2 if -6 < u <= 0 else 0) * (1 - abs(u + 3) / 3) * (u > -6))
         def f(x):                                   # screen column -> height
-            return A * math.sin(k * (x + sx) + om * t)
+            return A * math.sin(k * x + om * t)
         d.line([(x, Y(oy - f(x))) for x in range(W)], fill=0, width=2)
         # the board stays at a fixed phase on the front (left) face: the screen column stays XS
-        xs = XS + 2 * math.sin(t * 0.15)
+        xs = XS
         ys = oy - f(xs); sl = (f(xs - 1) - f(xs + 1)) / 2; ang = math.atan(sl)
         c, si = math.cos(ang), math.sin(ang)
         d.polygon([(xs + c * a_ - si * b_, Y(ys) + si * a_ + c * b_) for a_, b_ in ((-9, -1), (9, -1), (8, -3), (-8, -3))], fill=0)
