@@ -54,6 +54,7 @@ TPL = 0xAB00                 # the ring's toggles: 8 bands x 96
 M_SAL, M_SAH = 0x00, 0x20    # SLP + 32 adx: lo, hi (adx < 32)
 M_FTL, M_FTH = 0x40, 0x60    # FTP + 32 pz
 M_MTL, M_MTH = 0x80, 0xA0    # MTP + 64 fr (fr <= 16)
+M_SLR = 0xC0                 # [hi, lo] of SLP + 64 |dx| at M_SLR + 2 |dx|
 M_A4, M_AB = None, None
 
 
@@ -102,6 +103,8 @@ def tables():
         m[M_FTL + d] = (FTP + 32 * d) & 255; m[M_FTH + d] = (FTP + 32 * d) >> 8
     for f in range(17):
         m[M_MTL + f] = (MTP + 64 * f) & 255; m[M_MTH + f] = (MTP + 64 * f) >> 8
+    for d in range(32):
+        m[M_SLR + 2 * d] = (SLP + 64 * d) >> 8; m[M_SLR + 2 * d + 1] = (SLP + 64 * d) & 255
     t.append((MISC, bytes(m)))
     rm = bytearray(256)
     for r in range(64): rm[2 * r] = BM + r // 8; rm[2 * r + 1] = lcdmask(r % 8)
@@ -229,19 +232,25 @@ def emit_tog(a):
 
 
 def tog_body(a, xl, yl, xh, yh):
-    """TOG from (xl, yl) down to (xh, yh): bank-1 $40 = dy >= 0."""
-    ret, pos, sp = L("tre"), L("tdx"), L("tsp")
+    """TOG from (xl, yl) down to (xh, yh): bank-1 $40 = dy >= 0. Then one tail for each sign of dx."""
+    ret, neg = L("tre"), L("txn")
     a.ldw(0, ROWP); a.ld_ro(0x41, yl); a.ld_ro(0x42, yh)     # 2 r0, 2 r1
     a.movrr0(0x06, 0x41); a.subrr(0x42, 0x06)                  # 2 n
     a.jmp(ret, cc="NZ", neg=True)
-    a.movrr(0x43, xh); a.subrr(0x43, xl); a.ld(0x45, 0)        # dx
-    a.bit_i(0x43, 0x80); a.jmp(pos, cc="NZ"); a.cmp(0x43); a.ld(0x45, 1)
-    a.label(pos)
-    a.movrr0(0x07, 0x43); a.movrr0(0x0F, 0x43); a.ad(0x0F, M_SAH); a.ldw(0, MISC)
-    a.ld_ro(0x46, 0x07); a.ld_ro(0x78, 0x0F); a.movrr0(0x38, 0x46)   # I0 = SLP + 64 |dx|
-    a.biu(0x40); a.movrr0(0x08, 0x40); a.ldm_ro(0x60, 0x08, 2)      # slope
-    a.an(0x45, 0xFF); a.jmp(sp, cc="NZ", neg=True); a.cmpm(0x60, 0x61)
-    a.label(sp)
+    a.biu(0x40); a.movrr0(0x08, 0x40)                          # 2 dy (ldm_ro's offset, aligned with $60)
+    a.movrr(0x43, xh); a.subrr(0x43, xl)                       # dx
+    a.bit_i(0x43, 0x80); a.jmp(neg, cc="NZ", neg=True)
+    tog_tail(a, xl, yl, False, ret)
+    a.label(neg); a.cmp(0x43)
+    tog_tail(a, xl, yl, True, ret)
+
+
+def tog_tail(a, xl, yl, negdx, ret):
+    """bank-1 $43 = |dx|, bank-0 $08 = 2 dy, $41 = 2 r0, $42 = 2 n."""
+    a.biu(0x43); a.movrr0(0x10, 0x43)                          # 2 |dx| (aligned with $78)
+    a.ldw(0, MISC + M_SLR); a.ldm_ro(0x78, 0x10, 2)            # $78 = row's page, $79 = its low byte
+    a.movrr0(0x38, 0x79); a.ldm_ro(0x60, 0x08, 2)              # slope
+    if negdx: a.cmpm(0x60, 0x61)
     a.ldw(0, S0LP); a.ld_ro(0x62, xl); a.ld(0x78, S0HP >> 8); a.ld_ro(0x63, xl)   # s = 64 x + SOFF
     a.ld(0x78, TOFP >> 8); a.ld_ro(0x44, yl)                                     # t0
     s1, s2 = L("ts1"), L("ts2")
@@ -260,8 +269,8 @@ def tog_body(a, xl, yl, xh, yh):
     a.ld_io(0x1C, 1, 0); a.xorrr(0x7A, 0x1C); a.movrr0(0x1C, 0x7A); a.st_io(0x1C, 1, 0)
     a.addm(0x62, 0x0A, 2)
     a.sb(0x42, 2); a.jmp(rl, cc="NZ")
-    a.label(ret); a.rtn()
-
+    if not negdx: a.label(ret)
+    a.rtn()
 
 HSTART, HFEND = 0x35, 0x36
 
