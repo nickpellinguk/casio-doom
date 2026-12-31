@@ -1406,7 +1406,8 @@ LDX, LT, TZ, OCNT = 0x40C0, 0x40C2, 0x40C6, 0x40C7     # OWNL: log dX, log t (at
 RUNV = 0x4082                           # 2 bytes: the wall's run
 CHW = 0x4094                            # 2 bytes: the child window (MKWIN2)
 SPNX = 0x409C                           # the next piece's first column
-PW, PS = 0x40A0, 0x40B0                 # 7 × 2: the lines' values at the piece's last column; their mean (half each)
+PW, PS = 0x4060, 0x40B0                 # 7 × 2: the lines' values at the piece's last column (PV + 16: VALS2's STM
+                                        # with an offset); their mean (half each)
 CHN, CHS = 0x530F, 0x5310               # the child's spans: count, then lo, hi, top, bottom descriptor addresses, the
 CHMAX, CHE = 11, 15                     # top's values at lo, hi, the bottom's, the depth (CHE bytes each; one page)
 # Corner lines, as the walls are drawn (freezoneedge.py): a wall's piece meeting another wall's (a different run)
@@ -1496,7 +1497,7 @@ def emit_edges(a, b, c, d):
     for k in range(6):
         if k == 4: ld8(a, 0x56, NLN); a.xr(0x56, 4); a.jmp("RT_x", cc="NZ", neg=True)
         st, nb, sb_ = L("vls"), L("vlb"), L("vlv")
-        a.ldm(0x56, 0x57, ireg=1, bank1=True); set_ireg(a, 0, 0x56, 0x57)
+        a.ldm(0x38, 0x38, ireg=1, bank1=False); a.ldm(0x78, 0x78, ireg=1, bank1=True)   # I0 = the descriptor
         a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)   # c_a; v_a, Ls, flags, c_b, v_b
         b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(st, cc="NZ")             # flat: v_a
         b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x4D); a.subrr(0x56, 0x1C); a.jmp(nb, cc="NZ")
@@ -1509,12 +1510,12 @@ def emit_edges(a, b, c, d):
         a.label(sb_)
     a.rtn()
     # --- VALS2: VALS at two columns at once, each descriptor loaded once: bank-1 $65 → PV, $66 → PW (the second
-    #     value from bank 0, at I2 + PW - PV + 1). Uses VALS's, EVALX's, $67.
+    #     value from bank 0, by STM at I2 + PW - PV + 1). Uses VALS's, EVALX's, $67.
     a.label("VALS2")
     a.ldw(1, SRCP); a.ldw(2, PV - 1); ld8(a, 0x67, NLN)
     lp = L("v2l"); a.label(lp)
     fl, nbb, evb, bd, nba, sta, nx = L("v2f"), L("v2b"), L("v2e"), L("v2d"), L("v2a"), L("v2s"), L("v2n")
-    a.ldm(0x56, 0x57, ireg=1, bank1=True); set_ireg(a, 0, 0x56, 0x57)
+    a.ldm(0x38, 0x38, ireg=1, bank1=False); a.ldm(0x78, 0x78, ireg=1, bank1=True)   # I0 = the descriptor
     a.ldm(0x47, 0x47, ireg=0, bank1=True); a.ldm(0x48, 0x4F, ireg=0, bank1=True)   # c_a; v_a, Ls, flags, c_b, v_b
     b1(a, 0x56, 0x4C); a.an(0x56, 2); a.jmp(fl, cc="NZ")                 # flat: v_a at both
     # (as VALS: at c_a, v_a, before at c_b, v_b: they differ where c_a = c_b)
@@ -1526,7 +1527,7 @@ def emit_edges(a, b, c, d):
     b1(a, 0x56, 0x66); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(evb, cc="NZ")
     a.label(va_); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49); a.jmp(bd)  # at c_a: v_a
     a.label(evb); a.cal("EVALX0")                                        # ($56: k)
-    a.label(bd); a.st_io(0x00, 2, PW - PV + 1); a.st_io(0x01, 2, PW - PV + 2)
+    a.label(bd); a.stm_io(0x00, 0x01, 2, PW - PV + 1)
     b1(a, 0x56, 0x65); a.movrr0(0x1C, 0x47); a.subrr(0x56, 0x1C); a.jmp(sta, cc="NZ", neg=True)   # the first: at c_a
     b1(a, 0x57, 0x65); a.movrr0(0x1C, 0x4D); a.subrr(0x57, 0x1C); a.jmp(nba, cc="NZ")
     a.stm(0x4E, 0x4F, ireg=2, bank1=True); a.jmp(nx)                     # at c_b: v_b
@@ -1534,7 +1535,7 @@ def emit_edges(a, b, c, d):
     a.cal("EVALX")
     a.label(sta); a.stm(0x48, 0x49, ireg=2, bank1=True); a.jmp(nx)
     a.label(fl); a.movrr0(0x00, 0x48); a.movrr0(0x01, 0x49)
-    a.st_io(0x00, 2, PW - PV + 1); a.st_io(0x01, 2, PW - PV + 2); a.stm(0x48, 0x49, ireg=2, bank1=True)
+    a.stm_io(0x00, 0x01, 2, PW - PV + 1); a.stm(0x48, 0x49, ireg=2, bank1=True)
     a.label(nx); a.sb(0x67, 1); a.jmp(lp, cc="NZ")
     a.rtn()
 
