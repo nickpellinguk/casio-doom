@@ -117,7 +117,7 @@ def main(hs):
             print("  per zone (eyes, cells, plain bytes):", " ".join(f"{z}:{n}/{c}/{b}" for z, n, c, b in rows))
 
 
-if __name__ == "__main__" and sys.argv[1:2] not in (["events"], ["exact"], ["sizes"]):
+if __name__ == "__main__" and sys.argv[1:2] not in (["events"], ["exact"], ["sizes"], ["vertical"]):
     main([float(v) for v in sys.argv[1:]] or [16.0, 8.0, 4.0])
 
 
@@ -287,3 +287,116 @@ def edit_sizes():
 
 if __name__ == "__main__" and sys.argv[1:2] == ["sizes"]:
     exact_events(); edit_sizes()
+
+
+# ---------------------------------------------------------------- the vertical part: what a stack shows
+ROW = 16 / 960                                                # a screen row, in elevation ((h - E) / distance)
+ETOP = 512 / 960                                              # the screen's top and bottom, in elevation (centre)
+
+
+class Vert(Plan):
+    def __init__(self):
+        super().__init__()
+        sb, hts = self.fmt["sb"], self.fmt["hts"]
+        self.h = np.array([[hts[i] for i in sb[FZ.SIDE_BYTES * g + 7:FZ.SIDE_BYTES * g + 15]]
+                           for g in range(len(self.seg))], float)   # Lf, Lc, Lbf, Lbc at end 0; then at end 1
+
+    def rays(self, px, py):
+        """The intervals around (px, py): (angle lo, angle hi) and per sampled ray (one a column's angle) the hits
+        along it: (side, distance, u along the side)."""
+        x0, y0, x1, y1 = self.seg.T
+        front = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0) > 0
+        ang = np.sort(np.unique(np.round(np.arctan2(self.vx[:, 1] - py, self.vx[:, 0] - px), 9)))
+        nxt = np.roll(ang, -1); nxt[-1] += 2 * math.pi
+        out = []
+        for lo, hi in zip(ang, nxt):
+            k = max(1, int((hi - lo) / ROW))
+            ths = lo + (hi - lo) * (np.arange(k) + 0.5) / k
+            dx, dy = np.cos(ths)[:, None], np.sin(ths)[:, None]
+            ex, ey = (x1 - x0)[None, :], (y1 - y0)[None, :]
+            den = dx * ey - dy * ex
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = ((x0 - px) * ey - (y0 - py) * ex) / den
+                u = ((x0 - px) * dy - (y0 - py) * dx) / den
+            hit = (t > 1e-9) & (u >= 0) & (u <= 1) & front[None, :] & (self.kind != 2)[None, :]
+            rs = []
+            for r in range(k):
+                idx = np.nonzero(hit[r])[0]; order = idx[np.argsort(t[r, idx])]
+                hs = []
+                for g in order:
+                    hs.append((int(g), float(t[r, g]), float(u[r, g])))
+                    if self.kind[g] == 0: break
+                rs.append(hs)
+            out.append(((lo, hi), rs))
+        return out
+
+    def column(self, hits, E):
+        """The faces a ray shows, near to far: (side, "S" step / "L" lintel / "W" wall), each at least a row tall
+        inside the window; and how many of its drawn openings show nothing (hidden, or no face)."""
+        top, bot = ETOP, -ETOP                               # the window, in elevation
+        faces = []; hidden = 0
+        for g, t, u in hits:
+            hh = self.h[g, :4] * (1 - u) + self.h[g, 4:] * u
+            ef, ec, ebf, ebc = ((hh - E) / t)
+            if self.kind[g] == 0:
+                lo_, hi_ = max(bot, ef), min(top, ec)
+                if hi_ - lo_ >= ROW: faces.append((g, "W"))
+                break
+            shown = False
+            if ebf > ef:                                      # a step: from this floor up to the next
+                lo_, hi_ = max(bot, ef), min(top, ebf)
+                if hi_ - lo_ >= ROW: faces.append((g, "S")); shown = True
+            if ebc < ec:                                      # a lintel: from the next ceiling up to this one
+                lo_, hi_ = max(bot, ebc), min(top, ec)
+                if hi_ - lo_ >= ROW: faces.append((g, "L")); shown = True
+            hidden += not shown
+            bot, top = max(bot, ef, ebf), min(top, ec, ebc)
+            if top - bot < ROW:                               # closed: the rest of the stack is hidden
+                break
+        return tuple(faces), hidden
+
+    def picture(self, px, py, E):
+        """Per interval: its stack (plan) and the distinct vertical pictures over its columns."""
+        out = []
+        for (lo, hi), rs in self.rays(px, py):
+            stack = tuple(g for g, _, _ in rs[0]) if rs else ()
+            cols = [self.column(h, E) for h in rs]
+            out.append((lo, hi, stack, cols))
+        return out
+
+
+def vertical():
+    """Over the walk's poses: how much of each stack shows (faces against drawn openings, hidden ones); how many
+    stacks change their vertical picture across their own columns (a vertical crossing inside the interval);
+    and between consecutive poses, how many stacks (with the same plan stack) change their vertical picture."""
+    vt = Vert()
+    P = [[int(v) for v in p] for p in json.load(open("/tmp/claude-0/e1/poses.json"))]
+    ent = shown = hid = 0; nst = varying = 0; ncol = 0; prev = None; chg = []; same_plan = []
+    for k, (px, py, a, z, E) in enumerate(P):
+        pic = vt.picture(px / 16, py / 16, E / 16)
+        cur = {}
+        for lo, hi, stack, cols in pic:
+            if not stack: continue
+            nst += 1; ncol += len(cols)
+            ent += sum(1 for g in stack if vt.kind[g] == 1)
+            shown += len(cols[len(cols) // 2][0]); hid += cols[len(cols) // 2][1]
+            ds = {c[0] for c in cols}
+            varying += len(ds) > 1
+            cur[stack] = cur.get(stack, ()) + (tuple(sorted(ds)),)
+        if prev is not None:
+            common = set(cur) & set(prev)
+            same_plan.append(len(common))
+            chg.append(sum(1 for s in common if cur[s] != prev[s]))
+        prev = cur
+    n = len(P)
+    print(f"{n} walk poses, per picture: {nst / n:.1f} stacks ({ncol / n:.0f} column rays), {ent / n:.1f} drawn-opening"
+          f" entries, of which showing a face {(ent - hid) / n:.1f} and showing nothing {hid / n:.1f}"
+          f" (faces shown at a stack's middle column, walls included: {shown / n:.1f})")
+    print(f"stacks whose vertical picture changes across their own columns: {varying / n:.1f} of {nst / n:.1f} a picture")
+    c = np.array(chg); sp = np.array(same_plan)
+    print(f"between consecutive poses: of {sp.mean():.1f} stacks kept by the plan, {c.mean():.1f} change their vertical"
+          f" picture (median {np.median(c):.0f}, 90% {np.percentile(c, 90):.0f}, max {c.max()})")
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["vertical"]:
+    vertical()
