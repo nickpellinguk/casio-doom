@@ -117,7 +117,7 @@ def main(hs):
             print("  per zone (eyes, cells, plain bytes):", " ".join(f"{z}:{n}/{c}/{b}" for z, n, c, b in rows))
 
 
-if __name__ == "__main__" and sys.argv[1:2] != ["events"]:
+if __name__ == "__main__" and sys.argv[1:2] not in (["events"], ["exact"], ["sizes"]):
     main([float(v) for v in sys.argv[1:]] or [16.0, 8.0, 4.0])
 
 
@@ -159,3 +159,131 @@ def events(h):
 
 if __name__ == "__main__" and sys.argv[1:2] == ["events"]:
     events(float(sys.argv[2]) if sys.argv[2:] else 8.0)
+
+
+EVENTS = {}
+KEEPALL = os.environ.get("KEEPALL") == "1"                   # keep every candidate line (not only checked ones)
+
+
+def validate(h):
+    """Every neighbouring pair of grid eyes with different pictures must have an event crossing between them."""
+    pl = Plan(); bad = tot = 0; ex = []
+    for zi in range(len(pl.zones)):
+        pts = pl.grid(zi, h)
+        if not pts: continue
+        mx, my = min(x for x, _ in pts), min(y for _, y in pts)
+        key = {(round((x - mx) / h), round((y - my) / h)): (x, y) for x, y in pts}
+        D = {p: pl.describe(*p) for p in pts}
+        evs = EVENTS.get(zi, [])
+        for (i, j), p in key.items():
+            for q in (key.get((i + 1, j)), key.get((i, j + 1))):
+                if q is None or D[p] == D[q]: continue
+                tot += 1
+                ok = False
+                for a, d, s0, s1 in evs:
+                    nx, ny = -d[1], d[0]
+                    sp = nx * (p[0] - a[0]) + ny * (p[1] - a[1]); sq = nx * (q[0] - a[0]) + ny * (q[1] - a[1])
+                    if sp * sq <= 0:
+                        t = ((p[0] + q[0]) / 2 - a[0]) * d[0] + ((p[1] + q[1]) / 2 - a[1]) * d[1]
+                        if s0 - h <= t <= s1 + h: ok = True; break
+                if not ok:
+                    bad += 1
+                    if len(ex) < 5: ex.append((zi, p, q))
+    print(f"neighbour pairs with different pictures: {tot:,}; with no event between them: {bad}" + (f"  e.g. {ex}" if ex else ""))
+
+
+def exact_events():
+    """Per zone, the visual events exactly: for vertices a (nearer) and b (farther), the part of the ray from b
+    through a, beyond a, inside the zone, where the sight line to b past a is not blocked by a wall (strictly:
+    touching a or b is not blocking). Each candidate then checked: pictures just either side of it, at three
+    points along it; an event that matters changes the picture at one of them. Collinear vertex pairs on one line
+    count once (the line's part in the zone)."""
+    pl = Plan(); V = pl.vx; walls = pl.seg[pl.kind == 0]
+    def blocked(p, q):
+        for x0, y0, x1, y1 in walls:
+            d1 = (q[0] - p[0]) * (y0 - p[1]) - (q[1] - p[1]) * (x0 - p[0])
+            d2 = (q[0] - p[0]) * (y1 - p[1]) - (q[1] - p[1]) * (x1 - p[0])
+            d3 = (x1 - x0) * (p[1] - y0) - (y1 - y0) * (p[0] - x0)
+            d4 = (x1 - x0) * (q[1] - y0) - (y1 - y0) * (q[0] - x0)
+            L1 = math.hypot(q[0] - p[0], q[1] - p[1]); L2 = math.hypot(x1 - x0, y1 - y0)
+            d1, d2, d3, d4 = d1 / L1, d2 / L1, d3 / L2, d4 / L2           # distances: touching within 1e-6
+            if min(abs(d1), abs(d2), abs(d3), abs(d4)) < 1e-6: continue
+            if d1 * d2 < 0 and d3 * d4 < 0: return True
+        return False
+    rows = []; tot = tot_c = 0; per = {}
+    for zi, z in enumerate(pl.zones):
+        poly = [tuple(v) for v in z["poly"]]
+        if len(poly) < 3: rows.append((zi, 0, 0)); continue
+        n = len(poly); cx = sum(p[0] for p in poly) / n; cy = sum(p[1] for p in poly) / n
+        hs = []
+        for k in range(n):
+            (x0, y0), (x1, y1) = poly[k], poly[(k + 1) % n]
+            a_, b_ = y1 - y0, -(x1 - x0); c_ = a_ * x0 + b_ * y0
+            if a_ * cx + b_ * cy > c_: a_, b_, c_ = -a_, -b_, -c_
+            hs.append((a_, b_, c_))
+        cand = 0; lines = {}
+        for i in range(len(V)):
+            for j in range(len(V)):
+                if i == j: continue
+                a, b = V[i], V[j]
+                d = a - b; L = math.hypot(*d); d = d / L
+                s0, s1 = 0.0, 1e7                             # eye = a + s d, inside: a_ x + b_ y <= c_
+                for a_, b_, c_ in hs:
+                    den = a_ * d[0] + b_ * d[1]; num = c_ - (a_ * a[0] + b_ * a[1])
+                    if abs(den) < 1e-12:
+                        if num < 0: s0, s1 = 1, 0
+                        continue
+                    t = num / den
+                    if den > 0: s1 = min(s1, t)
+                    else: s0 = max(s0, t)
+                if s1 - s0 < 1e-6: continue
+                e0 = a + s0 * d
+                if blocked(e0, b): continue
+                cand += 1
+                # one line through collinear vertices: keyed by the line (direction, offset) and the interval
+                nx, ny = -d[1], d[0]; off = nx * a[0] + ny * a[1]
+                key = (round(math.atan2(d[1], d[0]), 6), round(off, 3))
+                lines.setdefault(key, []).append((a, d, s0, s1))
+        ev = 0
+        for key, segs in lines.items():
+            hit = False
+            for a, d, s0, s1 in segs:
+                nrm = np.array([-d[1], d[0]])
+                for f in (0.1, 0.3, 0.5, 0.7, 0.9):
+                    e = a + (s0 + (min(s1, s0 + 5000) - s0) * f) * d
+                    if pl.describe(*(e + 0.05 * nrm)) != pl.describe(*(e - 0.05 * nrm)): hit = True; break
+                if hit: break
+            ev += hit
+            if hit or KEEPALL: EVENTS.setdefault(zi, []).extend(segs)    # (every pair's interval on the line)
+        rows.append((zi, cand, ev)); tot += ev; tot_c += cand
+        print(f"zone {zi:2d}: {cand:5d} candidate rays, {len(lines):5d} lines, {ev:4d} events that change the picture", flush=True)
+    print(f"all zones: {tot_c:,} candidates, {tot:,} events (mean {tot / len(rows):.0f} a zone, most {max(r[2] for r in rows)})")
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["exact"]:
+    exact_events()
+    if sys.argv[2:3] == ["validate"]: validate(8.0)
+
+
+def edit_sizes():
+    """Per event (exact_events' kept ones): the edit crossing it makes, at its middle: stacks changed and the
+    bytes to store it (a side id a byte, one more per stack), plus 2 bytes for the event's two vertices."""
+    import difflib
+    pl = Plan(); st = []; by = []; lines = set()
+    for zi, evs in EVENTS.items():
+        for a, d, s0, s1 in evs:
+            e = a + (s0 + (min(s1, s0 + 5000) - s0) * 0.5) * d; n = np.array([-d[1], d[0]])
+            A, B = pl.describe(*(e + 0.05 * n)), pl.describe(*(e - 0.05 * n))
+            sm = difflib.SequenceMatcher(a=A, b=B, autojunk=False)
+            ch = [(A[i1:i2], B[j1:j2]) for op, i1, i2, j1, j2 in sm.get_opcodes() if op != "equal"]
+            st.append(sum(max(len(x), len(y)) for x, y in ch))
+            by.append(2 + sum(sum(len(s) + 1 for s in y) + 1 for x, y in ch))
+            lines.add((round(math.atan2(d[1], d[0]) % math.pi, 6), round(-d[1] * a[0] + d[0] * a[1], 3)))
+    st, by = np.array(st), np.array(by)
+    print(f"{len(st):,} event entries (one per vertex pair and zone; {len(lines):,} distinct lines): edit stacks mean"
+          f" {st.mean():.1f}, median {np.median(st):.0f}, max {st.max()}; table {by.sum():,} bytes plain"
+          f" (mean {by.mean():.1f} an event)")
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["sizes"]:
+    exact_events(); edit_sizes()
