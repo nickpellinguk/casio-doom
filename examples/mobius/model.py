@@ -64,10 +64,29 @@ def mobius(f, zoom=None, nu=1800, nv=120):
     return P, col
 
 
-def bottle(f):
-    u = np.linspace(0, 1, K.NU // 2)[:, None]
-    v = np.linspace(0, 2 * PI, K.NV // 2, endpoint=False)[None, :]
-    C, r, th = K.klein(u[:, 0])
+def keys():
+    """examples/klein's key circles (x, z, r, theta), with a rounder curl at the bottom: the stem flares inside the body
+    and turns over a lip well clear of the body's wall (klein's lip is nearly flat, its sheets almost touching)."""
+    k = K.klein_keys()[:13]                        # base .. in through the wall, to the middle
+    return k + [
+        (0.00, -0.95, 0.45, 3.14),                 # down the middle
+        (0.00, -1.22, 0.60, 3.14),                 # flaring
+        (0.00, -1.42, 0.78, 3.14),                 # the lip's bottom
+        (0.00, -1.32, 0.93, 3.14),                 # turning up outside, into the base
+    ]
+
+
+def shape(u):
+    x, z, r, th = K.spline(keys(), u)
+    return np.stack([x, np.zeros_like(u), z], -1), r, th
+
+
+def bottle(f, nu=1200, nv=320):
+    """Dense enough that the widest part (the body) has no gaps between its points: its back wall must not show
+    through its front."""
+    u = np.linspace(0, 1, nu)[:, None]
+    v = np.linspace(0, 2 * PI, nv, endpoint=False)[None, :]
+    C, r, th = shape(u[:, 0])
     e1 = np.stack([np.cos(th), np.zeros_like(th), -np.sin(th)], -1)
     ey = np.array([0.0, 1.0, 0.0])
     P = C[:, None, :] + r[:, None, None] * (np.cos(v)[..., None] * e1[:, None, :] + np.sin(v)[..., None] * ey)
