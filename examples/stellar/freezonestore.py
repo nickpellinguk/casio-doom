@@ -74,6 +74,7 @@ def pieces_sym(lo, hi, lines, fr, rec):
     return [(ends[i], ends[i + 1] - 1) for i in range(len(ends) - 1)]
 
 
+VIS = None                                                    # a set: beyond the eye zone, only these sides (freezonechain)
 WL = None                                                     # a list: each visit's window (lo, hi) columns (freezonevirt)
 PW = None                                                     # a list: each visit's stretch columns (freezonewin)
 TAGS = None                                                   # a list: each visit's eye-zone openings (freezonecache)
@@ -212,6 +213,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
         if WL is not None: WL.append([(lo, hi) for lo, hi, *_ in win])
         if TAGS is not None: TAGS.append(frozenset(ptag.pop(zi, ())) if zi != z0 else frozenset())
         for g in sides(zi):
+            if VIS is not None and zi != z0 and g not in VIS: sv.append((g, "skipped", ())); continue
             fr.n("side tests")
             pr = project(g)
             if isinstance(pr, str): sv.append((g, pr, ())); continue

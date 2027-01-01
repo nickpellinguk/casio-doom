@@ -27,6 +27,7 @@ FEAT = ("sides", "projected", "drawn", "stretches", "columns", "pair tests", "cr
 def visit_feats(sv, cols):
     f = dict.fromkeys(FEAT, 0); f["columns"] = cols
     for g, o, sts in sv:
+        if o == "skipped": continue                           # (a stored visible set: not tested at all)
         f["sides"] += 1
         if o != "away": f["projected"] += 1
         if o != "drawn": continue
