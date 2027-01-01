@@ -73,6 +73,7 @@ def pieces_sym(lo, hi, lines, fr, rec):
     return [(ends[i], ends[i + 1] - 1) for i in range(len(ends) - 1)]
 
 
+TAGS = None                                                   # a list: each visit's eye-zone openings (freezonecache)
 CORNERS = CREASES = True                                      # (off: comparing with renderers that draw neither)
 CLIP = os.environ.get("CLIP", "near")                         # near: freezonemerge's (pixel-identical); frustum
 KCLIP = 0.85                                                  # the frustum's sides: |c| <= KCLIP z (the screen: 0.8)
@@ -204,6 +205,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
     def visit(zi, win, emit):
         entry = tuple((ident(T), ident(B), dep) for lo, hi, T, B, dep in win)
         sv = []; prog.append((zi, entry, sv))
+        if TAGS is not None: TAGS.append(frozenset(ptag.pop(zi, ())) if zi != z0 else frozenset())
         for g in sides(zi):
             fr.n("side tests")
             pr = project(g)
@@ -259,13 +261,18 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
                     rec.append(tuple(pc_))
                 sts.append(tuple(rec))
             if far != 0xFF and child:
-                fr.n("child windows"); emit(far, child)
+                fr.n("child windows")
+                cur[0] = {g} if zi == z0 else TAGS[-1] if TAGS is not None else ()
+                if TAGS is not None: tagv = TAGS[len(prog) - 1] if zi != z0 else frozenset({g})
+                if TAGS is not None: ptag.setdefault(far, set()).update(tagv)
+                emit(far, child)
 
     root = [(0, W - 1, const(0), const(16 * H), 0)]
     root[0][2].side, root[0][3].side = "TOP", "BOT"
     seq = M.static_order(fmt, zb, offs, z0)
     rank = {z: i for i, z in enumerate(seq)}
     pend, restart = {z0: list(root)}, [len(seq)]
+    ptag = {}; cur = [()]
     p = [0]
     def emit(far, spans):
         pend[far] = spans + pend.get(far, [])
