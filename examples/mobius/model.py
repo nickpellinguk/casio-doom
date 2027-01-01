@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""A checkered Moebius strip turning in the background, a Klein bottle tumbling in front: the float model.
+
+Background: a Moebius strip, C(phi) = R (cos phi, sin phi, 0), its width along d = cos(phi/2) radial + sin(phi/2) z,
+checkered NA cells along by NB across (NA + NB odd, so the checks meet themselves after the half twist), turning
+once about its axis over the loop. Foreground: examples/klein's bottle, checkered, tumbling (two axes, whole turns
+over the loop), with a white halo round its silhouette to lift it off the background. Both are point-splatted
+into a supersampled z-buffer, each as its own layer.
+
+    python3 examples/mobius/model.py        # mobius-model.gif, mobius-model.png and the edge-flag cost per frame
+"""
+import math, os, sys
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, os.pardir, "klein"))
+import klein as K
+
+W, H, PI = 96, 64, math.pi
+NFR = 96
+NA, NB = 13, 2                    # the strip's checks: along, across (NA + NB odd)
+
+
+def rot(yaw, pitch, roll):
+    cy, sy, cp, sp, cr, sr = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch), math.cos(roll), math.sin(roll)
+    Rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+    Rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+    Ry = np.array([[cr, 0, sr], [0, 1, 0], [-sr, 0, cr]])
+    return Rx @ Rz @ Ry
+
+
+def mobius(f, nu=900, nv=60):
+    phi = np.linspace(0, 2 * PI, nu, endpoint=False)[:, None]
+    s = np.linspace(-1, 1, nv)[None, :]
+    R, w = 1.0, 0.5
+    a = phi + 2 * PI * f / NFR                     # the strip turns once over the loop
+    d = np.stack([np.cos(phi / 2) * np.cos(a), np.cos(phi / 2) * np.sin(a), np.sin(phi / 2) * np.ones_like(a)], -1)
+    C = np.stack([R * np.cos(a), R * np.sin(a), np.zeros_like(a)], -1)
+    P = C + (w * s)[..., None] * d
+    i = np.floor(phi / (2 * PI) * NA).astype(int); j = np.minimum(((s + 1) / 2 * NB).astype(int), NB - 1)
+    col = ((i + j) & 1) == 0
+    P = P @ rot(0, 1.2, 0).T                       # nearly face-on: the far checks stay big enough to see
+    return P, col
+
+
+def bottle(f):
+    u = np.linspace(0, 1, K.NU // 2)[:, None]
+    v = np.linspace(0, 2 * PI, K.NV // 2, endpoint=False)[None, :]
+    C, r, th = K.klein(u[:, 0])
+    e1 = np.stack([np.cos(th), np.zeros_like(th), -np.sin(th)], -1)
+    ey = np.array([0.0, 1.0, 0.0])
+    P = C[:, None, :] + r[:, None, None] * (np.cos(v)[..., None] * e1[:, None, :] + np.sin(v)[..., None] * ey)
+    P = (P - [0.95, 0, 0.2]) * 0.5                 # centred, about two thirds of the screen's height
+    t = 2 * PI * f / NFR
+    P = P @ rot(t, 0.5 + 2 * PI * f / NFR, 2 * t).T   # tumbling: whole turns in three axes over the loop
+    col = ((np.floor(u * 10).astype(int) + np.floor(v / (2 * PI) * 4).astype(int)) & 1) == 0
+    return P, np.broadcast_to(col, P.shape[:2])
+
+
+def splat(P, col, ss, zoom):
+    x, y, z = P[..., 0], P[..., 1], P[..., 2]
+    d = 5.0 - y
+    fl = 80.0 * zoom
+    sx, sy = W / 2 + fl * x / d, H / 2 - fl * z / d
+    HS, WS = H * ss, W * ss
+    xi = np.floor(sx * ss).astype(int).ravel(); yi = np.floor(sy * ss).astype(int).ravel()
+    dd, cc = d.ravel(), np.asarray(col).ravel()
+    ok = (xi >= 0) & (xi < WS) & (yi >= 0) & (yi < HS)
+    xi, yi, dd, cc = xi[ok], yi[ok], dd[ok], cc[ok]
+    zb = np.full((HS, WS), np.inf); cb = np.zeros((HS, WS), bool)
+    o = np.argsort(-dd); zb[yi[o], xi[o]] = dd[o]; cb[yi[o], xi[o]] = cc[o]
+    for _ in range(2):                              # close pinholes between splats
+        bg = np.isinf(zb)
+        for dy, dx in ((0, 1), (1, 0)):
+            a = np.roll(np.roll(zb, dy, 0), dx, 1); b = np.roll(np.roll(zb, -dy, 0), -dx, 1)
+            with np.errstate(invalid="ignore"):
+                fill = bg & ~np.isinf(a) & ~np.isinf(b) & (np.abs(a - b) < 0.3)
+            zb[fill] = np.minimum(a, b)[fill]; cb[fill] = np.roll(np.roll(cb, dy, 0), dx, 1)[fill]
+    img = cb.reshape(H, ss, W, ss).mean((1, 3)) > 0.5
+    surf = (~np.isinf(zb)).reshape(H, ss, W, ss).mean((1, 3)) > 0.4
+    z = np.where(np.isinf(zb), 99.0, zb).reshape(H, ss, W, ss).min((1, 3))
+    edge = np.zeros_like(surf)
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+        nb = np.roll(np.roll(surf, dy, 0), dx, 1); nz = np.roll(np.roll(z, dy, 0), dx, 1)
+        edge |= surf & (~nb | (nz - z > 0.5))
+    return np.where(surf, img | edge, False), surf
+
+
+def dilate(m):
+    out = m.copy()
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        out |= np.roll(np.roll(m, dy, 0), dx, 1)
+    return out
+
+
+def frame(f, ss=3):
+    bg, _ = splat(*mobius(f), ss, 2.9)             # the strip overflows the screen
+    fg, fs = splat(*bottle(f), ss, 1.5)
+    halo = dilate(dilate(fs)) & ~fs                # two pixels of white round the bottle
+    return np.where(fs, fg, np.where(halo, False, bg))
+
+
+def xor_cost(img):
+    """Edge-flag bytes for an XOR fill along the rows: per band, the column bytes that differ from their left."""
+    b = np.packbits(img.reshape(8, 8, W).transpose(0, 2, 1), axis=2)[..., 0]
+    e = b ^ np.concatenate([np.zeros((8, 1), np.uint8), b[:, :-1]], 1)
+    return int((e != 0).sum())
+
+
+if __name__ == "__main__":
+    from PIL import Image
+    frs = [frame(f) for f in range(NFR)]
+    cost = [xor_cost(f) for f in frs]
+    dl = [int((np.packbits(a) != np.packbits(b)).sum()) for a, b in zip(frs, frs[1:] + frs[:1])]
+    print(f"{NFR} frames; edge-flag bytes per frame: mean {sum(cost) / NFR:.0f}, max {max(cost)} (of 768); "
+          f"bytes changed frame to frame: mean {sum(dl) / NFR:.0f}")
+    ims = [Image.fromarray(np.where(f, 0, 255).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in frs]
+    ims[0].save(os.path.join(HERE, "mobius-model.gif"), save_all=True, append_images=ims[1:], duration=100, loop=0)
+    cols = 8; sel = frs[::12]
+    sheet = Image.new("L", (cols * 100, 68 * ((len(sel) + cols - 1) // cols)), 128)
+    for i, f in enumerate(sel):
+        sheet.paste(Image.fromarray(np.where(f, 0, 255).astype(np.uint8)), ((i % cols) * 100 + 2, (i // cols) * 68 + 2))
+    sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST).save(os.path.join(HERE, "mobius-model.png"))
