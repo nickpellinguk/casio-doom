@@ -23,7 +23,7 @@ NFR = 96                          # frames round the loop
 RADII = (10, 8, 6, 4, 2)          # front to back
 GAP = 4                           # frames between trail circles
 FPS = 15
-FRAMES = 0x8800                   # ROM: the frame stream
+FRAMES = 0xA800                   # ROM: the frame stream
 FP = 0x5904                       # RAM: the frame pointer
 
 
@@ -58,7 +58,7 @@ def emit_main(a, fill, delay, halt=False):
     a.movrr0(0x1D, N.CX); a.movrr(0x56, 0x1D); a.xr(0x56, 0xFF); a.jmp("m_e", cc="NZ", neg=True)
     a.movrr(0x40, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x41, 0x1D)
     a.ldw(2, N.SCN - 1); a.stm(0x40, 0x41, ireg=2)
-    a.cal("CIRF" if fill else "CIRO")
+    a.cal("CFAST")
     a.ldw(2, N.SCN); a.ldm(0x40, 0x41, ireg=2); a.movrr0(0x39, 0x40); a.movrr0(0x1D, 0x41); a.movrr(0x79, 0x1D)
     a.jmp("m_l")
     a.label("m_e")
@@ -85,19 +85,17 @@ def emit_main(a, fill, delay, halt=False):
 def build(fill, delay=0, start=0, halt=False, name=None):
     """start: the stream begins at that frame; halt: stop after showing the first."""
     name = name or ("rom-trail-fill" if fill else "rom-trail")
-    a = Asm(N.CODE)
-    emit_main(a, fill, delay, halt); N.emit_show(a, fill); N.emit_circle(a, fill)
-    code = a.assemble(); assert N.CODE + len(code) <= FRAMES
+    blobs, labels, _ = N.assemble(fill, lambda a: emit_main(a, fill, delay, halt))
     st = b"".join(b"".join(bytes(c) for c in frame(start + f)) + b"\xff" for f in range(NFR))
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     r = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     wipe(r)
-    place(r, [(N.CODE, code), (FRAMES, st)] + N.tables())
+    place(r, blobs + [(FRAMES, st)])
     r[N.HOOK:N.HOOK + 3] = bytes([0x70, N.CODE >> 8, N.CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(r)
-    return dst, a.labels
+    return dst, labels
 
 
 def bench(dst, labels, script, mark=False):

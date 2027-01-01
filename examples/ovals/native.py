@@ -111,6 +111,85 @@ def emit_circle(a, fill):
     a.rtn()
 
 
+# ---------------------------------------------------------------- the fast path: compiled row routines
+#
+# IX and IZ sit at column cx of the up and down rows for the whole circle; a row is one call of a straight-line
+# routine for its shape, XORing its pixels at immediate offsets (ld_io / st_io +- k) on both rows: no column
+# setup, no loops. Outline: 63 shapes (w, n) over radii 0..31, the runs [-w, -w + n - 1] and [w - n + 1, w] (the top
+# row: n = w, plus the centre pixel after); fill: 32 shapes, the toggles at -w and w + 1. The centre row runs with
+# the down cursor's mask 0. The fill's left toggle is not clamped: circles with cx < r take the slow path (CIRF).
+
+ROUT = 0x8800                     # ROM: the row routines
+RTAB2 = 0xA100                    # ROM: per radius, its row-address list's address
+ROWT2 = 0xA140                    # ROM: the row-address lists
+
+
+def row_shapes(fill):
+    """Per radius, per row, its shape key."""
+    out = []
+    for r in range(M.RMAX + 1):
+        rr = []
+        for dy, (w, nr, nl) in enumerate(M.ROWS[r]):
+            rr.append(("f", w) if fill else ("o", w, nr if dy < r else w))
+        out.append(rr)
+    return out
+
+
+def routines(fill):
+    keys = sorted({k for rr in row_shapes(fill) for k in rr})
+    a = Asm(ROUT); addr = {}
+    for k in keys:
+        a.label(str(k))
+        offs = [-k[1], k[1] + 1] if fill else list(range(k[1] - k[2] + 1, k[1] + 1)) + list(range(-k[1], -k[1] + k[2]))
+        for cur, m in ((0, MU), (2, MD)):
+            for o in offs:
+                a.ld_io(0x10, cur, abs(o), minus=o < 0); a.xrm0(0x10, m, 1); a.st_io(0x10, cur, abs(o), minus=o < 0)
+        a.rtn()
+    code = a.assemble()
+    return code, {k: a.labels[str(k)] for k in keys}
+
+
+def tables_fast(fill, addr):
+    lists, la = b"", []
+    for rr in row_shapes(fill):
+        la.append(ROWT2 + len(lists)); lists += b"".join(bytes([addr[k] & 0xFF, addr[k] >> 8]) for k in rr)
+    assert ROWT2 + len(lists) <= 0xB000, hex(ROWT2 + len(lists))
+    return [(RTAB2, b"".join(bytes([x & 0xFF, x >> 8]) for x in la)), (ROWT2, lists)]
+
+
+def emit_fast(a, fill):
+    """CFAST: the circle (CX, CY, R) by row routines."""
+    t = "ff" if fill else "fo"
+    a.label("CFAST")
+    if fill:                                                                      # cx < r: the clamped slow path
+        a.movrr0(0x1D, CX); a.movrr(0x4F, 0x1D); a.movrr0(0x1D, R); a.subrr(0x4F, 0x1D)
+        a.jmp("CIRF", cc="C")
+    a.ldw(1, RTAB2); a.movrr0(0x16, R); a.biu(0x16)
+    a.ld_ro(0x4A, 0x16, ireg=1); a.ad(0x16, 1); a.ld_ro(0x4B, 0x16, ireg=1)
+    a.movrr0(0x39, 0x4A); a.movrr0(0x1D, 0x4B); a.movrr(0x79, 0x1D)
+    a.movrr0(0x16, CY); a.an0(0x16, 7); a.ldw(2, MASKT); a.ld_ro(MU, 0x16, ireg=2)
+    a.movrr0(0x1D, CY); a.movrr(0x4C, 0x1D); a.shr(0x4C, 3); a.sb(0x4C, (-FBP) & 0xFF)
+    a.movrr0(0x1D, 0x4C); a.movrr(0x78, 0x1D); a.movrr(0x7A, 0x1D)
+    a.movrr0(0x38, CX); a.movrr0(0x3A, CX)
+    a.ld(MD, 0)                                                                   # the centre row: once
+    a.ldm(0x40, 0x41, ireg=1); a.movrr0(0x1B, 0x40); a.cal(t + "go")
+    a.movrr0(0x1D, MU); a.movrr(MD, 0x1D)
+    a.movrr0(0x1D, R); a.movrr(0x4D, 0x1D); jz(a, 0x4D, t + "e")
+    a.label(t + "r")
+    a.swp(MU); a.biu(MU); a.jmp(t + "u", cc="C", neg=True); a.ld(MU, 1); a.sb(0x78, 1); a.label(t + "u"); a.swp(MU)
+    a.swp(MD); a.clc(); a.rod(MD); a.jmp(t + "d", cc="C", neg=True); a.ld(MD, 0x80); a.sb(0x7A, 0xFF)
+    a.label(t + "d"); a.swp(MD)
+    a.ldm(0x40, 0x41, ireg=1); a.movrr0(0x1B, 0x40); a.cal(t + "go")
+    a.sb(0x4D, 1); a.jmp(t + "r", cc="NZ")
+    if not fill:                                                                  # the top and bottom centre pixels
+        a.ld_io(0x10, 2, 0); a.xrm0(0x10, MD, 1); a.st_io(0x10, 2, 0)
+    a.label(t + "e")
+    if not fill:
+        a.ld_io(0x10, 0, 0); a.xrm0(0x10, MU, 1); a.st_io(0x10, 0, 0)
+    a.rtn()
+    a.label(t + "go"); a.ijmp(0x1B, 0x41)
+
+
 def emit_main(a, fill):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
@@ -124,7 +203,7 @@ def emit_main(a, fill):
     a.movrr0(0x1D, CX); a.movrr(0x56, 0x1D); a.xr(0x56, 0xFF); a.jmp("m_e", cc="NZ", neg=True)
     a.movrr(0x40, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x41, 0x1D)
     a.ldw(2, SCN - 1); a.stm(0x40, 0x41, ireg=2)
-    a.cal("CIRF" if fill else "CIRO")
+    a.cal("CFAST")
     a.ldw(2, SCN); a.ldm(0x40, 0x41, ireg=2); a.movrr0(0x39, 0x40); a.movrr0(0x1D, 0x41); a.movrr(0x79, 0x1D)
     a.jmp("m_l")
     a.label("m_e")
@@ -143,20 +222,27 @@ def tables():
     return [(MASKT, bytes(lcdbit(k) for k in range(8))), (RTAB, rt), (ROWT, rows)]
 
 
-def build(scene, fill, name="rom-ovals"):
+def assemble(fill, main):
+    """main(a): the caller's main; returns (code blobs, labels)."""
+    rcode, raddr = routines(fill)
     a = Asm(CODE)
-    emit_main(a, fill); emit_show(a, fill); emit_circle(a, fill)
-    code = a.assemble()
+    main(a); emit_show(a, fill); emit_circle(a, fill); emit_fast(a, fill)
+    code = a.assemble(); assert CODE + len(code) <= ROUT; assert ROUT + len(rcode) <= 0x9FD0, hex(len(rcode))
+    return [(CODE, code), (ROUT, rcode)] + tables() + tables_fast(fill, raddr), a.labels, len(code) + len(rcode)
+
+
+def build(scene, fill, name="rom-ovals"):
+    blobs, labels, size = assemble(fill, lambda a: emit_main(a, fill))
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     r = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     wipe(r)
     sc = b"".join(bytes(s) for s in scene) + b"\xff"
-    place(r, [(CODE, code), (SCENE, sc)] + tables())
+    place(r, blobs + [(SCENE, sc)])
     r[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(r)
-    return dst, a.labels, len(code)
+    return dst, labels, size
 
 
 def run(dst, labels, shot, a="A", b="B"):
