@@ -2,8 +2,9 @@
 """A checkered Moebius strip turning in the background, a Klein bottle tumbling in front: the float model.
 
 Background: a Moebius strip, C(phi) = R (cos phi, sin phi, 0), its width along d = cos(phi/2) radial + sin(phi/2) z,
-checkered NA cells along by NB across (NA + NB odd, so the checks meet themselves after the half twist), turning
-once about its axis over the loop. Foreground: examples/klein's bottle, checkered, tumbling (two axes, whole turns
+checkered NA cells along by NB across (NA + NB odd, so the checks meet themselves after the half twist). It stays
+put while its checks run along it half a cell a frame: after two cells the picture repeats, so the background is a
+four-frame cycle, stored and looped. Per frame only the bottle is stored: its difference from that background. Foreground: examples/klein's bottle, checkered, tumbling (two axes, whole turns
 over the loop), with a white halo round its silhouette to lift it off the background. Both are point-splatted
 into a supersampled z-buffer, each as its own layer.
 
@@ -17,6 +18,7 @@ import klein as K
 
 W, H, PI = 96, 64, math.pi
 NFR = 96
+BGN = 4                           # the background's cycle: stored, looped
 NA, NB = 13, 2                    # the strip's checks: along, across (NA + NB odd)
 
 
@@ -32,11 +34,12 @@ def mobius(f, nu=900, nv=60):
     phi = np.linspace(0, 2 * PI, nu, endpoint=False)[:, None]
     s = np.linspace(-1, 1, nv)[None, :]
     R, w = 1.0, 0.5
-    a = phi + 2 * PI * f / NFR                     # the strip turns once over the loop
+    a = phi + 0.3                                  # fixed: the strip stays put, its checks move
     d = np.stack([np.cos(phi / 2) * np.cos(a), np.cos(phi / 2) * np.sin(a), np.sin(phi / 2) * np.ones_like(a)], -1)
     C = np.stack([R * np.cos(a), R * np.sin(a), np.zeros_like(a)], -1)
     P = C + (w * s)[..., None] * d
-    i = np.floor(phi / (2 * PI) * NA).astype(int); j = np.minimum(((s + 1) / 2 * NB).astype(int), NB - 1)
+    i = np.floor(phi / (2 * PI) * NA + 0.5 * (f % BGN)).astype(int)   # half a cell a frame: 4 frames, 2 cells
+    j = np.minimum(((s + 1) / 2 * NB).astype(int), NB - 1)
     col = ((i + j) & 1) == 0
     P = P @ rot(0, 1.2, 0).T                       # nearly face-on: the far checks stay big enough to see
     return P, col
@@ -110,9 +113,12 @@ if __name__ == "__main__":
     from PIL import Image
     frs = [frame(f) for f in range(NFR)]
     cost = [xor_cost(f) for f in frs]
-    dl = [int((np.packbits(a) != np.packbits(b)).sum()) for a, b in zip(frs, frs[1:] + frs[:1])]
-    print(f"{NFR} frames; edge-flag bytes per frame: mean {sum(cost) / NFR:.0f}, max {max(cost)} (of 768); "
-          f"bytes changed frame to frame: mean {sum(dl) / NFR:.0f}")
+    bgs = [splat(*mobius(k), 3, 2.9)[0] for k in range(BGN)]
+    assert (splat(*mobius(BGN), 3, 2.9)[0] == bgs[0]).all(), "the background's cycle does not close"
+    dc = [xor_cost(fr ^ bgs[f % BGN]) for f, fr in enumerate(frs)]
+    print(f"{NFR} frames; background: {BGN} frames, {sum(xor_cost(b) for b in bgs)} edge-flag bytes in all; "
+          f"the bottle's difference per frame: mean {sum(dc) / NFR:.0f}, max {max(dc)} edge-flag bytes "
+          f"({sum(dc)} for the loop); whole frames would be {sum(cost) / NFR:.0f}")
     ims = [Image.fromarray(np.where(f, 0, 255).astype(np.uint8)).resize((288, 192), Image.NEAREST) for f in frs]
     ims[0].save(os.path.join(HERE, "mobius-model.gif"), save_all=True, append_images=ims[1:], duration=100, loop=0)
     cols = 8; sel = frs[::12]
