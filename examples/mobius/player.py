@@ -208,19 +208,25 @@ def check():
     return ok
 
 
-def record_gif(delay, step=4):
+def record_gif(delay):
+    """The loop at the emulator's own speed: every frame, taken from a 20 ms recording where the screen shows it in
+    full (matched against the model), each held for 1 / FPS (GIF times are in 10 ms steps: 80, 90, 80 .. for 12 fps)."""
     from PIL import Image
     _, _, frs = _DATA
     dst, labels, _ = build(delay)
     rec = os.path.join(ROOT, "out", "mobius-rec"); os.makedirs(rec, exist_ok=True)
     for f in os.listdir(rec): os.remove(os.path.join(rec, f))
-    bench(dst, labels, f"wait 2500\npress AC\nscale 3\nwait 500\nrecord {rec} 20\nwait {round(NFR * 2 * 1000 / FPS)}\nrecord off\n")
-    fr = [Image.open(os.path.join(rec, f)).convert("L") for f in sorted(os.listdir(rec))]
-    k = next(i for i, f in enumerate(fr) if ((np.asarray(f)[1::3, 1::3] < 128) == frs[0]).all())
-    n = round(NFR * 1000 / FPS / (20 * step))
-    fr = fr[k::step][:n]
-    fr[0].save(os.path.join(HERE, "mobius.gif"), save_all=True, append_images=fr[1:], duration=20 * step, loop=0)
-    return len(fr)
+    bench(dst, labels, f"wait 2500\npress AC\nscale 3\nwait 500\nrecord {rec} 20\nwait {round(NFR * 2.2 * 1000 / FPS)}\nrecord off\n")
+    shots = [Image.open(os.path.join(rec, f)).convert("L") for f in sorted(os.listdir(rec))]
+    bits = [np.asarray(im)[1::3, 1::3] < 128 for im in shots]
+    k = next(i for i, b in enumerate(bits) if (b == frs[0]).all())
+    out = []
+    for n in range(NFR):                                  # the next shot showing frame n in full
+        while not (bits[k] == frs[n]).all(): k += 1
+        out.append(shots[k])
+    ms = [round(1000 * (n + 1) / FPS, -1) - round(1000 * n / FPS, -1) for n in range(NFR)]
+    out[0].save(os.path.join(HERE, "mobius.gif"), save_all=True, append_images=out[1:], duration=ms, loop=0)
+    return len(out), sum(ms)
 
 
 if __name__ == "__main__":
