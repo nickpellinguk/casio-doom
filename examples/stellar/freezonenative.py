@@ -1876,13 +1876,14 @@ def emit_edges(a, b, c, d):
     a.label(sp); a.sb(0x56, 1); st8(a, 0x56, SPCNT)
     ld_ptr(a, 0x48, SPCUR); set_ireg(a, 0, 0x48, 0x49); a.ldm(0x40, 0x41, ireg=0, bank1=True)   # lo, hi
     a.movrr(0x42, 0x38); b1(a, 0x43, 0x78)                     # the top's descriptor
-    a.ld_io(0x1C, 0, 2 * LDESC); a.movrr(0x56, 0x1C); st8(a, 0x56, SPDEP)   # the span's depth
     b1(a, 0x44, 0x42); b1(a, 0x45, 0x43); a.sb(0x44, (-LDESC) & 0xFF); sk = L("s2a"); a.jmp(sk, cc="C"); a.sb(0x45, 0xFF); a.label(sk)
     b1(a, 0x46, 0x44); b1(a, 0x47, 0x45); a.sb(0x46, (-LDESC - 1) & 0xFF); sk = L("s2b"); a.jmp(sk, cc="C"); a.sb(0x47, 0xFF); a.label(sk)
     st_ptr(a, 0x46, SPCUR)                                     # the next span
-    a.ldw(0, SRCP - 1); a.stm(0x42, 0x45, ireg=0, bank1=True)  # T, B
-    ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)
+    ld_ptr(a, 0x74, SP_KC); _umax(a, 0x40, 0x74); _umin(a, 0x41, 0x75)   # (first: a miss skips the rest)
     a.movrr0(0x1C, 0x40); b1(a, 0x56, 0x41); a.subrr(0x56, 0x1C); a.jmp(sl, cc="C")   # hi < lo: none
+    set_ireg(a, 0, 0x42, 0x43)
+    a.ld_io(0x1C, 0, 2 * LDESC); a.movrr(0x56, 0x1C); st8(a, 0x56, SPDEP)   # the span's depth
+    a.ldw(0, SRCP - 1); a.stm(0x42, 0x45, ireg=0, bank1=True)  # T, B
     st8(a, 0x40, SLO); st8(a, 0x41, SHI)
     b1(a, 0x65, 0x40); b1(a, 0x66, 0x41); a.cal("VALS2")     # (the first piece: the whole stretch, its values
                                                                # straight into PV, PW; VA, VB only if it's cut)
