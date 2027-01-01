@@ -99,8 +99,57 @@ def stream():
     for n in range(NFR):
         ph, par, rings = frame_data(n)
         assert len({r[0] for r in rings}) == 1
-        out.append(bytes([ph*16, par, rings[0][0]]) + b"".join(bytes([ox & 0xFF, oy & 0xFF]) for a, ox, oy in rings))
+        out.append(bytes([ph*16, par | caption_id(n) << 1, rings[0][0]]) + b"".join(bytes([ox & 0xFF, oy & 0xFF]) for a, ox, oy in rings))
     return out
+
+
+# ---------------------------------------------------------------- captions: the curve as you reach it, on the top line
+
+FONT3 = {                                           # 3x5, columns left to right, bit 0 the top row
+    " ": (0, 0, 0), "C": (14, 17, 17), "U": (15, 16, 15), "R": (31, 5, 26), "V": (7, 24, 7), "E": (31, 21, 17),
+    "L": (31, 16, 16), "A": (30, 5, 30), "B": (31, 21, 10), "I": (17, 31, 17), "N": (31, 2, 31), "T": (1, 31, 1),
+    "0": (31, 17, 31), "1": (18, 31, 16), "2": (25, 21, 18), "3": (17, 21, 31), "4": (7, 4, 31), "5": (23, 21, 9),
+    "6": (31, 21, 29), "7": (1, 29, 3), "8": (31, 21, 31), "9": (23, 21, 31),
+}
+GLYPHS = sorted(FONT3)
+NAMES = {4: "LABIRINTI"}                            # the only curve name confirmed in public sources
+CAP_X0 = 2                                          # the caption's first column
+
+
+def caption_text(c): return f"CURVE {c}" + (f" {NAMES[c]}" if c in NAMES else "")
+
+
+def caption_id(n):
+    """The curve whose caption frame n shows (0: none): from 5 track units before its entry to 4 after."""
+    s0 = n*T.SPEED; c = 0
+    for m, k in T.MARKS:
+        if m - 5 <= s0 <= m + 4 and (c == 0 or k != c): c = k
+    return c
+
+
+def lcd_byte(col):
+    """A column of 8 pixels (bit r: row r black) as the LCD takes it: rows 0-3 the low nibble, 4-7 the high, MSB first."""
+    b = 0
+    for r in range(8):
+        if col >> r & 1: b |= 1 << ((3 - r) if r < 4 else (7 - (r - 4) + 0))
+    return b
+
+
+def caption_cols(c):
+    cols = [0]*96
+    x = CAP_X0
+    for ch in caption_text(c):
+        for v in FONT3[ch]: cols[x] = v << 1; x += 1      # rows 1-5
+        x += 1
+    return cols
+
+
+def font_bytes(): return b"".join(bytes(lcd_byte(v << 1) for v in FONT3[g]) + b"\0" for g in GLYPHS)
+
+
+def caption_strings():
+    """Per curve 1 .. 16: glyph offsets (4 a glyph) into the font, then $FF."""
+    return {c: bytes(4*GLYPHS.index(ch) for ch in caption_text(c)) + b"\xff" for c in range(1, 17)}
 
 
 def edge_lists():
@@ -144,7 +193,13 @@ def reference(n):
         if SIDE ^ (B[1] > A[1]):                            # radj: the face's right-hand edge, a column on
             A, B = (A[0] + 1, A[1]), (B[0] + 1, B[1])
         SD.boundary(buf, A, B)
-    return buf.image() ^ 1
+    img = buf.image() ^ 1
+    c = caption_id(n)
+    if c:
+        cols = caption_cols(c)
+        for x in range(96):
+            for r in range(8): img[r, x] = 1 if cols[x] >> r & 1 else 0   # (a black bar, the text white)
+    return img
 
 
 # ---------------------------------------------------------------- native
@@ -169,6 +224,7 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.movrr0(0x38, 0x44); a.movrr0(0x1E, 0x45); a.movrr(0x78, 0x1E)
     a.ldm(0x44, 0x46, ireg=0)                                   # ph*16, parity, the roll (the same for every ring)
     a.movrr0(0x30, 0x44); a.movrr0(0x32, 0x45); a.movrr0(0x33, 0x46)   # bank 0: $30 slot, $32 parity, $33 roll
+    a.ldw(2, EPV + 9); a.stm(0x45, 0x45, ireg=2)                # (the caption: the parity byte's upper bits, kept)
     a.ldw(2, PT - 1); a.ld0(0x31, NRING)
     a.label("t_ring")
     a.ldm(0x41, 0x42, ireg=0); a.movrr(0x40, 0x33)              # ox, oy; a
@@ -270,6 +326,7 @@ def emit(a, nfr, stop_after=None, delays=None):
         a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
         a.sb(0x47, 1); a.jmp(f"t_lfy{half}", cc="NZ")
         a.sb(0x78, -1 & 0xFF); a.sb(0x7A, -1 & 0xFF); a.sb(0x46, 1); a.jmp(f"t_lfx{half}", cc="NZ")
+    a.cal(ADDR.get("CAPC", 0))                                  # the caption (its own block in free ROM)
     a.label("B")
     if stop_after is not None:
         a.ldw(1, EPV + 8); a.ldm(0x44, 0x45, ireg=1)
@@ -289,6 +346,27 @@ def emit(a, nfr, stop_after=None, delays=None):
     a.label("t_nw"); a.ldw(2, EPV + 5); a.stm(0x44, 0x45, ireg=2)
     a.jmp("A")
     a.label("t_halt"); a.jmp("t_halt")
+
+
+def emit_caption(a):
+    """At the end of a frame: if it has a caption, the top band again: the curve's number and name, white on a black bar."""
+    # the top band again
+    a.ldw(1, EPV + 10); a.ldm(0x57, 0x57, ireg=1); a.shr(0x57, 1); a.an(0x57, 0xFF); a.jmp("t_nocap", cc="NZ", neg=True)
+    a.movrr0(0x14, 0x57)
+    a.ldw(1, ADDR["CAPL"]); a.ld_ro(0x44, 0x14, ireg=1); a.ldw(1, ADDR["CAPH"]); a.ld_ro(0x45, 0x14, ireg=1)
+    a.movrr0(0x39, 0x44); a.movrr0(0x1D, 0x45); a.movrr(0x79, 0x1D)                          # IY: its glyphs
+    a.ld(0x40, 0x02 | (((0x4 << 1) | 0) << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+    a.ld(0x50, 0); a.ld(0x56, 96 - CAP_X0)
+    for _ in range(CAP_X0): a.stlem(0x50, 0x50, DAT)
+    a.label("t_cg"); a.ldm(0x44, 0x44, ireg=1); a.movrr0(0x1D, 0x44); a.movrr(0x57, 0x1D); a.xr(0x57, 0xFF)
+    a.jmp("t_cp", cc="NZ", neg=True)
+    a.ldw(0, ADDR["FONT"]); a.movrr0(0x15, 0x44)
+    for k in range(4):
+        a.ld_ro(0x48 + k, 0x15, ireg=0)
+        if k < 3: a.ad(0x15, 1)
+    a.stlem(0x48, 0x4B, DAT); a.sb(0x56, 4); a.jmp("t_cg")
+    a.label("t_cp"); a.stlem(0x50, 0x50, DAT); a.sb(0x56, 1); a.jmp("t_cp", cc="NZ")
+    a.label("t_nocap"); a.rtn()
 
 
 def emit_clamp(a):
@@ -494,6 +572,10 @@ def build(stop_after=None, name="rom-luge", delays=None):
     BXL, BXH, BYL, BYH = centre_tables(KO)
     datas = dict(KW=KW, KT=KT, KD=KD, KO=KO, BXL=BXL, BXH=BXH, BYL=BYL, BYH=BYH, TRIG=TRIG, EL=el, DLY=bytes(delays), FTL=bytes(NFR), FTH=bytes(NFR))
     datas.update({f"S{n}": s for n, s in enumerate(st)})
+    datas["FONT"] = font_bytes()
+    for c, b in caption_strings().items(): datas[f"C{c}"] = b
+    datas["CAPL"] = bytes(17); datas["CAPH"] = bytes(17)
+    datas["CAPC"] = bytes(200)
     # code first (its size), then the data into free ROM
     for k in datas: ADDR.setdefault(k, 0)
     datas["JT"] = bytes(16*len(KINDS)); ADDR.setdefault("JT", 0)
@@ -501,13 +583,17 @@ def build(stop_after=None, name="rom-luge", delays=None):
         if it: datas["JT"] = b"".join(bytes(a.labels[f"{k}{j}"] & 0xFF for j in range(8)) + bytes(a.labels[f"{k}{j}"] >> 8 for j in range(8)) for k in KINDS)
         a = Asm(CODE); a.labels.update({k: v for k, v in labs.items() if k not in ("A", "B")})
         emit(a, NFR, stop_after, delays); code = a.assemble()
+        ca = Asm(ADDR["CAPC"]); emit_caption(ca); datas["CAPC"] = ca.assemble() + bytes(max(0, 200 - len(ca.buf)))
+        assert len(ca.buf) <= 200
         keep = [(k0 + 0x4000, b"\0"*(k1 - k0)) for k0, k1 in XR.KEEP]
         free = free_ranges(blobs + keep + [(CODE, code)], CODE, 0xC000) + free_ranges(blobs, 0x0000, 0x3000)
         free += free_ranges(blobs, 0x3000, 0x3900)
-        for k in sorted(datas, key=lambda k: -len(datas[k])):
+        for k in sorted(datas, key=lambda k: (k != "CAPC", -len(datas[k]))):   # (CAPC, code, first: into the high ROM)
             r = next(r for r in free if r[1] - r[0] >= len(datas[k]))
             ADDR[k] = r[0]; r[0] += len(datas[k])
         datas["FTL"] = bytes(ADDR[f"S{n}"] & 0xFF for n in range(NFR)); datas["FTH"] = bytes(ADDR[f"S{n}"] >> 8 for n in range(NFR))
+        datas["CAPL"] = bytes([0] + [ADDR.get(f"C{c}", 0) & 0xFF for c in range(1, 17)]); datas["CAPH"] = bytes([0] + [ADDR.get(f"C{c}", 0) >> 8 for c in range(1, 17)])
+    assert (ADDR["FONT"] & 0xFF) + len(datas["FONT"]) <= 0x100, "the font must not cross a page (ld_ro's offset)"
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -526,7 +612,7 @@ def bench(dst, labels, script, mark=False):
     return subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
 
 
-FPS = 4.2                         # steady: the slowest frame (216k cycles) fits
+FPS = 4.1                         # steady: the slowest frame (220k cycles, with its caption) fits
 
 
 def marks(delays):
