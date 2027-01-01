@@ -106,5 +106,76 @@ def main(zone):
     print(f"LPs: {od.lps + fa.lps:,}")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:2] != ["rank"]:
     main(int(sys.argv[1]) if sys.argv[1:] else 7)
+
+
+def rank_table(zone, nviews=400):
+    """The order facts as one index per line: p above q iff rank p < rank q; lines whose order with another must be
+    computed share a rank (ties spread: union-find); cycles among the classes merge (strongly connected); ranks
+    by topological order, the longest path (so each class is as low as its constraints allow). Constants kept out
+    (TOP, BOT: extremes; MID: a bit per line). Measured: decided comparisons kept (over the sampled stretches and
+    the worst poses), rank spread within a stretch (the modulus needed), bytes, and the worst poses' cost."""
+    import networkx as nx
+    lv = FF.Level(); fa = FF.Facts(lv); od = FC.Orders(fa)
+    for zi, s in enumerate(lv.sd):
+        for i, t in enumerate(s): S._WALLS[(zi, i)] = t[2] is None
+    poses = [[int(v) for v in p] for p in json.load(open("/tmp/claude-0/e1/poses.json"))]
+    views = [v[:3] + v[4:] for v in S.samples(lv.zones, zone, nviews, random.Random(5))]
+    worst = [tuple(poses[i][:3]) + (poses[i][4],) for i in POSES.get(zone, ())]
+    def pairs_of(view):
+        _, prog = S.render(lv.fmt, lv.zb, lv.offs, zone, *view)
+        out = []
+        for g, entry, st in stretches(lv, prog):
+            ls = [L for L in FF.stretch_lines(lv, g, entry, st[0][1]) if isinstance(L, tuple)]
+            out.append([(p, q) for i, p in enumerate(ls) for q in ls[i + 1:] if owner(p) != owner(q)])
+        return out
+    samp = [pairs_of(v) for v in views]; wst = [pairs_of(v) for v in worst]
+    und, dec = set(), set()
+    for st in (x for f in samp + wst for x in f):
+        for p, q in st:
+            pa, qa = od.orders(zone, p, q)
+            if pa and qa: und.add((p, q))
+            elif pa: dec.add((p, q))                       # p above q
+            elif qa: dec.add((q, p))
+    lines = sorted({L for e in und | dec for L in e}, key=repr)
+    par = {L: L for L in lines}
+    def f(x):
+        while par[x] != x: par[x] = par[par[x]]; x = par[x]
+        return x
+    for p, q in und: par[f(p)] = f(q)
+    G = nx.DiGraph(); G.add_nodes_from({f(L) for L in lines})
+    for p, q in dec:
+        if f(p) != f(q): G.add_edge(f(p), f(q))
+    scc = {n: i for i, c in enumerate(nx.strongly_connected_components(G)) for n in c}
+    H = nx.condensation(G, scc=[c for c in nx.strongly_connected_components(G)])
+    mp = H.graph["mapping"]
+    rk = {}
+    for n in nx.topological_sort(H):
+        rk[n] = max((rk[u] + 1 for u in H.predecessors(n)), default=0)
+    rank = {L: rk[mp[f(L)]] for L in lines}
+    def kept(fs):
+        k = n = 0; spread = 0
+        for st in (x for fr_ in fs for x in fr_):
+            rs = []
+            for p, q in st:
+                pa, qa = od.orders(zone, p, q)
+                if pa and qa: continue
+                n += 1; k += rank[p] != rank[q]
+            ls = {L for e in st for L in e}
+            if ls: spread = max(spread, max(rank[L] for L in ls) - min(rank[L] for L in ls))
+        return k, n, spread
+    ks, ns, sps = kept(samp); kw, nw, spw = kept(wst)
+    nr = max(rank.values()) + 1
+    bits = max(1, (2 * max(sps, spw) + 1).bit_length())
+    print(f"zone {zone}: {len(lines)} lines, {len(und):,} undecided and {len(dec):,} decided pairs; tie classes"
+          f" {len(set(f(L) for L in lines))}, after cycles {H.number_of_nodes()}; ranks 0..{nr - 1}")
+    print(f"  decided comparisons kept: samples {ks:,}/{ns:,} ({ks / ns:.0%}), worst poses {kw}/{nw} ({kw / max(nw, 1):.0%});"
+          f" rank spread within a stretch: max {max(sps, spw)} -> modulo {1 << bits} ({bits} bits);"
+          f" table {len(lines)} lines x {bits} bits = {(len(lines) * bits + 7) // 8:,} B (+ a horizon bit each:"
+          f" {(len(lines) + 7) // 8} B)")
+    return rank
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["rank"]:
+    for z in (7, 23, 15): rank_table(z)
