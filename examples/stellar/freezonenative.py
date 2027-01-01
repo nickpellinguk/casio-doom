@@ -486,6 +486,7 @@ def emit_cterm(a):
         _mul_dx_trig(a, ABDX_B0, DXNEG, t2)
         for r in range(3): a.movrr(0x48 + r, 0x18 + r)
         for r in range(3): b1(a, 0x4B + r, 0x50 + r)
+        if TRUNC16: a.an(0x48, 0x80); a.an(0x4B, 0x80)                          # (TRUNC16: 16-bit products: >> 7 each)
         a.ld(0x4E, 0); a.ld(0x4F, 0)                                             # valid
         _set_ir0(a, 0x2C, 0x2D); a.sbw(0, 1); a.stm(0x48, 0x4F, ireg=0, bank1=True)
         a.rtn()
@@ -1154,6 +1155,7 @@ def rom_tables(labels):
 
 
 LOGFOLD = os.environ.get("LOGFOLD", "1") == "1"
+TRUNC16 = os.environ.get("TRUNC16") == "1"       # measurement: XTERM / YTERM products truncated to 16 bits
 
 
 def emit_log_fold(a):
