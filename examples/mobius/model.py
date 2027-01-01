@@ -37,7 +37,8 @@ def screen(P, zoom):
     return W / 2 + fl * x / d, H / 2 - fl * z / d, d
 
 
-NBAND = 16                        # the bottle's bands, along its length
+NBAND = 40                        # the bottle's bands, along its length
+MINBAND = 1.5                     # a band narrower than this on screen is drawn white (stripes stay clean finer than checks)
 MINCELL = 2.5                     # a check smaller than this on screen (either way) is drawn white: no noise
 
 
@@ -75,7 +76,7 @@ def bottle(f):
     band = np.broadcast_to(band, P.shape[:2])
     sx, sy, _ = screen(P, 1.5)
     da = np.hypot(np.gradient(sx, axis=0), np.gradient(sy, axis=0)) * (P.shape[0] / NBAND)   # a band's width
-    col = np.where(da < MINCELL, False, band)
+    col = np.where(da < MINBAND, False, band)
     return P, col
 
 
