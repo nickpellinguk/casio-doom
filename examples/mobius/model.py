@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, os.pardir, "klein"))
 import klein as K
 
 W, H, PI = 96, 64, math.pi
-NFR = 96
+NFR = 64                          # frames in the loop: what fits the ROM
 BGN = 4                           # the background's cycle: stored, looped
 NA, NB = 41, 6                    # the strip's checks: along, across (NA + NB odd)
 
