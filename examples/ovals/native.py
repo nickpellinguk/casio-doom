@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Circles up to radius 31, outline (CIRO) and XOR fill (CIRF), native; model.py's row tables.
 
-Frame buffer: one RAM page per 8-row band (FBP + band), a byte per column, row k of a band bit $80 >> k (top
-first), so a row step is one shift and the band's edge its carry; SHOW swaps nibbles into the LCD's order.
+Frame buffer: one RAM page per 8-row band (FBP + band), a byte per column in the LCD's own order (rows 0-3 the
+low nibble, 4-7 the high, top first), so SHOW sends it as it is. A row step swaps the cursor's mask's nibbles
+(4 cycles each way): swapped, row k is bit $80 >> k, so the step is one shift and the band's edge its carry.
 Guards: 4 pages above and below, columns 96..255 of each page; a shape is drawn there when off the screen
 (centre on the screen, r <= 31), so nothing is clipped, except the fill's left edge, clamped to column 0.
 
@@ -22,13 +23,16 @@ import model as M
 CODE = 0x8000                     # high ROM
 HOOK = 0x7138
 FBP = 0x48                        # visible bands $48..$4F; guards $44..$47, $50..$53
-MASKT = 0x3000                    # ROM: $80 >> k
+MASKT = 0x3000                    # ROM: row k's bit (the LCD's order)
 RTAB = 0x3010                     # ROM: per radius, its rows' address (lo, hi)
 ROWT = 0x3100                     # ROM: the rows, (w, lenR, lenL)
 SCENE = 0x3800                    # ROM: (cx, cy, r) ..., $FF
 SCN = 0x5900                      # RAM: the scene pointer
 MU, MD = 0x58, 0x60               # the cursors' row masks (bank 1; 8-aligned for XRM0)
 CX, CY, R = 0x5A, 0x5B, 0x5C
+
+
+def lcdbit(k): return 1 << (3 - k) if k < 4 else 1 << (11 - k)      # row k of a band in the LCD's byte
 
 
 def jz(a, reg, lab): a.an(reg, 0xFF); a.jmp(lab, cc="NZ", neg=True)
@@ -52,7 +56,6 @@ def emit_show(a, fill):
             a.xorrr(0x48, 0x30)
             for k in range(7): a.movrr0(0x31, 0x48 + k); a.xorrr(0x49 + k, 0x31)
             a.movrr0(0x30, 0x4F)
-        a.swpm(0x48, 0x08, 8)
         a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
         a.sb(0x47, 1); a.jmp(f"{t}y{half}", cc="NZ")
         a.sb(0x78, 0xFF); a.sb(0x46, 1); a.jmp(f"{t}x{half}", cc="NZ")
@@ -100,8 +103,10 @@ def emit_circle(a, fill):
                 a.label(v + "e")
     a.label(t + "n")
     a.ld(0x4E, 1)
-    a.biu(MU); a.jmp(t + "u", cc="C", neg=True); a.ld(MU, 1); a.sb(0x78, 1); a.label(t + "u")      # up a row
-    a.clc(); a.rod(MD); a.jmp(t + "d", cc="C", neg=True); a.ld(MD, 0x80); a.sb(0x7A, 0xFF); a.label(t + "d")
+    # a row step: the masks are in the LCD's order; swapped, a row is one shift and the band's edge its carry
+    a.swp(MU); a.biu(MU); a.jmp(t + "u", cc="C", neg=True); a.ld(MU, 1); a.sb(0x78, 1); a.label(t + "u"); a.swp(MU)
+    a.swp(MD); a.clc(); a.rod(MD); a.jmp(t + "d", cc="C", neg=True); a.ld(MD, 0x80); a.sb(0x7A, 0xFF)
+    a.label(t + "d"); a.swp(MD)
     a.sb(0x4D, 1); a.jmp(t + "r", cc="NZ")
     a.rtn()
 
@@ -135,7 +140,7 @@ def tables():
         addr.append(ROWT + len(rows)); rows += b"".join(bytes(x) for x in M.ROWS[r])
     rt = b"".join(bytes([x & 0xFF, x >> 8]) for x in addr)
     assert ROWT + len(rows) <= SCENE
-    return [(MASKT, bytes(0x80 >> k for k in range(8))), (RTAB, rt), (ROWT, rows)]
+    return [(MASKT, bytes(lcdbit(k) for k in range(8))), (RTAB, rt), (ROWT, rows)]
 
 
 def build(scene, fill, name="rom-ovals"):
