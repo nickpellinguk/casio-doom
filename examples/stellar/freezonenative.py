@@ -1149,8 +1149,47 @@ RAMBUF = 0x7000      # scratch output for tests
 def rom_tables(labels):
     # LOGM, EXPM from N.tables() (skip N.SINT — we have our own 1024-byte SIN table)
     blobs = [(a, b) for a, b in N.tables() if a != N.SINT]
-    blobs += N.log_tables(labels) + [N.log8_table(L8F)] + N.exp_tables(labels)
+    blobs += (log_tables_fold(labels) if LOGFOLD else N.log_tables(labels)) + [N.log8_table(L8F)] + N.exp_tables(labels)
     return blobs
+
+
+LOGFOLD = os.environ.get("LOGFOLD", "1") == "1"
+
+
+def emit_log_fold(a):
+    """LOG as N.emit_log(l8=L8F), but the high byte picks its ending straight away (LJLO[0]: the low byte's path),
+    with no tests, and each ending sets its own integer part (16 - its shifts): no LLZ lookup on that path."""
+    a.label("LOG")
+    a.ld0(0x38, 0); a.ld(0x78, N.LJLO >> 8); a.ld_ro(0x5B, 0x01)
+    a.movrr(0x59, 0x01); a.movrr(0x58, 0x00)
+    a.movrr0(0x1E, 0x5B); pg = len(a.buf); a.ld(0x5C, 0); a.ijmp(0x1E, 0x5C)
+    a.label("lgf_lo")                                                   # high byte 0 (LLZ[0] = 8, L8F[0] = 0: 0 -> 0)
+    a.ld(0x78, N.LLZ >> 8); a.ld_ro(0x5A, 0x00); a.sb(0x5A, 8)          # int = 7 - lz
+    a.ld(0x78, L8F >> 8); a.ld_ro(0x5B, 0x00)                           # frac
+    a.movrr0(0x02, 0x5B); a.movrr0(0x03, 0x5A); a.rtn()
+    t = Asm(0); t.label("lgf_lo"); _log_ends_fold(t); t.assemble(); N.in_page(a, t.labels["lgf_s7"] + 1)
+    a.label("lgf_run"); a.buf[pg + 2] = a.labels["lgf_run"] >> 8
+    _log_ends_fold(a)
+
+
+def _log_ends_fold(a):
+    a.label("lgf_z"); a.jmp("lgf_lo")
+    for n in range(8, 0, -1):                                           # n = lz + 1 shifts of $59:$58
+        a.label(f"lgf_s{8 - n}")
+        if n == 8: a.movrr0(0x38, 0x58)
+        else:
+            k = n
+            if k >= 4: a.dium(0x58, 0x59); k -= 4
+            for _ in range(k): a.biu(0x58); a.rou(0x59)
+            a.movrr0(0x38, 0x59)
+        a.ld(0x78, N.LOGM >> 8); a.ldm(0x02, 0x02, ireg=0, bank1=False); a.ld0(0x03, 16 - n); a.rtn()
+
+
+def log_tables_fold(labels):
+    lz = [7 - b.bit_length() + 1 if b else 0 for b in range(256)]
+    adr = [labels["lgf_z"]] + [labels[f"lgf_s{7 - lz[b]}"] for b in range(1, 256)]
+    assert len({x >> 8 for x in adr}) == 1
+    return [(N.LJLO, bytes(x & 0xFF for x in adr)), (N.LLZ, bytes([8] + [(15 - lz[b]) & 0xFF for b in range(1, 256)]))]
 
 
 def pose_bytes(poses):
@@ -2280,7 +2319,7 @@ def emit_subs(a):
     """Emit all subroutines: most at a's origin, the rest in a second segment a.hi at CODE2
     (assemble both with code_blobs(a))."""
     hi, hi3, lo4, hi5, hi6 = Asm(CODE2), Asm(CODE3), Asm(CODE4), Asm(CODE5), Asm(CODE6); a.more = [hi, hi3, lo4, hi5, hi6]
-    N.emit_log(a, l8=L8F); N.emit_exp(a, full=True); emit_mul(a)
+    (emit_log_fold(a) if LOGFOLD else N.emit_log(a, l8=L8F)); N.emit_exp(a, full=True); emit_mul(a)
     emit_frame(a)
     emit_vert(a)
     emit_cterm(hi)
