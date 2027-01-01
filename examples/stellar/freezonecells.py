@@ -180,7 +180,7 @@ def validate(h):
                 if q is None or D[p] == D[q]: continue
                 tot += 1
                 ok = False
-                for a, d, s0, s1 in evs:
+                for a, d, s0, s1, *_ in evs:
                     nx, ny = -d[1], d[0]
                     sp = nx * (p[0] - a[0]) + ny * (p[1] - a[1]); sq = nx * (q[0] - a[0]) + ny * (q[1] - a[1])
                     if sp * sq <= 0:
@@ -243,11 +243,11 @@ def exact_events():
                 # one line through collinear vertices: keyed by the line (direction, offset) and the interval
                 nx, ny = -d[1], d[0]; off = nx * a[0] + ny * a[1]
                 key = (round(math.atan2(d[1], d[0]), 6), round(off, 3))
-                lines.setdefault(key, []).append((a, d, s0, s1))
+                lines.setdefault(key, []).append((a, d, s0, s1, i, j))
         ev = 0
         for key, segs in lines.items():
             hit = False
-            for a, d, s0, s1 in segs:
+            for a, d, s0, s1, *_ in segs:
                 nrm = np.array([-d[1], d[0]])
                 for f in (0.1, 0.3, 0.5, 0.7, 0.9):
                     e = a + (s0 + (min(s1, s0 + 5000) - s0) * f) * d
@@ -271,7 +271,7 @@ def edit_sizes():
     import difflib
     pl = Plan(); st = []; by = []; lines = set()
     for zi, evs in EVENTS.items():
-        for a, d, s0, s1 in evs:
+        for a, d, s0, s1, *_ in evs:
             e = a + (s0 + (min(s1, s0 + 5000) - s0) * 0.5) * d; n = np.array([-d[1], d[0]])
             A, B = pl.describe(*(e + 0.05 * n)), pl.describe(*(e - 0.05 * n))
             sm = difflib.SequenceMatcher(a=A, b=B, autojunk=False)

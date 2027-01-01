@@ -73,6 +73,7 @@ def pieces_sym(lo, hi, lines, fr, rec):
     return [(ends[i], ends[i + 1] - 1) for i in range(len(ends) - 1)]
 
 
+CORNERS = CREASES = True                                      # (off: comparing with renderers that draw neither)
 CLIP = os.environ.get("CLIP", "near")                         # near: freezonemerge's (pixel-identical); frustum
 KCLIP = 0.85                                                  # the frustum's sides: |c| <= KCLIP z (the screen: 0.8)
 
@@ -184,6 +185,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
         return out
 
     def corner(k, T0, B0, T1, B1):
+        if not CORNERS: return
         lo_ = max(row(T0, k - 1), row(T1, k)); hi_ = min(row(B0, k - 1), row(B1, k))
         if hi_ > lo_: fr.n("corners"); fr.tog(k, lo_, hi_); fr.tog(k + 1, lo_, hi_)
 
@@ -245,7 +247,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
                     if ybc < yc and inw(yc): lines_.append(Lc)
                     for bit, L in ((1, Lf), (2, Lc)):
                         if run & bit and inw(L.y(m)): lines_.append(L)
-                    for L in lines_:
+                    for L in (lines_ if CREASES else ()):
                         for c in range(a_ + (a_ & 1), b_ + 1, 2): CR.append((L, c)); fr.n("crease dots")
                     if lines_: pc_.append(("crease",) + tuple(ident(L) for L in lines_))
                     ct, cb = amax([T, Lc, Lbc], m), amin([B, Lf, Lbf], m)
