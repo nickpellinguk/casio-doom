@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Vector circles and ellipses, native: the quadrant generators and the walker (model.py's integer algorithms).
+"""Circles up to radius 31, outline (CIRO) and XOR fill (CIRF), native; model.py's row tables.
 
-Frame buffer: one RAM page per 8-row band (FBP + band), a byte per column, in the LCD's own format (rows 0-3 the
-low nibble and 4-7 the high, MSB first; a set bit is black), so showing it is plain block copies. Around it, guard
-space: the page tails (columns 96-255) and 8 pages above and below, so shapes running off the screen are drawn
-there and cost nothing to clip (a centre within the screen, radii up to 64).
+Frame buffer: one RAM page per 8-row band (FBP + band), a byte per column, row k of a band bit $80 >> k (top
+first), so a row step is one shift and the band's edge its carry; SHOW swaps nibbles into the LCD's order.
+Guards: 4 pages above and below, columns 96..255 of each page; a shape is drawn there when off the screen
+(centre on the screen, r <= 31), so nothing is clipped, except the fill's left edge, clamped to column 0.
 
-GEN_C: a circle's quadrant as step codes (bit 0: x moves out, bit 1: y moves in) at QL; N codes, the first point on
-the axis NZ. WALK: the quadrant four times from the centre's top and bottom, mirrored, the cursor I0 (low byte the
-column, high byte the band's page) and the row's mask, every move incremental; each pixel XORed once.
+A circle walks its rows (w, lenR, lenL) from the centre with two cursors: IX up (mask MU) and IZ down (MD).
 
-    python3 examples/ovals/native.py       # draw a test scene, check it against the model, time it
+    python3 examples/ovals/native.py         # check a scene against the model in both modes; time them
 """
 import os, sys, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,304 +16,168 @@ ROOT = os.path.abspath(os.path.join(HERE, "../.."))
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools")]
 import numpy as np
 from asm import Asm, CMD, DAT
+from extrom import wipe, place
 import model as M
 
-from extrom import wipe, place
 CODE = 0x8000                     # high ROM
 HOOK = 0x7138
-FBP = 0x48                        # the visible bands' pages ($48..$4F); guards $40..$47, $50..$57
-QL = 0x5800                       # the quadrant's step codes
-VAR = 0x5900                      # N, NZ
-SINT = 0x3000                     # ROM: S[k], 128 sin (2 pi k / 256), clamped to 127
-QLO = 0x3100                      # ROM: n^2 / 4, low bytes (n 0..253); the high bytes a page on
-MASKT = 0x3300                    # ROM: per row in the band, its bit in the LCD byte
-SCENE = 0x3400                    # ROM: the scene: (kind, cx, cy, a, b, phi) ..., then $FF
-VL = 0x5A00                       # RAM: the polygon's vertices (x, y + 64), closed
+FBP = 0x48                        # visible bands $48..$4F; guards $44..$47, $50..$53
+MASKT = 0x3000                    # ROM: $80 >> k
+RTAB = 0x3010                     # ROM: per radius, its rows' address (lo, hi)
+ROWT = 0x3100                     # ROM: the rows, (w, lenR, lenL)
+SCENE = 0x3800                    # ROM: (cx, cy, r) ..., $FF
+SCN = 0x5900                      # RAM: the scene pointer
+MU, MD = 0x58, 0x60               # the cursors' row masks (bank 1; 8-aligned for XRM0)
+CX, CY, R = 0x5A, 0x5B, 0x5C
 
 
-def mask(r): return 1 << (3 - r) if r < 4 else 1 << (11 - r)
+def jz(a, reg, lab): a.an(reg, 0xFF); a.jmp(lab, cc="NZ", neg=True)
 
 
-def emit_cls(a):
-    """CLS: the visible bands white (a set bit is black)."""
-    a.label("CLS")
-    for r in range(8): a.ld(0x48 + r, 0)
-    for p in range(8):
-        a.ldw(2, ((FBP + p) << 8) - 1)
-        for _ in range(12): a.stm(0x48, 0x4F, ireg=2)
-    a.rtn()
-
-
-def emit_show(a):
-    """SHOW: the bands to the LCD, four to each controller."""
-    a.label("SHOW")
+def emit_show(a, fill):
+    """SHOW: the bands to the LCD (the running XOR along each row first, if fill), clearing them."""
+    a.label("SHOWF" if fill else "SHOW")
+    t = "sf" if fill else "so"
+    a.ldm_fill(0x70, 0x77, 0)
+    a.ldw(0, FBP << 8); a.ldw(2, (FBP << 8) - 1)
     for half in (0, 1):
-        a.ld(0x40, 0x02 | (((0x4 << 1) | half) << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
-        for p in range(4):
-            a.ldw(0, (FBP + 4*half + p) << 8)
-            for _ in range(12): a.ldm(0x48, 0x4F, ireg=0); a.stlem(0x48, 0x4F, DAT)
+        p1 = (0x4 << 1) | half
+        a.ld(0x40, 0x02 | (p1 << 4)); a.ld(0x41, 0); a.ld(0x42, 0); a.stlem(0x40, 0x42, CMD)
+        a.ld(0x46, 4)
+        a.label(f"{t}x{half}"); a.ld0(0x38, 0); a.ld(0x47, 12); a.ld0(0x30, 0)
+        a.movrr0(0x1D, 0x78); a.movrr(0x7A, 0x1D); a.sb(0x7A, 1); a.ld0(0x3A, 0xFF)   # the clear: one behind
+        a.label(f"{t}y{half}")
+        a.ldm(0x48, 0x4F, ireg=0)
+        if fill:
+            a.xorrr(0x48, 0x30)
+            for k in range(7): a.movrr0(0x31, 0x48 + k); a.xorrr(0x49 + k, 0x31)
+            a.movrr0(0x30, 0x4F)
+        a.swpm(0x48, 0x08, 8)
+        a.stlem(0x48, 0x4F, DAT); a.stm(0x70, 0x77, ireg=2)
+        a.sb(0x47, 1); a.jmp(f"{t}y{half}", cc="NZ")
+        a.sb(0x78, 0xFF); a.sb(0x46, 1); a.jmp(f"{t}x{half}", cc="NZ")
     a.rtn()
 
 
-def emit_gen_c(a):
-    """GEN_C: bank-1 $5C = r (0 .. 120) -> QL, N, NZ. The midpoint octant (x, y; d 16-bit signed), its steps
-    forward while the new point stays on the octant (x <= y); the junction step if it ended at y = x + 1; then the
-    octant mirrored about the diagonal, backwards (code c -> 2 | c >> 1)."""
-    X, Y, DL, DH, NF, X1, Y1, C = 0x40, 0x41, 0x42, 0x43, 0x44, 0x46, 0x45, 0x47
-    a.label("GEN_C")
-    a.ldw(2, QL - 1); a.ld(X, 0); a.movrr0(0x1D, 0x5C); a.movrr(Y, 0x1D); a.ld(NF, 0)
-    a.ld(DL, 1); a.subrr(DL, 0x1D); a.ld(DH, 0); a.jmp("gc_t", cc="C", neg=True); a.ld(DH, 0xFF)   # d = 1 - r
-    a.jmp("gc_t")
-    a.label("gc_l")
-    a.movrr0(0x1D, Y); a.movrr(Y1, 0x1D); a.ld(C, 1)
-    a.movrr0(0x1D, DH); a.movrr(0x48, 0x1D); a.an(0x48, 0x80); a.jmp("gc_p", cc="NZ", neg=True)   # d >= 0
-    a.movrr0(0x02, X); a.ld0(0x03, 0); a.biu(0x02); a.ad(0x02, 3); a.addm(DL, 0x02, 2); a.jmp("gc_x")   # d += 2x + 3
-    a.label("gc_p")                                                               # d += 2 (x - y) + 5; y - 1
-    a.movrr0(0x1D, Y); a.movrr(0x48, 0x1D); a.movrr0(0x1D, X); a.subrr(0x48, 0x1D)   # y - x (0 .. 120)
-    a.movrr0(0x1D, 0x48); a.ld(0x48, 0); a.subrr(0x48, 0x1D); a.ld(0x49, 0)       # x - y, 16-bit
-    a.jmp("gc_s", cc="C", neg=True); a.ld(0x49, 0xFF); a.label("gc_s")
-    a.movrr0(0x02, 0x48); a.movrr0(0x03, 0x49); a.addm(DL, 0x02, 2); a.addm(DL, 0x02, 2)
-    a.ld0(0x02, 5); a.ld0(0x03, 0); a.addm(DL, 0x02, 2)
-    a.sb(Y1, 1); a.ld(C, 3)
-    a.label("gc_x")
-    a.movrr0(0x1D, X); a.movrr(X1, 0x1D); a.sb(X1, 0xFF)                          # x + 1
-    a.movrr0(0x1D, X1); a.movrr(0x48, 0x1D); a.movrr0(0x1D, Y1); a.subrr(0x48, 0x1D)   # x' - y' > 0: past the octant
-    a.jmp("gc_k", cc="C"); a.an(0x48, 0xFF); a.jmp("gc_e", cc="NZ")
-    a.label("gc_k")
-    a.st_inc(C, 2); a.sb(NF, 0xFF)
-    a.movrr0(0x1D, X1); a.movrr(X, 0x1D); a.movrr0(0x1D, Y1); a.movrr(Y, 0x1D)
-    a.label("gc_t")
-    a.movrr0(0x1D, X); a.movrr(0x48, 0x1D); a.movrr0(0x1D, Y); a.subrr(0x48, 0x1D)    # x < y: on
-    a.jmp("gc_l", cc="C")
-    a.label("gc_e")                                                               # the last point (x, y), x <= y
-    a.movrr0(0x1D, NF); a.movrr(0x5D, 0x1D); a.biu(0x5D)                          # N = 2 NF (+ 1)
-    a.movrr0(0x1D, X); a.movrr(0x48, 0x1D); a.movrr0(0x1D, Y); a.subrr(0x48, 0x1D)
-    a.jmp("gc_r", cc="NZ", neg=True)                                              # x == y: no junction
-    a.ld(C, 3); a.st_inc(C, 2); a.sb(0x5D, 0xFF)
-    a.label("gc_r")
-    a.movrr0(0x1D, NF); a.movrr(C, 0x1D); a.an(C, 0xFF); a.jmp("gc_f", cc="NZ", neg=True)
-    a.movrr0(0x39, NF); a.ld(0x79, QL >> 8)                                       # IY = QL + NF (QL's low byte 0)
-    a.label("gc_m")
-    a.sbw(1, 1); a.ld_io(0x10, 1, 0); a.movrr(0x48, 0x10); a.shr(0x48, 1); a.sb(0x48, 0xFE)   # 2 | c >> 1
-    a.st_inc(0x48, 2); a.sb(C, 1); a.jmp("gc_m", cc="NZ")
-    a.label("gc_f")
-    a.movrr0(0x1D, 0x5D); a.movrr(0x5E, 0x1D)                                     # NZ = N (the last point)
-    a.ldw(1, VAR - 1); a.stm(0x5D, 0x5E, ireg=1)
-    a.rtn()
-
-
-QUADS = ((1, 1), (-1, 1), (1, -1), (-1, -1))
-
-
-def emit_walk(a):
-    """WALK: bank-1 $5A cx, $5B cy, $5C ry; the quadrant at QL (N, NZ at VAR), four times."""
-    a.label("WALK")
-    for q, (sx, sy) in enumerate(QUADS):
-        t = f"w{q}"
-        a.ldw(1, VAR); a.ldm(0x5D, 0x5E, ireg=1)                                  # N, NZ
-        if sy > 0: a.movrr0(0x1D, 0x5D); a.movrr(0x59, 0x1D); a.sb(0x59, 0xFF)    # points: N + 1
-        else: a.movrr0(0x1D, 0x5E); a.movrr(0x59, 0x1D)                           #         NZ (the axis: the top's)
-        a.an(0x59, 0xFF); a.jmp(t + "z", cc="NZ", neg=True)
-        a.movrr0(0x1D, 0x5B); a.movrr(0x50, 0x1D); a.sb(0x50, 0xC0)               # yb = cy + 64 - sy ry
-        a.movrr0(0x1D, 0x5C)
-        if sy > 0: a.subrr(0x50, 0x1D)
-        else: a.addrr(0x50, 0x1D)
-        a.movrr0(0x14, 0x50); a.an0(0x14, 7)                                      # the row in its band
-        a.movrr0(0x1D, 0x50); a.movrr(0x51, 0x1D); a.shr(0x51, 3); a.sb(0x51, 0x100 - (FBP - 8))
-        a.movrr0(0x1D, 0x51); a.movrr(0x78, 0x1D); a.movrr0(0x38, 0x5A)           # I0: the band's page, the column
-        a.ldw(2, MASKT); a.ld_ro(0x58, 0x14, ireg=2)
-        a.ldw(1, QL)
-        if sx < 0: a.jmp(t + "n")                                                 # (0, ry): the +x quadrants'
-        a.label(t + "l")
-        a.ld_io(0x10, 0, 0); a.xrm0(0x10, 0x58, 1); a.st_io(0x10, 0, 0)          # plot (XOR)
-        a.label(t + "n")
-        a.sb(0x59, 1); a.jmp(t + "z", cc="NZ", neg=True)
-        a.ldm(0x57, 0x57, ireg=1)
-        a.rod(0x57); a.jmp(t + "y", cc="C", neg=True); a.ad(0x38, sx & 0xFF)      # x moves
-        a.label(t + "y")
-        a.rod(0x57); a.jmp(t + "l", cc="C", neg=True)                             # y moves: the row, the band
-        if sy > 0:
-            a.ad(0x14, 1); a.an0(0x14, 7); a.jmp(t + "m", cc="NZ"); a.sb(0x78, 0xFF)
+def emit_circle(a, fill):
+    """CIRO / CIRF: the circle (CX, CY, R)."""
+    t = "cf" if fill else "co"
+    a.label("CIRF" if fill else "CIRO")
+    # the rows: IY = RTAB[r]
+    a.ldw(1, RTAB); a.movrr0(0x16, R); a.biu(0x16)
+    a.ld_ro(0x4A, 0x16, ireg=1); a.ad(0x16, 1); a.ld_ro(0x4B, 0x16, ireg=1)
+    a.movrr0(0x39, 0x4A); a.movrr0(0x1D, 0x4B); a.movrr(0x79, 0x1D)
+    # the cursors at the centre row
+    a.movrr0(0x16, CY); a.an0(0x16, 7); a.ldw(2, MASKT); a.ld_ro(MU, 0x16, ireg=2)
+    a.movrr0(0x1D, MU); a.movrr(MD, 0x1D)
+    a.movrr0(0x1D, CY); a.movrr(0x4C, 0x1D); a.shr(0x4C, 3); a.sb(0x4C, (-FBP) & 0xFF)
+    a.movrr0(0x1D, 0x4C); a.movrr(0x78, 0x1D); a.movrr(0x7A, 0x1D)
+    a.movrr0(0x1D, R); a.movrr(0x4D, 0x1D); a.sb(0x4D, 0xFF)                      # rows: r + 1
+    a.ld(0x4E, 0)                                                                 # 0: the centre row (up only)
+    a.label(t + "r")
+    a.ldm(0x40, 0x42, ireg=1)                                                     # w, lenR, lenL
+    a.movrr0(0x1D, CX); a.movrr0(0x1E, 0x40)
+    a.movrr(0x44, 0x1D); a.subrr(0x44, 0x1E)                                      # cx - w
+    if fill:
+        a.jmp(t + "c", cc="C", neg=True); a.ld(0x44, 0); a.label(t + "c")
+        a.movrr(0x45, 0x1D); a.addrr(0x45, 0x1E); a.sb(0x45, 0xFF)                # cx + w + 1
+    else:
+        a.movrr(0x45, 0x1D); a.addrr(0x45, 0x1E); a.sb(0x45, 0xFF)
+        a.movrr0(0x1E, 0x41); a.subrr(0x45, 0x1E)                                 # cx + w + 1 - lenR
+    for cur, m in ((0, MU), (2, MD)):
+        lo = 0x38 | cur; u = f"{t}{cur}"
+        if cur == 2: jz(a, 0x4E, t + "n")                                         # the centre row: once
+        if fill:
+            for c in (0x44, 0x45):
+                a.movrr0(lo, c); a.ld_io(0x10, cur, 0); a.xrm0(0x10, m, 1); a.st_io(0x10, cur, 0)
         else:
-            a.ad(0x14, 7); a.an0(0x14, 7); a.movrr(0x56, 0x14); a.xr(0x56, 7); a.jmp(t + "m", cc="NZ"); a.sb(0x78, 1)
-        a.label(t + "m"); a.ld_ro(0x58, 0x14, ireg=2); a.jmp(t + "l")
-        a.label(t + "z")
+            for c, n in ((0x44, 0x42), (0x45, 0x41)):
+                v = f"{u}{c:02x}"
+                a.movrr0(lo, c); a.movrr0(0x1D, n); a.movrr(0x4F, 0x1D); jz(a, 0x4F, v + "e")
+                a.label(v)
+                a.ld_io(0x10, cur, 0); a.xrm0(0x10, m, 1); a.st_io(0x10, cur, 0)
+                a.ad(lo, 1); a.sb(0x4F, 1); a.jmp(v, cc="NZ")
+                a.label(v + "e")
+    a.label(t + "n")
+    a.ld(0x4E, 1)
+    a.biu(MU); a.jmp(t + "u", cc="C", neg=True); a.ld(MU, 1); a.sb(0x78, 1); a.label(t + "u")      # up a row
+    a.clc(); a.rod(MD); a.jmp(t + "d", cc="C", neg=True); a.ld(MD, 0x80); a.sb(0x7A, 0xFF); a.label(t + "d")
+    a.sb(0x4D, 1); a.jmp(t + "r", cc="NZ")
     a.rtn()
 
 
-SCN = 0x5902                      # RAM: the scene pointer
-
-
-def jneg(a, reg, lab): a.bit_i(reg, 0x80); a.jmp(lab, cc="NZ", neg=True)      # jump when reg < 0
-
-
-def emit_poly_gen(a):
-    """PGEN: $5A cx, $5B cy, $5C a, $5D b, $5E phi -> the 32 vertices (x, y + 64) at VL, VL + 64 = the first.
-    Vertex k: dx = (P S[u + 64] + |Q| S[v + 64] + 128) >> 8, dy = (P S[u] - |Q| S[v] + 128) >> 8, u = k + phi,
-    v = k - phi (+ 128 when Q < 0: S[v + 128] = -S[v]); its mirror (k + 128) at VL + 32 on."""
-    P, Qm, VO, K, CNT, U, V = 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B
-    a.label("PGEN")
-    a.movrr0(0x1D, 0x5C); a.movrr(P, 0x1D); a.movrr(Qm, 0x1D)
-    a.movrr0(0x1D, 0x5D); a.addrr(P, 0x1D); a.subrr(Qm, 0x1D); a.ld(VO, 0)
-    a.jmp("pg_q", cc="C", neg=True); a.cmp(Qm); a.ld(VO, 0x80); a.label("pg_q")
-    a.ldw(0, SINT); a.ldw(1, QLO); a.ldw(2, VL)
-    a.ld(K, 0); a.ld(CNT, 16)
-    a.label("pg_l")
-    a.movrr0(0x1D, K); a.movrr(U, 0x1D); a.movrr(V, 0x1D)
-    a.movrr0(0x1D, 0x5E); a.addrr(U, 0x1D); a.subrr(V, 0x1D)
-    a.movrr0(0x1D, VO); a.addrr(V, 0x1D)
-    a.ld(0x40, 0x80); a.ld(0x41, 0); a.ld(0x48, 0x80); a.ld(0x49, 0)
-    for n, (idx, off, m, acc, neg) in enumerate(((U, 64, P, 0x40, 0), (V, 64, Qm, 0x40, 0), (U, 0, P, 0x48, 0), (V, 0, Qm, 0x48, 1))):
-        a.movrr0(0x15, idx)
-        if off: a.ad(0x15, off)
-        a.movrr0(0x1D, m); a.movrr(0x6D, 0x1D); a.cal("PR")
-        a.movrr0(0x10, 0x50); a.movrr0(0x11, 0x51)
-        t = f"pg{n}"
-        jneg(a, 0x6E, t + "n")
-        (a.subm if neg else a.addm)(acc, 0x10, 2); a.jmp(t + "e")
-        a.label(t + "n"); (a.addm if neg else a.subm)(acc, 0x10, 2)
-        a.label(t + "e")
-    # the vertex and its mirror: x = cx +- dx, y + 64 = cy + 64 -+ dy
-    a.movrr0(0x1E, 0x41); a.movrr0(0x1F, 0x49)
-    a.movrr0(0x1D, 0x5A); a.movrr(0x42, 0x1D); a.movrr(0x43, 0x1D); a.addrr(0x42, 0x1E); a.subrr(0x43, 0x1E)
-    a.movrr0(0x1D, 0x5B); a.movrr(0x44, 0x1D); a.sb(0x44, 0xC0); a.movrr0(0x1D, 0x44); a.movrr(0x45, 0x1D)
-    a.subrr(0x44, 0x1F); a.addrr(0x45, 0x1F)
-    a.movrr0(0x02, 0x42); a.movrr0(0x03, 0x44); a.movrr0(0x04, 0x43); a.movrr0(0x05, 0x45)
-    a.st_io(0x02, 2, 0); a.st_io(0x03, 2, 1); a.st_io(0x04, 2, 32); a.st_io(0x05, 2, 33)
-    a.adw(2, 2); a.sb(K, 0xF8); a.sb(CNT, 1); a.jmp("pg_l", cc="NZ")
-    a.ldw(2, VL); a.ld_io(0x02, 2, 0); a.ld_io(0x03, 2, 1); a.st_io(0x02, 2, 64); a.st_io(0x03, 2, 65)
-    a.rtn()
-    # PR: |m S[$15]| -> $50 (16-bit), S[$15] -> $6E (its sign); m at $6D (0..126). IX = SINT, IY = QLO.
-    a.label("PR")
-    a.ld_ro(0x6E, 0x15, ireg=0); a.movrr0(0x1E, 0x6E); a.movrr(0x6F, 0x1E)
-    jneg(a, 0x6F, "pr_n"); a.jmp("pr_p"); a.label("pr_n"); a.cmp(0x6F); a.label("pr_p")
-    a.movrr0(0x1E, 0x6F); a.movrr0(0x1D, 0x6D)
-    a.movrr(0x71, 0x1D); a.addrr(0x71, 0x1E)                                      # m + t (<= 253)
-    a.movrr(0x72, 0x1D); a.subrr(0x72, 0x1E); a.jmp("pr_d", cc="C", neg=True); a.cmp(0x72); a.label("pr_d")
-    a.movrr0(0x1A, 0x71); a.movrr0(0x1B, 0x72)
-    a.ld_ro(0x50, 0x1A, ireg=1); a.ld_ro(0x52, 0x1B, ireg=1)
-    a.sb(0x79, 0xFF); a.ld_ro(0x51, 0x1A, ireg=1); a.ld_ro(0x53, 0x1B, ireg=1); a.sb(0x79, 1)
-    a.movrr0(0x10, 0x52); a.movrr0(0x11, 0x53); a.subm(0x50, 0x10, 2)
-    a.rtn()
-
-
-def emit_poly_draw(a):
-    """PDRAW: the 32 sides V[i] -> V[i + 1], Bresenham without the last pixel, XORed: eight loops, by
-    (y-major, x step, y step). I0 the cursor ($38 column, $78 the band's page), $14 the row, $58 its mask."""
-    a.label("PDRAW")
-    a.ldw(1, VL); a.ldw(2, MASKT); a.ld(0x5F, 32)
-    a.label("pd_l")
-    a.ldm(0x40, 0x43, ireg=1); a.sbw(1, 2)                                         # x0, y0, x1, y1
-    a.movrr0(0x38, 0x40)
-    a.movrr0(0x1D, 0x41); a.movrr(0x51, 0x1D); a.shr(0x51, 3); a.sb(0x51, (8 - FBP) & 0xFF)
-    a.movrr0(0x1D, 0x51); a.movrr(0x78, 0x1D)
-    a.movrr0(0x14, 0x41); a.an0(0x14, 7); a.ld_ro(0x58, 0x14, ireg=2)
-    a.movrr0(0x1D, 0x42); a.movrr(0x44, 0x1D); a.movrr0(0x1D, 0x40); a.subrr(0x44, 0x1D)   # dx
-    a.movrr0(0x1D, 0x43); a.movrr(0x45, 0x1D); a.movrr0(0x1D, 0x41); a.subrr(0x45, 0x1D)   # dy
-    a.ld(0x4C, 0)                                                                 # the variant: 1 x-, 2 y-, 4 y-major
-    a.movrr0(0x1D, 0x44); a.movrr(0x4D, 0x1D); jneg(a, 0x4D, "pd_a"); a.jmp("pd_b")
-    a.label("pd_a"); a.cmp(0x4D); a.ld(0x4C, 1); a.label("pd_b")
-    a.movrr0(0x1D, 0x45); a.movrr(0x4E, 0x1D); jneg(a, 0x4E, "pd_c"); a.jmp("pd_d")
-    a.label("pd_c"); a.cmp(0x4E); a.sb(0x4C, 0xFE); a.label("pd_d")
-    a.movrr0(0x1D, 0x4D); a.movrr(0x4F, 0x1D); a.movrr0(0x1D, 0x4E); a.subrr(0x4F, 0x1D)   # |dx| - |dy|
-    a.jmp("pd_x", cc="C", neg=True)
-    a.sb(0x4C, 0xFC); a.movrr0(0x1B, 0x4E); a.movrr0(0x1C, 0x4D); a.jmp("pd_m")  # y-major: maj |dy|, mnr |dx|
-    a.label("pd_x"); a.movrr0(0x1B, 0x4D); a.movrr0(0x1C, 0x4E)
-    a.label("pd_m")
-    a.movrr(0x59, 0x1B); a.movrr(0x47, 0x1B); a.shr(0x47, 1)                     # count, e = maj / 2
-    a.an(0x59, 0xFF); a.jmp("pd_n", cc="NZ", neg=True)
-    for v in range(8):                                                           # dispatch
-        a.movrr0(0x1D, 0x4C); a.movrr(0x4F, 0x1D); a.xr(0x4F, v); a.jmp(f"pv{v}", cc="NZ", neg=True)
-    for v in range(8):
-        sx, sy, ymaj = (-1 if v & 1 else 1), (-1 if v & 2 else 1), bool(v & 4)
-        t = f"pv{v}"
-
-        def xstep(): a.ad(0x38, sx & 0xFF)
-
-        def ystep():
-            if sy > 0:
-                a.ad(0x14, 1); a.an0(0x14, 7); a.jmp(t + "m", cc="NZ"); a.sb(0x78, 0xFF)
-            else:
-                a.ad(0x14, 7); a.an0(0x14, 7); a.movrr(0x56, 0x14); a.xr(0x56, 7); a.jmp(t + "m", cc="NZ"); a.sb(0x78, 1)
-            a.label(t + "m"); a.ld_ro(0x58, 0x14, ireg=2)
-        a.label(t)
-        a.ld_io(0x10, 0, 0); a.xrm0(0x10, 0x58, 1); a.st_io(0x10, 0, 0)           # plot
-        a.subrr(0x47, 0x1C); a.jmp(t + "j", cc="C", neg=True)
-        a.addrr(0x47, 0x1B)
-        (xstep if ymaj else ystep)()
-        t2 = t + "j"; a.label(t2)
-        t = t + "k"
-        (ystep if ymaj else xstep)()
-        a.sb(0x59, 1); a.jmp(f"pv{v}", cc="NZ"); a.jmp("pd_n")
-    a.label("pd_n")
-    a.sb(0x5F, 1); a.jmp("pd_l", cc="NZ")
-    a.rtn()
-
-
-def emit_main(a):
+def emit_main(a, fill):
     a.pst("IE", 0); a.pst("IF", 0x01)
     a.ld(0x40, 0x14); a.stlem(0x40, 0x40, CMD)
-    a.cal("CLS")
+    a.ldm_fill(0x70, 0x77, 0); a.ldw(2, ((FBP - 4) << 8) - 1); a.ld(0x46, 16 * 32)if False else None
+    a.ld(0x46, 16); a.label("cl_p"); a.ld(0x47, 32); a.label("cl_b"); a.stm(0x70, 0x77, ireg=2)
+    a.sb(0x47, 1); a.jmp("cl_b", cc="NZ"); a.sb(0x46, 1); a.jmp("cl_p", cc="NZ")   # pages $44..$53 white
     a.label("A")
-    a.ld(0x40, SCENE & 0xFF); a.ld(0x41, SCENE >> 8); a.ldw(2, SCN - 1); a.stm(0x40, 0x41, ireg=2)
+    a.ldw(1, SCENE)
     a.label("m_l")
-    a.ldw(1, SCN); a.ldm(0x40, 0x41, ireg=1); a.movrr0(0x39, 0x40); a.movrr0(0x1D, 0x41); a.movrr(0x79, 0x1D)
-    a.ldm(0x59, 0x5E, ireg=1)                                                     # kind, cx, cy, a, b, phi
+    a.ldm(CX, R, ireg=1)
+    a.movrr0(0x1D, CX); a.movrr(0x56, 0x1D); a.xr(0x56, 0xFF); a.jmp("m_e", cc="NZ", neg=True)
     a.movrr(0x40, 0x39); a.movrr0(0x1D, 0x79); a.movrr(0x41, 0x1D)
     a.ldw(2, SCN - 1); a.stm(0x40, 0x41, ireg=2)
-    a.movrr0(0x1D, 0x59); a.movrr(0x56, 0x1D); a.xr(0x56, 0xFF); a.jmp("m_e", cc="NZ", neg=True)
-    a.an(0x59, 0xFF); a.jmp("m_p", cc="NZ")
-    a.cal("GEN_C"); a.cal("WALK"); a.jmp("m_l")
-    a.label("m_p"); a.cal("PGEN"); a.cal("PDRAW"); a.jmp("m_l")
+    a.cal("CIRF" if fill else "CIRO")
+    a.ldw(2, SCN); a.ldm(0x40, 0x41, ireg=2); a.movrr0(0x39, 0x40); a.movrr0(0x1D, 0x41); a.movrr(0x79, 0x1D)
+    a.jmp("m_l")
     a.label("m_e")
     a.label("B")
-    a.cal("SHOW")
+    a.cal("SHOWF" if fill else "SHOW")
+    a.label("C")
     a.label("H"); a.jmp("H")
 
 
-def build(scene, name="rom-ovals"):
-    """scene: (cx, cy, r) circles and (cx, cy, a, b, phi) rotated ellipses."""
+def tables():
+    rows, addr, rt = b"", [], b""
+    for r in range(M.RMAX + 1):
+        addr.append(ROWT + len(rows)); rows += b"".join(bytes(x) for x in M.ROWS[r])
+    rt = b"".join(bytes([x & 0xFF, x >> 8]) for x in addr)
+    assert ROWT + len(rows) <= SCENE
+    return [(MASKT, bytes(0x80 >> k for k in range(8))), (RTAB, rt), (ROWT, rows)]
+
+
+def build(scene, fill, name="rom-ovals"):
     a = Asm(CODE)
-    emit_main(a); emit_cls(a); emit_show(a); emit_gen_c(a); emit_walk(a); emit_poly_gen(a); emit_poly_draw(a)
+    emit_main(a, fill); emit_show(a, fill); emit_circle(a, fill)
     code = a.assemble()
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
     r = bytearray(open(os.path.join(dst, "rom1.bin"), "rb").read())
     wipe(r)
-    sc = b"".join(bytes([0, s[0] & 0xFF, s[1] & 0xFF, s[2], 0, 0]) if len(s) == 3 else
-                  bytes([1, s[0] & 0xFF, s[1] & 0xFF, s[2], s[3], s[4] & 0xFF]) for s in scene) + b"\xff"
-    place(r, [(CODE, code), (SINT, bytes(v & 0xFF for v in M.S)),
-              (QLO, bytes(v & 0xFF for v in M.QSQ)), (QLO + 0x100, bytes(v >> 8 for v in M.QSQ)),
-              (MASKT, bytes(mask(k) for k in range(8))), (SCENE, sc)])
+    sc = b"".join(bytes(s) for s in scene) + b"\xff"
+    place(r, [(CODE, code), (SCENE, sc)] + tables())
     r[HOOK:HOOK + 3] = bytes([0x70, CODE >> 8, CODE & 0xFF])
     open(os.path.join(dst, "rom1.bin"), "wb").write(r)
     return dst, a.labels, len(code)
 
 
-def run(dst, labels, shot):
+def run(dst, labels, shot, a="A", b="B"):
     sc = os.path.join(ROOT, "out", "ovals.txt")
     open(sc, "w").write(f"wait 2500\npress AC\nwait 3000\nscale 1\nshot {shot}\n")
-    env = dict(os.environ, BENCH_A=f"{labels['A']:04X}", BENCH_B=f"{labels['B']:04X}")
+    env = dict(os.environ, BENCH_A=f"{labels[a]:04X}", BENCH_B=f"{labels[b]:04X}")
     out = subprocess.run([os.path.join(ROOT, "build/fxbench"), "-d", dst, sc], capture_output=True, text=True, env=env).stderr
     cyc = next(int(l.split()[1]) for l in out.splitlines() if l.startswith("BENCH "))
     from PIL import Image
-    img = np.array(Image.open(shot).convert("L"))
-    return cyc, (img < 128).astype(np.uint8)
+    return cyc, (np.array(Image.open(shot).convert("L")) < 128).astype(np.uint8)
 
 
-def model_image(scene):
+def model_image(scene, fill):
     img = np.zeros((64, 96), np.uint8)
-    for s in scene:
-        if len(s) == 3: M.plot_shape(img, s[0], s[1], s[2], s[2])
-        else: M.plot_poly(img, M.ellipse_poly(*s))
-    return img
+    for cx, cy, r in scene: (M.fill_edges if fill else M.outline)(img, cx, cy, r)
+    return M.run_xor(img) if fill else img
 
+
+SCENE_T = [(48, 32, 31), (48, 32, 20), (30, 20, 12), (70, 44, 25), (5, 60, 31), (90, 5, 9), (48, 32, 0), (20, 50, 1),
+           (0, 0, 31), (95, 63, 17), (60, 10, 30)]
 
 if __name__ == "__main__":
-    scene = [(48, 32, 30), (48, 32, 20), (30, 20, 12), (70, 44, 25), (5, 60, 40), (90, 5, 9), (48, 32, 0), (20, 50, 1),
-             (48, 32, 44, 14, 20), (48, 32, 44, 14, 84), (20, 16, 18, 6, 200), (80, 50, 30, 60, 30), (60, 20, 9, 4, 100)]
-    dst, labels, cs = build(scene)
-    cyc, got = run(dst, labels, os.path.join(ROOT, "out", "ovals.pgm"))
-    want = model_image(scene)
-    print(f"code {cs} bytes; {cyc:,} cycles for the scene; pixel diffs vs model: {int((got != want).sum())}")
+    shot = os.path.join(ROOT, "out", "ovals.pgm")
+    for fill in (False, True):
+        dst, labels, cs = build(SCENE_T, fill)
+        cyc, got = run(dst, labels, shot)
+        cs2, _ = run(dst, labels, shot, "B", "C")
+        print(f"{'fill' if fill else 'outline'}: code {cs} bytes; {len(SCENE_T)} circles {cyc:,} cycles, show {cs2:,}; "
+              f"pixel diffs vs model: {int((got != model_image(SCENE_T, fill)).sum())}")
