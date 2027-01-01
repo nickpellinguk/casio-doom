@@ -64,6 +64,12 @@ def main(cyc_path):
     pred = X @ w; err = (pred - C) / C
     print("unit costs (cycles):", f"frame {w[0]:,.0f};", "; ".join(f"{k} {u:,.0f}" for k, u in zip(FEAT, w[1:])))
     print(f"fit: error mean {np.mean(np.abs(err)):.1%}, 90% {np.percentile(np.abs(err), 90):.1%}, max {np.max(np.abs(err)):.1%}")
+    if os.environ.get("CHAINS") == "1":                       # a chain of adjacent openings counts as one window
+        import freezonevirt as V
+        class LV: pass
+        lv = LV(); lv.zb, lv.offs = zb, offs
+        cid = {g: c for z, c in V.chains(fmt, len(zones), lv) for g in c}
+        frames = [[(zi, frozenset(cid.get(g, g) for g in t), f) for zi, t, f in vs] for vs in frames]
     line = 0.55 * C.max(); over = np.nonzero(C > line)[0]
     print(f"native: mean {C.mean():,.0f}, slowest {C.max():,.0f} (pose {int(C.argmax())}); line {line:,.0f}: {len(over)} frames over it"
           f" (in zones {sorted(set(P[k][3] for k in over))})")

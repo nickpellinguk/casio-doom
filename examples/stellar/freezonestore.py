@@ -74,6 +74,7 @@ def pieces_sym(lo, hi, lines, fr, rec):
     return [(ends[i], ends[i + 1] - 1) for i in range(len(ends) - 1)]
 
 
+WL = None                                                     # a list: each visit's window (lo, hi) columns (freezonevirt)
 PW = None                                                     # a list: each visit's stretch columns (freezonewin)
 TAGS = None                                                   # a list: each visit's eye-zone openings (freezonecache)
 CORNERS = CREASES = True                                      # (off: comparing with renderers that draw neither)
@@ -208,6 +209,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
         entry = tuple((ident(T), ident(B), dep) for lo, hi, T, B, dep in win)
         sv = []; prog.append((zi, entry, sv))
         if PW is not None: PW.append(0)
+        if WL is not None: WL.append([(lo, hi) for lo, hi, *_ in win])
         if TAGS is not None: TAGS.append(frozenset(ptag.pop(zi, ())) if zi != z0 else frozenset())
         for g in sides(zi):
             fr.n("side tests")
