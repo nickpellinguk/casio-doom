@@ -172,3 +172,78 @@ def check_adds():
         for ry in range(1, 65):
             assert ellipse_codes_adds(rx, ry) == ellipse_codes(rx, ry), (rx, ry)
     print("additions-only ellipse generator: identical codes for 1..64 x 1..64")
+
+
+# ---------------------------------------------------------------- rotated ellipses: sine-table polygons
+#
+# An ellipse (semi-axes a, b <= 63) turned by phi (0..255 = a whole turn) is a polygon of N = 32 vertices,
+# k stepping round a 256-entry sine table S (x128, clamped to 127). The ellipse is
+# the sum of two circles turning opposite ways, radii (a + b) / 2 and (a - b) / 2 (see ellipse_poly), so the
+# coefficients are exact integers and each vertex is four table products. The second half of the vertices is
+# the first's mirror through the centre (k + 128: -dx, -dy). Every product is a quarter-square one,
+# p q = f(p + q) - f(p - q), f(n) = n^2 / 4 on |n| <= 253. The sides are Bresenham lines without their last
+# pixel, so each vertex is drawn once.
+
+S = [max(-127, min(127, round(128*np.sin(2*np.pi*k/256)))) for k in range(256)]
+QSQ = [n*n//4 for n in range(254)]
+
+
+def qmul(p, q):
+    return QSQ[abs(p + q)] - QSQ[abs(p - q)]
+
+
+def poly_step(a, b): return 8
+
+
+def ellipse_poly(cx, cy, a, b, phi):
+    """Two counter-rotating circles: with P = a + b, Q = a - b (exact),
+    dx = (P cos(k + phi) + Q cos(k - phi)) / 2,  dy = (P sin(k + phi) - Q sin(k - phi)) / 2."""
+    P, Q = a + b, a - b
+    st = poly_step(a, b)
+    half = []
+    for k in range(0, 128, st):
+        u, v = (k + phi) & 255, (k - phi) & 255
+        half.append(((qmul(P, S[(u + 64) & 255]) + qmul(Q, S[(v + 64) & 255]) + 128) >> 8,
+                     (qmul(P, S[u]) - qmul(Q, S[v]) + 128) >> 8))
+    return [(cx + dx, cy - dy) for dx, dy in half] + [(cx - dx, cy + dy) for dx, dy in half]
+
+
+def line_pixels(x0, y0, x1, y1):
+    """Bresenham from (x0, y0) towards (x1, y1), without the last pixel."""
+    dx, dy = abs(x1 - x0), abs(y1 - y0); sx, sy = (1 if x1 >= x0 else -1), (1 if y1 >= y0 else -1)
+    ymaj = dy > dx
+    maj, mnr = (dy, dx) if ymaj else (dx, dy)
+    e = maj >> 1; x, y = x0, y0; out = []
+    for _ in range(maj):
+        out.append((x, y))
+        e -= mnr
+        if e < 0:
+            e += maj
+            if ymaj: x += sx
+            else: y += sy
+        if ymaj: y += sy
+        else: x += sx
+    return out
+
+
+def plot_poly(img, vs):
+    for i in range(len(vs)):
+        for px, py in line_pixels(*vs[i], *vs[(i + 1) % len(vs)]):
+            if 0 <= px < img.shape[1] and 0 <= py < img.shape[0]: img[py, px] ^= 1
+    return img
+
+
+def check_poly():
+    worst, holes = 0.0, 0
+    for a in range(1, 64, 3):
+        for b in range(1, 64, 4):
+            for phi in range(0, 256, 9):
+                vs = ellipse_poly(0, 0, a, b, phi)
+                t = 2*np.pi*phi/256
+                for x, y in vs:      # how far each vertex is off the true ellipse
+                    u, v = x*np.cos(t) - y*np.sin(t), x*np.sin(t) + y*np.cos(t)
+                    r = np.hypot(u/a, v/b); worst = max(worst, abs(r - 1)*min(a, b) if r else 0)
+                pix = [p for i in range(len(vs)) for p in line_pixels(*vs[i], *vs[(i + 1) % len(vs)])]
+                holes += len(pix) - len(set(pix))
+    print(f"polygon ellipses: vertices within {worst:.2f} px (along the minor axis) of the true curve; "
+          f"pixels hit twice (XOR holes) over the sweep: {holes}")
