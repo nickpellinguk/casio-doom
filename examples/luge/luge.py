@@ -84,12 +84,12 @@ def _at(arr, s):
 
 
 def rel(s0, s):
-    """The track point at s, relative to the camera at s0: (lateral right, up, ahead), in the camera's heading."""
+    """The track point at s, relative to the camera at s0: (to the right, up, ahead), in the camera's heading."""
     h = _at(HEAD_, s0)
     dx, df = _at(X_, s) - _at(X_, s0), _at(F_, s) - _at(F_, s0)
     right = dx*math.cos(h) + df*math.sin(h)
     ahead = -dx*math.sin(h) + df*math.cos(h)
-    return -right*LAT, _at(Y_, s) - _at(Y_, s0), ahead
+    return right*LAT, _at(Y_, s) - _at(Y_, s0), ahead
 
 
 def roll(s): return _at(ROLL_, s)
