@@ -4,7 +4,7 @@
 Background: a Moebius strip, C(phi) = R (cos phi, sin phi, 0), its width along d = cos(phi/2) radial + sin(phi/2) z,
 checkered NA cells along by NB across (NA + NB odd, so the checks meet themselves after the half twist). It stays
 put while its checks run along it half a cell a frame: after two cells the picture repeats, so the background is a
-four-frame cycle, stored and looped. Per frame only the bottle is stored: its difference from that background. Foreground: examples/klein's bottle, checkered, tumbling (two axes, whole turns
+four-frame cycle, stored and looped. Per frame only the bottle is stored: its difference from that background. Foreground: examples/klein's bottle, banded (rings round its axis), tumbling (two axes, whole turns
 over the loop), with a white halo round its silhouette to lift it off the background. Both are point-splatted
 into a supersampled z-buffer, each as its own layer.
 
@@ -37,6 +37,7 @@ def screen(P, zoom):
     return W / 2 + fl * x / d, H / 2 - fl * z / d, d
 
 
+NBAND = 16                        # the bottle's bands, along its length
 MINCELL = 2.5                     # a check smaller than this on screen (either way) is drawn white: no noise
 
 
@@ -70,13 +71,11 @@ def bottle(f):
     P = (P - [0.95, 0, 0.2]) * 0.5                 # centred, about two thirds of the screen's height
     t = 2 * PI * f / NFR
     P = P @ rot(t, 0.5 + 2 * PI * f / NFR, 2 * t).T   # tumbling: whole turns in three axes over the loop
-    chk = ((np.floor(u * 10).astype(int) + np.floor(v / (2 * PI) * 4).astype(int)) & 1) == 0
+    band = (np.floor(u * NBAND).astype(int) & 1) == 0                      # rings round the tube's axis
+    band = np.broadcast_to(band, P.shape[:2])
     sx, sy, _ = screen(P, 1.5)
-    nu, nv = P.shape[:2]
-    gv = lambda a: (np.roll(a, -1, 1) - np.roll(a, 1, 1)) / 2              # round the tube: it closes
-    da = np.hypot(np.gradient(sx, axis=0), np.gradient(sy, axis=0)) * (nu / 10)
-    dc = np.hypot(gv(sx), gv(sy)) * (nv / 4)
-    col = np.where((da < MINCELL) | (dc < MINCELL), False, chk)
+    da = np.hypot(np.gradient(sx, axis=0), np.gradient(sy, axis=0)) * (P.shape[0] / NBAND)   # a band's width
+    col = np.where(da < MINCELL, False, band)
     return P, col
 
 
