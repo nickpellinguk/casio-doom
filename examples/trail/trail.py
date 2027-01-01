@@ -50,7 +50,7 @@ def emit_main(a, fill, delay, halt=False):
     a.ldm_fill(0x70, 0x77, 0); a.ldw(2, ((N.FBP - 4) << 8) - 1)
     a.ld(0x46, 16); a.label("cl_p"); a.ld(0x47, 32); a.label("cl_b"); a.stm(0x70, 0x77, ireg=2)
     a.sb(0x47, 1); a.jmp("cl_b", cc="NZ"); a.sb(0x46, 1); a.jmp("cl_p", cc="NZ")
-    a.ld(0x40, FRAMES & 0xFF); a.ld(0x41, FRAMES >> 8); a.ldw(2, FP - 1); a.stm(0x40, 0x41, ireg=2)
+    a.ld(0x40, FRAMES & 0xFF); a.ld(0x41, FRAMES >> 8); a.ld(0x42, halt or 0); a.ldw(2, FP - 1); a.stm(0x40, 0x42, ireg=2)
     a.label("A")
     a.ldw(1, FP); a.ldm(0x40, 0x41, ireg=1); a.movrr0(0x39, 0x40); a.movrr0(0x1D, 0x41); a.movrr(0x79, 0x1D)
     a.label("m_l")
@@ -67,7 +67,9 @@ def emit_main(a, fill, delay, halt=False):
         a.ld(0x50, delay); a.label("dl"); a.ld(0x51, 0); a.label("di"); a.sb(0x51, 1); a.jmp("di", cc="NZ")
         a.sb(0x50, 1); a.jmp("dl", cc="NZ")
     a.label("B")
-    if halt: a.label("H"); a.jmp("H")
+    if halt:                                                      # stop after showing `halt` frames
+        a.ldw(1, FP + 2); a.ldm(0x48, 0x48, ireg=1); a.sb(0x48, 1); a.ldw(2, FP + 1); a.stm(0x48, 0x48, ireg=2)
+        a.label("H"); a.jmp("H", cc="NZ", neg=True)
     # next frame: FP += 16, back to the start at the end
     E = FRAMES + 16*NFR
     a.ldw(1, FP); a.ldm(0x46, 0x47, ireg=1)
@@ -83,10 +85,11 @@ def emit_main(a, fill, delay, halt=False):
 
 
 def build(fill, delay=0, start=0, halt=False, name=None):
-    """start: the stream begins at that frame; halt: stop after showing the first."""
+    """start: the stream begins at that frame; halt: stop after showing that many frames."""
     name = name or ("rom-trail-fill" if fill else "rom-trail")
     blobs, labels, _ = N.assemble(fill, lambda a: emit_main(a, fill, delay, halt))
-    st = b"".join(b"".join(bytes(c) for c in frame(start + f)) + b"\xff" for f in range(NFR))
+    st = b"".join((b"".join(bytes(c) for c in frame(start + f)) + b"\xff").ljust(16, b"\xff") for f in range(NFR))
+    assert len(st) == 16*NFR, "a frame is at most five circles"
     dst = os.path.join(ROOT, "out", name); os.makedirs(dst, exist_ok=True)
     for f in os.listdir(os.path.join(ROOT, "rom")):
         open(os.path.join(dst, f), "wb").write(open(os.path.join(ROOT, "rom", f), "rb").read())
@@ -124,7 +127,7 @@ def pace(fill):
 def check(fill):
     shot = os.path.join(ROOT, "out", "trail.pgm"); bad = 0
     for f in (0, 1, 7, 30, 50, 95):
-        dst, labels = build(fill, start=f, halt=True, name="rom-trail-test")
+        dst, labels = build(fill, start=f - 3, halt=4, name="rom-trail-test")
         bench(dst, labels, f"wait 2500\npress AC\nwait 2000\nscale 1\nshot {shot}\n")
         from PIL import Image
         got = (np.array(Image.open(shot).convert("L")) < 128).astype(np.uint8)
