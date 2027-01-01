@@ -5,7 +5,7 @@ Background: a Moebius strip, C(phi) = R (cos phi, sin phi, 0), its width along d
 checkered NA cells along by NB across (NA + NB odd, so the checks meet themselves after the half twist). It stays
 put while its checks run along it half a cell a frame: after two cells the picture repeats, so the background is a
 four-frame cycle, stored and looped. Per frame only the bottle is stored: its difference from that background. Foreground: examples/klein's bottle, banded (rings round its axis), tumbling (two axes, whole turns
-over the loop), with a white halo round its silhouette to lift it off the background. Both are point-splatted
+over the loop), with a black outline and a one-pixel white halo round its silhouette to lift it off the background. Both are point-splatted
 into a supersampled z-buffer, each as its own layer.
 
     python3 examples/mobius/model.py        # mobius-model.gif, mobius-model.png and the edge-flag cost per frame
@@ -119,7 +119,7 @@ def frame(f, ss=3):
     bg, _ = splat(*mobius(f), ss, BGZOOM)             # the strip overflows the screen
     fg, fs = splat(*bottle(f), ss, 1.5)
     ring = dilate(fs) & ~fs                        # a black outline round the bottle,
-    halo = dilate(dilate(dilate(fs))) & ~dilate(fs)  # then two pixels of white
+    halo = dilate(dilate(fs)) & ~dilate(fs)        # then one pixel of white
     return despeckle(np.where(fs, fg, np.where(ring, True, np.where(halo, False, bg))))
 
 
