@@ -19,7 +19,7 @@ import klein as K
 W, H, PI = 96, 64, math.pi
 NFR = 96
 BGN = 4                           # the background's cycle: stored, looped
-NA, NB = 13, 2                    # the strip's checks: along, across (NA + NB odd)
+NA, NB = 41, 6                    # the strip's checks: along, across (NA + NB odd)
 
 
 def rot(yaw, pitch, roll):
@@ -30,7 +30,17 @@ def rot(yaw, pitch, roll):
     return Rx @ Rz @ Ry
 
 
-def mobius(f, nu=900, nv=60):
+def screen(P, zoom):
+    x, y, z = P[..., 0], P[..., 1], P[..., 2]
+    d = 5.0 - y
+    fl = 80.0 * zoom
+    return W / 2 + fl * x / d, H / 2 - fl * z / d, d
+
+
+MINCELL = 2.5                     # a check smaller than this on screen (either way) is drawn white: no noise
+
+
+def mobius(f, zoom=2.9, nu=1800, nv=120):
     phi = np.linspace(0, 2 * PI, nu, endpoint=False)[:, None]
     s = np.linspace(-1, 1, nv)[None, :]
     R, w = 1.0, 0.5
@@ -38,10 +48,15 @@ def mobius(f, nu=900, nv=60):
     d = np.stack([np.cos(phi / 2) * np.cos(a), np.cos(phi / 2) * np.sin(a), np.sin(phi / 2) * np.ones_like(a)], -1)
     C = np.stack([R * np.cos(a), R * np.sin(a), np.zeros_like(a)], -1)
     P = C + (w * s)[..., None] * d
+    P = P @ rot(0, 1.2, 0).T                       # nearly face-on
     i = np.floor(phi / (2 * PI) * NA + 0.5 * (f % BGN)).astype(int)   # half a cell a frame: 4 frames, 2 cells
     j = np.minimum(((s + 1) / 2 * NB).astype(int), NB - 1)
-    col = ((i + j) & 1) == 0
-    P = P @ rot(0, 1.2, 0).T                       # nearly face-on: the far checks stay big enough to see
+    chk = ((i + j) & 1) == 0
+    # each check's size on screen, along and across (the grid's screen steps, scaled to a cell)
+    sx, sy, _ = screen(P, zoom)
+    da = np.hypot(np.gradient(sx, axis=0), np.gradient(sy, axis=0)) * (nu / NA)
+    dc = np.hypot(np.gradient(sx, axis=1), np.gradient(sy, axis=1)) * ((nv - 1) / NB)
+    col = np.where((da < MINCELL) | (dc < MINCELL), False, chk)
     return P, col
 
 
@@ -55,15 +70,18 @@ def bottle(f):
     P = (P - [0.95, 0, 0.2]) * 0.5                 # centred, about two thirds of the screen's height
     t = 2 * PI * f / NFR
     P = P @ rot(t, 0.5 + 2 * PI * f / NFR, 2 * t).T   # tumbling: whole turns in three axes over the loop
-    col = ((np.floor(u * 10).astype(int) + np.floor(v / (2 * PI) * 4).astype(int)) & 1) == 0
-    return P, np.broadcast_to(col, P.shape[:2])
+    chk = ((np.floor(u * 10).astype(int) + np.floor(v / (2 * PI) * 4).astype(int)) & 1) == 0
+    sx, sy, _ = screen(P, 1.5)
+    nu, nv = P.shape[:2]
+    gv = lambda a: (np.roll(a, -1, 1) - np.roll(a, 1, 1)) / 2              # round the tube: it closes
+    da = np.hypot(np.gradient(sx, axis=0), np.gradient(sy, axis=0)) * (nu / 10)
+    dc = np.hypot(gv(sx), gv(sy)) * (nv / 4)
+    col = np.where((da < MINCELL) | (dc < MINCELL), False, chk)
+    return P, col
 
 
 def splat(P, col, ss, zoom):
-    x, y, z = P[..., 0], P[..., 1], P[..., 2]
-    d = 5.0 - y
-    fl = 80.0 * zoom
-    sx, sy = W / 2 + fl * x / d, H / 2 - fl * z / d
+    sx, sy, d = screen(P, zoom)
     HS, WS = H * ss, W * ss
     xi = np.floor(sx * ss).astype(int).ravel(); yi = np.floor(sy * ss).astype(int).ravel()
     dd, cc = d.ravel(), np.asarray(col).ravel()
@@ -99,7 +117,18 @@ def frame(f, ss=3):
     bg, _ = splat(*mobius(f), ss, 2.9)             # the strip overflows the screen
     fg, fs = splat(*bottle(f), ss, 1.5)
     halo = dilate(dilate(fs)) & ~fs                # two pixels of white round the bottle
-    return np.where(fs, fg, np.where(halo, False, bg))
+    return despeckle(np.where(fs, fg, np.where(halo, False, bg)))
+
+
+def despeckle(img, passes=2):
+    """No dithering: a pixel unlike all four of its neighbours takes their colour."""
+    img = img.copy()
+    for _ in range(passes):
+        p = np.pad(img, 1, mode="edge")
+        nb = [p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]]
+        lone = np.logical_and.reduce([n != img for n in nb])
+        img[lone] = ~img[lone]
+    return img
 
 
 def xor_cost(img):
@@ -113,8 +142,8 @@ if __name__ == "__main__":
     from PIL import Image
     frs = [frame(f) for f in range(NFR)]
     cost = [xor_cost(f) for f in frs]
-    bgs = [splat(*mobius(k), 3, 2.9)[0] for k in range(BGN)]
-    assert (splat(*mobius(BGN), 3, 2.9)[0] == bgs[0]).all(), "the background's cycle does not close"
+    bgs = [despeckle(splat(*mobius(k), 3, 2.9)[0]) for k in range(BGN)]
+    assert (despeckle(splat(*mobius(BGN), 3, 2.9)[0]) == bgs[0]).all(), "the background's cycle does not close"
     dc = [xor_cost(fr ^ bgs[f % BGN]) for f, fr in enumerate(frs)]
     print(f"{NFR} frames; background: {BGN} frames, {sum(xor_cost(b) for b in bgs)} edge-flag bytes in all; "
           f"the bottle's difference per frame: mean {sum(dc) / NFR:.0f}, max {max(dc)} edge-flag bytes "
