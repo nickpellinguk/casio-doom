@@ -68,11 +68,13 @@ def cuts_sym(lines, lo, hi, fr, rec):
 
 
 def pieces_sym(lo, hi, lines, fr, rec):
+    if PW is not None: PW[-1] += hi - lo + 1                   # (columns per visit, for freezonewin's costing)
     cs = cuts_sym(lines, lo, hi, fr, rec)
     ends = [lo] + cs + [hi + 1]
     return [(ends[i], ends[i + 1] - 1) for i in range(len(ends) - 1)]
 
 
+PW = None                                                     # a list: each visit's stretch columns (freezonewin)
 TAGS = None                                                   # a list: each visit's eye-zone openings (freezonecache)
 CORNERS = CREASES = True                                      # (off: comparing with renderers that draw neither)
 CLIP = os.environ.get("CLIP", "near")                         # near: freezonemerge's (pixel-identical); frustum
@@ -205,6 +207,7 @@ def render(fmt, zb, offs, z0, px, py, a, E, fr=None):
     def visit(zi, win, emit):
         entry = tuple((ident(T), ident(B), dep) for lo, hi, T, B, dep in win)
         sv = []; prog.append((zi, entry, sv))
+        if PW is not None: PW.append(0)
         if TAGS is not None: TAGS.append(frozenset(ptag.pop(zi, ())) if zi != z0 else frozenset())
         for g in sides(zi):
             fr.n("side tests")
