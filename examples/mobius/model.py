@@ -39,10 +39,12 @@ def screen(P, zoom):
 
 NBAND = 40                        # the bottle's bands, along its length
 MINBAND = 1.5                     # a band narrower than this on screen is drawn white (stripes stay clean finer than checks)
+BGZOOM = 2.3                      # the strip's scale: it still overflows the screen a little
 MINCELL = 2.5                     # a check smaller than this on screen (either way) is drawn white: no noise
 
 
-def mobius(f, zoom=2.9, nu=1800, nv=120):
+def mobius(f, zoom=None, nu=1800, nv=120):
+    zoom = zoom or BGZOOM
     phi = np.linspace(0, 2 * PI, nu, endpoint=False)[:, None]
     s = np.linspace(-1, 1, nv)[None, :]
     R, w = 1.0, 0.5
@@ -114,10 +116,11 @@ def dilate(m):
 
 
 def frame(f, ss=3):
-    bg, _ = splat(*mobius(f), ss, 2.9)             # the strip overflows the screen
+    bg, _ = splat(*mobius(f), ss, BGZOOM)             # the strip overflows the screen
     fg, fs = splat(*bottle(f), ss, 1.5)
-    halo = dilate(dilate(fs)) & ~fs                # two pixels of white round the bottle
-    return despeckle(np.where(fs, fg, np.where(halo, False, bg)))
+    ring = dilate(fs) & ~fs                        # a black outline round the bottle,
+    halo = dilate(dilate(dilate(fs))) & ~dilate(fs)  # then two pixels of white
+    return despeckle(np.where(fs, fg, np.where(ring, True, np.where(halo, False, bg))))
 
 
 def despeckle(img, passes=2):
@@ -142,8 +145,8 @@ if __name__ == "__main__":
     from PIL import Image
     frs = [frame(f) for f in range(NFR)]
     cost = [xor_cost(f) for f in frs]
-    bgs = [despeckle(splat(*mobius(k), 3, 2.9)[0]) for k in range(BGN)]
-    assert (despeckle(splat(*mobius(BGN), 3, 2.9)[0]) == bgs[0]).all(), "the background's cycle does not close"
+    bgs = [despeckle(splat(*mobius(k), 3, BGZOOM)[0]) for k in range(BGN)]
+    assert (despeckle(splat(*mobius(BGN), 3, BGZOOM)[0]) == bgs[0]).all(), "the background's cycle does not close"
     dc = [xor_cost(fr ^ bgs[f % BGN]) for f, fr in enumerate(frs)]
     print(f"{NFR} frames; background: {BGN} frames, {sum(xor_cost(b) for b in bgs)} edge-flag bytes in all; "
           f"the bottle's difference per frame: mean {sum(dc) / NFR:.0f}, max {max(dc)} edge-flag bytes "
