@@ -30,6 +30,7 @@ This repository has:
 - **`examples/city/`**, a top-down procedural city of leaning buildings (see below).
 - **`examples/teapot/`**, the Utah teapot, ray marched on the FX-8000G (see below).
 - **`examples/bounce/`**, a bouncing checkered ball in machine code (see below).
+- **`examples/luge/`**, a first-person run down the Cortina 2026 Olympic luge track, live (see below).
 - **`examples/solids/`**, checkered solids rendered in real time (see below).
 - **`examples/doom.fx`**, the original Doom mock-up: a 367-byte listing you can type into a
   real fx-7000G or FX-8000G.
@@ -290,6 +291,31 @@ so the ball meets the wall ahead at the same point of a bounce, so the loop clos
 
 ```bash
 python3 examples/boing/bounce.py rec 30000       # build out/rom-boing-bounce, record it, check every shown frame
+```
+
+## The Cortina luge run
+
+![A first-person run down an ice channel, banking through the curves, with each curve's number on the top line](examples/luge/luge.gif)
+
+`examples/luge/` rides the luge track of the Milano Cortina 2026 Winter Olympics (the Cortina Sliding Centre)
+from start to finish, drawn live in machine code from the external ROM: 289 frames, about 70 seconds at a
+steady 4.1 frames a second. As you reach each curve, its number shows on the top line.
+
+- **The track is a stylised reconstruction.** What's real: 16 curves, the men's 1,478 m run, curve 4
+  ("Labirinti") as three fast curves back to back, and the track steepening from curve 9. The curves' exact
+  angles and radii aren't published, so those are invented, and the run is compressed to fit the ROM.
+  Labirinti is the only curve name shown; it's the only one confirmed in public sources.
+- **The renderer is the trench's.** The ice channel is a string of U-shaped rings ahead of the camera, each
+  placed by one small transform worked out on the calculator. Their panels are edge flags, filled by a running
+  XOR as the bytes go to the LCD.
+- **The sled banks, not the channel.** In a curve the sled rides up the outside wall, so the whole view rolls
+  as one. The roll is stored once a frame, and a frame's data is 25 bytes.
+- **Exact.** The emulator's screen matches the Python model pixel for pixel.
+
+[**Watch it in the browser**](https://nickpellinguk.github.io/casio-doom/docs/emulator/?rom=nickpellinguk/casio-doom/out/rom-luge&title=Luge)
+
+```bash
+python3 examples/luge/player.py      # build out/rom-luge, check frames against the model
 ```
 
 ## A rotating globe
